@@ -1,0 +1,12 @@
+[package]
+name = "pitstop-traffic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pitstop-core.workspace = true
+pitstop-map.workspace = true
+glam.workspace = true
+fastrand.workspace = true
