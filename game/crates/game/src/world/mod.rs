@@ -1,6 +1,7 @@
 //! The drawn world. Tiles stream in around the camera from a [`WorldSource`];
 //! a worker thread builds their meshes.
 
+mod buildings;
 pub mod demo;
 mod markings;
 mod roads;
@@ -49,6 +50,7 @@ pub enum Part {
     Terrain,
     Road,
     Marking,
+    Building,
 }
 
 #[derive(Resource)]
@@ -56,10 +58,20 @@ pub struct Palette {
     terrain: Handle<StandardMaterial>,
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
+    building: Handle<StandardMaterial>,
 }
 
 impl Palette {
-    fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
+    fn setup(
+        mut commands: Commands,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+        mut images: ResMut<Assets<Image>>,
+    ) {
+        let building = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(buildings::window_texture())),
+            perceptual_roughness: 0.7,
+            ..default()
+        });
         let mut matte = |color: Color| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -73,6 +85,7 @@ impl Palette {
             road: matte(Color::srgb(0.17, 0.17, 0.18)),
             // Paint colors come from the vertices.
             marking: matte(Color::WHITE),
+            building,
         });
     }
 
@@ -81,6 +94,7 @@ impl Palette {
             Part::Terrain => self.terrain.clone(),
             Part::Road => self.road.clone(),
             Part::Marking => self.marking.clone(),
+            Part::Building => self.building.clone(),
         }
     }
 }
@@ -146,6 +160,9 @@ fn build(
     let mut paint = Geometry::new(corner);
     markings::build(&mut paint, graph, segments);
     add(Part::Marking, paint);
+    let mut walls = Geometry::new(corner);
+    buildings::build(&mut walls, &tile.buildings);
+    add(Part::Building, walls);
     Some(BuiltTile { meshes })
 }
 
