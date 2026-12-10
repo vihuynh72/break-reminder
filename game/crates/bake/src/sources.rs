@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
-use pitstop_core::geo::to_local;
+use pitstop_core::geo::{to_latlon, to_local};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
@@ -16,6 +16,8 @@ const CITY: &str =
     "https://geo.sanjoseca.gov/server/rest/services/OPN/OPN_OpenDataService/MapServer";
 const COUNTY: &str =
     "https://maps.santaclaracounty.gov/server/rest/services/basic/SCCBuildings2020/MapServer";
+const USGS: &str =
+    "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage";
 
 const FOOT: f64 = 0.3048;
 const MPH: f64 = 0.44704;
@@ -486,6 +488,102 @@ fn layer<A: DeserializeOwned>(
     }
 }
 
+// --- USGS 3DEP elevation -----------------------------------------------------
+
+pub struct Dem {
+    /// Local position of `heights[0]`, the centre of the north-west sample.
+    pub origin: DVec2,
+    pub spacing: f64,
+    pub cols: usize,
+    pub rows: usize,
+    /// Bare-earth elevation in meters, row by row from north to south,
+    /// each row from west to east.
+    pub heights: Vec<f32>,
+}
+
+pub const DEM_SPACING: f64 = 2.0;
+/// Pixels per side of one request; the service allows up to 8000.
+const PIECE: usize = 2000;
+
+/// The north-west corner of the elevation grid in local meters, and its
+/// columns and rows.
+pub fn dem_grid(b: &Bbox) -> (DVec2, usize, usize) {
+    let nw = to_local(b.n, b.w);
+    let size = to_local(b.s, b.e) - nw;
+    (
+        nw,
+        (size.x / DEM_SPACING).ceil() as usize,
+        (size.y / DEM_SPACING).ceil() as usize,
+    )
+}
+
+pub fn dem(f: &Fetcher, b: &Bbox) -> Result<Dem, String> {
+    let (nw, cols, rows) = dem_grid(b);
+    let mut heights = vec![0f32; cols * rows];
+    for r0 in (0..rows).step_by(PIECE) {
+        for c0 in (0..cols).step_by(PIECE) {
+            let (w, h) = (PIECE.min(cols - c0), PIECE.min(rows - r0));
+            // The local frame is linear in latitude and longitude, so pixels
+            // of a latitude-longitude image are exact 2 m squares in it.
+            let (north, west) = to_latlon(nw + DVec2::new(c0 as f64, r0 as f64) * DEM_SPACING);
+            let (south, east) =
+                to_latlon(nw + DVec2::new((c0 + w) as f64, (r0 + h) as f64) * DEM_SPACING);
+            let query = [
+                ("bbox", format!("{west},{south},{east},{north}")),
+                ("bboxSR", "4326".into()),
+                ("imageSR", "4326".into()),
+                ("size", format!("{w},{h}")),
+                ("format", "tiff".into()),
+                ("pixelType", "F32".into()),
+                ("interpolation", "RSP_BilinearInterpolation".into()),
+                ("f", "image".into()),
+            ];
+            let key = format!("usgs/dem_{}_{}.tif", r0 / PIECE, c0 / PIECE);
+            let piece = f.get("usgs elevation", &key, USGS, &query, |bytes| {
+                parse_tiff(bytes, w, h)
+            })?;
+            for (i, row) in piece.chunks(w).enumerate() {
+                let start = (r0 + i) * cols + c0;
+                heights[start..start + w].copy_from_slice(row);
+            }
+        }
+    }
+    Ok(Dem {
+        origin: nw + DVec2::splat(DEM_SPACING / 2.0),
+        spacing: DEM_SPACING,
+        cols,
+        rows,
+        heights,
+    })
+}
+
+fn parse_tiff(bytes: &[u8], w: usize, h: usize) -> Result<Vec<f32>, String> {
+    use tiff::decoder::{Decoder, DecodingResult};
+    let bad = |e: tiff::TiffError| format!("malformed TIFF: {e}");
+    let mut decoder = Decoder::new(std::io::Cursor::new(bytes)).map_err(bad)?;
+    let (iw, ih) = decoder.dimensions().map_err(bad)?;
+    if (iw as usize, ih as usize) != (w, h) {
+        return Err(format!("image is {iw} x {ih}, expected {w} x {h}"));
+    }
+    let DecodingResult::F32(heights) = decoder.read_image().map_err(bad)? else {
+        return Err("image is not 32-bit float".into());
+    };
+    if heights.len() != w * h {
+        return Err(format!(
+            "image has {} samples, expected {}",
+            heights.len(),
+            w * h
+        ));
+    }
+    // The service fills gaps in its coverage with a huge negative number.
+    if let Some(z) = heights.iter().find(|z| !(-100.0..9000.0).contains(*z)) {
+        return Err(format!(
+            "elevation {z} is out of range, so the coverage has a gap"
+        ));
+    }
+    Ok(heights)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +602,16 @@ mod tests {
 
     fn fixtures() -> Fetcher {
         Fetcher::new(fixtures_dir(), true)
+    }
+
+    fn tiff(w: u32, h: u32, heights: &[f32]) -> Vec<u8> {
+        use tiff::encoder::{colortype::Gray32Float, TiffEncoder};
+        let mut out = std::io::Cursor::new(Vec::new());
+        TiffEncoder::new(&mut out)
+            .unwrap()
+            .write_image::<Gray32Float>(w, h, heights)
+            .unwrap();
+        out.into_inner()
     }
 
     #[test]
@@ -610,5 +718,32 @@ mod tests {
             .err()
             .unwrap()
             .contains("Invalid query"));
+    }
+
+    #[test]
+    fn reads_usgs_tiff() {
+        assert_eq!(
+            parse_tiff(&tiff(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 3, 2).unwrap()[5],
+            6.0
+        );
+        assert!(parse_tiff(&tiff(3, 2, &[0.0; 6]), 2, 3)
+            .err()
+            .unwrap()
+            .contains("expected 2 x 3"));
+        assert!(parse_tiff(&tiff(2, 1, &[1.0, -3.4e38]), 2, 1)
+            .err()
+            .unwrap()
+            .contains("gap"));
+        assert!(parse_tiff(b"{\"error\": {}}", 2, 1)
+            .err()
+            .unwrap()
+            .contains("malformed"));
+    }
+
+    #[test]
+    fn dem_grid_has_2_m_cells() {
+        let (nw, cols, rows) = dem_grid(&BBOX);
+        assert_eq!((cols, rows), (89, 112));
+        assert!((nw - to_local(BBOX.n, BBOX.w)).length() < 1e-9);
     }
 }

@@ -21,4 +21,8 @@ fn main() {
     println!("city light poles: {}", raw.lights.len());
     println!("city trees: {}", raw.trees.len());
     println!("county buildings: {}", raw.buildings.len());
+    println!(
+        "usgs elevation grid: {} x {} at {} m",
+        raw.dem.cols, raw.dem.rows, raw.dem.spacing
+    );
 }
