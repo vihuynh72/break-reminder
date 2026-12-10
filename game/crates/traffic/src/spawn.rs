@@ -153,7 +153,7 @@ impl TrafficSim {
         }
         let mut room = lane_len - s;
         for v in &self.vehicles {
-            if v.d.edge != Edge::Lane(lane) {
+            if v.d.edge != Edge::Lane(lane) && v.d.from_lane != Some(lane) {
                 continue;
             }
             if v.d.s > s {

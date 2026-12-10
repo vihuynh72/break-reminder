@@ -4,7 +4,7 @@ use super::*;
 use crate::net::flat;
 use crate::personality::Personality;
 use crate::vehicle::Edge;
-use crate::Event;
+use crate::{Blinker, Event};
 use pitstop_map::fixtures::grid_city;
 
 #[test]
@@ -160,4 +160,57 @@ fn signal_opens_gap() {
     let (before, after, events) = merge(aggressive());
     assert!(after <= before, "aggressive: {before:.2} m to {after:.2} m");
     assert!(events.is_empty());
+}
+
+#[test]
+fn passes_a_slow_car() {
+    let mut sim = manual(two_lane_road());
+    let slow = Personality {
+        speed: 0.3,
+        ..calm()
+    };
+    let slow = place(&mut sim, 1, 150.0, 4.0, slow, None);
+    let fast = place(&mut sim, 1, 60.0, 12.0, calm(), None);
+    let mut signalled = false;
+    run(&mut sim, 0.0, 25.0, &player_far(), |sim, t| {
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
+        signalled |= car(sim, fast).signal == Blinker::Left;
+    });
+    let (slow, fast) = (car(&sim, slow), car(&sim, fast));
+    assert!(
+        fast.pos.x > slow.pos.x + 10.0,
+        "{} behind {}",
+        fast.pos.x,
+        slow.pos.x
+    );
+    assert!(fast.pos.z < 0.0 && signalled);
+}
+
+#[test]
+fn bumped_car_recovers() {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 100.0, 8.0, calm(), None);
+    run(&mut sim, 0.0, 1.0, &player_far(), |_, _| {});
+    // Shoved sideways at 3 m/s.
+    sim.bump(id, DVec3::new(0.0, 0.0, 4500.0));
+    let (mut off, mut stopped, mut moved) = (0.0_f64, None, None);
+    run(&mut sim, 1.0, 20.0, &player_far(), |sim, t| {
+        let v = car(sim, id);
+        off = off.max((v.pos.z - 1.65).abs());
+        if v.speed == 0.0 && stopped.is_none() {
+            stopped = Some(t);
+        }
+        if v.speed > 0.0 && stopped.is_some() && moved.is_none() {
+            moved = Some(t);
+        }
+    });
+    assert!(off > 1.0, "only {off:.2} m off the lane");
+    let waited = moved.unwrap() - stopped.unwrap();
+    assert!((4.9..5.2).contains(&waited), "waited {waited:.2} s");
+    let v = car(&sim, id);
+    assert!(
+        (v.pos.z - 1.65).abs() < 0.01 && v.speed > 5.0,
+        "at z {:.2}",
+        v.pos.z
+    );
 }

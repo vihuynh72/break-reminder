@@ -1,10 +1,11 @@
 //! The player as an obstacle and a road user: braking for the player's car,
-//! honking when cut off, and making room, or not, when the player signals.
+//! honking when cut off, making room, or not, when the player signals, and
+//! recovering after being hit.
 
 use crate::idm::{self, B_COMF};
-use crate::net::{flat, flat_dist};
+use crate::net::{flat, flat_dist, Net};
 use crate::sim::TrafficSim;
-use crate::vehicle::Edge;
+use crate::vehicle::{Edge, Vehicle};
 use crate::{Event, PlayerObs};
 use glam::{DVec2, DVec3};
 
@@ -14,6 +15,12 @@ const NEAR: f64 = 70.0;
 const LOOK: f64 = 40.0;
 /// Braking at least this hard is a hard stop, m/s².
 const HARD: f64 = 4.0;
+/// The mass that turns a push into a change of speed, kg.
+const MASS: f64 = 1500.0;
+/// How fast a pushed car slides to a stop, m/s².
+const SLIDE: f64 = 6.0;
+/// How long a pushed car waits before driving on, s.
+const WAIT: f64 = 5.0;
 
 /// The player's forward and right directions on the ground plane.
 fn axes(yaw: f64) -> (DVec2, DVec2) {
@@ -22,6 +29,23 @@ fn axes(yaw: f64) -> (DVec2, DVec2) {
 }
 
 impl TrafficSim {
+    /// Pushes a car the player hit, with `impulse` in newton-seconds. It
+    /// slides off its path, stops, waits, and then drives back onto its lane.
+    pub fn bump(&mut self, id: u32, impulse: DVec3) {
+        let Some(v) = self.vehicles.iter_mut().find(|v| v.id == id) else {
+            return;
+        };
+        let moving = match v.d.bumped {
+            Some((vel, _)) => vel,
+            None => DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
+        };
+        let vel = moving + DVec3::new(impulse.x, 0.0, impulse.z) / MASS;
+        v.d.bumped = Some((vel, WAIT));
+        v.d.from_lane = None;
+        v.speed = vel.length();
+        v.braking = true;
+    }
+
     /// Adjusts car `i`'s acceleration and room for the player and raises the
     /// events its driver makes. `merging` is the player signalling into this
     /// car's lane, when the driver is willing to make room.
@@ -154,5 +178,35 @@ impl TrafficSim {
             s += 0.5;
             dist += 0.5;
         }
+    }
+}
+
+/// Moves a pushed car: it slides to a stop and waits, then takes up its lane
+/// again from where it came to rest.
+pub(crate) fn slide(net: &Net, v: &mut Vehicle, dt: f64) {
+    let Some((vel, wait)) = v.d.bumped else {
+        return;
+    };
+    let speed = vel.length();
+    let slower = (speed - SLIDE * dt).max(0.0);
+    let scale = if speed > 0.0 { slower / speed } else { 0.0 };
+    v.pos += vel * (0.5 * (1.0 + scale) * dt);
+    v.speed = slower;
+    // Cars behind stop for it where it now is along the edge.
+    let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
+    v.d.s = net.project(v.d.edge, v.pos + fwd * (f64::from(v.length) / 2.0));
+    v.d.bumped = if slower > 0.0 {
+        Some((vel * scale, wait))
+    } else if wait > dt {
+        Some((DVec3::ZERO, wait - dt))
+    } else {
+        None
+    };
+    if v.d.bumped.is_none() {
+        let rest = v.pos;
+        (v.d.offset, v.d.acc) = (DVec3::ZERO, 0.0);
+        net.pose(v);
+        v.d.offset = rest - v.pos;
+        v.pos = rest;
     }
 }

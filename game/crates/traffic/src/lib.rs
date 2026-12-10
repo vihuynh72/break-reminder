@@ -2,6 +2,7 @@
 //! their distance, obey signals and stop signs, and react to the player.
 
 mod idm;
+mod lanechange;
 mod net;
 mod personality;
 mod react;

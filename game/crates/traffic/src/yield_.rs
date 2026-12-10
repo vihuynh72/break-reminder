@@ -39,9 +39,7 @@ impl TrafficSim {
                 return true;
             };
             let earlier = (theirs, other.id) < (mine, me.id);
-            !earlier
-                || !self.net.conflicts[c as usize].contains(&k)
-                || self.jammed(e.idx as usize, k)
+            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(e.car(), k)
         })
     }
 
