@@ -1,0 +1,115 @@
+//! Messages between the menu-bar app and the game: one JSON object per line
+//! on the game's standard input and output.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Break,
+    Free,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficLevel {
+    None,
+    Light,
+    #[default]
+    Real,
+    Heavy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GameSettings {
+    pub traffic: TrafficLevel,
+    pub volume: f32,
+    pub abs: bool,
+    pub traction_control: bool,
+    pub steer_assist: bool,
+    pub auto_clutch: bool,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            traffic: TrafficLevel::Real,
+            volume: 1.0,
+            abs: true,
+            traction_control: true,
+            steer_assist: true,
+            auto_clutch: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToGame {
+    Show {
+        mode: Mode,
+        break_seconds: u32,
+        grace_seconds: u32,
+    },
+    Settings(GameSettings),
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkReason {
+    Player,
+    Autopilot,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromGame {
+    Ready,
+    Parked { reason: ParkReason },
+    Exiting,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_round_trip() {
+        for line in [
+            r#"{"type":"show","mode":"break","break_seconds":300,"grace_seconds":300}"#,
+            r#"{"type":"quit"}"#,
+        ] {
+            let message: ToGame = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_string(&message).unwrap(), line);
+        }
+        for line in [
+            r#"{"type":"ready"}"#,
+            r#"{"type":"parked","reason":"player"}"#,
+            r#"{"type":"exiting"}"#,
+        ] {
+            let message: FromGame = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_string(&message).unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn settings_line_round_trips() {
+        let message = ToGame::Settings(GameSettings::default());
+        let line = serde_json::to_string(&message).unwrap();
+        assert!(line.starts_with(r#"{"type":"settings","traffic":"real""#));
+        assert_eq!(serde_json::from_str::<ToGame>(&line).unwrap(), message);
+    }
+
+    #[test]
+    fn accepts_keys_in_any_order() {
+        let line = r#"{"break_seconds":300,"grace_seconds":60,"mode":"free","type":"show"}"#;
+        let expected = ToGame::Show {
+            mode: Mode::Free,
+            break_seconds: 300,
+            grace_seconds: 60,
+        };
+        assert_eq!(serde_json::from_str::<ToGame>(line).unwrap(), expected);
+    }
+}

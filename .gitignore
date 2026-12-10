@@ -1,0 +1,10 @@
+# Build output
+/game/target/
+/app/.build/
+/build/
+
+# Downloaded map sources and baked packs
+/data/
+
+# macOS
+.DS_Store
