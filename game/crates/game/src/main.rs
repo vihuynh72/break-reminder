@@ -87,6 +87,8 @@ fn main() -> AppExit {
         ..default()
     }))
     .insert_resource(winit)
+    // The simulation steps at 60 Hz; Bevy defaults to 64.
+    .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(Arc::new(world::demo::DemoWorld::new())))
