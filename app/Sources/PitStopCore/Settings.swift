@@ -45,7 +45,7 @@ public struct WorkingHours: Codable, Equatable, Sendable {
 }
 
 /// Where the game shows during a break.
-public enum GameDisplay: Codable, Equatable, Sendable {
+public enum GameDisplay: Codable, Hashable, Sendable {
     /// The display with the pointer.
     case pointer
     case fixed(id: UInt32)
