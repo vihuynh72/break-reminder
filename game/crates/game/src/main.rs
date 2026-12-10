@@ -5,6 +5,7 @@
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
 
 mod ipc;
+mod origin;
 
 use bevy::{
     prelude::*,
@@ -80,7 +81,7 @@ fn main() -> AppExit {
     }))
     .insert_resource(winit)
     .insert_resource(args)
-    .add_plugins(ipc::IpcPlugin)
+    .add_plugins((ipc::IpcPlugin, origin::OriginPlugin))
     .add_systems(Startup, |mut commands: Commands| {
         commands.spawn(Camera3d::default());
         ipc::WORLD_LOADED.store(true, Relaxed);
