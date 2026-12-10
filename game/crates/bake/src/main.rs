@@ -16,4 +16,9 @@ fn main() {
     println!("osm stops: {}", osm.count_nodes("stop"));
     println!("osm crossings: {}", osm.count_nodes("crossing"));
     println!("osm turn restrictions: {}", osm.restrictions.len());
+    println!("city street segments: {}", raw.streets.len());
+    println!("city signals: {}", raw.signals.len());
+    println!("city light poles: {}", raw.lights.len());
+    println!("city trees: {}", raw.trees.len());
+    println!("county buildings: {}", raw.buildings.len());
 }

@@ -1,0 +1,15 @@
+{
+  "displayFieldName": "NAMESCIENTIFIC",
+  "geometryType": "esriGeometryPoint",
+  "spatialReference": {"wkid": 4326, "latestWkid": 4326},
+  "features": [
+    {
+      "attributes": {"OBJECTID": 401, "NAMESCIENTIFIC": "Platanus acerifolia", "HEIGHT": 40, "DIAMETER": 25, "VACANTSITE": "No"},
+      "geometry": {"x": -121.8903, "y": 37.3347}
+    },
+    {
+      "attributes": {"OBJECTID": 402, "NAMESCIENTIFIC": "Vacant Site", "HEIGHT": null, "DIAMETER": null, "VACANTSITE": "Yes"},
+      "geometry": {"x": -121.8902, "y": 37.3347}
+    }
+  ]
+}

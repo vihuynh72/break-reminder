@@ -1,0 +1,15 @@
+{
+  "displayFieldName": "Class",
+  "geometryType": "esriGeometryPolygon",
+  "spatialReference": {"wkid": 4326, "latestWkid": 4326},
+  "features": [
+    {
+      "attributes": {"OBJECTID": 501, "Base_Heigh": 85, "Building_H": 50, "Class": null},
+      "geometry": {"rings": [[[-121.8906, 37.3352], [-121.8903, 37.3352], [-121.8903, 37.3354], [-121.8906, 37.3354], [-121.8906, 37.3352]]]}
+    },
+    {
+      "attributes": {"OBJECTID": 502, "Base_Heigh": null, "Building_H": null, "Class": "OSM"},
+      "geometry": {"rings": [[[-121.8898, 37.3346], [-121.8896, 37.3346], [-121.8896, 37.3348], [-121.8898, 37.3348], [-121.8898, 37.3346]]]}
+    }
+  ]
+}

@@ -5,12 +5,20 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
 use pitstop_core::geo::to_local;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::fetch::Fetcher;
 use crate::Bbox;
 
 const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
+const CITY: &str =
+    "https://geo.sanjoseca.gov/server/rest/services/OPN/OPN_OpenDataService/MapServer";
+const COUNTY: &str =
+    "https://maps.santaclaracounty.gov/server/rest/services/basic/SCCBuildings2020/MapServer";
+
+const FOOT: f64 = 0.3048;
+const MPH: f64 = 0.44704;
 
 // --- OpenStreetMap ---------------------------------------------------------
 
@@ -173,6 +181,311 @@ fn parse_overpass(bytes: &[u8]) -> Result<Osm, String> {
     Ok(osm)
 }
 
+// --- City of San José and Santa Clara County (ArcGIS map services) ----------
+
+pub struct Street {
+    pub id: i64,
+    pub name: String,
+    pub speed_limit: Option<f64>,
+    /// Curb to curb.
+    pub width: Option<f64>,
+    pub paths: Vec<Vec<DVec2>>,
+}
+
+pub struct CitySignal {
+    pub id: i64,
+    pub pos: DVec2,
+}
+
+pub struct Pole {
+    pub id: i64,
+    pub pos: DVec2,
+}
+
+pub struct Tree {
+    pub id: i64,
+    pub pos: DVec2,
+    pub species: String,
+    pub height: Option<f64>,
+    /// Crown diameter.
+    pub spread: Option<f64>,
+}
+
+pub struct Building {
+    pub id: i64,
+    pub rings: Vec<Vec<DVec2>>,
+    /// Ground elevation at the base.
+    pub base: Option<f64>,
+    /// From the base to the top.
+    pub height: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct StreetAttrs {
+    objectid: i64,
+    fullname: Option<String>,
+    speedlimit: Option<f64>,
+    focwidth: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct SignalAttrs {
+    objectid: i64,
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct PoleAttrs {
+    objectid: i64,
+    polestatus: Option<String>,
+    isduplicate: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct TreeAttrs {
+    objectid: i64,
+    namescientific: Option<String>,
+    height: Option<f64>,
+    diameter: Option<f64>,
+    vacantsite: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BuildingAttrs {
+    #[serde(rename = "OBJECTID")]
+    id: i64,
+    #[serde(rename = "Base_Heigh")]
+    base: Option<f64>,
+    #[serde(rename = "Building_H")]
+    height: Option<f64>,
+}
+
+pub fn streets(f: &Fetcher, b: &Bbox) -> Result<Vec<Street>, String> {
+    let fields = "OBJECTID,FULLNAME,SPEEDLIMIT,FOCWIDTH";
+    let features = layer::<StreetAttrs>(
+        f,
+        "city streets",
+        "city/streets",
+        &format!("{CITY}/60"),
+        fields,
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter_map(|ft| {
+            let a = ft.attributes;
+            Some(Street {
+                id: a.objectid,
+                name: a.fullname.unwrap_or_default(),
+                speed_limit: a.speedlimit.map(|v| v * MPH),
+                width: a.focwidth.map(|v| v * FOOT),
+                paths: local_lines(ft.geometry?.paths),
+            })
+        })
+        .collect())
+}
+
+/// Signals in service; planned, cancelled and deactivated ones are left out.
+pub fn signals(f: &Fetcher, b: &Bbox) -> Result<Vec<CitySignal>, String> {
+    let features = layer::<SignalAttrs>(
+        f,
+        "city signals",
+        "city/signals",
+        &format!("{CITY}/506"),
+        "OBJECTID,STATUS",
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter(|ft| {
+            ft.attributes
+                .status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Existing"))
+        })
+        .filter_map(|ft| {
+            Some(CitySignal {
+                id: ft.attributes.objectid,
+                pos: local_point(&ft.geometry?)?,
+            })
+        })
+        .collect())
+}
+
+/// Street light poles, without removed ones and duplicates.
+pub fn lights(f: &Fetcher, b: &Bbox) -> Result<Vec<Pole>, String> {
+    let fields = "OBJECTID,POLESTATUS,ISDUPLICATE";
+    let features = layer::<PoleAttrs>(
+        f,
+        "city light poles",
+        "city/lights",
+        &format!("{CITY}/427"),
+        fields,
+        b,
+    )?;
+    let is = |v: &Option<String>, s: &str| v.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(s));
+    Ok(features
+        .into_iter()
+        .filter(|ft| {
+            !is(&ft.attributes.polestatus, "removed") && !is(&ft.attributes.isduplicate, "yes")
+        })
+        .filter_map(|ft| {
+            Some(Pole {
+                id: ft.attributes.objectid,
+                pos: local_point(&ft.geometry?)?,
+            })
+        })
+        .collect())
+}
+
+/// Street trees, without the inventory's vacant planting sites.
+pub fn trees(f: &Fetcher, b: &Bbox) -> Result<Vec<Tree>, String> {
+    let fields = "OBJECTID,NAMESCIENTIFIC,HEIGHT,DIAMETER,VACANTSITE";
+    let features = layer::<TreeAttrs>(
+        f,
+        "city trees",
+        "city/trees",
+        &format!("{CITY}/510"),
+        fields,
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter(|ft| ft.attributes.vacantsite.as_deref() != Some("Yes"))
+        .filter_map(|ft| {
+            let a = ft.attributes;
+            Some(Tree {
+                id: a.objectid,
+                pos: local_point(&ft.geometry?)?,
+                species: a.namescientific.unwrap_or_default(),
+                height: a.height.map(|v| v * FOOT),
+                spread: a.diameter.map(|v| v * FOOT),
+            })
+        })
+        .collect())
+}
+
+pub fn buildings(f: &Fetcher, b: &Bbox) -> Result<Vec<Building>, String> {
+    let fields = "OBJECTID,Base_Heigh,Building_H";
+    let features = layer::<BuildingAttrs>(
+        f,
+        "county buildings",
+        "county/buildings",
+        &format!("{COUNTY}/0"),
+        fields,
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter_map(|ft| {
+            let a = ft.attributes;
+            Some(Building {
+                id: a.id,
+                rings: local_lines(ft.geometry?.rings),
+                base: a.base.map(|v| v * FOOT),
+                height: a.height.map(|v| v * FOOT),
+            })
+        })
+        .collect())
+}
+
+const PAGE_SIZE: usize = 2000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page<A> {
+    features: Option<Vec<Feature<A>>>,
+    #[serde(default)]
+    exceeded_transfer_limit: bool,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Feature<A> {
+    attributes: A,
+    geometry: Option<Geometry>,
+}
+
+/// Longitude and latitude, as requested with `outSR=4326`.
+#[derive(Deserialize)]
+struct Geometry {
+    x: Option<f64>,
+    y: Option<f64>,
+    #[serde(default)]
+    paths: Vec<Vec<[f64; 2]>>,
+    #[serde(default)]
+    rings: Vec<Vec<[f64; 2]>>,
+}
+
+fn local_point(g: &Geometry) -> Option<DVec2> {
+    Some(to_local(g.y?, g.x?))
+}
+
+fn local_lines(lines: Vec<Vec<[f64; 2]>>) -> Vec<Vec<DVec2>> {
+    lines
+        .into_iter()
+        .map(|l| l.into_iter().map(|[lon, lat]| to_local(lat, lon)).collect())
+        .collect()
+}
+
+fn parse_page<A: DeserializeOwned>(bytes: &[u8]) -> Result<(Vec<Feature<A>>, bool), String> {
+    let page: Page<A> =
+        serde_json::from_slice(bytes).map_err(|e| format!("malformed response: {e}"))?;
+    match (page.error, page.features) {
+        (Some(error), _) => Err(format!("server error: {error}")),
+        (None, Some(features)) if page.exceeded_transfer_limit && features.is_empty() => {
+            Err("the server says more features follow but sent none".into())
+        }
+        (None, Some(features)) => Ok((features, page.exceeded_transfer_limit)),
+        (None, None) => Err("response has no features".into()),
+    }
+}
+
+/// Every feature of an ArcGIS layer that touches `b`, one page at a time.
+fn layer<A: DeserializeOwned>(
+    f: &Fetcher,
+    source: &str,
+    key: &str,
+    url: &str,
+    fields: &str,
+    b: &Bbox,
+) -> Result<Vec<Feature<A>>, String> {
+    let mut all = Vec::new();
+    let mut page = 0;
+    loop {
+        let query = [
+            ("where", "1=1".to_string()),
+            ("geometry", format!("{},{},{},{}", b.w, b.s, b.e, b.n)),
+            ("geometryType", "esriGeometryEnvelope".into()),
+            ("inSR", "4326".into()),
+            ("spatialRel", "esriSpatialRelIntersects".into()),
+            ("outFields", fields.into()),
+            ("outSR", "4326".into()),
+            ("orderByFields", "OBJECTID".into()),
+            ("resultOffset", all.len().to_string()),
+            ("resultRecordCount", PAGE_SIZE.to_string()),
+            ("f", "json".into()),
+        ];
+        let page_key = format!("{key}_{page:03}.json");
+        let (features, more) = f.get(
+            source,
+            &page_key,
+            &format!("{url}/query"),
+            &query,
+            parse_page::<A>,
+        )?;
+        all.extend(features);
+        if !more {
+            return Ok(all);
+        }
+        page += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +553,62 @@ mod tests {
         assert!(parse_overpass(remark).err().unwrap().contains("timed out"));
         let orphan = br#"{"elements": [{"type": "way", "id": 7, "nodes": [1, 2]}]}"#;
         assert!(parse_overpass(orphan).err().unwrap().contains("node 1"));
+    }
+
+    #[test]
+    fn reads_city_streets_across_pages() {
+        let streets = streets(&fixtures(), &BBOX).unwrap();
+        assert_eq!(
+            streets.iter().map(|s| s.id).collect::<Vec<_>>(),
+            [101, 102, 103]
+        );
+        assert!((streets[0].speed_limit.unwrap() - 11.176).abs() < 1e-9);
+        assert!((streets[0].width.unwrap() - 12.192).abs() < 1e-9);
+        assert_eq!((streets[1].speed_limit, streets[1].width), (None, None));
+        assert_eq!(streets[2].paths.len(), 2);
+        assert!(streets[0].paths[0][1].length() < 1e-6);
+    }
+
+    #[test]
+    fn reads_city_signals_lights_and_trees() {
+        let f = fixtures();
+        assert_eq!(
+            signals(&f, &BBOX)
+                .unwrap()
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            [201, 202]
+        );
+        assert_eq!(
+            lights(&f, &BBOX)
+                .unwrap()
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [301, 304]
+        );
+        let trees = trees(&f, &BBOX).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].species, "Platanus acerifolia");
+        assert!((trees[0].height.unwrap() - 12.192).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reads_county_buildings() {
+        let buildings = buildings(&fixtures(), &BBOX).unwrap();
+        assert_eq!(buildings.len(), 2);
+        assert!((buildings[0].height.unwrap() - 15.24).abs() < 1e-9);
+        assert_eq!(buildings[0].rings[0].len(), 5);
+        assert_eq!((buildings[1].base, buildings[1].height), (None, None));
+    }
+
+    #[test]
+    fn arcgis_error_is_an_error() {
+        let error = br#"{"error": {"code": 400, "message": "Invalid query"}}"#;
+        assert!(parse_page::<SignalAttrs>(error)
+            .err()
+            .unwrap()
+            .contains("Invalid query"));
     }
 }
