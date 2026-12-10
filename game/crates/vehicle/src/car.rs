@@ -97,6 +97,8 @@ pub struct Car {
     pub(crate) drivetrain: Drivetrain,
     steer: f64,
     last: Controls,
+    /// Center of mass when the last step began, for telling which side of a wall the car came from.
+    pub(crate) start: DVec3,
 }
 
 impl Car {
@@ -110,9 +112,11 @@ impl Car {
         };
         let front = wheel(&spec.front, front_share);
         let rear = wheel(&spec.rear, 1.0 - front_share);
+        let center = pos + DVec3::Y * spec.cg_height;
         Self {
+            start: center,
             body: Body {
-                pos: pos + DVec3::Y * spec.cg_height,
+                pos: center,
                 rot: DQuat::from_rotation_y(yaw),
                 vel: DVec3::ZERO,
                 spin: DVec3::ZERO,
@@ -131,6 +135,7 @@ impl Car {
         if dt <= 0.0 {
             return;
         }
+        self.start = self.body.pos;
         self.shift(controls, clutch::engagement(controls.clutch) < 0.1);
         self.steer = controls.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle;
         let n = (dt / MAX_SUBSTEP).ceil();

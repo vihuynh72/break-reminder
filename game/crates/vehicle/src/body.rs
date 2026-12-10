@@ -25,6 +25,12 @@ impl Body {
         self.rot * ((self.rot.inverse() * angular) / self.inertia)
     }
 
+    /// How freely the point `at` moves along `dir` under an impulse: 1/kg.
+    pub fn inverse_mass(&self, at: DVec3, dir: DVec3) -> f64 {
+        let r = at - self.pos;
+        1.0 / self.mass + dir.dot(self.turn(r.cross(dir)).cross(r))
+    }
+
     pub fn apply_impulse(&mut self, impulse: DVec3, at: DVec3) {
         self.vel += impulse / self.mass;
         self.spin += self.turn((at - self.pos).cross(impulse));
