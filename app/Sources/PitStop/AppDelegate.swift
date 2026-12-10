@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let presence = SystemPresence()
     private let overlay = DimOverlay()
     private let prompt = PromptPanel()
+    private let game = GameSession.locate().map { GameSession(executable: $0) }
+    private let blackouts = BlackoutWindows()
+    private let fallback = FallbackBreak()
+    private var breakEnd = Date()
     private var scheduler: BreakScheduler!
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
@@ -25,12 +29,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.depth = scheduler.settings.dimDepth
         status = StatusItemController(
             onAction: { [unowned self] in act($0) }, onSettings: { [unowned self] in openSettings() })
+        game?.onEvent = { [unowned self] event in
+            if event != .ready { act(.breakEnded) }
+        }
+        game?.onFailure = { [unowned self] in
+            act(.breakEnded)
+            showFallback()
+        }
         let timer = Timer(timeInterval: 1, repeats: true) { [unowned self] _ in
             MainActor.assumeIsolated { tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        game?.quit()
     }
 
     private func tick() {
@@ -57,8 +72,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             prompt.hide()
         }
+        switch new {
+        case .dimming, .waiting, .prompting: game?.preload()
+        case .onBreak: if phase != .onBreak { startBreak() }
+        case let .working(remaining) where remaining <= Settings.snoozeLength: break
+        // Also covers the Mac sleeping through a break.
+        default: game?.quit()
+        }
+        if phase == .onBreak && new != .onBreak { endBreakScreens() }
         if new != phase { log.info("phase \(String(describing: new), privacy: .public)") }
         phase = new
+    }
+
+    private func startBreak() {
+        let settings = scheduler.settings
+        breakEnd = Date() + settings.breakLength
+        if settings.display != .window { blackouts.show(until: breakEnd, except: gameDisplay()) }
+        if let game {
+            game.show(mode: .break, breakSeconds: Int(settings.breakLength), graceSeconds: Int(settings.grace))
+        } else {
+            showFallback()
+        }
+    }
+
+    /// The rest of the break without the game.
+    private func showFallback() {
+        guard breakEnd > Date() else { return }
+        let display = gameDisplay()
+        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: display) }
+        let frame = ScreenWindows.all().first { $0.id == display }?.frame ?? NSScreen.main?.frame ?? .zero
+        fallback.show(until: breakEnd, on: frame) { [unowned self] in
+            endBreakScreens()
+            act(.breakEnded)
+        }
+    }
+
+    private func endBreakScreens() {
+        fallback.hide()
+        blackouts.hide()
+    }
+
+    private func gameDisplay() -> CGDirectDisplayID? {
+        switch scheduler.settings.display {
+        case .pointer: ScreenWindows.all().first { $0.frame.contains(NSEvent.mouseLocation) }?.id
+        case let .fixed(id): id
+        case .window: nil
+        }
     }
 
     private func openSettings() {
