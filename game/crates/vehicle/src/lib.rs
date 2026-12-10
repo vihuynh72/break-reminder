@@ -6,6 +6,7 @@ pub mod drivetrain;
 pub mod engine;
 pub mod gearbox;
 pub mod spec;
+pub mod tire;
 pub mod turbo;
 
 pub use spec::{coupe90, CarSpec};
