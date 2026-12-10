@@ -8,6 +8,7 @@ mod signals;
 mod sim;
 mod spawn;
 mod vehicle;
+mod yield_;
 
 #[cfg(test)]
 mod tests;

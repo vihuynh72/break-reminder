@@ -109,7 +109,9 @@ fn keeps_under_limit() {
         for v in sim.vehicles() {
             let Edge::Lane(_) = v.d.edge else { continue };
             let to_end = sim.net.len(v.d.edge) - v.d.s;
-            if t > 30.0 && v.d.room > 60.0 && to_end > 50.0 && v.d.acc.abs() < 0.2 {
+            // Free flow: nothing ahead before the end of the lane, so no red light either.
+            let free = v.d.room > to_end.max(80.0);
+            if t > 30.0 && free && to_end > 50.0 && v.d.acc.abs() < 0.2 {
                 sum += v.speed / sim.net.limit(v.d.edge);
                 n += 1;
             }
