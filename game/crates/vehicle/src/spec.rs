@@ -243,14 +243,29 @@ pub fn coupe90() -> CarSpec {
         front: AxleSpec {
             anti_roll: 32_000.0,
             brake_torque: 2500.0,
-            ..axle(-wheelbase * (1.0 - front_share), 0.760, front_share, 0.322)
+            ..axle(
+                -wheelbase * (1.0 - front_share),
+                0.760,
+                front_share,
+                tire_radius(235.0, 0.45),
+            )
         },
         rear: AxleSpec {
             anti_roll: 20_000.0,
             wheel_inertia: 1.3,
             brake_torque: 1150.0,
             handbrake_torque: 1400.0,
-            ..axle(wheelbase * front_share, 0.7625, 1.0 - front_share, 0.318)
+            ..axle(
+                wheelbase * front_share,
+                0.7625,
+                1.0 - front_share,
+                tire_radius(255.0, 0.40),
+            )
         },
     }
+}
+
+/// Radius of a tire on a 17-inch rim from its width (mm) and aspect ratio, m.
+fn tire_radius(width: f64, aspect: f64) -> f64 {
+    17.0 * 0.0254 / 2.0 + width / 1000.0 * aspect
 }

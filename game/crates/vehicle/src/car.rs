@@ -199,7 +199,7 @@ impl Car {
 
     fn mount(&self, i: usize) -> DVec3 {
         let axle = self.axle(i);
-        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let side = if i.is_multiple_of(2) { -1.0 } else { 1.0 };
         self.body.pos + self.body.rot * DVec3::new(side * axle.half_track, axle.mount_y, axle.z)
     }
 

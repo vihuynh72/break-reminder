@@ -186,7 +186,7 @@ mod tests {
                     break;
                 }
             }
-            let road = wheels[0] * 0.318 * 6800.0 / d.engine.rpm();
+            let road = wheels[0] * d.spec.rear.tire.radius * 6800.0 / d.engine.rpm();
             assert!((road / speed - 1.0).abs() < 0.01, "gear {gear}: {road} m/s");
         }
     }
