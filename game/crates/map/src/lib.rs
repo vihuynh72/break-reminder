@@ -2,6 +2,7 @@
 
 pub mod fixtures;
 pub mod graph;
+pub mod ground;
 pub mod index;
 pub mod pack;
 pub mod tile;

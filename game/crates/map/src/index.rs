@@ -73,6 +73,12 @@ impl Grid {
         }
     }
 
+    /// The items whose boxes may hold the point.
+    pub(crate) fn at(&self, x: f64, z: f64) -> &[u32] {
+        let (i, j) = self.key(x, z);
+        self.cell(i, j)
+    }
+
     /// The item with the smallest `dist`, which returns `None` for items to skip
     /// and must never be less than the item's distance on the `(x, z)` plane.
     pub(crate) fn nearest(
