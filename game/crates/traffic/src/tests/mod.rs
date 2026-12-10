@@ -7,7 +7,7 @@ use crate::personality::Personality;
 use crate::{Kind, PlayerObs, TrafficConfig, TrafficSim, Vehicle};
 use glam::{DVec2, DVec3};
 use pitstop_core::ipc::TrafficLevel;
-use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
+use pitstop_map::graph::*;
 use std::sync::Arc;
 
 pub(crate) const DT: f64 = 1.0 / 60.0;
@@ -41,6 +41,66 @@ pub(crate) fn place(
 
 pub(crate) fn car(sim: &TrafficSim, id: u32) -> &Vehicle {
     sim.vehicles().iter().find(|v| v.id == id).unwrap()
+}
+
+pub(crate) fn aggressive() -> Personality {
+    Personality::new(1.0, 0.5)
+}
+
+/// A straight one-way road 600 m east with two lanes and a 30 mph limit:
+/// lane 0 on the left, lane 1 on the right.
+pub(crate) fn two_lane_road() -> RoadGraph {
+    let mut g = RoadGraph::default();
+    for x in [0.0, 600.0] {
+        g.nodes.push(Node {
+            pos: DVec3::new(x, 0.0, 0.0),
+            control: Control::None,
+            outline: Vec::new(),
+            segments: vec![0],
+        });
+    }
+    for index in 0..2 {
+        let z = 3.3 * f64::from(index) - 1.65;
+        let path = vec![DVec3::new(0.0, 0.0, z), DVec3::new(600.0, 0.0, z)];
+        g.lanes.push(Lane {
+            segment: 0,
+            forward: true,
+            index,
+            kind: LaneKind::Drive,
+            width: 3.3,
+            length: path_length(&path),
+            path,
+            outgoing: Vec::new(),
+        });
+    }
+    g.segments.push(Segment {
+        from: 0,
+        to: 1,
+        name: "Test Road".into(),
+        class: RoadClass::Arterial,
+        speed_limit: 13.4,
+        oneway: true,
+        centerline: vec![DVec3::ZERO, DVec3::new(600.0, 0.0, 0.0)],
+        width: 6.6,
+        lanes_fwd: vec![0, 1],
+        lanes_back: Vec::new(),
+        bridge: false,
+        way_id: 0,
+    });
+    g
+}
+
+/// The player's car at a point on the two-lane road, driving east.
+pub(crate) fn player_east(x: f64, z: f64, speed: f64) -> PlayerObs {
+    PlayerObs {
+        vel: DVec3::new(speed, 0.0, 0.0),
+        yaw: -std::f64::consts::FRAC_PI_2,
+        ..player_at(x, z)
+    }
+}
+
+pub(crate) fn player_box(p: &PlayerObs) -> [DVec2; 4] {
+    corners(p.pos, p.yaw, p.half_extents.z, p.half_extents.x)
 }
 
 pub(crate) fn config(level: TrafficLevel) -> TrafficConfig {

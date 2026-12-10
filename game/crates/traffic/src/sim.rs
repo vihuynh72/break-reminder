@@ -27,7 +27,7 @@ pub struct TrafficSim {
     pub(crate) cfg: TrafficConfig,
     pub(crate) rng: fastrand::Rng,
     pub(crate) vehicles: Vec<Vehicle>,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     next_id: u32,
     /// Every car by edge, front first, built at the start of each step.
     pub(crate) index: Vec<Entry>,
@@ -71,7 +71,7 @@ impl TrafficSim {
         self.maintain(player, hour);
         self.build_index();
         for i in 0..self.vehicles.len() {
-            self.decide(i, t);
+            self.decide(i, t, player);
         }
         for i in 0..self.vehicles.len() {
             self.advance(i, dt);
@@ -102,6 +102,8 @@ impl TrafficSim {
             stopped_at: None,
             acc: 0.0,
             room: 0.0,
+            honked: f64::NEG_INFINITY,
+            yielding: false,
         };
         let mut v = Vehicle {
             id,
@@ -240,23 +242,32 @@ impl TrafficSim {
     }
 
     /// Works out the car's acceleration for this step from the scene at its start.
-    fn decide(&mut self, i: usize, t: f64) {
+    fn decide(&mut self, i: usize, t: f64, player: &PlayerObs) {
         let (gap, v_lead) = self.ahead(i);
+        let merging = self.player_merging(i, player);
         let v = &self.vehicles[i];
         let (speed, me, edge, s) = (v.speed, v.d.me, v.d.edge, v.d.s);
-        let v0 = self.desired(v);
-        let mut acc = idm::accel(speed, v0, me.time_gap, gap, v_lead);
+        // An aggressive driver speeds up and closes in on a player who wants in.
+        let pushy = merging.is_some() && me.politeness < 0.4;
+        let (v0, time_gap) = if pushy {
+            (self.desired(v) * 1.1, me.time_gap * 0.5)
+        } else {
+            (self.desired(v), me.time_gap)
+        };
+        let mut acc = idm::accel(speed, v0, time_gap, gap, v_lead);
         let mut room = gap;
         if let Edge::Lane(_) = edge {
             let to_end = self.net.len(edge) - s;
             if !self.gate(i, t) {
-                acc = acc.min(idm::accel(speed, v0, me.time_gap, to_end, 0.0));
+                acc = acc.min(idm::accel(speed, v0, time_gap, to_end, 0.0));
                 room = room.min(to_end);
             }
             if to_end < S0 + 1.5 && speed < me.stop_speed {
                 self.vehicles[i].d.stopped_at.get_or_insert(t);
             }
         }
+        let merging = merging.filter(|_| !pushy);
+        self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
         let d = &mut self.vehicles[i].d;
         d.acc = acc;
         d.room = room.max(0.0);

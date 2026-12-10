@@ -76,4 +76,8 @@ pub(crate) struct Driver {
     pub acc: f64,
     /// How far the car may move this step without reaching what is ahead.
     pub room: f64,
+    /// When the driver last honked.
+    pub honked: f64,
+    /// Making room for the player to merge in.
+    pub yielding: bool,
 }
