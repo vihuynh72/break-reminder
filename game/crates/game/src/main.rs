@@ -9,6 +9,7 @@
 mod camera;
 mod ipc;
 mod origin;
+mod world;
 
 use bevy::{
     prelude::*,
@@ -17,6 +18,7 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -87,7 +89,7 @@ fn main() -> AppExit {
     .insert_resource(winit)
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
-    .add_systems(Startup, || ipc::WORLD_LOADED.store(true, Relaxed))
+    .add_plugins(world::WorldPlugin(Arc::new(world::demo::DemoWorld)))
     .add_systems(Update, screenshot)
     .run()
 }
