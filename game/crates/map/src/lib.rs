@@ -1,1 +1,5 @@
 //! The map: the lane-level road graph, map tiles and a synthetic test city.
+
+pub mod fixtures;
+pub mod graph;
+pub mod tile;
