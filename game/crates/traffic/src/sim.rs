@@ -4,6 +4,7 @@
 use crate::idm;
 use crate::net::{pick_next, Net};
 use crate::personality::Personality;
+use crate::spawn::Spawner;
 use crate::vehicle::{Blinker, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
@@ -32,6 +33,7 @@ pub struct TrafficSim {
     index: Vec<Entry>,
     /// Where each car's entry sits in `index`.
     slot: Vec<usize>,
+    pub(crate) spawn: Spawner,
 }
 
 impl TrafficSim {
@@ -45,6 +47,7 @@ impl TrafficSim {
             next_id: 0,
             index: Vec::new(),
             slot: Vec::new(),
+            spawn: Spawner::default(),
         }
     }
 
@@ -54,8 +57,9 @@ impl TrafficSim {
 
     /// Moves the traffic `dt` seconds on. `t` is the world time that drives the
     /// signals and `hour` the time of day that sets how busy the roads are.
-    pub fn step(&mut self, dt: f64, t: f64, _hour: f32, _player: &PlayerObs) -> &[Event] {
+    pub fn step(&mut self, dt: f64, t: f64, hour: f32, player: &PlayerObs) -> &[Event] {
         self.events.clear();
+        self.maintain(player, hour);
         self.build_index();
         for i in 0..self.vehicles.len() {
             self.decide(i, t);
@@ -105,6 +109,10 @@ impl TrafficSim {
         self.net.pose(&mut v);
         self.vehicles.push(v);
         id
+    }
+
+    pub(crate) fn remove(&mut self, i: usize) {
+        self.vehicles.swap_remove(i);
     }
 
     fn build_index(&mut self) {
