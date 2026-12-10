@@ -14,7 +14,9 @@ pub(crate) const HOUR: f32 = 17.0;
 
 /// A simulation where cars are only added by hand.
 pub(crate) fn manual(graph: RoadGraph) -> TrafficSim {
-    TrafficSim::new(Arc::new(graph), TrafficConfig::default())
+    let mut sim = TrafficSim::new(Arc::new(graph), TrafficConfig::default());
+    sim.spawn.manual = true;
+    sim
 }
 
 pub(crate) fn config(level: TrafficLevel) -> TrafficConfig {

@@ -5,6 +5,7 @@ mod idm;
 mod net;
 mod personality;
 mod sim;
+mod spawn;
 mod vehicle;
 
 #[cfg(test)]
