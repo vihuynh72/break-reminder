@@ -302,6 +302,9 @@ impl TrafficSim {
                 return;
             }
         }
+        // shortcut: a car sees a stop line only once on its lane, so a lane
+        // shorter than its stopping distance ends in a hard stop; look one lane
+        // further ahead if baked maps have such lanes.
         if let Edge::Lane(_) = edge {
             let to_end = self.net.len(edge) - s;
             if !self.gate(i, t) {
