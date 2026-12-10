@@ -4,8 +4,10 @@
 mod buildings;
 pub mod demo;
 mod markings;
+mod props;
 mod roads;
 mod shape;
+mod signals;
 pub mod sky;
 mod streaming;
 mod terrain;
@@ -39,10 +41,15 @@ pub struct WorldPlugin(pub Arc<dyn WorldSource>);
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(streaming::Streaming::new(self.0.clone()))
+            .insert_resource(Roads(self.0.graph()))
             .add_systems(Startup, (Palette::setup, sky::setup))
-            .add_systems(Update, streaming::stream);
+            .add_systems(Update, (streaming::stream, signals::light));
     }
 }
+
+/// The road graph being drawn.
+#[derive(Resource)]
+pub struct Roads(pub Arc<RoadGraph>);
 
 /// The materials of each part of a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +66,18 @@ pub struct Palette {
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
+    /// Unit shapes that trees, poles and signals scale.
+    cylinder: Handle<Mesh>,
+    sphere: Handle<Mesh>,
+    cube: Handle<Mesh>,
+    bark: Handle<StandardMaterial>,
+    leaves: Handle<StandardMaterial>,
+    metal: Handle<StandardMaterial>,
+    globe: Handle<StandardMaterial>,
+    housing: Handle<StandardMaterial>,
+    lamp_off: Handle<StandardMaterial>,
+    /// Red, yellow, green.
+    lamp_on: [Handle<StandardMaterial>; 3],
 }
 
 impl Palette {
@@ -66,12 +85,26 @@ impl Palette {
         mut commands: Commands,
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut images: ResMut<Assets<Image>>,
+        mut meshes: ResMut<Assets<Mesh>>,
     ) {
         let building = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(buildings::window_texture())),
             perceptual_roughness: 0.7,
             ..default()
         });
+        let mut lamp = |r: f32, g: f32, b: f32| {
+            materials.add(StandardMaterial {
+                base_color: Color::BLACK,
+                // Emissive ignores camera exposure, so this is close to screen brightness.
+                emissive: LinearRgba::rgb(r, g, b) * 1.5,
+                ..default()
+            })
+        };
+        let lamp_on = [
+            lamp(1.0, 0.05, 0.02),
+            lamp(1.0, 0.45, 0.0),
+            lamp(0.05, 1.0, 0.45),
+        ];
         let mut matte = |color: Color| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -86,6 +119,16 @@ impl Palette {
             // Paint colors come from the vertices.
             marking: matte(Color::WHITE),
             building,
+            cylinder: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(10)),
+            sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
+            cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+            bark: matte(Color::srgb(0.3, 0.22, 0.15)),
+            leaves: matte(Color::srgb(0.2, 0.36, 0.14)),
+            metal: matte(Color::srgb(0.25, 0.26, 0.27)),
+            globe: matte(Color::srgb(0.95, 0.93, 0.85)),
+            housing: matte(Color::srgb(0.12, 0.12, 0.1)),
+            lamp_off: matte(Color::srgb(0.08, 0.08, 0.07)),
+            lamp_on,
         });
     }
 
@@ -102,6 +145,8 @@ impl Palette {
 /// A tile's meshes, built on the worker thread, relative to its north-west corner.
 pub struct BuiltTile {
     meshes: Vec<(Part, Mesh)>,
+    props: props::Props,
+    signals: Vec<signals::Head>,
 }
 
 /// The segments and nodes each tile draws: those that start in it.
@@ -163,7 +208,11 @@ fn build(
     let mut walls = Geometry::new(corner);
     buildings::build(&mut walls, &tile.buildings);
     add(Part::Building, walls);
-    Some(BuiltTile { meshes })
+    Some(BuiltTile {
+        meshes,
+        props: props::Props::new(&tile, corner),
+        signals: signals::heads(graph, nodes, corner),
+    })
 }
 
 /// Spawns a built tile under one root entity placed at its corner.
@@ -192,6 +241,8 @@ fn spawn(
             entity.insert(NotShadowCaster);
         }
     }
+    built.props.spawn(commands, root, palette);
+    signals::spawn(built.signals, commands, root, palette);
     root
 }
 

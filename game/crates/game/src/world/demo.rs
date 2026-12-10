@@ -1,12 +1,14 @@
 //! A demo world until map packs exist: the test grid city on flat ground at
-//! downtown San José's height, with seeded buildings filling the blocks.
+//! downtown San José's height, with seeded buildings filling the blocks and
+//! trees and light poles along the streets.
 
+use super::shape::{length, right_of};
 use super::WorldSource;
 use bevy::math::{DVec2, DVec3};
 use pitstop_map::{
     fixtures::grid_city,
     graph::RoadGraph,
-    tile::{tile_of, Building, HeightGrid, Tile},
+    tile::{tile_of, Building, HeightGrid, LightPole, Tile, Tree},
 };
 use std::sync::Arc;
 
@@ -82,6 +84,45 @@ impl DemoWorld {
         }
         buildings
     }
+
+    /// Trees every 12 to 16 m, 1.6 m from each curb, and light poles every
+    /// 35 m, 0.6 m from it, staggered from one side to the other.
+    fn props(&self, tile: (i32, i32)) -> (Vec<Tree>, Vec<LightPole>) {
+        let (mut trees, mut lights) = (Vec::new(), Vec::new());
+        let inside = |p: DVec3| tile_of(p.x, p.z) == tile;
+        for (k, segment) in self.graph.segments.iter().enumerate() {
+            let mut rng = Rng(1_000_000 + k as u64);
+            let line = &segment.centerline;
+            let (start, end) = (line[0], line[line.len() - 1]);
+            let (ahead, right) = ((end - start).normalize(), right_of(start, end));
+            let len = length(line);
+            for side in [-1.0, 1.0] {
+                let curb = start + right * side * f64::from(segment.width / 2.0);
+                let mut s = 6.0;
+                while s < len - 6.0 {
+                    let pos = curb + ahead * s + right * side * 1.6;
+                    let (height, crown) = (6.0 + 4.0 * rng.f64(), 3.5 + 2.0 * rng.f64());
+                    if inside(pos) {
+                        trees.push(Tree {
+                            pos,
+                            height: height as f32,
+                            crown: crown as f32,
+                        });
+                    }
+                    s += 12.0 + 4.0 * rng.f64();
+                }
+                let mut s = if side > 0.0 { 9.0 } else { 26.5 };
+                while s < len {
+                    let pos = curb + ahead * s + right * side * 0.6;
+                    if inside(pos) {
+                        lights.push(LightPole { pos, height: 8.0 });
+                    }
+                    s += 35.0;
+                }
+            }
+        }
+        (trees, lights)
+    }
 }
 
 impl WorldSource for DemoWorld {
@@ -98,13 +139,14 @@ impl WorldSource for DemoWorld {
             cell: (pitstop_map::tile::TILE_SIZE / f64::from(SAMPLES - 1)) as f32,
             heights: vec![GROUND as f32; usize::from(SAMPLES).pow(2)],
         };
+        let (trees, lights) = self.props((tx, tz));
         Some(Tile {
             tx,
             tz,
             terrain,
             buildings: self.buildings((tx, tz)),
-            trees: Vec::new(),
-            lights: Vec::new(),
+            trees,
+            lights,
         })
     }
 }
