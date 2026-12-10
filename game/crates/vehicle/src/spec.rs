@@ -58,7 +58,7 @@ pub struct TurboSpec {
     pub max_boost_bar: f64,
     /// Exhaust flow starts spinning the turbos here and is enough for full boost here.
     pub spool_rpm: [f64; 2],
-    /// Time constants for boost to rise and fall, s.
+    /// Time constants for the turbine to spin up and to coast down, s.
     pub spool_up: f64,
     pub spool_down: f64,
 }
@@ -151,7 +151,7 @@ pub fn coupe90() -> CarSpec {
     let spring = 36_000.0;
     let tire = |radius: f64| TireSpec {
         radius,
-        mu_x: 1.10,
+        mu_x: 1.18,
         mu_y: 1.05,
         peak_slip: 0.10,
         peak_angle: 0.123,
@@ -215,13 +215,13 @@ pub fn coupe90() -> CarSpec {
                 (7500.0, 260.0),
             ],
             na_fraction: 0.62,
-            friction: [15.0, 0.006],
+            friction: [15.0, 0.010],
         },
         turbo: TurboSpec {
             max_boost_bar: 0.8,
             spool_rpm: [1500.0, 3200.0],
             spool_up: 0.45,
-            spool_down: 0.15,
+            spool_down: 1.0,
         },
         clutch_torque: 650.0,
         gearbox: GearboxSpec {

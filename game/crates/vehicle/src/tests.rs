@@ -205,3 +205,101 @@ fn missed_shift_with_manual_clutch() {
     }
     assert_eq!(car.telemetry().gear, 3);
 }
+
+const MPH: f64 = 0.44704;
+/// Magazines start the clock once the car has rolled one foot.
+const ROLLOUT: f64 = 0.3048;
+
+/// Full throttle from rest in first, shifting up at the redline. Returns
+/// telemetry at each frame from the moment the throttle goes down.
+fn full_throttle(seconds: f64) -> Vec<Telemetry> {
+    let assists = Assists::default();
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    let first = Controls {
+        gear: Some(1),
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        car.step(DT, &first, &assists, &GROUND);
+    }
+    let mut run = vec![car.telemetry()];
+    for _ in 0..(seconds / DT) as usize {
+        let t = car.telemetry();
+        let shift_up = t.rpm >= 6750.0 && t.shift_progress == 0.0 && t.gear < 6;
+        let full = Controls {
+            throttle: 1.0,
+            shift_up,
+            ..first
+        };
+        car.step(DT, &full, &assists, &GROUND);
+        run.push(car.telemetry());
+    }
+    run
+}
+
+/// Time from the run's start until `key` reaches `target`, between frames.
+fn when(run: &[Telemetry], target: f64, key: impl Fn(&Telemetry) -> f64) -> f64 {
+    let i = run
+        .iter()
+        .position(|t| key(t) >= target)
+        .expect("never got there");
+    let (a, b) = (key(&run[i - 1]), key(&run[i]));
+    (i as f64 - 1.0 + (target - a) / (b - a)) * DT
+}
+
+/// 0 to 60 mph from rest, and as magazines time it, after one foot of rollout.
+fn zero_to_sixty_times() -> (f64, f64) {
+    let run = full_throttle(10.0);
+    let sixty = when(&run, 60.0 * MPH, |t| t.speed);
+    let rolled = when(&run, ROLLOUT, |t| (t.pos - run[0].pos).length());
+    (sixty, sixty - rolled)
+}
+
+#[test]
+fn zero_to_sixty() {
+    // The published figure this targets was timed after a one-foot rollout.
+    let (from_rest, after_rollout) = zero_to_sixty_times();
+    assert!(
+        (4.4..=4.8).contains(&after_rollout),
+        "0 to 60 mph in {after_rollout} s after rollout, {from_rest} s from rest"
+    );
+}
+
+#[test]
+fn top_speed() {
+    let run = full_throttle(60.0);
+    let top = run.iter().map(|t| t.speed).fold(0.0, f64::max);
+    assert!((68.0..=70.0).contains(&top), "top speed {top} m/s");
+}
+
+/// Prints the time one 60 Hz step takes and the car's figures. Run with
+/// `cargo test --release -p pitstop-vehicle -- --ignored bench --nocapture`.
+#[test]
+#[ignore]
+fn bench() {
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    car.roll(25.0, 3);
+    let steps = 60_000;
+    let start = std::time::Instant::now();
+    for i in 0..steps {
+        let controls = Controls {
+            throttle: 0.6,
+            steer: (i as f64 * 0.01).sin() * 0.2,
+            ..Default::default()
+        };
+        car.step(DT, &controls, &Assists::default(), &GROUND);
+    }
+    let per_step = start.elapsed().as_secs_f64() / steps as f64;
+    let (from_rest, after_rollout) = zero_to_sixty_times();
+    let top = full_throttle(60.0)
+        .iter()
+        .map(|t| t.speed)
+        .fold(0.0, f64::max);
+    eprintln!("step: {:.1} us", per_step * 1e6);
+    eprintln!("0-60 mph: {from_rest:.2} s from rest, {after_rollout:.2} s after rollout");
+    eprintln!("top speed: {top:.2} m/s");
+    eprintln!(
+        "60-0 mph: {:.2} m",
+        stop(&Assists::default(), 60.0 * MPH, 0.0).0
+    );
+}

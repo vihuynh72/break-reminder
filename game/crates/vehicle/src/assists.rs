@@ -4,13 +4,24 @@ use crate::spec::EngineSpec;
 
 /// ABS lets go below this speed, m/s, as real systems do.
 pub const ABS_MIN_SPEED: f64 = 2.0;
-/// How fast ABS and traction control move per unit of slip error, per second.
+/// How fast ABS moves per unit of slip error, per second.
 const ABS_GAIN: f64 = 60.0;
-const TC_GAIN: f64 = 30.0;
-/// The automatic clutch starts to bite this far above idle, rpm.
+/// Traction control's integral and proportional gains per unit of slip error.
+const TC_GAIN: f64 = 15.0;
+const TC_PROPORTION: f64 = 3.0;
+/// The automatic clutch starts to bite this far above idle, rpm, and this
+/// much higher at full throttle, so a hard launch holds the revs up.
 const BITE: f64 = 150.0;
+const LAUNCH_BITE: f64 = 1800.0;
+/// While the engine runs faster than the gearbox, the automatic clutch
+/// carries at most this share of its torque, slipping rather than dumping
+/// the flywheel's speed into the tires.
+const SLIP_SHARE: f64 = 0.85;
+/// The throttle closes over this much rpm above the speed a slipping
+/// automatic clutch should hold the engine at.
+const HOLD_BAND: f64 = 100.0;
 /// After a shift the automatic clutch closes over this long, s.
-const CLOSE_TIME: f64 = 0.15;
+const CLOSE_TIME: f64 = 0.1;
 
 /// Each helper switches on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,19 +62,43 @@ pub fn abs(release: f64, slip: f64, peak: f64, dt: f64) -> f64 {
     (release + ABS_GAIN * (-slip - peak) * dt).clamp(0.0, 1.0)
 }
 
-/// Traction control: the share of engine torque to cut, steered so the
-/// driven wheels' slip stays near the tire's `peak`.
-pub fn traction(cut: f64, slip: f64, peak: f64, dt: f64) -> f64 {
-    (cut + TC_GAIN * (slip - peak) * dt).clamp(0.0, 1.0)
+/// Traction control: from its running total and the driven wheels' slip,
+/// the new total and the share of engine torque to cut, steered so the slip
+/// stays near the tire's `peak`.
+pub fn traction(total: f64, slip: f64, peak: f64, dt: f64) -> (f64, f64) {
+    let error = slip - peak;
+    let total = (total + TC_GAIN * error * dt).clamp(0.0, 1.0);
+    (total, (total + TC_PROPORTION * error).clamp(0.0, 1.0))
 }
 
-/// Automatic clutch engagement: open near idle so the engine cannot stall,
-/// slipping to hold the revs up as the driver presses the throttle, closed
-/// once the engine pulls; eased in for `since_shift` after a gear change.
-pub fn auto_clutch(spec: &EngineSpec, rpm: f64, throttle: f64, since_shift: f64) -> f64 {
-    let lo = spec.idle_rpm + BITE;
-    let hi = spec.idle_rpm + 500.0 + 2800.0 * throttle.clamp(0.0, 1.0);
-    ((rpm - lo) / (hi - lo)).clamp(0.0, (since_shift / CLOSE_TIME).min(1.0))
+/// Automatic clutch: its engagement, and the throttle to use. Open near idle
+/// so the engine cannot stall, slipping to hold the revs up as the driver
+/// presses the throttle, closed once the engine pulls, and eased in for
+/// `since_shift` after a gear change. While it slips it carries at most
+/// `grip`, the share of its torque the driven tires can put down, and eases
+/// the throttle to hold the engine where it bites, as a launch control does.
+/// `gearbox_rpm` is the speed the engine would turn at with it closed.
+pub fn auto_clutch(
+    spec: &EngineSpec,
+    rpm: f64,
+    gearbox_rpm: f64,
+    throttle: f64,
+    since_shift: f64,
+    grip: f64,
+) -> (f64, f64) {
+    let throttle = throttle.clamp(0.0, 1.0);
+    let lo = spec.idle_rpm + BITE + LAUNCH_BITE * throttle * throttle;
+    let span = 500.0 + 2000.0 * throttle;
+    let mut most = (since_shift / CLOSE_TIME).min(1.0);
+    let mut throttle = throttle;
+    if rpm > gearbox_rpm + 100.0 {
+        most = most.min(SLIP_SHARE).min(grip);
+        // Aimed half a band high, so the engine settles where the clutch
+        // carries all it may.
+        let hold = lo + span * most + HOLD_BAND / 2.0;
+        throttle = throttle.min((hold - rpm) / HOLD_BAND).max(0.0);
+    }
+    (((rpm - lo) / span).clamp(0.0, most), throttle)
 }
 
 /// Throttle that brings the engine to `target` rpm while the clutch is open.
