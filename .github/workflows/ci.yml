@@ -38,3 +38,13 @@ jobs:
         with:
           workspaces: game
       - run: cargo check -p pitstop-game
+
+  app:
+    name: Swift app
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
