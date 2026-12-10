@@ -1,11 +1,13 @@
 //! Shared helpers for the traffic tests.
 
+mod drivers;
 mod sim;
 
-use crate::{PlayerObs, TrafficConfig, TrafficSim, Vehicle};
+use crate::personality::Personality;
+use crate::{Kind, PlayerObs, TrafficConfig, TrafficSim, Vehicle};
 use glam::{DVec2, DVec3};
 use pitstop_core::ipc::TrafficLevel;
-use pitstop_map::graph::RoadGraph;
+use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
 use std::sync::Arc;
 
 pub(crate) const DT: f64 = 1.0 / 60.0;
@@ -17,6 +19,28 @@ pub(crate) fn manual(graph: RoadGraph) -> TrafficSim {
     let mut sim = TrafficSim::new(Arc::new(graph), TrafficConfig::default());
     sim.spawn.manual = true;
     sim
+}
+
+pub(crate) fn calm() -> Personality {
+    Personality::new(0.0, 0.5)
+}
+
+/// Adds a sedan by hand, taking connection `next` at the end of its lane.
+pub(crate) fn place(
+    sim: &mut TrafficSim,
+    lane: LaneId,
+    s: f64,
+    speed: f64,
+    me: Personality,
+    next: Option<ConnId>,
+) -> u32 {
+    let id = sim.add(lane, s, speed, Kind::Sedan, me);
+    sim.vehicles.last_mut().unwrap().d.next = next;
+    id
+}
+
+pub(crate) fn car(sim: &TrafficSim, id: u32) -> &Vehicle {
+    sim.vehicles().iter().find(|v| v.id == id).unwrap()
 }
 
 pub(crate) fn config(level: TrafficLevel) -> TrafficConfig {
@@ -33,6 +57,10 @@ pub(crate) fn player_at(x: f64, z: f64) -> PlayerObs {
         half_extents: DVec3::new(0.9, 0.7, 2.3),
         ..PlayerObs::default()
     }
+}
+
+pub(crate) fn player_far() -> PlayerObs {
+    player_at(-5000.0, -5000.0)
 }
 
 /// Steps `secs` seconds from world time `t0`, calling `check` with the time after each step.

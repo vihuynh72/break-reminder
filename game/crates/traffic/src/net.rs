@@ -16,6 +16,8 @@ pub(crate) struct Net {
     cum: Vec<Vec<f64>>,
     /// Comfortable speed through each connection.
     pub v_turn: Vec<f64>,
+    /// The lanes that end at each node.
+    pub node_in: Vec<Vec<LaneId>>,
     /// Connections at the same node whose cars could touch.
     pub conflicts: Vec<Vec<ConnId>>,
     /// Connections from the same lane, with how far along them a car's rear
@@ -43,10 +45,17 @@ impl Net {
             .map(|c| (TURN_ACCEL / curvature(&c.path).max(1e-6)).sqrt())
             .collect();
         let (conflicts, siblings) = crate::signals::conflicts(&g);
+        let mut node_in = vec![Vec::new(); g.nodes.len()];
+        for (id, lane) in g.lanes.iter().enumerate() {
+            let seg = &g.segments[lane.segment as usize];
+            let end = if lane.forward { seg.to } else { seg.from };
+            node_in[end as usize].push(id as LaneId);
+        }
         Self {
             g,
             cum,
             v_turn,
+            node_in,
             conflicts,
             siblings,
         }

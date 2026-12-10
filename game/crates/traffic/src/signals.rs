@@ -139,18 +139,29 @@ impl TrafficSim {
         let open = control
             && self.exit_clear(i, c)
             && (held
-                || self.net.conflicts[c as usize]
+                || (self.net.conflicts[c as usize]
                     .iter()
-                    .all(|&k| self.holders[k as usize] == 0));
+                    .all(|&k| self.holders[k as usize] == 0)
+                    && self.may_go(i, c, t)));
         if !open {
-            self.unreserve(i);
+            if held {
+                self.unreserve(i);
+            }
             return false;
         }
-        let k = self.slot[i];
-        let first = k == 0 || self.index[k - 1].key != self.index[k].key;
-        if !held && first && to_end <= speed * speed / 5.0 + 4.0 {
-            self.reserve(i, c);
+        if held || to_end > speed * speed / 5.0 + 4.0 {
+            return true;
         }
+        // Close to the line, the first car in the lane goes only with the
+        // connection reserved, and only once clear of the last intersection.
+        let k = self.slot[i];
+        if k > 0 && self.index[k - 1].key == self.index[k].key {
+            return true;
+        }
+        if self.vehicles[i].d.held.is_some() {
+            return false;
+        }
+        self.reserve(i, c);
         true
     }
 
