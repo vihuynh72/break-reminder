@@ -13,7 +13,7 @@ mod origin;
 use bevy::{
     prelude::*,
     render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
-    window::{PresentMode, WindowLevel, WindowResolution},
+    window::WindowResolution,
     winit::{UpdateMode, WinitSettings},
 };
 use std::sync::atomic::Ordering::Relaxed;
@@ -80,17 +80,6 @@ fn main() -> AppExit {
             visible: !args.hidden,
             // Preloading out of sight must not take the keyboard from the user.
             focused: !shot && !args.hidden,
-            // An unfocused window opens behind the active app, and macOS stops drawing it.
-            window_level: if shot {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            },
-            present_mode: if shot {
-                PresentMode::AutoNoVsync
-            } else {
-                PresentMode::AutoVsync
-            },
             ..default()
         }),
         ..default()
@@ -108,10 +97,13 @@ fn main() -> AppExit {
 fn screenshot(
     mut commands: Commands,
     args: Res<Args>,
+    offscreen: Option<Res<camera::Offscreen>>,
     time: Res<Time<Real>>,
     mut since: Local<Option<(f64, u32)>>,
 ) {
-    let Some(path) = &args.screenshot else { return };
+    let (Some(path), Some(offscreen)) = (&args.screenshot, offscreen) else {
+        return;
+    };
     if !ipc::READY.load(Relaxed) {
         return;
     }
@@ -128,7 +120,7 @@ fn screenshot(
         );
         *frames = u32::MAX;
         commands
-            .spawn(Screenshot::primary_window())
+            .spawn(Screenshot::image(offscreen.0.clone()))
             .observe(save_to_disk(path.clone()))
             .observe(
                 |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
