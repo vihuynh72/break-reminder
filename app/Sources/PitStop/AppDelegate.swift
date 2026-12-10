@@ -11,7 +11,8 @@ typealias Settings = PitStopCore.Settings
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = SettingsStore()
-    private let presence = SystemPresence()
+    private let presence: PresenceSource =
+        ProcessInfo.processInfo.environment["PITSTOP_ASSUME_PRESENT"] == "1" ? AlwaysPresent() : SystemPresence()
     private let overlay = DimOverlay()
     private let prompt = PromptPanel()
     private let game = GameSession.locate().map { GameSession(executable: $0) }
@@ -137,7 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// For testing: `PITSTOP_INTERVAL_SECONDS` and `PITSTOP_DIM_LEAD_SECONDS` replace the saved values.
+    /// For testing: `PITSTOP_INTERVAL_SECONDS` and `PITSTOP_DIM_LEAD_SECONDS` replace the saved values,
+    /// and `PITSTOP_ASSUME_PRESENT=1` reports an active, unlocked user with no holds.
     private static func withOverrides(_ settings: Settings) -> Settings {
         var settings = settings
         let environment = ProcessInfo.processInfo.environment
@@ -148,5 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.dimLead = seconds
         }
         return settings
+    }
+}
+
+private struct AlwaysPresent: PresenceSource {
+    func sample() -> PresenceSample {
+        PresenceSample(idleSeconds: 0, screenLocked: false, displayHeldAwake: false, cameraOrMicInUse: false)
     }
 }
