@@ -1,6 +1,7 @@
 //! Vehicle dynamics: drivetrain, tires, suspension and driver helpers.
 
 pub mod assists;
+pub mod automatic;
 pub mod body;
 pub mod car;
 pub mod clutch;
@@ -9,6 +10,7 @@ pub mod differential;
 pub mod drivetrain;
 pub mod engine;
 pub mod gearbox;
+pub mod input;
 pub mod spec;
 pub mod suspension;
 pub mod tire;

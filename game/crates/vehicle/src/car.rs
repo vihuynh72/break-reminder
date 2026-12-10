@@ -1,12 +1,13 @@
 //! The car: a rigid body on four wheels with a drivetrain, stepped together.
 
+use crate::assists::{self, Assists, ABS_MIN_SPEED};
 use crate::body::Body;
-use crate::clutch;
 use crate::drivetrain::Drivetrain;
+use crate::engine::RPM;
+use crate::gearbox::Gearbox;
 use crate::spec::{AxleSpec, CarSpec, GRAVITY};
-use crate::suspension;
 use crate::tire::Tire;
-use crate::Assists;
+use crate::{automatic, clutch, input, suspension};
 use glam::{DQuat, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 
@@ -87,6 +88,10 @@ struct Wheel {
     load: f64,
     contact: bool,
     tire: Tire,
+    /// Contact point speed along the tire, m/s.
+    speed: f64,
+    /// Share of brake ABS lets off.
+    release: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -96,7 +101,13 @@ pub struct Car {
     wheels: [Wheel; 4],
     pub(crate) drivetrain: Drivetrain,
     steer: f64,
+    /// Controls as given, and after the steering helper, at the last step.
     last: Controls,
+    smoothed: Controls,
+    /// Share of engine torque traction control cuts.
+    cut: f64,
+    /// Time since the lever last settled in a gear, s.
+    since_shift: f64,
     /// Center of mass when the last step began, for telling which side of a wall the car came from.
     pub(crate) start: DVec3,
 }
@@ -127,22 +138,40 @@ impl Car {
             drivetrain: Drivetrain::new(&spec),
             steer: 0.0,
             last: Controls::default(),
+            smoothed: Controls::default(),
+            cut: 0.0,
+            since_shift: 1.0,
             spec,
         }
     }
 
-    pub fn step(&mut self, dt: f64, controls: &Controls, _assists: &Assists, ground: &dyn Ground) {
+    pub fn step(&mut self, dt: f64, controls: &Controls, assists: &Assists, ground: &dyn Ground) {
         if dt <= 0.0 {
             return;
         }
         self.start = self.body.pos;
-        self.shift(controls, clutch::engagement(controls.clutch) < 0.1);
-        self.steer = controls.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle;
+        let c = if assists.steering {
+            let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
+            input::smooth(*controls, &self.smoothed, ahead, dt)
+        } else {
+            *controls
+        };
+        let clutch_free = assists.auto_clutch || clutch::engagement(controls.clutch) < 0.1;
+        self.shift(controls, clutch_free);
+        let gearbox = &self.drivetrain.gearbox;
+        if assists.auto_shift && gearbox.shifting_from().is_none() {
+            let rpm = self.drivetrain.engine.rpm();
+            if let Some(g) = automatic::decide(&self.spec, gearbox.gear(), rpm, c.throttle) {
+                self.drivetrain.request(g, clutch_free);
+            }
+        }
+        self.steer = c.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle;
         let n = (dt / MAX_SUBSTEP).ceil();
         for _ in 0..n as usize {
-            self.substep(dt / n, controls, ground);
+            self.substep(dt / n, &c, assists, ground);
         }
         self.last = *controls;
+        self.smoothed = c;
     }
 
     fn shift(&mut self, c: &Controls, clutch_free: bool) {
@@ -175,7 +204,7 @@ impl Car {
         }
     }
 
-    fn substep(&mut self, h: f64, c: &Controls, ground: &dyn Ground) {
+    fn substep(&mut self, h: f64, c: &Controls, assists: &Assists, ground: &dyn Ground) {
         let up = self.body.rot * DVec3::Y;
         let steering = &self.spec.steering;
         let (left, right) = ackermann(self.steer, steering.wheelbase, self.spec.front.half_track);
@@ -235,15 +264,10 @@ impl Car {
             let side = fwd.cross(hit.normal);
             let v = body.point_velocity(hit.point);
             let (grip, roll) = surface(hit.surface);
-            let f = w.tire.step(
-                &axle.tire,
-                h,
-                v.dot(fwd),
-                v.dot(side),
-                w.omega,
-                w.load,
-                grip,
-            );
+            w.speed = v.dot(fwd);
+            let f = w
+                .tire
+                .step(&axle.tire, h, w.speed, v.dot(side), w.omega, w.load, grip);
             let total = hit.normal * w.load + fwd * f.x + side * f.y;
             force += total;
             torque += (hit.point - body.pos).cross(total);
@@ -251,26 +275,60 @@ impl Car {
             rolling[i] = axle.tire.rolling_resistance * roll * w.load * axle.tire.radius;
         }
 
-        // Drivetrain, then brakes, which can hold a wheel still.
+        // Drivetrain, with the speed limiter, traction control and the
+        // automatic clutch on the pedals.
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
         let limiter = ((self.spec.speed_limit - ahead) / LIMITER_BAND).clamp(0.0, 1.0);
-        let throttle = c.throttle.clamp(0.0, 1.0) * limiter;
-        let engagement = clutch::engagement(c.clutch);
+        let gearbox = &self.drivetrain.gearbox;
         let rear = [self.wheels[2].omega, self.wheels[3].omega];
+        self.cut = if assists.traction_control {
+            let drive = if gearbox.gear() < 0 { -1.0 } else { 1.0 };
+            let slip = self.wheels[2..]
+                .iter()
+                .map(|w| w.tire.u)
+                .fold(f64::MIN, |a, u| a.max(u * drive));
+            let tire = &self.spec.rear.tire;
+            assists::traction(self.cut, slip / tire.relax_x, tire.peak_slip, h)
+        } else {
+            0.0
+        };
+        let mut throttle = c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - self.cut);
+        let rpm = self.drivetrain.engine.rpm();
+        let engagement = if !assists.auto_clutch {
+            clutch::engagement(c.clutch)
+        } else if gearbox.shifting_from().is_some() {
+            let target =
+                Gearbox::ratio_of(&self.spec.gearbox, gearbox.gear()) * (rear[0] + rear[1]) / 2.0;
+            throttle = assists::rev_match(rpm, target / RPM);
+            self.since_shift = 0.0;
+            0.0
+        } else {
+            self.since_shift += h;
+            assists::auto_clutch(&self.spec.engine, rpm, throttle, self.since_shift)
+        };
         let t = self.drivetrain.step(h, throttle, engagement, rear);
         self.wheels[2].omega += t.left / self.spec.rear.wheel_inertia * h;
         self.wheels[3].omega += t.right / self.spec.rear.wheel_inertia * h;
+
+        // Brakes, which can hold a wheel still, with ABS letting off.
         for i in 0..4 {
             let axle = if i < 2 {
                 &self.spec.front
             } else {
                 &self.spec.rear
             };
-            let mut hold = c.brake.clamp(0.0, 1.0) * axle.brake_torque + rolling[i];
+            let w = &mut self.wheels[i];
+            w.release = if assists.abs && c.brake > 0.0 && w.speed.abs() > ABS_MIN_SPEED {
+                let slip = w.tire.u / axle.tire.relax_x * w.speed.signum();
+                assists::abs(w.release, slip, axle.tire.peak_slip, h)
+            } else {
+                0.0
+            };
+            let mut hold =
+                c.brake.clamp(0.0, 1.0) * axle.brake_torque * (1.0 - w.release) + rolling[i];
             if c.handbrake {
                 hold += axle.handbrake_torque;
             }
-            let w = &mut self.wheels[i];
             let stop = hold / axle.wheel_inertia * h;
             w.omega -= w.omega.clamp(-stop, stop);
             w.angle = (w.angle + w.omega * h) % std::f64::consts::TAU;
