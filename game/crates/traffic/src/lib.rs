@@ -4,8 +4,13 @@
 mod idm;
 mod net;
 mod personality;
+mod sim;
 mod vehicle;
 
+#[cfg(test)]
+mod tests;
+
+pub use sim::TrafficSim;
 pub use vehicle::{Blinker, Kind, Vehicle};
 
 use glam::DVec3;
