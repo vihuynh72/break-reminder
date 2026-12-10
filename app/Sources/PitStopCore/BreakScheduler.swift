@@ -72,7 +72,8 @@ public final class BreakScheduler {
     }
     public private(set) var stats = Stats()
     private var state = State.counting
-    private var remaining: TimeInterval
+    /// Active time left before the break is due.
+    public private(set) var remaining: TimeInterval
     private var snoozesUsed = 0
     private var held = false
     private var lastTick: Date

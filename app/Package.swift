@@ -8,6 +8,7 @@ let package = Package(
         .target(name: "PitStopCore"),
         .executableTarget(name: "PitStop", dependencies: ["PitStopCore"]),
         .testTarget(name: "PitStopCoreTests", dependencies: ["PitStopCore"]),
+        .testTarget(name: "PitStopTests", dependencies: ["PitStop"]),
     ],
     swiftLanguageModes: [.v5]
 )
