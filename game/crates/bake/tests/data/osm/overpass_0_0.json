@@ -1,0 +1,28 @@
+{
+  "version": 0.6,
+  "generator": "made-up test data",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T00:00:00Z",
+    "copyright": "Made-up test data in the shape of an Overpass API response."
+  },
+  "elements": [
+    {"type": "node", "id": 1, "lat": 37.3345, "lon": -121.8905},
+    {"type": "node", "id": 2, "lat": 37.3350, "lon": -121.8900, "tags": {"highway": "traffic_signals"}},
+    {"type": "node", "id": 3, "lat": 37.3355, "lon": -121.8895},
+    {"type": "node", "id": 4, "lat": 37.3350, "lon": -121.8908, "tags": {"highway": "stop"}},
+    {"type": "node", "id": 5, "lat": 37.3350, "lon": -121.8892, "tags": {"highway": "crossing", "crossing": "marked"}},
+    {"type": "node", "id": 6, "lat": 37.3352, "lon": -121.8891, "tags": {"highway": "crossing"}},
+    {"type": "way", "id": 10, "nodes": [1, 2, 3], "tags": {"highway": "primary", "lanes": "3", "oneway": "yes", "name": "Test Avenue"}},
+    {"type": "way", "id": 11, "nodes": [4, 2, 5], "tags": {"highway": "residential", "name": "Sample Street"}},
+    {
+      "type": "relation",
+      "id": 20,
+      "members": [
+        {"type": "way", "ref": 10, "role": "from"},
+        {"type": "node", "ref": 2, "role": "via"},
+        {"type": "way", "ref": 11, "role": "to"}
+      ],
+      "tags": {"type": "restriction", "restriction": "no_left_turn"}
+    }
+  ]
+}
