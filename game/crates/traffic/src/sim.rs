@@ -1,14 +1,14 @@
 //! The simulation: who is on which edge, car following, and moving every
 //! car one step.
 
-use crate::idm;
+use crate::idm::{self, S0};
 use crate::net::{pick_next, Net};
 use crate::personality::Personality;
 use crate::spawn::Spawner;
 use crate::vehicle::{Blinker, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
-use pitstop_map::graph::{LaneId, RoadGraph};
+use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
 use std::sync::Arc;
 
 /// How far ahead a driver looks for other cars, in meters.
@@ -30,16 +30,22 @@ pub struct TrafficSim {
     events: Vec<Event>,
     next_id: u32,
     /// Every car by edge, front first, built at the start of each step.
-    index: Vec<Entry>,
+    pub(crate) index: Vec<Entry>,
     /// Where each car's entry sits in `index`.
-    slot: Vec<usize>,
+    pub(crate) slot: Vec<usize>,
+    /// How many cars hold each connection.
+    pub(crate) holders: Vec<u16>,
+    /// Length promised to each lane by cars that hold a connection into it.
+    pub(crate) committed: Vec<f64>,
+    /// Lanes with a nonzero `committed`.
+    pub(crate) touched: Vec<LaneId>,
     pub(crate) spawn: Spawner,
 }
 
 impl TrafficSim {
     pub fn new(graph: Arc<RoadGraph>, cfg: TrafficConfig) -> Self {
         Self {
-            net: Net::new(graph),
+            net: Net::new(graph.clone()),
             rng: fastrand::Rng::with_seed(cfg.seed),
             cfg,
             vehicles: Vec::new(),
@@ -47,6 +53,9 @@ impl TrafficSim {
             next_id: 0,
             index: Vec::new(),
             slot: Vec::new(),
+            holders: vec![0; graph.connections.len()],
+            committed: vec![0.0; graph.lanes.len()],
+            touched: Vec::new(),
             spawn: Spawner::default(),
         }
     }
@@ -112,6 +121,9 @@ impl TrafficSim {
     }
 
     pub(crate) fn remove(&mut self, i: usize) {
+        if let Some(c) = self.vehicles[i].d.held {
+            self.holders[c as usize] -= 1;
+        }
         self.vehicles.swap_remove(i);
     }
 
@@ -134,6 +146,18 @@ impl TrafficSim {
         self.slot.resize(self.vehicles.len(), 0);
         for (k, e) in self.index.iter().enumerate() {
             self.slot[e.idx as usize] = k;
+        }
+        for &l in &self.touched {
+            self.committed[l as usize] = 0.0;
+        }
+        self.touched.clear();
+        for v in &self.vehicles {
+            let Some(c) = v.d.held else { continue };
+            let to = self.net.g.connections[c as usize].to;
+            if v.d.edge != Edge::Lane(to) {
+                self.committed[to as usize] += f64::from(v.length) + S0;
+                self.touched.push(to);
+            }
         }
     }
 
@@ -159,6 +183,9 @@ impl TrafficSim {
             let car = self.car(e);
             nearer(&mut best, e.s - f64::from(car.length) - d.s, car.speed);
         }
+        if let Edge::Conn(c) = d.edge {
+            self.blockers(c, -d.s, d.s, &mut best);
+        }
         let (mut edge, mut base) = (d.edge, self.net.len(d.edge) - d.s);
         for _ in 0..2 {
             if best.0 < base || base > LOOK {
@@ -175,9 +202,26 @@ impl TrafficSim {
                 let car = self.car(e);
                 nearer(&mut best, base + e.s - f64::from(car.length), car.speed);
             }
+            if let Edge::Conn(c) = edge {
+                self.blockers(c, base, f64::NEG_INFINITY, &mut best);
+            }
             base += self.net.len(edge);
         }
         best
+    }
+
+    /// Cars on connections from the same lane as `c` whose rears still block
+    /// it, `base` meters on from the start of `c`, with fronts beyond `past`.
+    fn blockers(&self, c: ConnId, base: f64, past: f64, best: &mut (f64, f64)) {
+        for &(sib, shared) in &self.net.siblings[c as usize] {
+            if let Some(e) = self.range(Edge::Conn(sib)).last() {
+                let car = self.car(e);
+                let rear = e.s - f64::from(car.length);
+                if rear < shared && e.s > past {
+                    nearer(best, base + rear, car.speed);
+                }
+            }
+        }
     }
 
     /// The speed this driver wants here: the limit to taste, and slow enough
@@ -196,17 +240,22 @@ impl TrafficSim {
     }
 
     /// Works out the car's acceleration for this step from the scene at its start.
-    fn decide(&mut self, i: usize, _t: f64) {
+    fn decide(&mut self, i: usize, t: f64) {
         let (gap, v_lead) = self.ahead(i);
         let v = &self.vehicles[i];
         let (speed, me, edge, s) = (v.speed, v.d.me, v.d.edge, v.d.s);
         let v0 = self.desired(v);
         let mut acc = idm::accel(speed, v0, me.time_gap, gap, v_lead);
         let mut room = gap;
-        if let (Edge::Lane(_), None) = (edge, v.d.next) {
+        if let Edge::Lane(_) = edge {
             let to_end = self.net.len(edge) - s;
-            acc = acc.min(idm::accel(speed, v0, me.time_gap, to_end, 0.0));
-            room = room.min(to_end);
+            if !self.gate(i, t) {
+                acc = acc.min(idm::accel(speed, v0, me.time_gap, to_end, 0.0));
+                room = room.min(to_end);
+            }
+            if to_end < S0 + 1.5 && speed < me.stop_speed {
+                self.vehicles[i].d.stopped_at.get_or_insert(t);
+            }
         }
         let d = &mut self.vehicles[i].d;
         d.acc = acc;
@@ -216,7 +265,11 @@ impl TrafficSim {
     /// Moves a car along its route, never further than its room.
     fn advance(&mut self, i: usize, dt: f64) {
         let Self {
-            vehicles, net, rng, ..
+            vehicles,
+            net,
+            rng,
+            holders,
+            ..
         } = self;
         let v = &mut vehicles[i];
         let d = &mut v.d;
@@ -248,6 +301,16 @@ impl TrafficSim {
                 }
             }
             d.s = over;
+        }
+        // The reservation ends once the rear is out of the connection.
+        if let Some(c) = d.held {
+            let to = net.g.connections[c as usize].to;
+            let inside = d.edge == Edge::Conn(c)
+                || (d.edge == Edge::Lane(to) && d.s < f64::from(v.length) + 0.5);
+            if !inside && d.edge != Edge::Lane(net.g.connections[c as usize].from) {
+                holders[c as usize] -= 1;
+                d.held = None;
+            }
         }
         net.pose(v);
     }
