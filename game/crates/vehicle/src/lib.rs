@@ -1,6 +1,8 @@
 //! Vehicle dynamics: drivetrain, tires, suspension and driver helpers.
 
+pub mod assists;
 pub mod body;
+pub mod car;
 pub mod clutch;
 pub mod differential;
 pub mod drivetrain;
@@ -11,4 +13,9 @@ pub mod suspension;
 pub mod tire;
 pub mod turbo;
 
+#[cfg(test)]
+mod tests;
+
+pub use assists::Assists;
+pub use car::{Car, Controls, Telemetry, WheelTelemetry};
 pub use spec::{coupe90, CarSpec};

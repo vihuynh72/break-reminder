@@ -1,0 +1,349 @@
+//! The car: a rigid body on four wheels with a drivetrain, stepped together.
+
+use crate::body::Body;
+use crate::clutch;
+use crate::drivetrain::Drivetrain;
+use crate::spec::{AxleSpec, CarSpec, GRAVITY};
+use crate::suspension;
+use crate::tire::Tire;
+use crate::Assists;
+use glam::{DQuat, DVec3};
+use pitstop_core::ground::{Ground, Surface};
+
+/// Longest inner step, s: the game steps at 60 Hz, the car ten times inside.
+const MAX_SUBSTEP: f64 = 1.0 / 600.0;
+const AIR_DENSITY: f64 = 1.225;
+/// The speed limiter closes the throttle over this much speed, m/s.
+const LIMITER_BAND: f64 = 0.5;
+
+/// What the driver does this frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Controls {
+    /// 0 to 1.
+    pub throttle: f64,
+    pub brake: f64,
+    /// Pedal travel, 0 up (engaged) to 1 down. Ignored with the automatic clutch.
+    pub clutch: f64,
+    /// -1 full right to 1 full left: positive turns left, like yaw.
+    pub steer: f64,
+    pub handbrake: bool,
+    /// Shift on the frame these become true.
+    pub shift_up: bool,
+    pub shift_down: bool,
+    /// Pick a gear directly when this changes: -1 reverse, 0 neutral, 1 to 6.
+    pub gear: Option<i8>,
+}
+
+/// What the game reads back to draw the car, its gauges and the shifting hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Telemetry {
+    /// The point on the ground under the center of mass at rest: the model's origin.
+    pub pos: DVec3,
+    pub rot: DQuat,
+    pub vel: DVec3,
+    /// m/s
+    pub speed: f64,
+    pub rpm: f64,
+    /// The gear engaged, or the one the lever is moving to.
+    pub gear: i8,
+    /// The gear the lever is leaving; equal to `gear` when not shifting.
+    pub shift_from: i8,
+    /// 0 to 1 while a shift is in progress, 0 otherwise.
+    pub shift_progress: f64,
+    /// Boost pressure above the atmosphere, bar.
+    pub boost: f64,
+    /// Road wheel angle, rad, positive left.
+    pub steer: f64,
+    pub steering_wheel: f64,
+    pub stalled: bool,
+    /// Front left, front right, rear left, rear right.
+    pub wheels: [WheelTelemetry; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WheelTelemetry {
+    /// Wheel center in the world.
+    pub center: DVec3,
+    /// Steer angle, rad, and the wheel's turn about its axle, rad.
+    pub steer: f64,
+    pub spin: f64,
+    /// rad/s
+    pub omega: f64,
+    pub slip_ratio: f64,
+    /// rad
+    pub slip_angle: f64,
+    /// Load on the tire, N.
+    pub load: f64,
+    pub contact: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Wheel {
+    omega: f64,
+    angle: f64,
+    /// Strut length, m.
+    length: f64,
+    steer: f64,
+    load: f64,
+    contact: bool,
+    tire: Tire,
+}
+
+#[derive(Debug, Clone)]
+pub struct Car {
+    pub(crate) spec: CarSpec,
+    pub(crate) body: Body,
+    wheels: [Wheel; 4],
+    pub(crate) drivetrain: Drivetrain,
+    steer: f64,
+    last: Controls,
+}
+
+impl Car {
+    /// A car at rest in neutral with the engine idling. `pos` is the ground
+    /// point under the center of mass, as `Telemetry::pos` reports it.
+    pub fn new(spec: CarSpec, pos: DVec3, yaw: f64) -> Self {
+        let front_share = spec.rear.z / (spec.rear.z - spec.front.z);
+        let wheel = |axle: &AxleSpec, share: f64| Wheel {
+            length: axle.free_length - spec.mass * GRAVITY * share / 2.0 / axle.spring,
+            ..Default::default()
+        };
+        let front = wheel(&spec.front, front_share);
+        let rear = wheel(&spec.rear, 1.0 - front_share);
+        Self {
+            body: Body {
+                pos: pos + DVec3::Y * spec.cg_height,
+                rot: DQuat::from_rotation_y(yaw),
+                vel: DVec3::ZERO,
+                spin: DVec3::ZERO,
+                mass: spec.mass,
+                inertia: spec.inertia,
+            },
+            wheels: [front.clone(), front, rear.clone(), rear],
+            drivetrain: Drivetrain::new(&spec),
+            steer: 0.0,
+            last: Controls::default(),
+            spec,
+        }
+    }
+
+    pub fn step(&mut self, dt: f64, controls: &Controls, _assists: &Assists, ground: &dyn Ground) {
+        if dt <= 0.0 {
+            return;
+        }
+        self.shift(controls, clutch::engagement(controls.clutch) < 0.1);
+        self.steer = controls.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle;
+        let n = (dt / MAX_SUBSTEP).ceil();
+        for _ in 0..n as usize {
+            self.substep(dt / n, controls, ground);
+        }
+        self.last = *controls;
+    }
+
+    fn shift(&mut self, c: &Controls, clutch_free: bool) {
+        let gear = self.drivetrain.gearbox.gear();
+        let target = if c.shift_up && !self.last.shift_up {
+            Some(gear + 1)
+        } else if c.shift_down && !self.last.shift_down {
+            Some(gear - 1)
+        } else if c.gear != self.last.gear {
+            c.gear
+        } else {
+            None
+        };
+        if let Some(g) = target {
+            self.drivetrain.request(g, clutch_free);
+        }
+    }
+
+    fn mount(&self, i: usize) -> DVec3 {
+        let axle = self.axle(i);
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        self.body.pos + self.body.rot * DVec3::new(side * axle.half_track, axle.mount_y, axle.z)
+    }
+
+    fn axle(&self, i: usize) -> &AxleSpec {
+        if i < 2 {
+            &self.spec.front
+        } else {
+            &self.spec.rear
+        }
+    }
+
+    fn substep(&mut self, h: f64, c: &Controls, ground: &dyn Ground) {
+        let up = self.body.rot * DVec3::Y;
+        let steering = &self.spec.steering;
+        let (left, right) = ackermann(self.steer, steering.wheelbase, self.spec.front.half_track);
+
+        // Struts.
+        let mut hits = [None; 4];
+        let mut push = [0.0; 4];
+        for i in 0..4 {
+            let (mount, axle) = (self.mount(i), self.axle(i).clone());
+            let w = &mut self.wheels[i];
+            let near_y = mount.y - w.length - axle.tire.radius;
+            hits[i] = suspension::cast(ground, mount, -up, &axle, near_y);
+            if let Some(hit) = hits[i] {
+                let rate = if w.contact {
+                    (hit.length - w.length) / h
+                } else {
+                    0.0
+                };
+                push[i] = suspension::force(&axle, hit.length, rate);
+                w.length = hit.length;
+            } else {
+                w.length = axle.travel;
+            }
+            w.contact = hits[i].is_some();
+        }
+        for (a, bar) in [
+            (0, self.spec.front.anti_roll),
+            (2, self.spec.rear.anti_roll),
+        ] {
+            let roll = bar * (self.wheels[a + 1].length - self.wheels[a].length);
+            push[a] += roll;
+            push[a + 1] -= roll;
+        }
+
+        // Tires.
+        let body = &self.body;
+        let mut force = DVec3::new(0.0, -self.spec.mass * GRAVITY, 0.0)
+            - body.vel * body.vel.length() * 0.5 * AIR_DENSITY * self.spec.drag_area;
+        let mut torque = DVec3::ZERO;
+        let mut rolling = [0.0; 4];
+        for i in 0..4 {
+            let axle = if i < 2 {
+                &self.spec.front
+            } else {
+                &self.spec.rear
+            };
+            let w = &mut self.wheels[i];
+            w.steer = [left, right, 0.0, 0.0][i];
+            w.load = 0.0;
+            let Some(hit) = hits[i] else {
+                w.tire = Tire::default();
+                continue;
+            };
+            w.load = push[i].max(0.0);
+            let heading = body.rot * (DQuat::from_rotation_y(w.steer) * DVec3::NEG_Z);
+            let fwd = (heading - hit.normal * heading.dot(hit.normal)).normalize();
+            let side = fwd.cross(hit.normal);
+            let v = body.point_velocity(hit.point);
+            let (grip, roll) = surface(hit.surface);
+            let f = w.tire.step(
+                &axle.tire,
+                h,
+                v.dot(fwd),
+                v.dot(side),
+                w.omega,
+                w.load,
+                grip,
+            );
+            let total = hit.normal * w.load + fwd * f.x + side * f.y;
+            force += total;
+            torque += (hit.point - body.pos).cross(total);
+            w.omega -= f.x * axle.tire.radius / axle.wheel_inertia * h;
+            rolling[i] = axle.tire.rolling_resistance * roll * w.load * axle.tire.radius;
+        }
+
+        // Drivetrain, then brakes, which can hold a wheel still.
+        let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
+        let limiter = ((self.spec.speed_limit - ahead) / LIMITER_BAND).clamp(0.0, 1.0);
+        let throttle = c.throttle.clamp(0.0, 1.0) * limiter;
+        let engagement = clutch::engagement(c.clutch);
+        let rear = [self.wheels[2].omega, self.wheels[3].omega];
+        let t = self.drivetrain.step(h, throttle, engagement, rear);
+        self.wheels[2].omega += t.left / self.spec.rear.wheel_inertia * h;
+        self.wheels[3].omega += t.right / self.spec.rear.wheel_inertia * h;
+        for i in 0..4 {
+            let axle = if i < 2 {
+                &self.spec.front
+            } else {
+                &self.spec.rear
+            };
+            let mut hold = c.brake.clamp(0.0, 1.0) * axle.brake_torque + rolling[i];
+            if c.handbrake {
+                hold += axle.handbrake_torque;
+            }
+            let w = &mut self.wheels[i];
+            let stop = hold / axle.wheel_inertia * h;
+            w.omega -= w.omega.clamp(-stop, stop);
+            w.angle = (w.angle + w.omega * h) % std::f64::consts::TAU;
+        }
+
+        self.body.integrate(h, force, torque);
+    }
+
+    pub fn telemetry(&self) -> Telemetry {
+        let up = self.body.rot * DVec3::Y;
+        let gearbox = &self.drivetrain.gearbox;
+        let gear = gearbox.gear();
+        Telemetry {
+            pos: self.body.pos - up * self.spec.cg_height,
+            rot: self.body.rot,
+            vel: self.body.vel,
+            speed: self.body.vel.length(),
+            rpm: self.drivetrain.engine.rpm(),
+            gear,
+            shift_from: gearbox.shifting_from().unwrap_or(gear),
+            shift_progress: gearbox.progress(&self.spec.gearbox),
+            boost: self.drivetrain.turbo.bar(&self.spec.turbo),
+            steer: self.steer,
+            steering_wheel: self.steer * self.spec.steering.ratio,
+            stalled: self.drivetrain.engine.stalled,
+            wheels: std::array::from_fn(|i| {
+                let w = &self.wheels[i];
+                let (slip_ratio, slip_angle) = w.tire.slip(&self.axle(i).tire);
+                WheelTelemetry {
+                    center: self.mount(i) - up * w.length,
+                    steer: w.steer,
+                    spin: w.angle,
+                    omega: w.omega,
+                    slip_ratio,
+                    slip_angle,
+                    load: w.load,
+                    contact: w.contact,
+                }
+            }),
+        }
+    }
+
+    /// Adds momentum `impulse` (N·s) at world point `at`.
+    pub fn apply_impulse(&mut self, impulse: DVec3, at: DVec3) {
+        self.body.apply_impulse(impulse, at);
+    }
+
+    /// Puts the car in `gear` rolling straight at `speed`, engine and wheels matched.
+    #[cfg(test)]
+    pub(crate) fn roll(&mut self, speed: f64, gear: i8) {
+        self.body.vel = self.body.rot * DVec3::NEG_Z * speed;
+        for i in 0..4 {
+            self.wheels[i].omega = speed / self.axle(i).tire.radius;
+        }
+        let gearbox = &mut self.drivetrain.gearbox;
+        gearbox.begin(gear);
+        gearbox.update(&self.spec.gearbox, 1.0);
+        self.drivetrain.engine.omega = gearbox.ratio(&self.spec.gearbox) * self.wheels[2].omega;
+    }
+}
+
+/// Inner wheel turns more, so both roll about one center.
+fn ackermann(angle: f64, wheelbase: f64, half_track: f64) -> (f64, f64) {
+    if angle.abs() < 1e-9 {
+        return (angle, angle);
+    }
+    let radius = wheelbase / angle.tan();
+    (
+        (wheelbase / (radius - half_track)).atan(),
+        (wheelbase / (radius + half_track)).atan(),
+    )
+}
+
+/// Grip and rolling resistance of each surface relative to asphalt.
+fn surface(s: Surface) -> (f64, f64) {
+    match s {
+        Surface::Asphalt => (1.0, 1.0),
+        Surface::Sidewalk => (0.9, 1.1),
+        Surface::Grass => (0.55, 4.0),
+    }
+}
