@@ -4521,6 +4521,7 @@ dependencies = [
  "pitstop-core",
  "postcard",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -2,4 +2,5 @@
 
 pub mod fixtures;
 pub mod graph;
+pub mod pack;
 pub mod tile;

@@ -23,6 +23,26 @@ pub struct HeightGrid {
     pub heights: Vec<f32>,
 }
 
+impl HeightGrid {
+    /// The height `x` meters east and `z` meters south of the tile's north-west
+    /// corner, blended from the four nearest samples. Positions off the grid
+    /// take the nearest edge. Needs `n >= 2` and `n * n` heights.
+    pub fn sample(&self, x: f64, z: f64) -> f64 {
+        let n = usize::from(self.n);
+        let last = (n - 1) as f64;
+        let (fx, fz) = (
+            (x / f64::from(self.cell)).clamp(0.0, last),
+            (z / f64::from(self.cell)).clamp(0.0, last),
+        );
+        let (i, j) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
+        let (u, v) = (fx - i as f64, fz - j as f64);
+        let h = |i: usize, j: usize| f64::from(self.heights[j * n + i]);
+        let north = h(i, j) + (h(i + 1, j) - h(i, j)) * u;
+        let south = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * u;
+        north + (south - north) * v
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Building {
     /// The outline on the ground plane, as `(x, z)` points in world meters.
@@ -62,5 +82,17 @@ mod tests {
     fn tile_of_floors_negative_positions() {
         assert_eq!(tile_of(10.0, 600.0), (0, 1));
         assert_eq!(tile_of(-0.5, -512.5), (-1, -2));
+    }
+
+    #[test]
+    fn height_grid_blends_and_clamps() {
+        let grid = HeightGrid {
+            n: 2,
+            cell: 10.0,
+            heights: vec![0.0, 10.0, 20.0, 30.0],
+        };
+        assert_eq!(grid.sample(5.0, 5.0), 15.0);
+        assert_eq!(grid.sample(10.0, 0.0), 10.0);
+        assert_eq!(grid.sample(-50.0, 99.0), 20.0);
     }
 }
