@@ -1,0 +1,106 @@
+//! Runs the bake tool on hand-written fixtures, never on the network.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pitstop_bake::Bbox;
+
+const BBOX: Bbox = Bbox {
+    s: 37.334,
+    w: -121.891,
+    n: 37.336,
+    e: -121.889,
+};
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A cache holding every response for `BBOX`, and a scratch folder for `--out`.
+fn warm_cache(test: &str) -> (PathBuf, PathBuf) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&root);
+    let area = root.join("cache").join(BBOX.to_string());
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"),
+        &area,
+    );
+    (root.join("cache"), root.join("out"))
+}
+
+fn bake(cache: &Path, out: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pitstop-bake"))
+        .args([
+            "--area",
+            "downtown",
+            "--bbox",
+            &BBOX.to_string(),
+            "--offline",
+        ])
+        .arg("--cache")
+        .arg(cache)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn offline_uses_cache() {
+    let (cache, out) = warm_cache("offline_uses_cache");
+    let run = bake(&cache, &out);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    for line in [
+        "osm ways: 2",
+        "osm signals: 1",
+        "osm stops: 1",
+        "osm crossings: 2",
+    ] {
+        assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
+    }
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("downloading"));
+}
+
+#[test]
+fn offline_without_cache_names_what_is_missing() {
+    let (cache, out) = warm_cache("offline_without_cache");
+    fs::remove_file(cache.join(BBOX.to_string()).join("osm/overpass_0_0.json")).unwrap();
+    let run = bake(&cache, &out);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("osm (Overpass)") && stderr.contains("--offline"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fails_cleanly_on_partial_data() {
+    let (cache, out) = warm_cache("fails_cleanly_on_partial_data");
+    let overpass = cache.join(BBOX.to_string()).join("osm/overpass_0_0.json");
+    let text = fs::read(&overpass).unwrap();
+    fs::write(&overpass, &text[..text.len() / 2]).unwrap();
+    let run = bake(&cache, &out);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("osm (Overpass)") && stderr.contains("malformed"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
