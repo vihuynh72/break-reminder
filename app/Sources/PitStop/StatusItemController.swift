@@ -35,27 +35,29 @@ final class StatusItemController {
             ActionItem("Quit Pit Stop") { NSApp.terminate(nil) },
         ]
         item.menu = menu
-        log.info("status item window=\(self.item.button?.window?.windowNumber ?? 0)")
     }
 
     func show(_ phase: Phase, remaining: TimeInterval, strict: Bool) {
-        let seconds = Int(remaining.rounded(.up))
-        let title: String
-        switch phase {
-        case .working: title = "\((seconds + 59) / 60)m"
-        case .dimming where seconds > 0: title = String(format: "%d:%02d", seconds / 60, seconds % 60)
-        case .dimming, .waiting, .prompting: title = "due"
-        case .onBreak: title = "break"
-        case .paused: title = "paused"
-        case .outsideHours: title = ""
-        }
-        item.button?.title = title
+        item.button?.title = Self.title(phase, remaining: remaining)
         var paused = false
         if case .paused = phase { paused = true }
         startNow.isEnabled = phase != .onBreak
         pause.isHidden = paused
         resume.isHidden = !paused
         skip.isHidden = strict
+    }
+
+    /// Minutes left while working, a countdown while dimming, then "due".
+    nonisolated static func title(_ phase: Phase, remaining: TimeInterval) -> String {
+        let seconds = Int(remaining.rounded(.up))
+        switch phase {
+        case .working: return "\((seconds + 59) / 60)m"
+        case .dimming where seconds > 0: return String(format: "%d:%02d", seconds / 60, seconds % 60)
+        case .dimming, .waiting, .prompting: return "due"
+        case .onBreak: return "break"
+        case .paused: return "paused"
+        case .outsideHours: return ""
+        }
     }
 }
 

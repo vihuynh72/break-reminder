@@ -16,6 +16,8 @@ final class ScreenWindows {
     private let screens: @MainActor () -> [Screen]
     private let make: (Screen) -> NSWindow
     private var observer: NSObjectProtocol?
+    /// Between `rebuild` and `close`, display changes rebuild the windows.
+    private var active = false
 
     init(screens: @escaping @MainActor () -> [Screen], make: @escaping (Screen) -> NSWindow) {
         self.screens = screens
@@ -24,12 +26,13 @@ final class ScreenWindows {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.windows.isEmpty == false { self?.rebuild() }
+                if self?.active == true { self?.rebuild() }
             }
         }
     }
 
     func rebuild() {
+        active = true
         let current = screens()
         let ids = Set(current.map(\.id))
         for (id, window) in windows where !ids.contains(id) {
@@ -44,6 +47,7 @@ final class ScreenWindows {
     }
 
     func close() {
+        active = false
         windows.values.forEach { $0.orderOut(nil) }
         windows = [:]
     }
