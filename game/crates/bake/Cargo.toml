@@ -12,3 +12,4 @@ glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq = "3.6.0"
+tiff = { version = "0.11.3", default-features = false }

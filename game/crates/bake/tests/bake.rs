@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use pitstop_bake::sources::dem_grid;
 use pitstop_bake::Bbox;
+use tiff::encoder::{colortype::Gray32Float, TiffEncoder};
 
 const BBOX: Bbox = Bbox {
     s: 37.334,
@@ -35,6 +37,14 @@ fn warm_cache(test: &str) -> (PathBuf, PathBuf) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"),
         &area,
     );
+    let (_, cols, rows) = dem_grid(&BBOX);
+    fs::create_dir_all(area.join("usgs")).unwrap();
+    let file = fs::File::create(area.join("usgs/dem_0_0.tif")).unwrap();
+    let heights = vec![26.0f32; cols * rows];
+    TiffEncoder::new(file)
+        .unwrap()
+        .write_image::<Gray32Float>(cols as u32, rows as u32, &heights)
+        .unwrap();
     (root.join("cache"), root.join("out"))
 }
 
@@ -75,6 +85,7 @@ fn offline_uses_cache() {
         "city light poles: 2",
         "city trees: 1",
         "county buildings: 2",
+        "usgs elevation grid: 89 x 112 at 2 m",
     ] {
         assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
     }

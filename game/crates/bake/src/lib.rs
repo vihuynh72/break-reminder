@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use fetch::Fetcher;
-use sources::{Building, CitySignal, Osm, Pole, Street, Tree};
+use sources::{Building, CitySignal, Dem, Osm, Pole, Street, Tree};
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
@@ -102,6 +102,7 @@ pub struct Raw {
     pub lights: Vec<Pole>,
     pub trees: Vec<Tree>,
     pub buildings: Vec<Building>,
+    pub dem: Dem,
 }
 
 /// Loads every source from the cache, downloading what is missing unless
@@ -116,5 +117,6 @@ pub fn load(args: &Args) -> Result<Raw, String> {
         lights: sources::lights(&f, b)?,
         trees: sources::trees(&f, b)?,
         buildings: sources::buildings(&f, b)?,
+        dem: sources::dem(&f, b)?,
     })
 }
