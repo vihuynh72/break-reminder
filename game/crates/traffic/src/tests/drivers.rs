@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::net::flat;
+use crate::personality::Personality;
 use crate::vehicle::Edge;
+use crate::Event;
 use pitstop_map::fixtures::grid_city;
-use pitstop_map::graph::Turn;
 
 #[test]
 fn yields_at_stop_sign() {
@@ -96,4 +97,67 @@ fn left_turn_yields_to_oncoming() {
         passed < turned,
         "oncoming at {passed:.2} s, turn at {turned:.2} s"
     );
+}
+
+/// A car at 11 m/s in the right lane, and the player cutting in `gap` meters
+/// ahead at 6 m/s: the events over three seconds, and whether they touched.
+fn cut_in(gap: f64) -> (Vec<Event>, bool) {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 50.0, 11.0, calm(), None);
+    let mut player = player_east(50.0 + gap + 2.3, 1.65, 6.0);
+    let (mut events, mut touched) = (Vec::new(), false);
+    for k in 0..180 {
+        events.extend_from_slice(sim.step(DT, f64::from(k) * DT, HOUR, &player));
+        player.pos += player.vel * DT;
+        touched |= boxes_overlap(body(car(&sim, id)), player_box(&player));
+    }
+    (events, touched)
+}
+
+#[test]
+fn brakes_for_cut_in() {
+    let (events, touched) = cut_in(8.0);
+    assert!(events.contains(&Event::HardBrake(0)), "{events:?}");
+    assert!(!events.contains(&Event::Honk(0)), "{events:?}");
+    assert!(!touched);
+}
+
+#[test]
+fn honks_when_cut_off() {
+    let (events, touched) = cut_in(4.0);
+    assert!(events.contains(&Event::Honk(0)), "{events:?}");
+    assert!(!touched);
+}
+
+/// A car in the right lane with the player just ahead in the left lane,
+/// signalling right: the gap from the car to the player now and after 3 s,
+/// and the events.
+fn merge(me: Personality) -> (f64, f64, Vec<Event>) {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 100.0, 12.0, me, None);
+    let mut player = PlayerObs {
+        signal_right: true,
+        ..player_east(100.0 + 2.0 + 2.3, -1.65, 12.0)
+    };
+    let gap = |sim: &TrafficSim, p: &PlayerObs| {
+        let v = car(sim, id);
+        p.pos.x - p.half_extents.z - (v.pos.x + f64::from(v.length) / 2.0)
+    };
+    let before = gap(&sim, &player);
+    let mut events = Vec::new();
+    for k in 0..180 {
+        events.extend_from_slice(sim.step(DT, f64::from(k) * DT, HOUR, &player));
+        player.pos += player.vel * DT;
+    }
+    (before, gap(&sim, &player), events)
+}
+
+#[test]
+fn signal_opens_gap() {
+    let (before, after, events) = merge(calm());
+    assert!(after > before + 1.0, "calm: {before:.2} m to {after:.2} m");
+    assert_eq!(events, [Event::Flash(0)]);
+    let (before, after, events) = merge(aggressive());
+    assert!(after <= before, "aggressive: {before:.2} m to {after:.2} m");
+    assert!(events.is_empty());
 }
