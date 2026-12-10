@@ -1,0 +1,83 @@
+import Foundation
+
+// Messages between the menu-bar app and the game: one JSON object per line on
+// the game's standard input and output. Mirrors `game/crates/core/src/ipc.rs`.
+
+public enum GameMode: String, Codable, Sendable {
+    case `break`, free
+}
+
+public enum ParkReason: String, Codable, Sendable {
+    case player, autopilot, quit
+}
+
+public enum TrafficLevel: String, Codable, Sendable {
+    case none, light, real, heavy
+}
+
+public struct GameSettings: Codable, Equatable, Sendable {
+    public var traffic = TrafficLevel.real
+    public var volume = 1.0
+    public var abs = true
+    public var tractionControl = true
+    public var steerAssist = true
+    public var autoClutch = true
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case traffic, volume, abs
+        case tractionControl = "traction_control"
+        case steerAssist = "steer_assist"
+        case autoClutch = "auto_clutch"
+    }
+}
+
+public enum ToGame: Equatable, Sendable {
+    case show(mode: GameMode, breakSeconds: Int, graceSeconds: Int)
+    case settings(GameSettings)
+    case quit
+
+    /// The message as one line of JSON, without the trailing newline.
+    public func line() throws -> String {
+        var object: [String: Any]
+        switch self {
+        case let .show(mode, breakSeconds, graceSeconds):
+            object = [
+                "type": "show", "mode": mode.rawValue,
+                "break_seconds": breakSeconds, "grace_seconds": graceSeconds,
+            ]
+        case let .settings(settings):
+            let encoded = try JSONEncoder().encode(settings)
+            object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            object["type"] = "settings"
+        case .quit:
+            object = ["type": "quit"]
+        }
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+public enum FromGame: Equatable, Sendable {
+    case ready
+    case parked(reason: ParkReason)
+    case exiting
+
+    /// Parses one line from the game. Anything else the game prints gives `nil`.
+    public init?(line: String) {
+        struct Wire: Decodable {
+            let type: String
+            let reason: ParkReason?
+        }
+        guard let wire = try? JSONDecoder().decode(Wire.self, from: Data(line.utf8)) else {
+            return nil
+        }
+        switch (wire.type, wire.reason) {
+        case ("ready", _): self = .ready
+        case let ("parked", reason?): self = .parked(reason: reason)
+        case ("exiting", _): self = .exiting
+        default: return nil
+        }
+    }
+}
