@@ -4,6 +4,7 @@
 mod idm;
 mod net;
 mod personality;
+mod signals;
 mod sim;
 mod spawn;
 mod vehicle;

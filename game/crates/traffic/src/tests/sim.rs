@@ -2,8 +2,10 @@
 
 use super::*;
 use crate::personality::Personality;
+use crate::vehicle::Edge;
 use crate::Kind;
 use pitstop_map::fixtures::grid_city;
+use pitstop_map::graph::{Control, Light};
 use std::sync::Arc;
 
 #[test]
@@ -58,4 +60,87 @@ fn same_seed_same_run() {
             .collect::<Vec<_>>()
     };
     assert_eq!(poses(), poses());
+}
+
+#[test]
+fn ten_minutes_no_collisions() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Real));
+    let mut most = 0;
+    run(&mut sim, 0.0, 600.0, &player_at(60.0, 60.0), |sim, t| {
+        most = most.max(sim.vehicles().len());
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
+    });
+    assert!(most > 50, "only {most} cars");
+}
+
+#[test]
+fn stops_at_red() {
+    let graph = Arc::new(grid_city(6));
+    let mut sim = TrafficSim::new(graph.clone(), config(TrafficLevel::Real));
+    let player = player_at(60.0, 60.0);
+    let mut was = Vec::new();
+    let mut checked = 0;
+    for k in 0..300 * 60 {
+        let t = f64::from(k) * DT;
+        was.clear();
+        was.extend(sim.vehicles().iter().map(|v| (v.id, v.d.edge)));
+        sim.step(DT, t, HOUR, &player);
+        for v in sim.vehicles() {
+            let Edge::Conn(c) = v.d.edge else { continue };
+            let entered = was
+                .iter()
+                .any(|&(id, e)| id == v.id && matches!(e, Edge::Lane(_)));
+            let node = graph.connections[c as usize].node;
+            if let (true, Control::Signal(s)) = (entered, graph.nodes[node as usize].control) {
+                let light = graph.signals[s as usize].light(c, t);
+                assert_ne!(light, Light::Red, "car {} entered on red at {t:.2} s", v.id);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 200, "only {checked} entries");
+}
+
+#[test]
+fn keeps_under_limit() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Real));
+    let (mut sum, mut n) = (0.0, 0);
+    run(&mut sim, 0.0, 300.0, &player_at(60.0, 60.0), |sim, t| {
+        for v in sim.vehicles() {
+            let Edge::Lane(_) = v.d.edge else { continue };
+            let to_end = sim.net.len(v.d.edge) - v.d.s;
+            if t > 30.0 && v.d.room > 60.0 && to_end > 50.0 && v.d.acc.abs() < 0.2 {
+                sum += v.speed / sim.net.limit(v.d.edge);
+                n += 1;
+            }
+        }
+    });
+    let mean = sum / f64::from(n);
+    assert!(n > 1000, "only {n} free-flow samples");
+    assert!(
+        (0.9..1.1).contains(&mean),
+        "mean free-flow speed is {mean} of the limit"
+    );
+}
+
+/// A benchmark, not run in CI:
+/// `cargo test --release -p pitstop-traffic steps_fast -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn steps_fast() {
+    let cfg = TrafficConfig {
+        level: TrafficLevel::Heavy,
+        radius_m: 900.0,
+        max_vehicles: 300,
+        seed: 7,
+    };
+    let mut sim = TrafficSim::new(Arc::new(grid_city(10)), cfg);
+    let player = player_at(60.0, 60.0);
+    run(&mut sim, 0.0, 30.0, &player, |_, _| {});
+    let steps = 6000;
+    let start = std::time::Instant::now();
+    run(&mut sim, 30.0, f64::from(steps) * DT, &player, |_, _| {});
+    let per_step = start.elapsed() / steps;
+    println!("{} cars: {per_step:?} per step", sim.vehicles().len());
+    assert_eq!(sim.vehicles().len(), 300);
 }
