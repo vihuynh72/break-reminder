@@ -3,7 +3,10 @@
 //!
 //! Flags: `--hidden` keeps the window hidden until `show` arrives.
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
+//! `--fly` lets the keys move the camera; `--at x,y,z,yaw,pitch` places it
+//! (meters, then degrees).
 
+mod camera;
 mod ipc;
 mod origin;
 
@@ -20,6 +23,8 @@ use std::time::Duration;
 pub struct Args {
     pub hidden: bool,
     pub screenshot: Option<String>,
+    pub fly: bool,
+    pub at: Option<[f64; 5]>,
 }
 
 impl Args {
@@ -28,6 +33,17 @@ impl Args {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
+                "--fly" => parsed.fly = true,
+                "--at" => {
+                    let pose = args.next().unwrap_or_default();
+                    let numbers: Vec<f64> =
+                        pose.split(',').filter_map(|n| n.parse().ok()).collect();
+                    parsed.at = Some(
+                        numbers
+                            .try_into()
+                            .map_err(|_| "--at needs x,y,z,yaw,pitch")?,
+                    );
+                }
                 "--screenshot" => {
                     parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?);
                 }
@@ -81,11 +97,8 @@ fn main() -> AppExit {
     }))
     .insert_resource(winit)
     .insert_resource(args)
-    .add_plugins((ipc::IpcPlugin, origin::OriginPlugin))
-    .add_systems(Startup, |mut commands: Commands| {
-        commands.spawn(Camera3d::default());
-        ipc::WORLD_LOADED.store(true, Relaxed);
-    })
+    .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
+    .add_systems(Startup, || ipc::WORLD_LOADED.store(true, Relaxed))
     .add_systems(Update, screenshot)
     .run()
 }
@@ -132,10 +145,12 @@ mod tests {
     #[test]
     fn parses_flags() {
         let args = |s: &str| Args::parse(s.split_whitespace().map(String::from));
-        let parsed = args("--hidden --screenshot /tmp/a.png").unwrap();
-        assert!(parsed.hidden);
+        let parsed = args("--hidden --screenshot /tmp/a.png --at 1,2.5,-3,90,-10").unwrap();
+        assert!(parsed.hidden && !parsed.fly);
         assert_eq!(parsed.screenshot.as_deref(), Some("/tmp/a.png"));
+        assert_eq!(parsed.at, Some([1.0, 2.5, -3.0, 90.0, -10.0]));
         assert!(args("--screenshot").is_err());
+        assert!(args("--at 1,2,3").is_err());
         assert!(args("--fast").is_err());
     }
 }
