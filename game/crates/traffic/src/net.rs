@@ -1,0 +1,199 @@
+//! The road graph with the lookups drivers need: lengths along paths,
+//! points on them, speed limits, and where a car's box sits.
+
+use crate::vehicle::{Blinker, Edge, Vehicle};
+use glam::{DVec2, DVec3};
+use pitstop_map::graph::{path_length, ConnId, Control, LaneId, RoadGraph, Turn};
+use std::sync::Arc;
+
+/// Sideways acceleration drivers accept in a turn, m/s².
+const TURN_ACCEL: f64 = 3.0;
+
+/// The road graph with the lookups the drivers need.
+pub(crate) struct Net {
+    pub g: Arc<RoadGraph>,
+    /// Running length along each edge's path, by `key`.
+    cum: Vec<Vec<f64>>,
+    /// Comfortable speed through each connection.
+    pub v_turn: Vec<f64>,
+}
+
+impl Net {
+    pub fn new(g: Arc<RoadGraph>) -> Self {
+        let paths = g.lanes.iter().map(|l| &l.path);
+        let cum = paths
+            .chain(g.connections.iter().map(|c| &c.path))
+            .map(|path| {
+                let mut total = 0.0;
+                let steps = path.windows(2).map(|w| {
+                    total += w[0].distance(w[1]);
+                    total
+                });
+                std::iter::once(0.0).chain(steps).collect()
+            })
+            .collect();
+        let v_turn = g
+            .connections
+            .iter()
+            .map(|c| (TURN_ACCEL / curvature(&c.path).max(1e-6)).sqrt())
+            .collect();
+        Self { g, cum, v_turn }
+    }
+
+    pub fn key(&self, e: Edge) -> u32 {
+        match e {
+            Edge::Lane(l) => l,
+            Edge::Conn(c) => self.g.lanes.len() as u32 + c,
+        }
+    }
+
+    pub fn len(&self, e: Edge) -> f64 {
+        self.cum[self.key(e) as usize]
+            .last()
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn path(&self, e: Edge) -> &[DVec3] {
+        match e {
+            Edge::Lane(l) => &self.g.lanes[l as usize].path,
+            Edge::Conn(c) => &self.g.connections[c as usize].path,
+        }
+    }
+
+    /// The point `s` meters along an edge and the direction of travel there,
+    /// carried straight on past either end.
+    pub fn at(&self, e: Edge, s: f64) -> (DVec3, DVec3) {
+        let (path, cum) = (self.path(e), &self.cum[self.key(e) as usize]);
+        if path.len() < 2 {
+            return (path.first().copied().unwrap_or_default(), DVec3::NEG_Z);
+        }
+        let i = cum.partition_point(|&c| c <= s).clamp(1, path.len() - 1);
+        let dir = (path[i] - path[i - 1]).normalize_or(DVec3::NEG_Z);
+        (path[i - 1] + dir * (s - cum[i - 1]), dir)
+    }
+
+    /// The speed limit on an edge; a connection takes the lower of its lanes'.
+    pub fn limit(&self, e: Edge) -> f64 {
+        let g = &self.g;
+        let lane =
+            |l: LaneId| f64::from(g.segments[g.lanes[l as usize].segment as usize].speed_limit);
+        match e {
+            Edge::Lane(l) => lane(l),
+            Edge::Conn(c) => {
+                let c = &g.connections[c as usize];
+                lane(c.from).min(lane(c.to))
+            }
+        }
+    }
+
+    /// Places a car's box from its spot on the graph: the front on the path
+    /// at `s`, the rear on the path a car's length behind.
+    pub fn pose(&self, v: &mut Vehicle) {
+        let d = &v.d;
+        let (front, _) = self.at(d.edge, d.s);
+        let rear_s = d.s - f64::from(v.length);
+        let rear = match d.prev {
+            Some(p) if rear_s < 0.0 => self.at(p, self.len(p) + rear_s).0,
+            _ => self.at(d.edge, rear_s).0,
+        };
+        v.pos = (front + rear) / 2.0;
+        v.yaw = yaw_of(front - rear);
+        v.braking = d.acc < -0.5 || v.speed < 0.2;
+        let turn = match d.edge {
+            Edge::Lane(_) if self.len(d.edge) - d.s < 40.0 => d.next,
+            Edge::Conn(c) => Some(c),
+            Edge::Lane(_) => None,
+        };
+        v.signal = match turn.map(|c| self.g.connections[c as usize].turn) {
+            Some(Turn::Left | Turn::UTurn) => Blinker::Left,
+            Some(Turn::Right) => Blinker::Right,
+            _ => Blinker::Off,
+        };
+    }
+}
+
+/// Picks the connection to take at the end of a lane: mostly straight on,
+/// almost never into a dead end.
+pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Option<ConnId> {
+    let g = &net.g;
+    let weight = |c: ConnId| {
+        let conn = &g.connections[c as usize];
+        let w = match conn.turn {
+            Turn::Straight => 3.0,
+            Turn::Left | Turn::Right => 1.0,
+            Turn::UTurn => 0.1,
+        };
+        let dead_end = g.lanes[conn.to as usize].outgoing.is_empty()
+            || g.nodes[conn.node as usize].control == Control::Closure;
+        if dead_end {
+            w * 0.01
+        } else {
+            w
+        }
+    };
+    let out = &g.lanes[lane as usize].outgoing;
+    let mut r = rng.f64() * out.iter().map(|&c| weight(c)).sum::<f64>();
+    out.iter()
+        .copied()
+        .find(|&c| {
+            r -= weight(c);
+            r <= 0.0
+        })
+        .or(out.last().copied())
+}
+
+/// How sharply a path turns: the angle between its ends over its length.
+pub(crate) fn curvature(path: &[DVec3]) -> f64 {
+    if path.len() < 3 {
+        return 0.0;
+    }
+    let (a, b) = (
+        path[1] - path[0],
+        path[path.len() - 1] - path[path.len() - 2],
+    );
+    let angle = (a.x * b.z - a.z * b.x).atan2(a.x * b.x + a.z * b.z).abs();
+    angle / f64::from(path_length(path)).max(1.0)
+}
+
+/// Turns a direction into a yaw: 0 faces −Z and positive turns left.
+pub(crate) fn yaw_of(dir: DVec3) -> f64 {
+    (-dir.x).atan2(-dir.z)
+}
+
+/// A point on the ground plane, as `(x, z)`.
+pub(crate) fn flat(p: DVec3) -> DVec2 {
+    DVec2::new(p.x, p.z)
+}
+
+pub(crate) fn flat_dist(a: DVec3, b: DVec3) -> f64 {
+    flat(a).distance(flat(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_map::fixtures::grid_city;
+
+    #[test]
+    fn points_follow_the_path() {
+        let net = Net::new(Arc::new(grid_city(1)));
+        // The first street's forward lane runs east.
+        let lane = Edge::Lane(net.g.segments[0].lanes_fwd[0]);
+        let start = net.at(lane, 0.0).0;
+        let (p, dir) = net.at(lane, 10.0);
+        assert!((p - start - DVec3::X * 10.0).length() < 1e-9);
+        assert!((yaw_of(dir) + std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert!((net.at(lane, -3.0).0 - start + DVec3::X * 3.0).length() < 1e-9);
+        assert!((net.len(lane) - 104.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn turns_are_taken_slowly() {
+        let net = Net::new(Arc::new(grid_city(1)));
+        for (c, conn) in net.g.connections.iter().enumerate() {
+            let fast = net.v_turn[c] > net.limit(Edge::Conn(c as ConnId));
+            assert_eq!(fast, conn.turn == Turn::Straight, "{:?}", conn.turn);
+        }
+    }
+}

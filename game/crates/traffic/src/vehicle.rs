@@ -1,0 +1,79 @@
+//! A car in the traffic: what the game draws, and what its driver knows.
+
+use crate::personality::Personality;
+use glam::DVec3;
+use pitstop_map::graph::{ConnId, LaneId};
+
+/// The body style, which sets the size of the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Sedan,
+    Suv,
+    Pickup,
+    Van,
+}
+
+impl Kind {
+    /// Length and width in meters.
+    pub fn size(self) -> (f32, f32) {
+        match self {
+            Kind::Sedan => (4.7, 1.8),
+            Kind::Suv => (4.9, 1.95),
+            Kind::Pickup => (5.6, 2.0),
+            Kind::Van => (5.2, 2.0),
+        }
+    }
+}
+
+/// The turn signal that is blinking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Blinker {
+    #[default]
+    Off,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone)]
+pub struct Vehicle {
+    pub id: u32,
+    /// The middle of the box at road height.
+    pub pos: DVec3,
+    /// 0 faces north (−Z); positive turns left.
+    pub yaw: f64,
+    /// Meters per second.
+    pub speed: f64,
+    pub kind: Kind,
+    pub length: f32,
+    pub width: f32,
+    /// Brake lights on.
+    pub braking: bool,
+    pub signal: Blinker,
+    pub(crate) d: Driver,
+}
+
+/// A lane, or a connection through an intersection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Lane(LaneId),
+    Conn(ConnId),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Driver {
+    pub me: Personality,
+    pub edge: Edge,
+    /// How far the front bumper is along the edge's path.
+    pub s: f64,
+    /// The edge before, where the rear may still be.
+    pub prev: Option<Edge>,
+    /// The connection to take at the end of the lane.
+    pub next: Option<ConnId>,
+    /// The connection this car has reserved through an intersection.
+    pub held: Option<ConnId>,
+    /// When the car came to a stop at its stop line.
+    pub stopped_at: Option<f64>,
+    pub acc: f64,
+    /// How far the car may move this step without reaching what is ahead.
+    pub room: f64,
+}
