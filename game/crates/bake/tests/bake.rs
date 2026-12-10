@@ -70,6 +70,11 @@ fn offline_uses_cache() {
         "osm signals: 1",
         "osm stops: 1",
         "osm crossings: 2",
+        "city street segments: 3",
+        "city signals: 2",
+        "city light poles: 2",
+        "city trees: 1",
+        "county buildings: 2",
     ] {
         assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
     }
@@ -79,12 +84,17 @@ fn offline_uses_cache() {
 #[test]
 fn offline_without_cache_names_what_is_missing() {
     let (cache, out) = warm_cache("offline_without_cache");
-    fs::remove_file(cache.join(BBOX.to_string()).join("osm/overpass_0_0.json")).unwrap();
+    fs::remove_file(
+        cache
+            .join(BBOX.to_string())
+            .join("county/buildings_000.json"),
+    )
+    .unwrap();
     let run = bake(&cache, &out);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(!run.status.success());
     assert!(
-        stderr.contains("osm (Overpass)") && stderr.contains("--offline"),
+        stderr.contains("county buildings") && stderr.contains("--offline"),
         "{stderr}"
     );
 }

@@ -1,0 +1,11 @@
+{
+  "displayFieldName": "FACILITYID",
+  "geometryType": "esriGeometryPoint",
+  "spatialReference": {"wkid": 4326, "latestWkid": 4326},
+  "features": [
+    {"attributes": {"OBJECTID": 301, "POLESTATUS": "EXISTING", "ISDUPLICATE": "No"}, "geometry": {"x": -121.8901, "y": 37.3348}},
+    {"attributes": {"OBJECTID": 302, "POLESTATUS": "Removed", "ISDUPLICATE": "No"}, "geometry": {"x": -121.8899, "y": 37.3348}},
+    {"attributes": {"OBJECTID": 303, "POLESTATUS": "Existing", "ISDUPLICATE": "Yes"}, "geometry": {"x": -121.8901, "y": 37.3348}},
+    {"attributes": {"OBJECTID": 304, "POLESTATUS": null, "ISDUPLICATE": null}, "geometry": {"x": -121.8897, "y": 37.3352}}
+  ]
+}

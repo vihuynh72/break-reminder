@@ -1,0 +1,16 @@
+{
+  "displayFieldName": "FULLNAME",
+  "geometryType": "esriGeometryPolyline",
+  "spatialReference": {"wkid": 4326, "latestWkid": 4326},
+  "features": [
+    {
+      "attributes": {"OBJECTID": 101, "FULLNAME": "Test Ave", "SPEEDLIMIT": 25, "FOCWIDTH": 40},
+      "geometry": {"paths": [[[-121.8905, 37.3345], [-121.8900, 37.3350], [-121.8895, 37.3355]]]}
+    },
+    {
+      "attributes": {"OBJECTID": 102, "FULLNAME": "Sample St", "SPEEDLIMIT": null, "FOCWIDTH": null},
+      "geometry": {"paths": [[[-121.8908, 37.3350], [-121.8900, 37.3350]]]}
+    }
+  ],
+  "exceededTransferLimit": true
+}
