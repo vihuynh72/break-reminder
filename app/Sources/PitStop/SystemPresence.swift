@@ -34,13 +34,28 @@ final class SystemPresence: PresenceSource {
 
     private static func displayHeldAwake() -> Bool {
         var byProcess: Unmanaged<CFDictionary>?
-        guard IOPMCopyAssertionsByProcess(&byProcess) == kIOReturnSuccess,
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              IOPMCopyAssertionsByProcess(&byProcess) == kIOReturnSuccess,
               let processes = byProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]]
         else { return false }
         let types: Set = [kIOPMAssertionTypePreventUserIdleDisplaySleep, kIOPMAssertionTypeNoDisplaySleep]
-        return processes.values.joined().contains {
-            types.contains($0[kIOPMAssertionTypeKey] as? String ?? "")
+        let holds = processes.flatMap { pid, assertions in
+            assertions.filter { types.contains($0[kIOPMAssertionTypeKey] as? String ?? "") }.map {
+                DisplayHold(
+                    pid: pid.int32Value,
+                    // The key IOKit's private header calls kIOPMAssertionOnBehalfOfPID.
+                    onBehalfOf: ($0["AssertionOnBehalfOfPID"] as? NSNumber)?.int32Value,
+                    executablePath: executablePath(pid.int32Value),
+                    processName: $0["Process Name"] as? String ?? "")
+            }
         }
+        return frontAppHoldsDisplay(
+            holds, front: FrontApp(pid: front.processIdentifier, bundlePath: front.bundleURL?.path))
+    }
+
+    private static func executablePath(_ pid: pid_t) -> String? {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return proc_pidpath(pid, &path, UInt32(path.count)) > 0 ? String(cString: path) : nil
     }
 
     private static func cameraInUse() -> Bool {
@@ -64,31 +79,23 @@ final class SystemPresence: PresenceSource {
         }
     }
 
+    /// Asks each audio client whether it is recording, so a headset playing music does not count.
     private static func microphoneInUse() -> Bool {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+            mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         let system = AudioObjectID(kAudioObjectSystemObject)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return false }
-        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &devices) == noErr
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr
         else { return false }
-        return devices.contains { device in
-            // Only devices with input streams; a headset playing music also reads as running.
-            var streams = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
-                mElement: kAudioObjectPropertyElementMain)
-            var streamsSize: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamsSize) == noErr,
-                  streamsSize > 0 else { return false }
-            var running = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
-                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var value: UInt32 = 0
-            var valueSize = UInt32(MemoryLayout<UInt32>.size)
-            return AudioObjectGetPropertyData(device, &running, 0, nil, &valueSize, &value) == noErr
-                && value != 0
+        address.mSelector = kAudioProcessPropertyIsRunningInput
+        return processes.contains { process in
+            var running: UInt32 = 0
+            var runningSize = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(process, &address, 0, nil, &runningSize, &running) == noErr
+                && running != 0
         }
     }
 }

@@ -31,6 +31,12 @@ public struct SchedulerInput: Sendable {
         self.displayHeldAwake = displayHeldAwake
         self.cameraOrMicInUse = cameraOrMicInUse
     }
+
+    public init(sample: PresenceSample, now: Date) {
+        self.init(
+            now: now, idleSeconds: sample.idleSeconds, screenLocked: sample.screenLocked,
+            displayHeldAwake: sample.displayHeldAwake, cameraOrMicInUse: sample.cameraOrMicInUse)
+    }
 }
 
 public enum UserAction: Equatable, Sendable {
