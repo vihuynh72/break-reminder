@@ -1,0 +1,40 @@
+//! The Intelligent Driver Model: an acceleration from the car's speed, the
+//! speed it wants, and the gap to whatever is ahead.
+
+/// Usual acceleration, m/s².
+pub(crate) const A_MAX: f64 = 1.5;
+/// Comfortable braking, m/s².
+pub(crate) const B_COMF: f64 = 2.0;
+/// Gap kept when stopped, m.
+pub(crate) const S0: f64 = 2.0;
+/// The hardest a car can brake, m/s².
+pub(crate) const DECEL_MAX: f64 = 8.0;
+
+/// Acceleration for a car at `v` that wants `v0` and keeps `time_gap` seconds,
+/// with something `gap` meters ahead moving at `v_lead`. An infinite gap means
+/// the road is clear.
+pub(crate) fn accel(v: f64, v0: f64, time_gap: f64, gap: f64, v_lead: f64) -> f64 {
+    let free = 1.0 - (v / v0.max(0.1)).powi(4);
+    let wanted = S0 + (v * time_gap + v * (v - v_lead) / (2.0 * (A_MAX * B_COMF).sqrt())).max(0.0);
+    (A_MAX * (free - (wanted / gap.max(0.1)).powi(2))).max(-DECEL_MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_short_of_a_wall() {
+        let (mut x, mut v) = (0.0, 12.0);
+        for _ in 0..60 * 30 {
+            let a = accel(v, 12.0, 1.5, 60.0 - x, 0.0);
+            v = (v + a / 60.0).max(0.0);
+            x += v / 60.0;
+            assert!(x < 60.0);
+        }
+        assert!(
+            v < 0.1 && (57.0..59.0).contains(&x),
+            "stopped at {x} m going {v} m/s"
+        );
+    }
+}
