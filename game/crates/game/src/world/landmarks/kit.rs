@@ -267,7 +267,8 @@ impl Shapes {
 
     /// A prism over `outline` from `from` m up to a flat top that slopes:
     /// `low` m up at its side away from `bearing`, `high` m at its side
-    /// toward it.
+    /// toward it. Its windows run up to the high side, cut by the slope as
+    /// a curtain wall's are.
     #[allow(clippy::too_many_arguments)]
     pub fn sloped(
         &mut self,
@@ -289,7 +290,7 @@ impl Shapes {
             bottom,
             base: o.y,
             bay: walls.bay(),
-            color: walls.tag(low.min(high)),
+            color: walls.tag(low.max(high)),
             plain: walls.plain(),
         };
         buildings::walls(&mut self.geometry, &outline, &wall, &height, |_, _| {
@@ -409,8 +410,14 @@ impl Shapes {
 
     /// A dome over its circle, closed underneath.
     pub fn dome(&mut self, dome: &Dome, finish: Finish) {
-        let n = sides(dome.radius);
-        let rings = (n / 4).max(3);
+        // A lamp's globe or a finial, smooth shaded, reads round in five
+        // sides and three rings.
+        let (n, rings) = if dome.radius < 0.5 {
+            (5, 3)
+        } else {
+            let n = sides(dome.radius);
+            (n, (n / 4).max(3))
+        };
         let sphere = Sphere::new(self.origin, dome);
         let color = finish.tag(dome.base + dome.rise);
         let crown = self.vertex(sphere.at(0.0, 0.0), Vec3::Y, color);
@@ -1372,6 +1379,11 @@ pub(super) mod tests {
             rise: 16.0,
             ..shallow
         };
+        let globe = Dome {
+            radius: 0.12,
+            rise: 0.7,
+            ..shallow
+        };
         let tiers = [[30.0, 20.0, 40.0], [20.0, 14.0, 60.0], [8.0, 8.0, 70.0]];
         let ring_arch = band(&arch_curve(4.0, [3.0, 2.0], 12), 0.5);
         let check = |name: &str, build: &dyn Fn(&mut Shapes)| {
@@ -1392,6 +1404,7 @@ pub(super) mod tests {
         check("ring", &|s| s.ring(o, [16.0, 17.5], 10.0, 12.0, PAINT));
         check("shallow dome", &|s| s.dome(&shallow, PAINT));
         check("bulging dome", &|s| s.dome(&bulging, PAINT));
+        check("globe", &|s| s.dome(&globe, PAINT));
         check("ribs", &|s| s.ribs(&bulging, 12, [0.4, 0.3], PAINT));
         check("spire", &|s| s.cone(o, 3.0, 40.0, 20.0, 4, PAINT));
         check("cone", &|s| s.cone(o, 8.0, 10.0, 6.0, 24, PAINT));

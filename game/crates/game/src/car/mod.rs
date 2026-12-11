@@ -816,6 +816,12 @@ mod tests {
             // Into the podium, which the map's outline left open.
             ("park_avenue_north_podium", [-438.0, 378.7], 329.2),
             ("diridon_station", [-1067.5, 555.4], 266.4),
+            ("king_library_lobby", [387.8, -112.2], 149.5),
+            ("tech_museum", [24.5, 363.7], 239.2),
+            // Across the open lot next door, once fenced off.
+            ("tech_museum_lot", [-86.5, 367.5], 150.0),
+            ("market_street_hotel", [32.9, 250.6], 59.0),
+            ("performing_arts", [-166.7, 560.0], 244.0),
         ];
         let mut stopped = true;
         for (name, [x, z], bearing) in drives {
