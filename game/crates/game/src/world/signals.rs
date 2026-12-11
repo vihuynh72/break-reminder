@@ -138,14 +138,13 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
 }
 
 /// Lights each lamp whose color its signal shows now.
-// shortcut: lit by the app clock, not a shared world clock; switch when traffic is drawn so both read one time.
 pub fn light(
-    time: Res<Time>,
+    clock: Res<crate::clock::WorldClock>,
     roads: Res<Roads>,
     palette: Res<Palette>,
     mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
-    let t = time.elapsed_secs_f64();
+    let t = clock.0;
     for (lamp, mut material) in &mut lamps {
         let on = roads.0.signals[lamp.signal as usize].light(lamp.conn, t) == lamp.color;
         let wanted = match (on, lamp.color) {
