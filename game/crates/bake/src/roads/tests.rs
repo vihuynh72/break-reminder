@@ -332,6 +332,41 @@ fn bridge_over_a_street_gives_two_levels() {
     assert_eq!(on_deck.height, deck.height);
 }
 
+#[test]
+fn a_short_bridge_over_a_cut_stays_gentle() {
+    // Avenue A runs in a cut 6 m deep and 50 m wide; a street crosses it on
+    // a bridge mapped only 20 m long, its ends on the slopes of the cut.
+    let mut raw = town();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let z = dem.origin.y + (k / dem.cols) as f64 * dem.spacing;
+        *h -= (6.0 * (1.0 - (z.abs() - 15.0).max(0.0) / 10.0)).clamp(0.0, 6.0) as f32;
+    }
+    for (id, z) in [(40, -200.0), (41, -10.0), (42, 10.0), (43, 200.0)] {
+        raw.osm.nodes.insert(
+            id,
+            OsmNode {
+                pos: DVec2::new(75.0, z),
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    let street = [("highway", "residential")];
+    for (id, nodes, bridge) in [
+        (105, vec![40, 41], false),
+        (106, vec![41, 42], true),
+        (107, vec![42, 43], false),
+    ] {
+        let mut t = tags(&street);
+        if bridge {
+            t.insert("bridge".into(), "yes".into());
+        }
+        raw.osm.ways.push(OsmWay { id, nodes, tags: t });
+    }
+    let g = build_graph(&raw);
+    assert_eq!(check::steep_bridges(&g, 0.10).0, 0);
+}
+
 /// The sloped town with 0.6 m bumps every 50 m from west to east, too short
 /// for the roads to follow.
 fn bumpy_town() -> Raw {
