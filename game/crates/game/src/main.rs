@@ -8,11 +8,13 @@
 //! installed one.
 
 mod camera;
+mod car;
 mod clock;
 mod ground;
 mod input;
 mod ipc;
 mod origin;
+mod route;
 mod world;
 
 use bevy::{
@@ -102,7 +104,7 @@ fn main() -> AppExit {
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source))
     // After the world, which brings the road graph.
-    .add_plugins((clock::ClockPlugin, ground::GroundPlugin))
+    .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
     .add_systems(Update, screenshot)
     .run()
 }
