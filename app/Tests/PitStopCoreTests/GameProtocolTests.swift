@@ -22,6 +22,18 @@ final class GameProtocolTests: XCTestCase {
         XCTAssertEqual(try ToGame.quit.line(), #"{"type":"quit"}"#)
     }
 
+    func testEncodesWhereTheGameShows() throws {
+        let cover = GamePlace(frame: CGRect(x: -1512, y: 0, width: 1512, height: 982), cover: true)
+        XCTAssertEqual(
+            try ToGame.show(mode: .break, breakSeconds: 20, graceSeconds: 10, place: cover).line(),
+            #"{"break_seconds":20,"grace_seconds":10,"mode":"break","#
+                + #""place":{"cover":true,"height":982,"width":1512,"x":-1512,"y":0},"type":"show"}"#)
+        let window = GamePlace(frame: CGRect(x: 116.5, y: 75, width: 1280, height: 800), cover: false)
+        XCTAssertTrue(
+            try ToGame.show(mode: .break, breakSeconds: 20, graceSeconds: 10, place: window).line()
+                .contains(#""place":{"cover":false,"height":800,"width":1280,"x":116.5,"y":75}"#))
+    }
+
     func testEncodesSettingsWithSnakeCaseKeys() throws {
         let line = try ToGame.settings(GameSettings()).line()
         XCTAssertTrue(line.contains(#""type":"settings""#))

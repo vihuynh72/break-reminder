@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The app's settings, with the defaults from spec 5.5. Times are in seconds.
@@ -71,4 +72,40 @@ public enum GameDisplay: Codable, Hashable, Sendable {
     case pointer
     case fixed(id: UInt32)
     case window
+
+    /// The display the game uses: the chosen one while it is connected, else the one with the
+    /// pointer, else the first.
+    public func screen(among screens: [DisplayFrame], pointer: CGPoint) -> DisplayFrame? {
+        if case let .fixed(id) = self, let chosen = screens.first(where: { $0.id == id }) { return chosen }
+        // Closed on every side: at the top edge the pointer's y equals the frame's maxY.
+        let under = screens.first {
+            ($0.frame.minX...$0.frame.maxX).contains(pointer.x) && ($0.frame.minY...$0.frame.maxY).contains(pointer.y)
+        }
+        return under ?? screens.first
+    }
+
+    /// The whole display, or for `.window` a 1280 by 800 point window, smaller if it must be,
+    /// in the middle of the display's free area.
+    public func place(on screen: DisplayFrame) -> GamePlace {
+        guard self == .window else { return GamePlace(frame: screen.frame, cover: true) }
+        let area = screen.visibleFrame
+        let fit = min(1, area.width * 0.9 / 1280, area.height * 0.9 / 800)
+        let size = CGSize(width: (1280 * fit).rounded(), height: (800 * fit).rounded())
+        let origin = CGPoint(x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded())
+        return GamePlace(frame: CGRect(origin: origin, size: size), cover: false)
+    }
+}
+
+/// One display as `NSScreen` gives it, in global points.
+public struct DisplayFrame: Equatable, Sendable {
+    public var id: UInt32
+    public var frame: CGRect
+    /// The frame less the menu bar and the Dock.
+    public var visibleFrame: CGRect
+
+    public init(id: UInt32, frame: CGRect, visibleFrame: CGRect) {
+        self.id = id
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+    }
 }

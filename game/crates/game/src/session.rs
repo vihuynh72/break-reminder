@@ -122,6 +122,7 @@ fn receive(
                 mode,
                 break_seconds,
                 grace_seconds,
+                ..
             } => session.show(mode, break_seconds, grace_seconds, time.elapsed_secs_f64()),
             ToGame::Settings(s) => {
                 player.assists = Assists {

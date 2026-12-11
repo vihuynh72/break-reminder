@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Messages between the menu-bar app and the game: one JSON object per line on
@@ -38,8 +39,21 @@ public struct GameSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Where the game's window goes, in global points as `NSScreen.frame` gives them.
+public struct GamePlace: Equatable, Sendable {
+    public var frame: CGRect
+    /// `frame` is a whole display, to cover above its menu bar and Dock. Otherwise it is an
+    /// ordinary window's.
+    public var cover: Bool
+
+    public init(frame: CGRect, cover: Bool) {
+        self.frame = frame
+        self.cover = cover
+    }
+}
+
 public enum ToGame: Equatable, Sendable {
-    case show(mode: GameMode, breakSeconds: Int, graceSeconds: Int)
+    case show(mode: GameMode, breakSeconds: Int, graceSeconds: Int, place: GamePlace? = nil)
     case settings(GameSettings)
     case quit
 
@@ -47,11 +61,17 @@ public enum ToGame: Equatable, Sendable {
     public func line() throws -> String {
         var object: [String: Any]
         switch self {
-        case let .show(mode, breakSeconds, graceSeconds):
+        case let .show(mode, breakSeconds, graceSeconds, place):
             object = [
                 "type": "show", "mode": mode.rawValue,
                 "break_seconds": breakSeconds, "grace_seconds": graceSeconds,
             ]
+            if let place {
+                object["place"] = [
+                    "x": place.frame.minX, "y": place.frame.minY,
+                    "width": place.frame.width, "height": place.frame.height, "cover": place.cover,
+                ]
+            }
         case let .settings(settings):
             let encoded = try JSONEncoder().encode(settings)
             object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]

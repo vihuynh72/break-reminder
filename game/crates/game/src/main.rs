@@ -28,6 +28,7 @@ mod input;
 mod ipc;
 mod minimap;
 mod origin;
+mod place;
 mod route;
 mod save;
 mod screen;
@@ -199,7 +200,8 @@ fn main() -> AppExit {
     // The simulation steps at 60 Hz; Bevy defaults to 64.
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
-    .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
+    .add_plugins((ipc::IpcPlugin, place::PlacePlugin))
+    .add_plugins((origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.
     .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
