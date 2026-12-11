@@ -8,6 +8,9 @@
 //! installed one.
 
 mod camera;
+mod clock;
+mod ground;
+mod input;
 mod ipc;
 mod origin;
 mod world;
@@ -98,6 +101,8 @@ fn main() -> AppExit {
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source))
+    // After the world, which brings the road graph.
+    .add_plugins((clock::ClockPlugin, ground::GroundPlugin))
     .add_systems(Update, screenshot)
     .run()
 }
