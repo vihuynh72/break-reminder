@@ -1,10 +1,11 @@
 //! What the car drives on: the paved ground of the tiles streaming has
-//! loaded, the walls of their buildings, and the posts standing along the
-//! streets: trees and light poles from the tiles, signal poles and the
-//! posts of street signs from the road graph.
+//! loaded, the walls of their buildings or of the landmarks standing in for
+//! them, and the posts standing along the streets: trees and light poles
+//! from the tiles, signal poles and the posts of street signs from the road
+//! graph, and landmarks' columns.
 
 use crate::street_names::signs;
-use crate::world::{props, signals, Roads, TileId};
+use crate::world::{landmarks, props, signals, Roads, TileId};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
@@ -125,17 +126,18 @@ impl WorldGround {
 
     pub fn add(&mut self, tile: &Tile) {
         self.ground.add_tile(tile);
-        let walls = tile.buildings.iter().flat_map(|building| {
-            let f = &building.footprint;
+        // Buildings' outlines, but landmarks' own where they declare them.
+        let (outlines, columns) = landmarks::solids(tile);
+        let walls = outlines.iter().flat_map(|f| {
             (0..f.len()).map(move |i| Wall {
                 a: f[i],
                 b: f[(i + 1) % f.len()],
             })
         });
-        let posts = props::posts(tile).into_iter().map(|(at, radius)| Post {
-            at,
-            radius: f64::from(radius),
-        });
+        let props = props::posts(tile)
+            .into_iter()
+            .map(|(at, r)| (at, f64::from(r)));
+        let posts = props.chain(columns).map(|(at, radius)| Post { at, radius });
         let solids = Solids::new(walls.collect(), posts.collect());
         self.tiles.insert((tile.tx, tile.tz), solids);
     }

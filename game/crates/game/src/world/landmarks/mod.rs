@@ -32,8 +32,17 @@
 //! `https://api.openstreetmap.org/api/0.6/map?bbox=west,south,east,north`
 //! for a small box round the building, take each part's nodes through
 //! [`pitstop_core::geo::to_local`] less `at`, simplify to half a meter and
-//! cite the ways in the file. The car and the camera stop at the replaced
-//! map outlines, which stay in the tile, so keep the ground floor on them.
+//! cite the ways in the file.
+//!
+//! # What stops the car
+//!
+//! Declare the ground floor with `kit.solid(outline)` for each wall that
+//! stands on the ground, and `kit.posts(points, radius)` for columns and
+//! posts standing clear: they stop the car and the camera in place of the
+//! replaced map outlines. Leave out what stands above the ground (canopies,
+//! bridges, roofs), walls hidden inside others, and paving or steps lower
+//! than a curb. A landmark that declares no outline stops the car at the
+//! map's.
 //!
 //! # Checking it
 //!
@@ -85,10 +94,15 @@ mod tech_museum;
 mod tower_hall;
 
 use super::{corner, Geometry, Part};
-use bevy::{camera::visibility::VisibilityRange, log::debug, math::DVec3};
-use kit::{Ground, Kit};
+use bevy::{
+    camera::visibility::VisibilityRange,
+    log::debug,
+    math::{DVec2, DVec3},
+};
+use kit::{Ground, Kit, Solid};
 use pitstop_core::geo::to_local;
 use pitstop_map::tile::{inside, tile_of, Building, Tile};
+use std::sync::OnceLock;
 
 /// Small parts show within this many meters of the camera, measured to
 /// their middle. They go at once rather than fade: the shader measures a
@@ -174,12 +188,10 @@ pub fn replaced(buildings: &[Building]) -> Vec<bool> {
 /// the tile's `middle`.
 pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
     for landmark in LANDMARKS {
-        let p = landmark.point();
-        if tile_of(p.x, p.y) != (tile.tx, tile.tz)
-            || !tile.buildings.iter().any(|b| landmark.replaces(b))
-        {
+        if !stands_in(landmark, tile) {
             continue;
         }
+        let p = landmark.point();
         let corner = corner((tile.tx, tile.tz));
         let height = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
         let ground = Ground {
@@ -194,6 +206,64 @@ pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
         add(Part::Building, body);
         add(Part::Detail, kit.fine.geometry);
     }
+}
+
+/// Whether a landmark draws in `tile`: its point is there, and so is a map
+/// building it stands in for.
+fn stands_in(landmark: &Landmark, tile: &Tile) -> bool {
+    let p = landmark.point();
+    tile_of(p.x, p.y) == (tile.tx, tile.tz) && tile.buildings.iter().any(|b| landmark.replaces(b))
+}
+
+/// What each landmark declares it stands on, worked out once.
+fn declared() -> &'static [Solid] {
+    static SOLIDS: OnceLock<Vec<Solid>> = OnceLock::new();
+    SOLIDS.get_or_init(|| {
+        LANDMARKS
+            .iter()
+            .map(|landmark| {
+                let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
+                (landmark.build)(&mut kit);
+                kit.solids
+            })
+            .collect()
+    })
+}
+
+/// What stops the car and the camera in `tile`, in world meters: the
+/// outlines of its map buildings but for those a landmark that declares
+/// its own ground floor stands in for, and the outlines and posts (with
+/// their radius) of the landmarks it draws.
+pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
+    let declared = declared();
+    let own = |b: &Building| {
+        LANDMARKS
+            .iter()
+            .zip(declared)
+            .any(|(l, s)| !s.outlines.is_empty() && l.replaces(b))
+    };
+    let mut outlines: Vec<Vec<DVec2>> = tile
+        .buildings
+        .iter()
+        .filter(|b| !own(b))
+        .map(|b| b.footprint.clone())
+        .collect();
+    let mut posts = Vec::new();
+    for (landmark, solid) in LANDMARKS.iter().zip(declared) {
+        if !stands_in(landmark, tile) {
+            continue;
+        }
+        let p = landmark.point();
+        let world = |[x, z]: [f64; 2]| p + DVec2::new(x, z);
+        outlines.extend(
+            solid
+                .outlines
+                .iter()
+                .map(|o| o.iter().map(|&q| world(q)).collect()),
+        );
+        posts.extend(solid.posts.iter().map(|&(q, radius)| (world(q), radius)));
+    }
+    (outlines, posts)
 }
 
 /// Adds `more`'s triangles to `into`, which measure from the same point.
@@ -308,6 +378,40 @@ mod tests {
         assert_eq!((drawn[0].0, drawn[1].0), (Part::Building, Part::Detail));
         assert!(drawn.iter().all(|&(_, indices)| indices > 0));
         assert!(parts(&flat(street()[2..].to_vec())).is_empty());
+    }
+
+    #[test]
+    fn the_car_stops_at_a_landmarks_own_ground_floor() {
+        let tile = flat(street());
+        let (outlines, posts) = solids(&tile);
+        let hall = HALL.point();
+        let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
+        (HALL.build)(&mut kit);
+        let own = kit.solids;
+        // The map's two copies of City Hall give way to its own outlines;
+        // the other three buildings stay.
+        assert_eq!(outlines.len(), 3 + own.outlines.len());
+        assert!(!outlines.contains(&tile.buildings[0].footprint));
+        assert!(outlines.contains(&tile.buildings[2].footprint));
+        let first: Vec<DVec2> = own.outlines[0]
+            .iter()
+            .map(|&[x, z]| hall + DVec2::new(x, z))
+            .collect();
+        assert!(outlines.contains(&first));
+        assert_eq!(posts.len(), own.posts.len());
+        // Where it does not draw, it adds nothing.
+        let elsewhere = flat(street()[2..].to_vec());
+        assert_eq!(
+            solids(&elsewhere),
+            (
+                elsewhere
+                    .buildings
+                    .iter()
+                    .map(|b| b.footprint.clone())
+                    .collect(),
+                Vec::new()
+            )
+        );
     }
 
     #[test]

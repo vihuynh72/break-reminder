@@ -70,6 +70,7 @@ fn build(kit: &mut Kit) {
         0.42,
         [STONE, INK],
     );
+    kit.solid(&rect([-20.7, -34.2], [9.0, 0.9], -31.1 + 90.0));
 }
 
 /// The rotunda: a glass drum under a white band and a louvred glass dome,
@@ -90,6 +91,8 @@ fn rotunda(kit: &mut Kit) {
     kit.fine
         .columns(&circle(MIDDLE, 17.1, 12), 0.6, 0.0, 11.8, WHITE);
     kit.fine.ribs(&DOME, 16, [0.35, 0.25], WHITE);
+    kit.solid(&circle(MIDDLE, 15.0, 32));
+    kit.posts(&circle(MIDDLE, 17.1, 12), 0.3);
 }
 
 /// A point `along` m south down the tower's west face from its north end
@@ -164,6 +167,21 @@ fn tower(kit: &mut Kit) {
         let y = 6.0 + 4.1 * f64::from(floor) - 1.0;
         kit.fine.extrude(&shade, y, y + 0.25, ALUMINIUM, ALUMINIUM);
     }
+    let ground_floor = [
+        &SLAB[..],
+        &SOUTH_STAIR,
+        &SOUTH_END,
+        &north,
+        &MAST,
+        &MAST_FOOT,
+        &PIER,
+        &EAST_WING,
+        &LOBBY,
+        &ARCADE,
+    ];
+    for outline in ground_floor {
+        kit.solid(outline);
+    }
 }
 
 /// The council wing: three floors of white offices behind a curved stone
@@ -187,6 +205,16 @@ fn council_wing(kit: &mut Kit) {
     ];
     kit.fine
         .columns(&stations(&edge, 8.0), 0.4, 0.0, 8.0, WHITE);
+    for outline in [
+        &WING[..],
+        &WING_STONE,
+        &WING_BOX,
+        &WING_BOX_WEST,
+        &WING_STAIR,
+    ] {
+        kit.solid(outline);
+    }
+    kit.posts(&stations(&edge, 8.0), 0.2);
 }
 
 // Outlines from OpenStreetMap, in meters from the middle of the rotunda.
