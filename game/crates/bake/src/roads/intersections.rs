@@ -28,13 +28,20 @@ pub fn reach(arms: &[Arm]) -> Vec<f64> {
     corners(arms).0
 }
 
-/// For each arm, how far to cut it back, and the outline of the node: the
+/// For each arm, how far to cut it back, at least its `least` meters where
+/// the arm is long enough (none when empty), and the outline of the node: the
 /// cut ends of the roads joined through the curb corners between them.
-pub fn shape(arms: &[Arm]) -> (Vec<f64>, Vec<DVec2>) {
+pub fn shape(arms: &[Arm], least: &[f64]) -> (Vec<f64>, Vec<DVec2>) {
     let n = arms.len();
     let lens: Vec<f64> = arms.iter().map(|a| geom::length(a.line)).collect();
     let (reach, order, corners) = corners(arms);
-    let trim: Vec<f64> = (0..n).map(|i| reach[i].min(lens[i] * MAX_SHARE)).collect();
+    let trim: Vec<f64> = (0..n)
+        .map(|i| {
+            reach[i]
+                .max(least.get(i).copied().unwrap_or(0.0))
+                .min(lens[i] * MAX_SHARE)
+        })
+        .collect();
     if n == 1 {
         return (trim.clone(), end_outline(&arms[0], trim[0]));
     }
@@ -173,7 +180,7 @@ mod tests {
                 half_width: h,
             })
             .collect();
-        let (trim, outline) = shape(&arms);
+        let (trim, outline) = shape(&arms, &[]);
         // The east-west road (12 m wide) stops at the north-south road's curb, 4 m out.
         assert!((trim[0] - 5.0).abs() < 1e-9 && (trim[1] - 7.0).abs() < 1e-9);
         assert_eq!(outline.len(), 12);
@@ -199,7 +206,7 @@ mod tests {
                 half_width: 3.0,
             },
         ];
-        let (trim, _) = shape(&arms);
+        let (trim, _) = shape(&arms, &[]);
         assert!((trim[0] - 13.5).abs() < 1e-9);
     }
 }

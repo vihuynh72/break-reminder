@@ -31,6 +31,91 @@ impl Layout {
     pub fn width(&self) -> f32 {
         self.0.iter().map(|s| s.width).sum()
     }
+
+    /// Where lanes line up when their count changes along a road, in meters
+    /// right of its middle: the line between the two directions, or on a
+    /// one-way road the left edge of its drive lanes.
+    pub fn anchor(&self, oneway: bool) -> f64 {
+        let mut x = -f64::from(self.width()) / 2.0;
+        for s in &self.0 {
+            let drive = s.kind == Some(LaneKind::Drive);
+            if !oneway && s.kind.is_none() {
+                return x + f64::from(s.width) / 2.0;
+            }
+            if drive && (oneway || s.forward) {
+                return x;
+            }
+            x += f64::from(s.width);
+        }
+        0.0
+    }
+
+    /// The middle of each drive lane, meters right of the anchor, and
+    /// whether it runs forward.
+    pub fn drive(&self, oneway: bool) -> Vec<(f64, bool)> {
+        let mut x = -f64::from(self.width()) / 2.0 - self.anchor(oneway);
+        let mut out = Vec::new();
+        for s in &self.0 {
+            if s.kind == Some(LaneKind::Drive) {
+                out.push((x + f64::from(s.width) / 2.0, s.forward));
+            }
+            x += f64::from(s.width);
+        }
+        out
+    }
+}
+
+/// How far to move each segment sideways so its lanes line up with the
+/// next piece of the same road where only two segments meet. `next` lists,
+/// for each segment, the pieces it runs on into and whether they run the
+/// same way. Each run of pieces lines up on the anchor most of its length
+/// already has.
+pub fn shifts(
+    layouts: &[Layout],
+    oneway: &[bool],
+    lens: &[f64],
+    next: &[Vec<(usize, bool)>],
+) -> Vec<f64> {
+    let mut shift = vec![0.0; layouts.len()];
+    let mut seen = vec![false; layouts.len()];
+    for start in 0..layouts.len() {
+        if seen[start] || next[start].is_empty() {
+            continue;
+        }
+        seen[start] = true;
+        // Each piece and +1 or -1 as it runs with or against the first.
+        let mut run = vec![(start, 1.0)];
+        let mut i = 0;
+        while i < run.len() {
+            let (s, sign) = run[i];
+            for &(t, same) in &next[s] {
+                if !seen[t] {
+                    seen[t] = true;
+                    run.push((t, if same { sign } else { -sign }));
+                }
+            }
+            i += 1;
+        }
+        let anchor = |s: usize| layouts[s].anchor(oneway[s]);
+        let mut by: Vec<(f64, f64)> = run
+            .iter()
+            .map(|&(s, sign)| (sign * anchor(s), lens[s]))
+            .collect();
+        by.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let half = by.iter().map(|b| b.1).sum::<f64>() / 2.0;
+        let mut sum = 0.0;
+        let median = by
+            .iter()
+            .find(|b| {
+                sum += b.1;
+                sum >= half
+            })
+            .map_or(0.0, |b| b.0);
+        for &(s, sign) in &run {
+            shift[s] = sign * median - anchor(s);
+        }
+    }
+    shift
 }
 
 fn lane_width(class: RoadClass) -> f32 {
