@@ -103,11 +103,6 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
-    /// The connection at the end of the lane the car is on.
-    pub fn next(&self) -> Option<ConnId> {
-        self.route.front().copied()
-    }
-
     pub fn holds(&self, c: ConnId) -> bool {
         self.held.iter().any(|h| h.conn == c)
     }

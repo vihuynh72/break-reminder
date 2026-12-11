@@ -6,6 +6,7 @@ use crate::personality::Personality;
 use crate::vehicle::Edge;
 use crate::{Blinker, Event};
 use pitstop_map::fixtures::grid_city;
+use pitstop_map::graph::{Control, Turn};
 
 #[test]
 fn yields_at_stop_sign() {
@@ -213,4 +214,104 @@ fn bumped_car_recovers() {
         "at z {:.2}",
         v.pos.z
     );
+}
+
+#[test]
+fn two_way_stop_lets_the_major_road_flow() {
+    // The middle of the grid becomes a two-way stop: east-west runs on and
+    // north-south stops.
+    let mut g = grid_city(2);
+    let node = 4;
+    g.nodes[node].control = Control::Stop;
+    for k in 0..g.connections.len() {
+        let c = &g.connections[k];
+        let p = &g.lanes[c.from as usize].path;
+        let north_south = (p[1] - p[0]).x.abs() < 1.0;
+        g.connections[k].stop = c.node as usize == node && north_south;
+    }
+    let mut sim = manual(g);
+    let g = sim.net.g.clone();
+    let lanes = sim.net.node_in[node].clone();
+    let heading =
+        |l: LaneId| flat(g.lanes[l as usize].path[1] - g.lanes[l as usize].path[0]).normalize();
+    let straight = |l: LaneId| {
+        let out = &g.lanes[l as usize].outgoing;
+        *out.iter()
+            .find(|&&c| g.connections[c as usize].turn == Turn::Straight)
+            .unwrap()
+    };
+    let east = *lanes.iter().find(|&&l| heading(l).x > 0.9).unwrap();
+    let south = *lanes.iter().find(|&&l| heading(l).y > 0.9).unwrap();
+    let (major, minor) = (straight(east), straight(south));
+    let len = sim.net.len(Edge::Lane(east));
+    let waiting = place(&mut sim, south, len - 3.0, 0.0, calm(), Some(minor));
+    let flowing: Vec<u32> = [24.0, 54.0, 84.0]
+        .map(|ahead| place(&mut sim, east, len - ahead, 11.0, calm(), Some(major)))
+        .into();
+    let (mut slowest, mut crossed, mut waited) = (f64::INFINITY, Vec::new(), None);
+    run(&mut sim, 0.0, 25.0, &player_far(), |sim, t| {
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
+        for &id in &flowing {
+            let v = car(sim, id);
+            if v.d.edge == Edge::Lane(east) && sim.net.len(v.d.edge) - v.d.s < 40.0 {
+                slowest = slowest.min(v.speed);
+            }
+            if v.d.edge == Edge::Conn(major) && !crossed.contains(&id) {
+                crossed.push(id);
+            }
+        }
+        let v = car(sim, waiting);
+        if v.d.edge == Edge::Conn(minor) && waited.is_none() {
+            waited = Some((t, crossed.len()));
+        }
+    });
+    assert!(slowest > 9.0, "the major road slowed to {slowest:.2} m/s");
+    assert_eq!(waited.map(|(_, n)| n), Some(3), "crossed before the gap");
+}
+
+/// A car driving to the end of the two-lane road, a dead end, with the
+/// player facing west at `x`. Returns, for each second, whether the car is
+/// still there and how far it is from the end.
+fn to_the_end(sim: &mut TrafficSim, t0: f64, secs: u32, player: &PlayerObs) -> Vec<Option<f64>> {
+    let mut seen = Vec::new();
+    for k in 0..secs * 60 {
+        sim.step(DT, t0 + f64::from(k) * DT, HOUR, player);
+        if k % 60 == 59 {
+            seen.push(sim.vehicles().first().map(|v| 600.0 - v.d.s));
+        }
+    }
+    seen
+}
+
+#[test]
+fn dead_ends_empty_out_of_sight() {
+    let cfg = TrafficConfig {
+        level: TrafficLevel::None,
+        radius_m: 5000.0,
+        ..TrafficConfig::default()
+    };
+    let facing_west = |x: f64| PlayerObs {
+        yaw: std::f64::consts::FRAC_PI_2,
+        ..player_at(x, 0.0)
+    };
+    // Unseen, the car is gone once it reaches the end.
+    let mut sim = TrafficSim::new(Arc::new(two_lane_road()), cfg);
+    sim.add(1, 520.0, 12.0, crate::Kind::Sedan, calm());
+    let seen = to_the_end(&mut sim, 0.0, 15, &facing_west(-200.0));
+    assert_eq!(seen.last(), Some(&None), "{seen:?}");
+    // Watched, it stops at the end and waits, then goes once out of sight.
+    let mut sim = TrafficSim::new(Arc::new(two_lane_road()), cfg);
+    sim.add(1, 520.0, 12.0, crate::Kind::Sedan, calm());
+    let seen = to_the_end(&mut sim, 0.0, 30, &facing_west(700.0));
+    let left = seen
+        .last()
+        .copied()
+        .flatten()
+        .expect("removed while in sight");
+    assert!(left < 4.0, "{left:.2} m from the end");
+    let looking_away = PlayerObs {
+        yaw: -std::f64::consts::FRAC_PI_2,
+        ..facing_west(700.0)
+    };
+    assert_eq!(to_the_end(&mut sim, 30.0, 1, &looking_away), [None]);
 }

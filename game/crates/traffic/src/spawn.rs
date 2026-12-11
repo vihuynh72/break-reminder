@@ -91,7 +91,7 @@ impl TrafficSim {
         sp.lanes.clear();
         let mut total = 0.0;
         for (id, lane) in g.lanes.iter().enumerate() {
-            if lane.kind != LaneKind::Drive || lane.path.len() < 2 {
+            if lane.kind != LaneKind::Drive || lane.path.len() < 2 || self.net.doomed[id] {
                 continue;
             }
             let mid = (lane.path[0] + lane.path[lane.path.len() - 1]) / 2.0;
@@ -110,9 +110,17 @@ impl TrafficSim {
         let mut extra = self.vehicles.len() as f64 > self.spawn.target + 5.0;
         let mut i = 0;
         while i < self.vehicles.len() {
-            let p = self.vehicles[i].pos;
+            let (p, d) = (self.vehicles[i].pos, &self.vehicles[i].d);
             let far = flat_dist(p, player.pos) > self.cfg.radius_m + 30.0;
-            if (far || extra) && !visible(player, p) {
+            // A car at a dead end, or queued on its last lane, has nowhere to go.
+            let stuck = match d.edge {
+                Edge::Lane(l) => {
+                    let end = self.net.g.lanes[l as usize].outgoing.is_empty();
+                    end && (self.net.len(d.edge) - d.s < 30.0 || self.vehicles[i].speed < 0.5)
+                }
+                Edge::Conn(_) => false,
+            };
+            if (far || extra || stuck) && !visible(player, p) {
                 extra = false;
                 self.remove(i);
             } else {

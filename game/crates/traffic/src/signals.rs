@@ -1,7 +1,7 @@
 //! Stop lines: signals, stop signs and closures, and the reservations that
 //! keep cars on paths that touch out of an intersection at the same time.
 
-use crate::idm::S0;
+use crate::idm::{B_COMF, S0};
 use crate::net::{curvature, flat};
 use crate::sim::TrafficSim;
 use crate::vehicle::{Edge, Hold};
@@ -171,7 +171,8 @@ impl TrafficSim {
 
     /// Whether car `i` has room beyond `c`, the `k`th connection on its route
     /// and `start` meters ahead, so it never stops inside an intersection: no
-    /// car and no closed line within a car's length after it.
+    /// car and no closed line within a car's length after it. A moving car
+    /// counts as far on as it would be once stopped.
     fn exit_clear(&self, i: usize, c: ConnId, k: usize, start: f64, t: f64) -> bool {
         let v = &self.vehicles[i];
         let to = self.net.to(c);
@@ -182,7 +183,9 @@ impl TrafficSim {
         let (mut edge, mut room, mut j) = (Edge::Lane(to), 0.0, k + 1);
         loop {
             if let Some(e) = self.range(edge).last() {
-                return room + e.s - f64::from(self.car(e).length) >= need;
+                let car = self.car(e);
+                let stops_in = car.speed * car.speed / (2.0 * B_COMF);
+                return room + e.s - f64::from(car.length) + stops_in >= need;
             }
             room += self.net.len(edge);
             if room >= need {
