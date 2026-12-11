@@ -16,6 +16,8 @@ mod ways;
 mod check;
 #[cfg(test)]
 mod svg;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
