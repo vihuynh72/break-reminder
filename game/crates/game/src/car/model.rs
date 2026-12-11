@@ -2,7 +2,7 @@
 //! scripts beside it), placed from the telemetry: the body from the car's
 //! pose, and the wheels where the suspension holds them, steered and turning.
 
-use super::{cockpit, Player};
+use super::{cockpit, lights, Player};
 use crate::origin::WorldPos;
 use bevy::{math::DVec3, prelude::*, world_serialization::WorldInstanceReady};
 use pitstop_vehicle::CarSpec;
@@ -34,7 +34,8 @@ pub fn spawn(mut commands: Commands, assets: Res<AssetServer>, player: Res<Playe
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(PATH))),
         ))
         .observe(tag)
-        .observe(cockpit::tag);
+        .observe(cockpit::tag)
+        .observe(lights::tag);
 }
 
 fn tag(
