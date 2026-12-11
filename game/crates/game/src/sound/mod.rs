@@ -14,6 +14,7 @@ use crate::camera::View;
 use crate::car::Player;
 use crate::input::Switches;
 use crate::ipc::Received;
+use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
 use crate::Args;
 use bevy::{math::DVec3, prelude::*, window::PrimaryWindow};
@@ -79,6 +80,7 @@ fn start(world: &mut World) {
         synth: Synth::new(world.resource::<Player>().spec.engine.redline_rpm as f32),
         rx,
         count: 0,
+        right: None,
     };
     let short = DeviceSinkBuilder::from_default_device().and_then(|b| {
         b.with_buffer_size(BufferSize::Fixed(DEVICE_BUFFER))
@@ -102,12 +104,27 @@ fn start(world: &mut World) {
     });
 }
 
+/// Where the view hears from: its place and the way its right points.
+struct Ear {
+    at: DVec3,
+    right: DVec3,
+}
+
+impl Ear {
+    /// From -1 at the left to 1 at the right, for a sound at `p`.
+    fn pan(&self, p: DVec3) -> f32 {
+        (p - self.at).normalize_or_zero().dot(self.right) as f32
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn feed(
     mut feed: ResMut<Feed>,
     player: Res<Player>,
     (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
     (time, fixed): (Res<Time<Real>>, Res<Time<Fixed>>),
     window: Option<Single<&Window, With<PrimaryWindow>>>,
+    camera: Option<Single<(&WorldPos, &Transform), With<OriginFocus>>>,
     mut received: MessageReader<Received>,
     mut cues: MessageReader<SoundCue>,
 ) {
@@ -124,9 +141,25 @@ fn feed(
     };
     let dt = fixed.timestep().as_secs_f64();
     let p = &*player;
+    let ear = camera.map_or_else(
+        || Ear {
+            at: p.now.pos,
+            right: p.now.rot * DVec3::X,
+        },
+        |c| Ear {
+            at: c.0 .0,
+            right: (c.1.rotation * Vec3::X).as_dvec3(),
+        },
+    );
+    // The engine bay at the front and the tailpipes at the back, in the
+    // car's frame: x right, y up, z back.
+    let half = p.spec.half_extents.y;
+    let bay = p.now.pos + p.now.rot * DVec3::new(0.0, 0.6, 0.6 - half);
+    let pipes = p.now.pos + p.now.rot * DVec3::new(0.0, 0.3, half);
     let mut frame = frame(&p.spec, &p.before, &p.now, &p.controls, &p.assists, dt);
     frame.horn = switches.horn;
     frame.chase = view.chase;
+    frame.pan = [ear.pan(bay), ear.pan(pipes)];
     frame.gain = feed.volume * f32::from(u8::from(shown)) * fade as f32;
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();
@@ -138,28 +171,34 @@ fn feed(
         .see(&p.before, &p.now, p.controls.throttle, dt, send);
     for cue in cues.read() {
         let near = (HALF_DISTANCE / (HALF_DISTANCE + cue.at.distance(p.now.pos))) as f32;
-        let strength = cue.strength.clamp(0.0, 1.0) * near;
+        let (strength, pan) = (cue.strength.clamp(0.0, 1.0) * near, ear.pan(cue.at));
         send(match cue.kind {
             CueKind::Horn { seconds } => Cue::Horn {
                 seconds,
                 gain: strength,
+                pan,
             },
-            CueKind::Hit => Cue::Hit(strength),
+            CueKind::Hit => Cue::Hit { strength, pan },
         });
     }
 }
 
-/// The synthesizer as a source for the device, fed from the game.
+/// The synthesizer as a stereo source for the device, fed from the game:
+/// left, then right.
 struct Voice {
     synth: Synth,
     rx: Receiver<Packet>,
     count: u32,
+    right: Option<Sample>,
 }
 
 impl Iterator for Voice {
     type Item = Sample;
 
     fn next(&mut self) -> Option<Sample> {
+        if let Some(right) = self.right.take() {
+            return Some(right);
+        }
         if self.count.is_multiple_of(dsp::BLOCK) {
             for message in self.rx.try_iter() {
                 match message {
@@ -169,7 +208,9 @@ impl Iterator for Voice {
             }
         }
         self.count = self.count.wrapping_add(1);
-        Some(self.synth.next())
+        let [left, right] = self.synth.next();
+        self.right = Some(right);
+        Some(left)
     }
 }
 
@@ -179,7 +220,7 @@ impl Source for Voice {
     }
 
     fn channels(&self) -> ChannelCount {
-        ChannelCount::MIN
+        ChannelCount::new(2).unwrap()
     }
 
     fn sample_rate(&self) -> SampleRate {

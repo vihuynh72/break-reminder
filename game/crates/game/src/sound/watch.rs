@@ -3,6 +3,7 @@
 
 use super::dsp::smoothstep;
 use super::synth::{Cue, Frame};
+use bevy::math::DVec3;
 use pitstop_vehicle::{Assists, CarSpec, Controls, Telemetry};
 
 /// A change of velocity over one step beyond this is a hit, m/s².
@@ -85,10 +86,16 @@ impl Watch {
             send(Cue::Clunk((0.4 + 0.6 * throttle) as f32));
         }
         self.shifting = shifting;
-        let jolt = (now.vel - before.vel).length() / dt;
+        let change = now.vel - before.vel;
+        let jolt = change.length() / dt;
         if jolt > HIT && self.quiet <= 0.0 {
             self.quiet = 0.25;
-            send(Cue::Hit(((jolt - HIT) / 250.0).min(1.0) as f32));
+            // What was hit pushed the car away from it.
+            let side = -change.normalize().dot(now.rot * DVec3::X);
+            send(Cue::Hit {
+                strength: ((jolt - HIT) / 250.0).min(1.0) as f32,
+                pan: side as f32,
+            });
         }
     }
 }
