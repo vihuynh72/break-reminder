@@ -4,7 +4,7 @@ use crate::graph::{RoadGraph, Segment};
 use crate::index::{flat, Grid};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
 use glam::{DVec2, DVec3};
-use pitstop_core::ground::{Ground, Surface};
+use pitstop_core::ground::{Contact, Ground, Surface};
 use std::{collections::HashMap, sync::Arc};
 
 pub struct MapGround {
@@ -114,30 +114,28 @@ impl MapGround {
 }
 
 impl Ground for MapGround {
-    fn height(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
-        self.level(x, z, near_y).map(|level| match level {
-            Level::Terrain(y) | Level::Deck(y, _) => y,
-        })
-    }
-
-    fn normal(&self, x: f64, z: f64, near_y: f64) -> DVec3 {
-        match self.level(x, z, near_y) {
-            Some(Level::Deck(_, normal)) => normal,
-            Some(Level::Terrain(y)) => {
+    fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
+        Some(match self.level(x, z, near_y)? {
+            Level::Deck(height, normal) => Contact {
+                height,
+                normal,
+                surface: Surface::Asphalt,
+            },
+            Level::Terrain(height) => {
                 const E: f64 = 0.5;
-                let h = |dx: f64, dz: f64| self.terrain(x + dx, z + dz).unwrap_or(y);
-                DVec3::new(h(-E, 0.0) - h(E, 0.0), 2.0 * E, h(0.0, -E) - h(0.0, E)).normalize()
+                let h = |dx: f64, dz: f64| self.terrain(x + dx, z + dz).unwrap_or(height);
+                Contact {
+                    height,
+                    normal: DVec3::new(h(-E, 0.0) - h(E, 0.0), 2.0 * E, h(0.0, -E) - h(0.0, E))
+                        .normalize(),
+                    surface: if self.on_road(x, z) {
+                        Surface::Asphalt
+                    } else {
+                        Surface::Grass
+                    },
+                }
             }
-            None => DVec3::Y,
-        }
-    }
-
-    fn surface(&self, x: f64, z: f64, near_y: f64) -> Surface {
-        match self.level(x, z, near_y) {
-            Some(Level::Deck(..)) => Surface::Asphalt,
-            Some(Level::Terrain(_)) if self.on_road(x, z) => Surface::Asphalt,
-            _ => Surface::Grass,
-        }
+        })
     }
 }
 
@@ -200,19 +198,49 @@ mod tests {
         let mut ground = MapGround::new(Arc::new(graph));
         ground.add_tile(&flat_tile(0, -1));
 
-        assert_eq!(ground.height(10.0, -60.0, 6.5), Some(6.0));
-        assert_eq!(ground.height(10.0, -60.0, 0.5), Some(0.0));
-        assert_eq!(ground.normal(10.0, -60.0, 6.5), DVec3::Y);
-        assert_eq!(ground.surface(10.0, -60.0, 6.5), Surface::Asphalt);
-        assert_eq!(ground.surface(10.0, -60.0, 0.5), Surface::Grass);
+        let deck = ground.contact(10.0, -60.0, 6.5).unwrap();
+        assert_eq!(deck.height, 6.0);
+        assert_eq!(deck.normal, DVec3::Y);
+        assert_eq!(deck.surface, Surface::Asphalt);
+        let terrain = ground.contact(10.0, -60.0, 0.5).unwrap();
+        assert_eq!(terrain.height, 0.0);
+        assert_eq!(terrain.normal, DVec3::Y);
+        assert_eq!(terrain.surface, Surface::Grass);
+    }
+
+    #[test]
+    fn contact_on_sloped_bridge_comes_from_one_level() {
+        let mut graph = grid_city(1);
+        graph.segments[0].bridge = true;
+        graph.segments[0].centerline[0].y = 6.0;
+        graph.segments[0].centerline[1].y = 18.0;
+        let (a, b) = (
+            graph.segments[0].centerline[0],
+            graph.segments[0].centerline[1],
+        );
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+
+        let (x, z) = (10.0, a.z);
+        let deck_y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+        let deck = ground.contact(x, z, deck_y).unwrap();
+        assert!((deck.height - deck_y).abs() < 1e-9);
+        let up = DVec3::new(a.y - b.y, b.x - a.x, 0.0).normalize();
+        assert!(deck.normal.abs_diff_eq(up, 1e-9));
+        assert_eq!(deck.surface, Surface::Asphalt);
+
+        let terrain = ground.contact(x, z, 0.0).unwrap();
+        assert_eq!(terrain.height, 0.0);
+        assert_eq!(terrain.normal, DVec3::Y);
+        assert_eq!(terrain.surface, Surface::Grass);
     }
 
     #[test]
     fn no_ground_outside_pack() {
         let mut ground = MapGround::new(Arc::new(grid_city(3)));
         ground.add_tile(&flat_tile(0, 0));
-        assert_eq!(ground.height(10.0, 10.0, 0.0), Some(0.0));
-        assert_eq!(ground.height(10_000.0, 0.0, 0.0), None);
+        assert_eq!(ground.contact(10.0, 10.0, 0.0).map(|c| c.height), Some(0.0));
+        assert!(ground.contact(10_000.0, 0.0, 0.0).is_none());
     }
 
     #[test]
@@ -227,9 +255,18 @@ mod tests {
         ];
         let mut ground = MapGround::new(Arc::new(graph));
         ground.add_tile(&flat_tile(0, -1));
-        assert_eq!(ground.surface(60.0, -30.0, 0.0), Surface::Asphalt);
-        assert_eq!(ground.surface(60.0, -60.0, 0.0), Surface::Asphalt);
-        assert_eq!(ground.surface(30.0, -30.0, 0.0), Surface::Grass);
+        assert_eq!(
+            ground.contact(60.0, -30.0, 0.0).unwrap().surface,
+            Surface::Asphalt
+        );
+        assert_eq!(
+            ground.contact(60.0, -60.0, 0.0).unwrap().surface,
+            Surface::Asphalt
+        );
+        assert_eq!(
+            ground.contact(30.0, -30.0, 0.0).unwrap().surface,
+            Surface::Grass
+        );
     }
 
     #[test]
@@ -239,7 +276,7 @@ mod tests {
         tile.terrain.heights = vec![0.0, 512.0, 0.0, 512.0];
         let mut ground = MapGround::new(Arc::new(grid_city(1)));
         ground.add_tile(&tile);
-        let normal = ground.normal(100.0, 100.0, 0.0);
+        let normal = ground.contact(100.0, 100.0, 0.0).unwrap().normal;
         assert!(normal.abs_diff_eq(DVec3::new(-1.0, 1.0, 0.0).normalize(), 1e-9));
     }
 }

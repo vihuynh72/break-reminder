@@ -32,18 +32,19 @@ pub fn cast(
     let mut t = 0.0;
     for _ in 0..3 {
         let p = mount + down * t;
-        t += (p.y - ground.height(p.x, p.z, near_y)?) / -down.y;
+        t += (p.y - ground.contact(p.x, p.z, near_y)?.height) / -down.y;
     }
     let length = t - spec.tire.radius;
     if length > spec.travel {
         return None;
     }
     let point = mount + down * t;
+    let contact = ground.contact(point.x, point.z, near_y)?;
     Some(Hit {
         length,
         point,
-        normal: ground.normal(point.x, point.z, near_y),
-        surface: ground.surface(point.x, point.z, near_y),
+        normal: contact.normal,
+        surface: contact.surface,
     })
 }
 
@@ -59,19 +60,13 @@ pub fn force(spec: &AxleSpec, length: f64, rate: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::spec::{coupe90, GRAVITY};
-    use pitstop_core::ground::FlatGround;
+    use pitstop_core::ground::{Contact, FlatGround};
 
     struct NoGround;
 
     impl Ground for NoGround {
-        fn height(&self, _: f64, _: f64, _: f64) -> Option<f64> {
+        fn contact(&self, _: f64, _: f64, _: f64) -> Option<Contact> {
             None
-        }
-        fn normal(&self, _: f64, _: f64, _: f64) -> DVec3 {
-            DVec3::Y
-        }
-        fn surface(&self, _: f64, _: f64, _: f64) -> Surface {
-            Surface::Asphalt
         }
     }
 
