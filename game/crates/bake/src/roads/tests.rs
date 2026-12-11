@@ -215,6 +215,9 @@ fn town() -> Raw {
         trees: vec![],
         buildings: vec![],
         dem,
+        cover: vec![],
+        land_use: vec![],
+        neighborhoods: vec![],
     }
 }
 

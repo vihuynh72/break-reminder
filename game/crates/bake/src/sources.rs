@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
 use pitstop_core::geo::{to_latlon, to_local};
+use pitstop_map::tile::Neighborhood;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
@@ -82,36 +83,42 @@ const DRIVEABLE: &str = "motorway|motorway_link|trunk|trunk_link|primary|primary
 /// public server's time limits.
 const OSM_PIECE: f64 = 0.04;
 
-pub fn osm(f: &Fetcher, b: &Bbox) -> Result<Osm, String> {
+/// The Overpass pieces covering `b`: row, column and `s,w,n,e`.
+fn osm_pieces(b: &Bbox) -> Vec<(usize, usize, String)> {
     let rows = ((b.n - b.s) / OSM_PIECE).ceil() as usize;
     let cols = ((b.e - b.w) / OSM_PIECE).ceil() as usize;
     let lat = |r: usize| b.s + (b.n - b.s) * r as f64 / rows as f64;
     let lon = |c: usize| b.w + (b.e - b.w) * c as f64 / cols as f64;
-    let mut osm = Osm::default();
+    let mut pieces = Vec::new();
     for r in 0..rows {
         for c in 0..cols {
-            let query = format!(
-                "[out:json][timeout:900][bbox:{},{},{},{}];\
-                 way[highway~\"^({DRIVEABLE})$\"][area!=yes]->.roads;\
-                 (.roads;.roads>;node[highway~\"^(traffic_signals|stop|crossing)$\"];\
-                 rel[type=restriction];);out body;",
-                lat(r),
-                lon(c),
-                lat(r + 1),
-                lon(c + 1)
-            );
-            let key = format!("osm/overpass_{r}_{c}.json");
-            let piece = f.get(
-                "osm (Overpass)",
-                &key,
-                OVERPASS,
-                &[("data", query)],
-                parse_overpass,
-            )?;
-            osm.nodes.extend(piece.nodes);
-            osm.ways.extend(piece.ways);
-            osm.restrictions.extend(piece.restrictions);
+            let bbox = format!("{},{},{},{}", lat(r), lon(c), lat(r + 1), lon(c + 1));
+            pieces.push((r, c, bbox));
         }
+    }
+    pieces
+}
+
+pub fn osm(f: &Fetcher, b: &Bbox) -> Result<Osm, String> {
+    let mut osm = Osm::default();
+    for (r, c, bbox) in osm_pieces(b) {
+        let query = format!(
+            "[out:json][timeout:900][bbox:{bbox}];\
+             way[highway~\"^({DRIVEABLE})$\"][area!=yes]->.roads;\
+             (.roads;.roads>;node[highway~\"^(traffic_signals|stop|crossing)$\"];\
+             rel[type=restriction];);out body;"
+        );
+        let key = format!("osm/overpass_{r}_{c}.json");
+        let piece = f.get(
+            "osm (Overpass)",
+            &key,
+            OVERPASS,
+            &[("data", query)],
+            parse_overpass,
+        )?;
+        osm.nodes.extend(piece.nodes);
+        osm.ways.extend(piece.ways);
+        osm.restrictions.extend(piece.restrictions);
     }
     // Ways and restrictions across the edge between two pieces come in both.
     osm.ways.sort_by_key(|w| w.id);
@@ -181,6 +188,135 @@ fn parse_overpass(bytes: &[u8]) -> Result<Osm, String> {
         }
     }
     Ok(osm)
+}
+
+/// An OpenStreetMap way or multipolygon, for ground cover, rails and
+/// building types.
+pub struct OsmShape {
+    /// A way's id, or a relation's negated, so the two never collide.
+    pub id: i64,
+    pub tags: Tags,
+    /// A way's points, or a relation's outer rings, each closed.
+    pub parts: Vec<Vec<DVec2>>,
+}
+
+const COVER: &str = "\
+    wr[leisure~\"^(park|garden|dog_park|playground|pitch|track|golf_course)$\"];\
+    wr[landuse~\"^(grass|meadow|recreation_ground|village_green|cemetery|forest|reservoir|basin)$\"];\
+    wr[natural~\"^(water|wood|scrub|shrubbery|grassland)$\"];wr[waterway=riverbank];\
+    way[waterway~\"^(river|stream|canal)$\"];wr[amenity=parking];wr[place=square];\
+    wr[highway=pedestrian];wr[\"area:highway\"=pedestrian];\
+    way[railway~\"^(rail|light_rail|tram)$\"];wr[building][building!=yes];wr[building][name];";
+
+pub fn osm_shapes(f: &Fetcher, b: &Bbox) -> Result<Vec<OsmShape>, String> {
+    let mut shapes = Vec::new();
+    for (r, c, bbox) in osm_pieces(b) {
+        let query = format!("[out:json][timeout:900][bbox:{bbox}];({COVER});out body geom;");
+        let key = format!("osm/cover_{r}_{c}.json");
+        let source = "osm ground cover (Overpass)";
+        shapes.extend(f.get(source, &key, OVERPASS, &[("data", query)], parse_shapes)?);
+    }
+    // Shapes across the edge between two pieces come in both.
+    shapes.sort_by_key(|s| s.id);
+    shapes.dedup_by_key(|s| s.id);
+    Ok(shapes)
+}
+
+#[derive(Deserialize)]
+struct ShapesJson {
+    elements: Vec<ShapeElement>,
+    remark: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShapeElement {
+    #[serde(rename = "type")]
+    kind: String,
+    id: i64,
+    #[serde(default)]
+    tags: Tags,
+    #[serde(default)]
+    geometry: Vec<Option<LatLon>>,
+    #[serde(default)]
+    members: Vec<ShapeMember>,
+}
+
+#[derive(Deserialize)]
+struct ShapeMember {
+    #[serde(rename = "type")]
+    kind: String,
+    role: String,
+    #[serde(default)]
+    geometry: Vec<Option<LatLon>>,
+}
+
+#[derive(Deserialize)]
+struct LatLon {
+    lat: f64,
+    lon: f64,
+}
+
+fn parse_shapes(bytes: &[u8]) -> Result<Vec<OsmShape>, String> {
+    let json: ShapesJson =
+        serde_json::from_slice(bytes).map_err(|e| format!("malformed response: {e}"))?;
+    if let Some(remark) = json.remark {
+        return Err(format!("incomplete response: {remark}"));
+    }
+    let line = |id: i64, points: Vec<Option<LatLon>>| {
+        points
+            .into_iter()
+            .map(|p| p.map(|p| to_local(p.lat, p.lon)))
+            .collect::<Option<Vec<DVec2>>>()
+            .ok_or_else(|| format!("incomplete response: {id} has a point with no position"))
+    };
+    let mut shapes = Vec::new();
+    for e in json.elements {
+        let parts = match e.kind.as_str() {
+            "way" => vec![line(e.id, e.geometry)?],
+            "relation" => rings(
+                e.members
+                    .into_iter()
+                    .filter(|m| m.kind == "way" && m.role != "inner")
+                    .map(|m| line(e.id, m.geometry))
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => continue,
+        };
+        let id = if e.kind == "way" { e.id } else { -e.id };
+        shapes.push(OsmShape {
+            id,
+            tags: e.tags,
+            parts,
+        });
+    }
+    Ok(shapes)
+}
+
+/// Joins lines end to end into closed rings, dropping what never closes.
+fn rings(mut lines: Vec<Vec<DVec2>>) -> Vec<Vec<DVec2>> {
+    let mut rings = Vec::new();
+    while let Some(mut ring) = lines.pop() {
+        while let (Some(&start), Some(&end)) = (ring.first(), ring.last()) {
+            if start == end {
+                break;
+            }
+            let Some(k) = lines
+                .iter()
+                .position(|l| l.first() == Some(&end) || l.last() == Some(&end))
+            else {
+                break;
+            };
+            let mut next = lines.swap_remove(k);
+            if next.first() != Some(&end) {
+                next.reverse();
+            }
+            ring.extend(next.into_iter().skip(1));
+        }
+        if ring.len() > 3 && ring.first() == ring.last() {
+            rings.push(ring);
+        }
+    }
+    rings
 }
 
 // --- City of San José and Santa Clara County (ArcGIS map services) ----------
@@ -344,7 +480,7 @@ pub fn lights(f: &Fetcher, b: &Bbox) -> Result<Vec<Pole>, String> {
         .collect())
 }
 
-/// Street trees, without the inventory's vacant planting sites.
+/// Street trees, without the inventory's vacant planting sites and stumps.
 pub fn trees(f: &Fetcher, b: &Bbox) -> Result<Vec<Tree>, String> {
     let fields = "OBJECTID,NAMESCIENTIFIC,HEIGHT,DIAMETER,VACANTSITE";
     let features = layer::<TreeAttrs>(
@@ -357,7 +493,14 @@ pub fn trees(f: &Fetcher, b: &Bbox) -> Result<Vec<Tree>, String> {
     )?;
     Ok(features
         .into_iter()
-        .filter(|ft| ft.attributes.vacantsite.as_deref() != Some("Yes"))
+        .filter(|ft| {
+            let a = &ft.attributes;
+            let stump = a
+                .namescientific
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Stump"));
+            a.vacantsite.as_deref() != Some("Yes") && !stump
+        })
         .filter_map(|ft| {
             let a = ft.attributes;
             Some(Tree {
@@ -390,6 +533,65 @@ pub fn buildings(f: &Fetcher, b: &Bbox) -> Result<Vec<Building>, String> {
                 rings: local_lines(ft.geometry?.rings),
                 base: a.base.map(|v| v * FOOT),
                 height: a.height.map(|v| v * FOOT),
+            })
+        })
+        .collect())
+}
+
+/// A General Plan 2040 land-use area.
+pub struct LandUse {
+    /// The designation, such as `Residential Neighborhood`.
+    pub class: String,
+    pub rings: Vec<Vec<DVec2>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct LandUseAttrs {
+    gpdesignation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+struct NameAttrs {
+    name: Option<String>,
+}
+
+pub fn land_use(f: &Fetcher, b: &Bbox) -> Result<Vec<LandUse>, String> {
+    let features = layer::<LandUseAttrs>(
+        f,
+        "city land use",
+        "city/land_use",
+        &format!("{CITY}/404"),
+        "OBJECTID,GPDESIGNATION",
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter_map(|ft| {
+            Some(LandUse {
+                class: ft.attributes.gpdesignation?,
+                rings: local_lines(ft.geometry?.rings),
+            })
+        })
+        .collect())
+}
+
+pub fn neighborhoods(f: &Fetcher, b: &Bbox) -> Result<Vec<Neighborhood>, String> {
+    let features = layer::<NameAttrs>(
+        f,
+        "city neighborhoods",
+        "city/neighborhoods",
+        &format!("{CITY}/549"),
+        "OBJECTID,NAME",
+        b,
+    )?;
+    Ok(features
+        .into_iter()
+        .filter_map(|ft| {
+            Some(Neighborhood {
+                name: ft.attributes.name.filter(|n| !n.trim().is_empty())?,
+                rings: local_lines(ft.geometry?.rings),
             })
         })
         .collect())
@@ -720,6 +922,53 @@ mod tests {
         assert!(parse_overpass(remark).err().unwrap().contains("timed out"));
         let orphan = br#"{"elements": [{"type": "way", "id": 7, "nodes": [1, 2]}]}"#;
         assert!(parse_overpass(orphan).err().unwrap().contains("node 1"));
+    }
+
+    #[test]
+    fn reads_overpass_shapes() {
+        let shapes = osm_shapes(&fixtures(), &BBOX).unwrap();
+        assert_eq!(
+            shapes.iter().map(|s| s.id).collect::<Vec<_>>(),
+            [-11, 11, 12, 13]
+        );
+        let pond = &shapes[0];
+        assert_eq!(pond.tags["name"], "Pond");
+        // The two outer ways join into one closed ring; the inner is dropped.
+        assert_eq!(pond.parts.len(), 1);
+        let ring = &pond.parts[0];
+        assert_eq!((ring.len(), ring.first()), (5, ring.last()));
+        assert_eq!(ring[2], to_local(37.3342, -121.8890));
+        assert_eq!(shapes[2].parts[0].len(), 2, "the rail stays a line");
+        assert_eq!(shapes[3].tags["building"], "apartments");
+    }
+
+    #[test]
+    fn overpass_shape_without_position_is_an_error() {
+        let hole = br#"{"elements": [{"type": "way", "id": 7, "tags": {},
+            "geometry": [{"lat": 37.3, "lon": -121.9}, null]}]}"#;
+        assert!(parse_shapes(hole).err().unwrap().contains("no position"));
+        let remark = br#"{"elements": [], "remark": "runtime error: out of memory"}"#;
+        assert!(parse_shapes(remark)
+            .err()
+            .unwrap()
+            .contains("out of memory"));
+    }
+
+    #[test]
+    fn reads_city_land_use_and_neighborhoods() {
+        let f = fixtures();
+        let land = land_use(&f, &BBOX).unwrap();
+        assert_eq!(land.len(), 1, "the area with no designation is dropped");
+        assert_eq!(land[0].class, "Downtown");
+        assert!(pitstop_map::tile::inside(&land[0].rings, DVec2::ZERO));
+        let places = neighborhoods(&f, &BBOX).unwrap();
+        assert_eq!(places.len(), 1, "the blank name is dropped");
+        assert_eq!(places[0].name, "Downtown");
+        assert!(
+            !places[0].contains(DVec2::ZERO),
+            "the origin is in its hole"
+        );
+        assert!(places[0].contains(to_local(37.3365, -121.891)));
     }
 
     #[test]

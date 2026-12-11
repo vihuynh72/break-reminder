@@ -1,0 +1,58 @@
+{
+  "version": 0.6,
+  "elements": [
+    {
+      "type": "way",
+      "id": 13,
+      "tags": {"building": "apartments", "name": "Corner Flats"},
+      "geometry": [
+        {"lat": 37.3352, "lon": -121.8906}, {"lat": 37.3352, "lon": -121.8903},
+        {"lat": 37.3354, "lon": -121.8903}, {"lat": 37.3352, "lon": -121.8906}
+      ]
+    },
+    {
+      "type": "way",
+      "id": 11,
+      "tags": {"leisure": "park", "name": "Small Park"},
+      "geometry": [
+        {"lat": 37.3349, "lon": -121.8905}, {"lat": 37.3349, "lon": -121.8900},
+        {"lat": 37.3346, "lon": -121.8900}, {"lat": 37.3349, "lon": -121.8905}
+      ]
+    },
+    {
+      "type": "way",
+      "id": 12,
+      "tags": {"railway": "light_rail"},
+      "geometry": [{"lat": 37.3340, "lon": -121.8910}, {"lat": 37.3350, "lon": -121.8890}]
+    },
+    {
+      "type": "relation",
+      "id": 11,
+      "tags": {"type": "multipolygon", "natural": "water", "name": "Pond"},
+      "members": [
+        {
+          "type": "way", "ref": 21, "role": "outer",
+          "geometry": [
+            {"lat": 37.3345, "lon": -121.8895}, {"lat": 37.3345, "lon": -121.8890},
+            {"lat": 37.3342, "lon": -121.8890}
+          ]
+        },
+        {
+          "type": "way", "ref": 22, "role": "outer",
+          "geometry": [
+            {"lat": 37.3345, "lon": -121.8895}, {"lat": 37.3342, "lon": -121.8895},
+            {"lat": 37.3342, "lon": -121.8890}
+          ]
+        },
+        {
+          "type": "way", "ref": 23, "role": "inner",
+          "geometry": [
+            {"lat": 37.3344, "lon": -121.8894}, {"lat": 37.3344, "lon": -121.8893},
+            {"lat": 37.3343, "lon": -121.8893}, {"lat": 37.3344, "lon": -121.8894}
+          ]
+        },
+        {"type": "node", "ref": 5, "role": "label", "lat": 37.3344, "lon": -121.8892}
+      ]
+    }
+  ]
+}

@@ -87,6 +87,9 @@ fn offline_uses_cache() {
         "city trees: 1",
         "county buildings: 2",
         "usgs elevation grid: 89 x 112 at 2 m",
+        "osm ground cover and outlines: 4",
+        "city land-use areas: 1",
+        "city neighborhoods: 1",
     ] {
         assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
     }

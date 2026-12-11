@@ -22,6 +22,9 @@ fn run() -> Result<(), String> {
     println!("city light poles: {}", raw.lights.len());
     println!("city trees: {}", raw.trees.len());
     println!("county buildings: {}", raw.buildings.len());
+    println!("osm ground cover and outlines: {}", raw.cover.len());
+    println!("city land-use areas: {}", raw.land_use.len());
+    println!("city neighborhoods: {}", raw.neighborhoods.len());
     println!(
         "usgs elevation grid: {} x {} at {} m",
         raw.dem.cols, raw.dem.rows, raw.dem.spacing
