@@ -1,4 +1,7 @@
-use pitstop_bake::{load, write_pack, Args};
+use std::collections::BTreeMap;
+
+use pitstop_bake::{cover, load, write_pack, Args};
+use pitstop_map::tile::RailKind;
 
 fn main() {
     if let Err(e) = run() {
@@ -72,6 +75,22 @@ fn run() -> Result<(), String> {
     println!("pack buildings: {}", count(|t| t.buildings.len()));
     println!("pack trees: {}", count(|t| t.trees.len()));
     println!("pack light poles: {}", count(|t| t.lights.len()));
+
+    let (areas, rails) = cover::cover(&raw.cover);
+    let mut by_kind = BTreeMap::new();
+    for a in &areas {
+        *by_kind.entry(a.kind).or_insert(0) += 1;
+    }
+    println!("pack ground cover (whole areas): {by_kind:?}");
+    for kind in [RailKind::LightRail, RailKind::Railway] {
+        let km: f64 = rails
+            .iter()
+            .filter(|r| r.kind == kind)
+            .flat_map(|r| r.path.windows(2).map(|w| w[0].distance(w[1])))
+            .sum::<f64>()
+            / 1000.0;
+        println!("pack rails {kind:?}: {km:.1} km");
+    }
     println!("pack terrain: {low:.1} m to {high:.1} m");
     println!("pack written to {}", args.out.display());
     Ok(())
