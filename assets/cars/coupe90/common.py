@@ -79,7 +79,7 @@ def materials():
         plastic=mat("interior_plastic", "#2a2b2e", rough=0.6),
         cloth=mat("interior_cloth", "#3a3b3f", rough=0.95),
         cloth_insert=mat("interior_cloth_insert", "#55575c", rough=0.95),
-        lining=mat("interior_lining", "#8d8b86", rough=0.95),
+        lining=mat("interior_lining", "#aaa7a1", rough=0.95),
         carpet=mat("interior_carpet", "#1a1a1b", rough=1.0),
         leather=mat("interior_leather", "#1b1b1c", rough=0.45),
         dial=mat("dial_face", "#0b0b0c", rough=0.5),
@@ -244,6 +244,55 @@ def patch(ref, cutter, name, material, offset):
     p.data.materials.append(material)
     shade(p)
     return p
+
+
+def loft(name, sections, mats, closed=True, caps=False, flip=False, face_mats=None, sharp_angle=40):
+    """Quads between consecutive sections (equal-length point lists).
+
+    A face's normal is (next section - this) x (next point - this); flip reverses
+    it. caps closes the first and last sections (closed sections only).
+    """
+    n = len(sections[0])
+    verts = [Vector(p) for s in sections for p in s]
+    faces = []
+    for i in range(len(sections) - 1):
+        for j in range(n if closed else n - 1):
+            j2 = (j + 1) % n
+            faces.append((i * n + j, (i + 1) * n + j, (i + 1) * n + j2, i * n + j2))
+    if caps:
+        last = (len(sections) - 1) * n
+        faces += [tuple(range(n)), tuple(range(last + n - 1, last - 1, -1))]
+    if flip:
+        faces = [f[::-1] for f in faces]
+    ob = mesh_object(name, verts, faces, mats, face_mats(faces, verts) if face_mats else None, smooth=False)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    if caps:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(ob.data)
+    bm.free()
+    shade(ob, sharp_angle)
+    return ob
+
+
+def text_mesh(name, body, size, mats):
+    """Flat text, centred on the origin, in the x-z plane facing -y."""
+    cu = bpy.data.curves.new(name, "FONT")
+    cu.body = body
+    cu.size = size
+    cu.align_x = "CENTER"
+    cu.align_y = "CENTER"
+    tmp = link(bpy.data.objects.new(name + "_tmp", cu))
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(tmp.evaluated_get(dg))
+    bpy.data.objects.remove(tmp)
+    bpy.data.curves.remove(cu)
+    me.transform(Matrix.Rotation(math.radians(90), 4, "X"))
+    me.materials.clear()
+    for m in mats:
+        me.materials.append(m)
+    return link(bpy.data.objects.new(name, me))
 
 
 # ---- curves -------------------------------------------------------------
