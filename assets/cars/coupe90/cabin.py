@@ -100,9 +100,10 @@ def cargo(M):
     """Bulkhead behind the seats and the carpeted bay under the hatch."""
     return [prism(rounded_rect(1.56, 0.44, 0.02, 1), (0, -1.075, 0.41), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.012,
                   "bulkhead", [M["carpet"]]),
-            prism(rounded_rect(1.52, 1.0, 0.04, 2), (0, -1.58, 0.62), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.012,
+            prism(rounded_rect(1.46, 0.92, 0.10, 3), (0, -1.54, 0.62), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.012,
                   "cargo_floor", [M["carpet"]]),
-            prism(rounded_rect(1.40, 0.32, 0.04, 2), (0, -2.08, 0.77), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.012,
+            # Kept well inside the tail's rounded corners so its edges cannot show through.
+            prism(rounded_rect(1.16, 0.30, 0.06, 3), (0, -1.99, 0.77), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.012,
                   "cargo_back", [M["carpet"]])]
 
 

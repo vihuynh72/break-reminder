@@ -154,4 +154,28 @@ def main():
         camera("cockpit_lever_zoom", e, ob["gear_lever"].location + Vector((0, 0, 0.19)), angle=9)
 
 
+def sheet(name, shots, cols=2, w=640, h=360):
+    """Tile rendered pictures into one image, each scaled to w x h."""
+    import numpy as np
+    rows = (len(shots) + cols - 1) // cols
+    out = np.zeros((rows * h, cols * w, 4), dtype=np.float32)
+    for i, s in enumerate(shots):
+        img = bpy.data.images.load(os.path.join(OUT, s + ".png"))
+        img.scale(w, h)
+        px = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+        r, c = rows - 1 - i // cols, i % cols
+        out[r * h:(r + 1) * h, c * w:(c + 1) * w] = px
+        bpy.data.images.remove(img)
+    im = bpy.data.images.new(name, cols * w, rows * h, alpha=True)
+    im.pixels = out.ravel()
+    im.filepath_raw = os.path.join(OUT, name + ".png")
+    im.file_format = "PNG"
+    im.save()
+
+
 main()
+if "ext" in VIEWS:
+    sheet("sheet_ext_a", ["ext_000", "ext_045", "ext_090", "ext_135"])
+    sheet("sheet_ext_b", ["ext_180", "ext_225", "ext_270", "ext_315"])
+if "cockpit" in VIEWS:
+    sheet("sheet_cockpit", ["cockpit_forward", "cockpit_dials", "cockpit_left_mirror", "cockpit_right_mirror"])

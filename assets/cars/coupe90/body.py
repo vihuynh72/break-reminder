@@ -212,7 +212,7 @@ def wells(M):
 
 def intake(M):
     """The wide mouth in the lower nose."""
-    c = prism(rounded_rect(1.04, 0.115, 0.05), (0, 2.32, 0.265), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.17)
+    c = prism(rounded_rect(1.12, 0.13, 0.055), (0, 2.32, 0.268), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.17)
     c.data.materials.append(M["trim"])
     return c
 
