@@ -71,6 +71,7 @@
 mod city_hall;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
+mod tower_hall;
 
 use super::{corner, Geometry, Part};
 use bevy::{camera::visibility::VisibilityRange, log::debug, math::DVec3};
@@ -87,7 +88,7 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 };
 
 /// Every landmark.
-const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL];
+const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL, tower_hall::TOWER_HALL];
 
 pub struct Landmark {
     pub name: &'static str,
