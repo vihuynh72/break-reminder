@@ -72,6 +72,7 @@ mod arena;
 mod bank_of_italy;
 mod city_hall;
 mod diridon_station;
+mod king_library;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
 mod museum_of_art;
@@ -106,6 +107,7 @@ const LANDMARKS: &[Landmark] = &[
     museum_of_art::MUSEUM_OF_ART,
     diridon_station::DIRIDON_STATION,
     plaza_hotel::PLAZA_HOTEL,
+    king_library::KING_LIBRARY,
 ];
 
 pub struct Landmark {
