@@ -24,6 +24,10 @@ use pitstop_core::ground::Ground;
 use pitstop_vehicle::collide::Wall;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+/// Whether the car has a cockpit to sit in. Until it does, the chase view
+/// comes first.
+const COCKPIT: bool = false;
+
 /// The driver's eye in the car's frame (x right, y up, z back): the left
 /// seat, about 1.1 m above the ground.
 const EYE: DVec3 = DVec3::new(-0.37, 1.1, 0.2);
@@ -111,7 +115,7 @@ impl Plugin for CameraPlugin {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
         app.insert_resource(View {
-            chase: args.chase,
+            chase: args.chase || !COCKPIT,
             rig: Rig::default(),
         })
         .add_systems(Startup, spawn);
