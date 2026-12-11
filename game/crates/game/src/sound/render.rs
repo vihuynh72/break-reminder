@@ -42,7 +42,9 @@ fn record(
             let mut frame = frame(&spec, &before, &now, &controls, &assists, STEP);
             frame.gain = 1.0;
             let mut cues = Vec::new();
-            watch.see(&before, &now, controls.throttle, STEP, |c| cues.push(c));
+            watch.see(&spec, &before, &now, controls.throttle, STEP, |c| {
+                cues.push(c)
+            });
             Step {
                 frame,
                 cues,
@@ -230,6 +232,7 @@ fn drives() {
     }
     let mut seventy = record(50.0, Assists::default(), cruise(6, 70.0 * 0.44704, 3500.0));
     seventy[2700].cues.push(Cue::Hit {
+        what: Struck::Car,
         strength: 0.5,
         pan: 0.8,
     });

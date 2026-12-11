@@ -1,13 +1,19 @@
 //! What the synthesizer hears of the car: a frame of its state after each
-//! step, and one-off cues for gear changes and hits.
+//! step, and one-off cues for gear changes, curb strikes and hits.
 
 use super::dsp::smoothstep;
+use super::knock::Struck;
 use super::synth::{Cue, Frame};
 use bevy::math::DVec3;
 use pitstop_vehicle::{Assists, CarSpec, Controls, Telemetry};
 
 /// A change of velocity over one step beyond this is a hit, m/s².
 const HIT: f64 = 30.0;
+/// A wheel's load rising this much in one step, as a share of the tire's
+/// nominal load, is a strike on a curb, or the ground after a drop; a rise of
+/// `CURB_FULL` sounds as hard as a strike can.
+const CURB: f64 = 1.0;
+const CURB_FULL: f64 = 8.0;
 
 /// What the synthesizer needs from the car's last step, `dt` seconds long.
 pub fn frame(
@@ -52,18 +58,20 @@ pub fn frame(
     }
 }
 
-/// Finds gear changes and hits in the car's steps.
+/// Finds gear changes, curb strikes and hits in the car's steps.
 #[derive(Default)]
 pub struct Watch {
     last: Option<Telemetry>,
     shifting: bool,
-    /// Seconds before another hit can sound.
+    /// Seconds before another hit, or another strike by each wheel, can sound.
     quiet: f64,
+    wheels: [f64; 4],
 }
 
 impl Watch {
     pub fn see(
         &mut self,
+        spec: &CarSpec,
         before: &Telemetry,
         now: &Telemetry,
         throttle: f64,
@@ -86,6 +94,25 @@ impl Watch {
             send(Cue::Clunk((0.4 + 0.6 * throttle) as f32));
         }
         self.shifting = shifting;
+        let wheels = before.wheels.iter().zip(&now.wheels);
+        for (i, (was, is)) in wheels.enumerate() {
+            self.wheels[i] -= dt;
+            let tire = if i < 2 {
+                &spec.front.tire
+            } else {
+                &spec.rear.tire
+            };
+            let was = if was.contact { was.load } else { 0.0 };
+            let rise = (is.load - was) / tire.nominal_load;
+            if is.contact && rise > CURB && self.wheels[i] <= 0.0 {
+                self.wheels[i] = 0.12;
+                send(Cue::Curb {
+                    strength: ((rise - CURB) / (CURB_FULL - CURB)).min(1.0) as f32,
+                    // Left wheels to the left.
+                    pan: if i % 2 == 0 { -0.6 } else { 0.6 },
+                });
+            }
+        }
         let change = now.vel - before.vel;
         let jolt = change.length() / dt;
         if jolt > HIT && self.quiet <= 0.0 {
@@ -93,9 +120,47 @@ impl Watch {
             // What was hit pushed the car away from it.
             let side = -change.normalize().dot(now.rot * DVec3::X);
             send(Cue::Hit {
+                what: Struck::Unknown,
                 strength: ((jolt - HIT) / 250.0).min(1.0) as f32,
                 pan: side as f32,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_vehicle::{coupe90, Car};
+
+    #[test]
+    fn curbs_thump_by_how_hard() {
+        let spec = coupe90();
+        let mut level = Car::new(spec.clone(), DVec3::ZERO, 0.0).telemetry();
+        for wheel in &mut level.wheels {
+            (wheel.contact, wheel.load) = (true, 4000.0);
+        }
+        // The front left wheel's load rising by `rise` nominal loads in a step.
+        let strike = |rise: f64| {
+            let mut now = level;
+            now.pos.x += 0.1;
+            now.wheels[0].load += rise * spec.front.tire.nominal_load;
+            let (mut watch, mut cues) = (Watch::default(), Vec::new());
+            watch.see(&spec, &level, &level, 0.0, 1.0 / 60.0, |c| cues.push(c));
+            watch.see(&spec, &level, &now, 0.0, 1.0 / 60.0, |c| cues.push(c));
+            match cues[..] {
+                [] => 0.0,
+                [Cue::Curb { strength, pan }] => {
+                    assert!(pan < 0.0);
+                    strength
+                }
+                _ => panic!("{cues:?}"),
+            }
+        };
+        // Weight shifting and small bumps are quiet; a curb at walking pace
+        // thumps softly and one at 50 mph as hard as can be.
+        assert_eq!(strike(0.8), 0.0);
+        assert!((0.1..0.3).contains(&strike(2.3)));
+        assert!(strike(7.8) > 0.9);
     }
 }

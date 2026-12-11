@@ -4,12 +4,13 @@
 
 use super::dsp::*;
 use super::engine::{Drive, Engine};
+use super::knock::{Knock, Struck};
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
 
 /// The engine speed is carried forward along its last rate of change for
 /// at most this long while waiting for the next frame, s.
 const AHEAD: f32 = 0.05;
-const KNOCKS: usize = 6;
+const KNOCKS: usize = 8;
 /// How far toward one ear a sound at the side is put: 1 would be all of it.
 const WIDTH: f32 = 0.8;
 
@@ -45,8 +46,14 @@ pub enum Cue {
     Shift(f32),
     /// The clutch taking up the drive after a shift, 0 to 1.
     Clunk(f32),
-    /// A hit, 0 to 1.
-    Hit { strength: f32, pan: f32 },
+    /// A tire striking a curb, 0 for a gentle roll to 1 for a hard strike.
+    Curb { strength: f32, pan: f32 },
+    /// A hit on `what`, 0 to 1.
+    Hit {
+        what: Struck,
+        strength: f32,
+        pan: f32,
+    },
     /// Another car's horn for `seconds` at `gain`.
     Horn { seconds: f32, gain: f32, pan: f32 },
 }
@@ -93,9 +100,6 @@ pub struct Synth {
     tires: Tires,
     horns: Horns,
     knocks: [Knock; KNOCKS],
-    /// The knocks' clicks ring through one filter inside the car and one
-    /// outside, for each ear.
-    clicks: [[Svf; 2]; 2],
     bay: Svf,
     body: [Svf; 2],
     cabin: [Svf; 2],
@@ -129,7 +133,6 @@ impl Synth {
             tires: Tires::new(),
             horns: Horns::new(),
             knocks: Default::default(),
-            clicks: [[Svf::new(1600.0, 0.9); 2], [Svf::new(900.0, 0.9); 2]],
             bay: Svf::new(2800.0, 0.7),
             body: [Svf::new(1000.0, 0.6); 2],
             cabin: [Svf::new(70.0, 1.0); 2],
@@ -142,23 +145,15 @@ impl Synth {
     }
 
     pub fn cue(&mut self, cue: Cue) {
-        let knock = |f0, f1, tau, amp, click, pan, inside| Knock {
-            t: 0.0,
-            f0,
-            f1,
-            tau,
-            amp,
-            click,
-            at: place(pan),
-            inside,
-            phase: 0.0,
-        };
         let new = match cue {
-            Cue::Shift(s) => knock(140.0, 90.0, 0.03, 0.10 * s, 0.25 * s, 0.0, true),
-            Cue::Clunk(s) => knock(70.0, 48.0, 0.07, 0.22 * s, 0.03 * s, 0.0, true),
-            Cue::Hit { strength: s, pan } => {
-                knock(95.0, 38.0, 0.16 + 0.1 * s, 0.7 * s, 0.3 * s, pan, false)
-            }
+            Cue::Shift(s) => Knock::lever(s, [1.0; 2]),
+            Cue::Clunk(s) => Knock::clunk(s, [1.0; 2]),
+            Cue::Curb { strength, pan } => Knock::curb(strength, place(pan)),
+            Cue::Hit {
+                what,
+                strength,
+                pan,
+            } => Knock::hit(what, strength, place(pan)),
             Cue::Horn { seconds, gain, pan } => {
                 self.horns.other = (seconds, gain, place(pan));
                 return;
@@ -248,26 +243,21 @@ impl Synth {
         add(&mut chase, horn, bay);
         add(&mut out, 0.45 * other, other_at);
         add(&mut chase, other, other_at);
-        let mut clicks = [[0.0; 2]; 2];
         for knock in &mut self.knocks {
-            let (thump, crack) = knock.next(&mut self.noise[0]);
+            let knocked = knock.next(&mut self.noise[0]);
             let (bus, seat, gain) = if knock.inside {
-                (&mut inside, 1.0, 0.3)
+                (&mut inside, 1.0, 0.5)
             } else {
                 (&mut out, 0.5, 1.0)
             };
-            add(bus, seat * thump, knock.at);
-            add(&mut chase, gain * thump, knock.at);
-            let click = &mut clicks[usize::from(!knock.inside)];
-            add(click, crack, knock.at);
+            add(bus, seat * knocked, knock.at);
+            add(&mut chase, gain * knocked, knock.at);
         }
         let mut mix = [0.0; 2];
         for ear in 0..2 {
-            let inner = self.clicks[0][ear].band(clicks[0][ear]);
-            let outer = self.clicks[1][ear].band(clicks[1][ear]);
-            let seat = self.body[ear].low(out[ear] + 0.5 * outer) + inside[ear] + inner;
+            let seat = self.body[ear].low(out[ear]) + inside[ear];
             let seat = self.cabin[ear].peak(seat, 1.8);
-            let chase = chase[ear] + outer + 0.3 * inner;
+            let chase = chase[ear];
             mix[ear] = soft((seat + (chase - seat) * self.view) * self.gain);
         }
         mix
@@ -409,44 +399,6 @@ impl Horns {
     }
 }
 
-/// A knock: a falling low tone with a click at its start.
-#[derive(Clone, Copy, Default)]
-struct Knock {
-    t: f32,
-    f0: f32,
-    f1: f32,
-    tau: f32,
-    amp: f32,
-    click: f32,
-    phase: f32,
-    /// Left and right gains.
-    at: [f32; 2],
-    /// Made inside the car, such as the gear lever, rather than outside.
-    inside: bool,
-}
-
-impl Knock {
-    fn level(&self) -> f32 {
-        self.amp * (-self.t / self.tau.max(1e-3)).exp()
-    }
-
-    fn next(&mut self, noise: &mut Noise) -> (f32, f32) {
-        if self.amp == 0.0 {
-            return (0.0, 0.0);
-        }
-        self.t += DT;
-        if self.t > 8.0 * self.tau {
-            self.amp = 0.0;
-        }
-        let hz = self.f1 + (self.f0 - self.f1) * (-self.t / 0.04).exp();
-        self.phase = (self.phase + hz * DT).fract();
-        let attack = (self.t / 0.002).min(1.0);
-        let thump = (TAU * self.phase).sin() * self.level() * attack;
-        let click = noise.next() * self.click * (-self.t / 0.008).exp();
-        (thump, click)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,6 +451,7 @@ mod tests {
             ..cruising()
         };
         synth.cue(Cue::Hit {
+            what: Struck::Pole,
             strength: 1.0,
             pan: -1.0,
         });
