@@ -279,7 +279,7 @@ mod tests {
             DVec2::new(37.0, -61.5),
             DVec2::new(-80.0, 90.0),
         ] {
-            let y = ground.height(p.x, p.y, 0.0).unwrap();
+            let y = ground.contact(p.x, p.y, 0.0).unwrap().height;
             assert!((y - truth(p)).abs() < 1e-3, "{y} at {p}");
         }
         assert_eq!(pack.tile(0, 0).unwrap().buildings.len(), 1);
