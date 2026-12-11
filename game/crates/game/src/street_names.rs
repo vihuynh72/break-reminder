@@ -1,23 +1,37 @@
 //! Street names on screen, on the mini-map's frame: the street the car is
-//! on with the way it faces, and the next cross street ahead.
+//! on with the way it faces, and the next cross street ahead. And street
+//! signs in the world, the way San José has them: a green sign on the
+//! signal mast arm at signalized intersections, and elsewhere green blades
+//! on posts at the corners, each naming a street.
 
 use crate::car::{Lanes, Player};
 use crate::minimap::{Frame, BOTTOM_STRIP, TOP_STRIP};
+use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
-use crate::world::Roads;
-use bevy::{math::DVec3, prelude::*};
-use pitstop_map::{
-    graph::{LaneId, NodeId, RoadClass, RoadGraph, SegId},
-    index::LaneIndex,
+use crate::world::{Roads, TileId};
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    math::DVec3,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+use pitstop_map::{
+    graph::{Control, LaneId, NodeId, RoadClass, RoadGraph, SegId},
+    index::LaneIndex,
+    tile::{tile_of, TILE_SIZE},
+};
+use std::collections::HashMap;
 
 pub struct StreetNamesPlugin;
 
 impl Plugin for StreetNamesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Whereabouts>()
-            .add_systems(Startup, strips.after(crate::minimap::spawn))
-            .add_systems(Update, (locate, show).chain());
+            .add_systems(Startup, (strips.after(crate::minimap::spawn), signs::setup))
+            .add_systems(Update, (locate, show).chain())
+            .add_systems(Update, signs::stream);
     }
 }
 
@@ -308,6 +322,487 @@ fn show(
     });
 }
 
+mod signs {
+    //! Street-name signs: per tile one mesh of every sign, blade and post in
+    //! it, all drawn from one small texture.
+
+    use super::*;
+
+    /// Cap height of the lettering on mast arms and on blades, m.
+    const MAST_CAP: f32 = 0.42;
+    const BLADE_CAP: f32 = 0.3;
+    /// Height of the underside of the mast arm, m; matches the signal heads.
+    const ARM: f32 = 6.22;
+    /// Blades sit this high on a post this tall, m.
+    const POST: f32 = 3.3;
+    const UPPER_BLADE: f32 = 3.05;
+    /// Walk from the curb to the post, m.
+    const SIDEWALK: f64 = 1.6;
+    /// Tiles whose nearest point is this close to the camera show their
+    /// signs; beyond the second distance they go, m.
+    const SHOW: f64 = 450.0;
+    const HIDE: f64 = 650.0;
+
+    /// One sign: lettering centered at `center`, reading along `right` for
+    /// someone facing it; its front faces `right` turned a quarter clockwise
+    /// seen from above.
+    pub struct Sign {
+        pub center: Vec3,
+        pub right: Vec3,
+        pub cap: f32,
+        pub text: String,
+        /// Lettered on both faces; otherwise the back is bare metal.
+        pub both_sides: bool,
+        /// Wider signs squeeze their letters, m.
+        pub widest: f32,
+    }
+
+    /// A post from the ground up, `POST` meters tall.
+    pub struct Post(pub Vec3);
+
+    #[derive(Resource)]
+    pub struct Signs {
+        tiles: HashMap<TileId, (Vec<Sign>, Vec<Post>)>,
+        spawned: HashMap<TileId, Entity>,
+        material: Handle<StandardMaterial>,
+    }
+
+    pub fn setup(
+        mut commands: Commands,
+        roads: Res<Roads>,
+        mut images: ResMut<Assets<Image>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(atlas())),
+            perceptual_roughness: 0.5,
+            ..default()
+        });
+        commands.insert_resource(Signs {
+            tiles: place(&roads.0),
+            spawned: HashMap::new(),
+            material,
+        });
+    }
+
+    /// Spawns the signs of tiles coming near the camera, a few per frame,
+    /// and drops those of tiles left behind.
+    pub fn stream(
+        mut commands: Commands,
+        focus: Single<&WorldPos, With<OriginFocus>>,
+        mut signs: ResMut<Signs>,
+        mut meshes: ResMut<Assets<Mesh>>,
+    ) {
+        let (x, z) = (focus.0.x, focus.0.z);
+        let Signs {
+            tiles,
+            spawned,
+            material,
+        } = &mut *signs;
+        spawned.retain(|&id, entity| {
+            let keep = gap(id, x, z) <= HIDE;
+            if !keep {
+                commands.entity(*entity).despawn();
+            }
+            keep
+        });
+        let (cx, cz) = tile_of(x, z);
+        let reach = (SHOW / TILE_SIZE).ceil() as i32;
+        let mut built = 0;
+        for tx in cx - reach..=cx + reach {
+            for tz in cz - reach..=cz + reach {
+                let id = (tx, tz);
+                if built >= 4 || spawned.contains_key(&id) || gap(id, x, z) > SHOW {
+                    continue;
+                }
+                let Some((list, posts)) = tiles.get(&id) else {
+                    continue;
+                };
+                built += 1;
+                let mesh = meshes.add(build(list, posts));
+                let corner = DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE;
+                let entity = commands
+                    .spawn((
+                        WorldPos(corner),
+                        Transform::default(),
+                        Mesh3d(mesh),
+                        MeshMaterial3d(material.clone()),
+                    ))
+                    .id();
+                spawned.insert(id, entity);
+            }
+        }
+    }
+
+    /// Meters from `(x, z)` to the nearest point of a tile.
+    fn gap((tx, tz): TileId, x: f64, z: f64) -> f64 {
+        let gap = |p: f64, t: i32| {
+            let start = f64::from(t) * TILE_SIZE;
+            (start - p).max(p - start - TILE_SIZE).max(0.0)
+        };
+        gap(x, tx).hypot(gap(z, tz))
+    }
+
+    /// Every sign and post of the map, by tile, relative to the tile's corner.
+    pub fn place(graph: &RoadGraph) -> HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
+        let mut tiles: HashMap<TileId, (Vec<Sign>, Vec<Post>)> = HashMap::new();
+        for (id, node) in graph.nodes.iter().enumerate() {
+            let id = id as NodeId;
+            let tile = tile_of(node.pos.x, node.pos.z);
+            let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
+            let entry = tiles.entry(tile).or_default();
+            match node.control {
+                Control::Signal(_) => entry.0.extend(mast_signs(graph, id, corner)),
+                Control::Closure => {}
+                _ => {
+                    for (post, signs) in blades(graph, id, corner) {
+                        entry.1.push(post);
+                        entry.0.extend(signs);
+                    }
+                }
+            }
+        }
+        tiles.retain(|_, (signs, posts)| !signs.is_empty() || !posts.is_empty());
+        tiles
+    }
+
+    /// One sign per signalized approach, on the mast arm between the pole
+    /// and the signal head, naming the street crossing ahead. The arm's
+    /// place follows `world::signals`.
+    fn mast_signs(graph: &RoadGraph, id: NodeId, corner: DVec3) -> Vec<Sign> {
+        let node = &graph.nodes[id as usize];
+        let mut signs = Vec::new();
+        for &s in &node.segments {
+            let segment = &graph.segments[s as usize];
+            let (arriving, end) = if segment.to == id {
+                (
+                    &segment.lanes_fwd,
+                    segment.centerline[segment.centerline.len() - 1],
+                )
+            } else {
+                (&segment.lanes_back, segment.centerline[0])
+            };
+            let Some(&lane) = arriving.first() else {
+                continue;
+            };
+            let lane = &graph.lanes[lane as usize];
+            if lane.outgoing.is_empty() {
+                continue;
+            }
+            let (last, before) = (
+                lane.path[lane.path.len() - 1],
+                lane.path[lane.path.len() - 2],
+            );
+            let ahead = (last - before).with_y(0.0).normalize();
+            let Some(name) = cross_at(graph, id, s, ahead) else {
+                continue;
+            };
+            let right = DVec3::new(-ahead.z, 0.0, ahead.x);
+            let across = 2.0 * (node.pos - end).dot(ahead);
+            let pole = (end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0))
+                .with_y(node.pos.y);
+            let reach = (pole - (last + ahead * across)).dot(right) as f32;
+            // Clear of the pole and of the signal head at the arm's end.
+            let (from, to) = (0.45, reach - 0.4);
+            if to - from < 1.5 {
+                continue;
+            }
+            let height = MAST_CAP * FACE + 2.0 * BORDER * MAST_CAP;
+            signs.push(Sign {
+                center: (pole - corner).as_vec3() - right.as_vec3() * (from + to) / 2.0
+                    + Vec3::Y * (ARM - height / 2.0)
+                    - ahead.as_vec3() * 0.12,
+                right: right.as_vec3(),
+                cap: MAST_CAP,
+                text: name.to_uppercase(),
+                both_sides: false,
+                widest: to - from,
+            });
+        }
+        signs
+    }
+
+    /// Posts at the corners of a junction of two named streets, each with a
+    /// blade along each street naming it: at the corner between the streets
+    /// that meet most squarely, past both curbs, and at the corner across
+    /// from it where there is one, so every approach sees a sign ahead.
+    fn blades(graph: &RoadGraph, id: NodeId, corner: DVec3) -> Vec<(Post, [Sign; 2])> {
+        let node = &graph.nodes[id as usize];
+        let arms: Vec<(String, DVec3, f64)> = node
+            .segments
+            .iter()
+            .filter_map(|&s| {
+                let segment = &graph.segments[s as usize];
+                let name = abbreviate(&segment.name);
+                let freeway = matches!(segment.class, RoadClass::Motorway | RoadClass::Ramp);
+                let dir = leaving(graph, s, id);
+                (!name.is_empty() && !freeway && dir != DVec3::ZERO)
+                    .then(|| (name, dir, f64::from(segment.width) / 2.0))
+            })
+            .collect();
+        // Corners between two streets, counter-clockwise from `i` to `j` seen
+        // from above, squarest first.
+        let mut wedges: Vec<(f64, usize, usize)> = Vec::new();
+        for i in 0..arms.len() {
+            for j in 0..arms.len() {
+                let sin = arms[i].1.cross(arms[j].1).y;
+                if arms[i].0 != arms[j].0 && sin > 0.45 {
+                    wedges.push((sin, i, j));
+                }
+            }
+        }
+        wedges.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let Some(&first) = wedges.first() else {
+            return Vec::new();
+        };
+        let middle = |&(_, i, j): &(f64, usize, usize)| (arms[i].1 + arms[j].1).normalize();
+        let across = wedges
+            .iter()
+            .find(|w| middle(w).dot(middle(&first)) < -0.5)
+            .copied();
+        let step = BLADE_CAP * (FACE + 2.0 * BORDER) + 0.04;
+        [Some(first), across]
+            .into_iter()
+            .flatten()
+            .map(|(sin, i, j)| {
+                let ((a, da, ha), (b, db, hb)) = (&arms[i], &arms[j]);
+                let at = node.pos + *da * ((hb + SIDEWALK) / sin) + *db * ((ha + SIDEWALK) / sin);
+                let foot = (at - corner).as_vec3();
+                let blade = |name: &str, along: DVec3, y: f32| Sign {
+                    center: foot + Vec3::Y * y,
+                    right: along.as_vec3(),
+                    cap: BLADE_CAP,
+                    text: name.to_uppercase(),
+                    both_sides: true,
+                    widest: f32::INFINITY,
+                };
+                (
+                    Post(foot),
+                    [
+                        blade(a, *da, UPPER_BLADE),
+                        blade(b, *db, UPPER_BLADE - step),
+                    ],
+                )
+            })
+            .collect()
+    }
+
+    /// The face of a sign is this many cap heights tall, plus the border.
+    const FACE: f32 = 1.4;
+    const BORDER: f32 = 0.08;
+    /// Space before and after the lettering, in cap heights.
+    const PAD: f32 = 0.35;
+    /// Letters squeeze to no less than this share of their width.
+    const SQUEEZE: f32 = 0.72;
+
+    #[derive(Default)]
+    struct Shapes {
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        uvs: Vec<[f32; 2]>,
+        indices: Vec<u32>,
+    }
+
+    impl Shapes {
+        /// A rectangle facing `normal`: `origin` is its bottom-left corner
+        /// seen from the front, `right` and `up` its sides.
+        fn quad(&mut self, origin: Vec3, right: Vec3, up: Vec3, uv: Rect) {
+            let first = self.positions.len() as u32;
+            let normal = right.cross(up).normalize();
+            for (p, [u, v]) in [
+                (origin, [uv.min.x, uv.max.y]),
+                (origin + right, [uv.max.x, uv.max.y]),
+                (origin + right + up, [uv.max.x, uv.min.y]),
+                (origin + up, [uv.min.x, uv.min.y]),
+            ] {
+                self.positions.push(p.to_array());
+                self.normals.push(normal.to_array());
+                self.uvs.push([u, v]);
+            }
+            self.indices
+                .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+        }
+    }
+
+    /// One mesh of a tile's signs and posts.
+    fn build(signs: &[Sign], posts: &[Post]) -> Mesh {
+        let mut shapes = Shapes::default();
+        for sign in signs {
+            face(&mut shapes, sign, false);
+            if sign.both_sides {
+                face(&mut shapes, sign, true);
+            } else {
+                let (w, h) = size(sign);
+                let back = sign.center - sign.right.cross(Vec3::Y) * 0.015;
+                let r = -sign.right;
+                shapes.quad(
+                    back - r * w / 2.0 - Vec3::Y * h / 2.0,
+                    r * w,
+                    Vec3::Y * h,
+                    slot(METAL),
+                );
+            }
+        }
+        for &Post(foot) in posts {
+            let half = 0.04;
+            for k in 0..4 {
+                let turn = Quat::from_rotation_y(k as f32 * std::f32::consts::FRAC_PI_2);
+                let (out, along) = (turn * Vec3::Z * half, turn * Vec3::X * half * 2.0);
+                shapes.quad(foot + out - along / 2.0, along, Vec3::Y * POST, slot(METAL));
+            }
+        }
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, shapes.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, shapes.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, shapes.uvs)
+        .with_inserted_indices(Indices::U32(shapes.indices))
+    }
+
+    /// How much the letters of a sign squeeze to fit, and its outer width
+    /// and height, m.
+    fn squeeze(sign: &Sign) -> (f32, f32, f32) {
+        let text: f32 = sign.text.chars().map(advance).sum::<f32>() * sign.cap;
+        let pad = 2.0 * PAD * sign.cap;
+        let border = 2.0 * BORDER * sign.cap;
+        let fit = ((sign.widest - pad - border) / text).clamp(SQUEEZE, 1.0);
+        (fit, text * fit + pad + border, sign.cap * FACE + border)
+    }
+
+    fn size(sign: &Sign) -> (f32, f32) {
+        let (_, w, h) = squeeze(sign);
+        (w, h)
+    }
+
+    /// The front of a sign, or with `back` its back, lettered to read from
+    /// that side.
+    fn face(shapes: &mut Shapes, sign: &Sign, back: bool) {
+        let (_, w, h) = squeeze(sign);
+        let right = if back { -sign.right } else { sign.right };
+        let up = Vec3::Y;
+        let normal = right.cross(up);
+        let (cap, border) = (sign.cap, BORDER * sign.cap);
+        let origin = sign.center + normal * 0.015 - right * w / 2.0 - up * h / 2.0;
+        // The white border round the green face.
+        shapes.quad(origin, right * w, up * border, slot(WHITE));
+        shapes.quad(
+            origin + up * (h - border),
+            right * w,
+            up * border,
+            slot(WHITE),
+        );
+        shapes.quad(
+            origin + up * border,
+            right * border,
+            up * (h - 2.0 * border),
+            slot(WHITE),
+        );
+        shapes.quad(
+            origin + up * border + right * (w - border),
+            right * border,
+            up * (h - 2.0 * border),
+            slot(WHITE),
+        );
+        let inner = origin + up * border + right * border;
+        let face = up * cap * FACE;
+        shapes.quad(inner, right * (w - 2.0 * border), face, slot(GREEN));
+    }
+
+    /// The texture: 64-pixel slots, eight to a row, of plain green, white
+    /// and metal.
+    const ATLAS: usize = 512;
+    const SLOT: usize = 64;
+    const GREEN: usize = 0;
+    const WHITE: usize = 1;
+    const METAL: usize = 2;
+
+    fn colors() -> [[u8; 4]; 3] {
+        let srgb = |c: Color| c.to_srgba().to_u8_array();
+        [
+            srgb(Color::srgb(0.0, 0.4, 0.25)),
+            srgb(Color::srgb(0.95, 0.95, 0.93)),
+            srgb(Color::srgb(0.42, 0.43, 0.45)),
+        ]
+    }
+
+    fn slot_corner(index: usize) -> Vec2 {
+        Vec2::new((index % 8 * SLOT) as f32, (index / 8 * SLOT) as f32)
+    }
+
+    /// The middle of a plain slot, clear of its neighbors even in the
+    /// smallest mipmaps the signs use.
+    fn slot(index: usize) -> Rect {
+        let c = slot_corner(index);
+        Rect::from_corners((c + 16.0) / ATLAS as f32, (c + 48.0) / ATLAS as f32)
+    }
+
+    /// The width a letter takes on a sign, in cap heights.
+    pub fn advance(c: char) -> f32 {
+        if c == ' ' {
+            0.32
+        } else {
+            0.72
+        }
+    }
+
+    /// The sign texture, with mipmaps so far signs do not shimmer.
+    pub fn atlas() -> Image {
+        let [green, white, metal] = colors();
+        let mut level = vec![green; ATLAS * ATLAS];
+        for (k, color) in [(WHITE, white), (METAL, metal)] {
+            let corner = slot_corner(k);
+            for y in 0..SLOT {
+                for x in 0..SLOT {
+                    level[(corner.y as usize + y) * ATLAS + corner.x as usize + x] = color;
+                }
+            }
+        }
+        let mut data: Vec<u8> = level.iter().flatten().copied().collect();
+        let (mut size, mut levels) = (ATLAS, 1);
+        while size > 1 {
+            let half = size / 2;
+            level = (0..half * half)
+                .map(|k| {
+                    let (x, y) = (k % half * 2, k / half * 2);
+                    let texels = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+                    std::array::from_fn(|c| {
+                        (texels
+                            .iter()
+                            .map(|&(x, y)| u32::from(level[y * size + x][c]))
+                            .sum::<u32>()
+                            / 4) as u8
+                    })
+                })
+                .collect();
+            data.extend(level.iter().flatten());
+            (size, levels) = (half, levels + 1);
+        }
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: ATLAS as u32,
+                height: ATLAS as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &green,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(data);
+        image.texture_descriptor.mip_level_count = levels;
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..default()
+        });
+        image
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +863,32 @@ mod tests {
         assert_eq!(on_lane(&graph, &lanes, mid, 0.0), None);
         // Nothing within 30 m.
         assert_eq!(next_cross(&graph, lane, along, 30.0), None);
+    }
+
+    #[test]
+    fn blades_stand_past_both_curbs() {
+        let mut graph = grid_city(3);
+        // One crossing of four streets with stop signs instead of a signal.
+        graph.nodes[5].control = Control::AllWayStop;
+        let tiles = signs::place(&graph);
+        let (mut signs, mut posts) = (0, 0);
+        for ((tx, tz), (list, feet)) in &tiles {
+            let corner = Vec3::new(*tx as f32, 0.0, *tz as f32) * TILE_SIZE as f32;
+            signs += list.len();
+            for signs::Post(foot) in feet {
+                posts += 1;
+                // Grid streets run along x and z every 120 m from -180 m.
+                let p = *foot + corner;
+                let off = |v: f32| {
+                    ((v + 180.0).rem_euclid(120.0)).min(120.0 - (v + 180.0).rem_euclid(120.0))
+                };
+                assert!(off(p.x) > 3.3 + 1.0 && off(p.z) > 3.3 + 1.0, "{p}");
+                assert!(off(p.x) < 8.0 && off(p.z) < 8.0, "{p}");
+            }
+        }
+        // Corners and ends of streets have one post, the four-way stop two;
+        // three signalized nodes have four approaches.
+        assert_eq!(posts, 12 + 2);
+        assert_eq!(signs, 14 * 2 + 3 * 4);
     }
 }
