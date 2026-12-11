@@ -17,7 +17,7 @@
 //! Wikimedia Commons (category "San Jose Museum of Art"), for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit, Shapes};
+use super::kit::{arch, circle, dir, rect, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 
 pub const MUSEUM_OF_ART: Landmark = Landmark {
@@ -126,27 +126,18 @@ impl Face {
         self.slab(s, along, width, span, PROUD, GLASS);
     }
 
-    /// A window under a round arch springing at `spring` m, its head in
-    /// three steps.
+    /// A window under a round arch springing at `spring` m.
     fn arched(self, s: &mut Shapes, along: f64, width: f64, [sill, spring]: [f64; 2]) {
-        self.window(s, along, width, [sill, spring]);
-        let rise = width / 2.0 / 3.0;
-        for (k, share) in [0.99, 0.87, 0.55].into_iter().enumerate() {
-            let y = spring + rise * k as f64;
-            self.window(s, along, width * share, [y, y + rise]);
-        }
+        let [x, z] = self.point(along, (PROUD - SET) / 2.0);
+        let outline = arch(width, [sill, spring], width / 2.0);
+        s.upright(&outline, [x, 0.0, z], self.facing, PROUD + SET, GLASS);
     }
 
     /// A clock 2 m across centered `along` m from the start and `y` m up,
     /// at a quarter past twelve.
     fn clock(self, s: &mut Shapes, along: f64, y: f64) {
-        for (width, [lo, hi]) in [
-            (1.4, [-0.95, -0.45]),
-            (1.96, [-0.45, 0.45]),
-            (1.4, [0.45, 0.95]),
-        ] {
-            self.slab(s, along, width, [y + lo, y + hi], PROUD, DIAL);
-        }
+        let [x, z] = self.point(along, (PROUD - SET) / 2.0);
+        s.disc([x, y, z], self.facing, 0.98, PROUD + SET, DIAL);
         self.slab(
             s,
             along + 0.35,
@@ -242,12 +233,13 @@ fn post_office(kit: &mut Kit) {
     s.ring(turret, [3.5, 4.0], EAVE - 0.2, EAVE + 0.4, SANDSTONE);
     s.ring(turret, [3.6, 3.85], 6.6, 6.9, SANDSTONE);
     // Base courses, round the tower too.
-    for (u, v, top) in [
+    let bases = [
         ([19.2, 37.2], [-1.85, 20.3], 1.2),
         ([19.2, 31.2], [20.0, 24.5], 1.2),
         ([-0.1, 19.25], [-0.1, 17.9], 1.0),
         ([0.6, 11.4], [17.6, 27.3], 1.0),
-    ] {
+    ];
+    for (u, v, top) in bases {
         s.extrude(&block(u, v), 0.0, top, BASE, BASE);
     }
     s.ring(turret, [3.6, 3.8], 0.0, 1.2, BASE);
@@ -289,14 +281,8 @@ fn post_office(kit: &mut Kit) {
 
     // The plaza: the entrance under a stone gable, with two windows over
     // it, and a bay of the back beyond.
-    s.gabled(
-        plaza.point(18.6, 0.8 - 2.5),
-        [5.0, 4.6],
-        MARKET,
-        [5.3, 7.2],
-        SANDSTONE,
-        SANDSTONE,
-    );
+    let (porch, size) = (plaza.point(18.6, 0.8 - 2.5), [5.0, 4.6]);
+    s.gabled(porch, size, MARKET, [5.3, 7.2], SANDSTONE, SANDSTONE);
     plaza.ahead(0.8).arched(s, 18.6, 2.0, [0.8, 3.4]);
     for along in [17.4, 19.8] {
         plaza.window(s, along, 0.95, UPPER);
@@ -316,6 +302,14 @@ fn post_office(kit: &mut Kit) {
         face.arched(s, 0.0, 1.2, [1.5, 4.2]);
         face.window(s, 0.0, 1.0, UPPER);
     }
+
+    // The base courses stand round the walls and the tower at their foot,
+    // and the turret's and the porch's stand out from them.
+    for (u, v, _) in bases {
+        kit.solid(&block(u, v));
+    }
+    kit.solid(&circle(turret, 3.8, 8));
+    kit.solid(&rect(porch, size, MARKET));
 }
 
 /// The clock tower, 26.5 m: a corbelled cornice and parapet over the clock,
@@ -348,8 +342,9 @@ fn tower(kit: &mut Kit) {
             face.ahead(0.5).window(s, along, 0.3, [16.8, 18.0]);
         }
     }
+    // The clocks are what the tower is known by from afar.
     for face in [market, plaza, fernando] {
-        face.clock(s, middle, 21.7);
+        face.clock(&mut kit.signature, middle, 21.7);
     }
     for face in [market, plaza, fernando, back] {
         for side in [-0.6, 0.0, 0.6] {
@@ -365,27 +360,36 @@ fn tower(kit: &mut Kit) {
 /// The 1991 wing: a pale block under a barrel roof, entered between two
 /// columns in a tall frame, its plaza front an arcade under the banner.
 fn wing(kit: &mut Kit) {
+    // The wing, its glass link and the blocks beside it, and the sides of
+    // the entrance frame, all standing on the ground.
+    for (u, v, top, walls) in [
+        ([0.9, 34.4], [31.4, 69.6], 15.9, PALE),
+        ([11.4, 30.0], [24.5, 31.4], 15.9, GLASS),
+        ([13.4, 19.1], [17.8, 24.5], 15.9, PALE),
+        ([11.0, 13.9], [22.3, 26.5], 19.0, PALE),
+        ([30.0, 31.4], [24.5, 25.9], 13.4, PALE),
+        ([30.0, 31.4], [30.0, 31.4], 13.4, PALE),
+    ] {
+        kit.body.extrude(&block(u, v), 0.0, top, walls, ROOF);
+        kit.solid(&block(u, v));
+    }
+    let columns = [at(30.7, 27.0), at(30.7, 28.9)];
+    kit.posts(&columns, 0.5);
     let b = &mut kit.body;
-    b.extrude(&block([0.9, 34.4], [31.4, 69.6]), 0.0, 15.9, PALE, ROOF);
-    b.extrude(&block([11.4, 30.0], [24.5, 31.4]), 0.0, 15.9, GLASS, ROOF);
-    b.extrude(&block([13.4, 19.1], [17.8, 24.5]), 0.0, 15.9, PALE, ROOF);
-    b.extrude(&block([11.0, 13.9], [22.3, 26.5]), 0.0, 19.0, PALE, ROOF);
-    // The barrel roof, as a low gable.
-    b.gabled(
+    // The barrel roof, as a low gable on the wing.
+    b.roof(
         at(17.7, 50.5),
-        [37.6, 14.8],
+        [37.6, 11.4],
         MARKET - 90.0,
-        [15.4, 17.6],
-        METAL,
-        METAL,
+        [15.9, 17.6],
+        false,
+        [METAL, METAL],
     );
-    // The entrance frame.
-    b.extrude(&block([30.0, 31.4], [24.5, 25.9]), 0.0, 13.4, PALE, PALE);
-    b.extrude(&block([30.0, 31.4], [30.0, 31.4]), 0.0, 13.4, PALE, PALE);
+    // The entrance frame's head.
     b.extrude(&block([30.0, 31.4], [24.5, 31.4]), 13.4, 15.9, PALE, ROOF);
 
     let s = &mut kit.fine;
-    s.columns(&[at(30.7, 27.0), at(30.7, 28.9)], 1.0, 0.0, 13.4, PALE);
+    s.columns(&columns, 1.0, 0.0, 13.4, PALE);
     let [_, door, ..] = faces([30.0, 31.4], [24.5, 31.4]);
     let [x, z] = door.point(3.45, 0.0);
     s.sign(
