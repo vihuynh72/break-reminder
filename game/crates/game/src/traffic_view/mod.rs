@@ -1,6 +1,7 @@
 //! Draws the traffic simulation's vehicles in the world. The simulation steps
 //! in the fixed 60 Hz schedule around the player's car; the cars are drawn
-//! between its last two steps.
+//! between its last two steps, with brake lamps, turn signals and head lamp
+//! flashes.
 
 mod body;
 
@@ -14,7 +15,7 @@ use bevy::{light::NotShadowCaster, math::DVec3, prelude::*};
 use body::{mix, Part, Style, STYLES};
 use pitstop_core::ipc::TrafficLevel;
 use pitstop_map::graph::RoadGraph;
-use pitstop_traffic::{TrafficConfig, TrafficSim, Vehicle};
+use pitstop_traffic::{Blinker, Event, TrafficConfig, TrafficSim, Vehicle};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
@@ -25,6 +26,8 @@ use std::sync::Arc;
 const HOUR: f32 = 14.0;
 /// Seconds of traffic run before the first frame, so queues have formed.
 const WARM_UP: f64 = 15.0;
+/// How long a head lamp flash lasts: two blinks, s.
+const FLASH: f64 = 0.7;
 
 pub struct TrafficViewPlugin;
 
@@ -33,10 +36,19 @@ impl Plugin for TrafficViewPlugin {
         let graph = app.world().resource::<Roads>().0.clone();
         app.insert_resource(Traffic::new(graph, TrafficLevel::default()))
             .init_resource::<Drawn>()
+            .add_message::<TrafficEvent>()
             .add_systems(Startup, Looks::setup)
             .add_systems(FixedPostUpdate, step)
-            .add_systems(Update, place);
+            .add_systems(Update, (place, lamps));
     }
+}
+
+/// A honk, flash or hard stop by a traffic car, and where the car was, for
+/// sound to play.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub struct TrafficEvent {
+    pub event: Event,
+    pub pos: DVec3,
 }
 
 #[derive(Resource)]
@@ -65,11 +77,35 @@ struct Drawn {
     stamp: u64,
 }
 
-/// A drawn car: its pose before and after the last step, as (position, yaw).
+/// A drawn car: its pose before and after the last step, as (position,
+/// yaw), and what its lamps show.
 #[derive(Component)]
 struct Car {
+    id: u32,
     before: (DVec3, f64),
     now: (DVec3, f64),
+    braking: bool,
+    signal: Blinker,
+    /// World time until which the head lamps flash.
+    flash: f64,
+    /// Head, tail, left and right lamps.
+    lamps: [Entity; 4],
+}
+
+impl Car {
+    /// Which of the head, tail, left and right lamps are lit at world time `t`.
+    fn lit(&self, t: f64) -> [bool; 4] {
+        // About 90 blinks a minute, each car on its own beat.
+        let beat = f64::from(mix(self.id) % 64) / 64.0;
+        let blink = (t * 1.5 + beat).fract() < 0.5;
+        let flash = self.flash > t && ((self.flash - t) / (FLASH / 2.0)).fract() > 0.4;
+        [
+            flash,
+            self.braking,
+            blink && self.signal == Blinker::Left,
+            blink && self.signal == Blinker::Right,
+        ]
+    }
 }
 
 /// The shared meshes and materials every car is drawn from.
@@ -191,18 +227,14 @@ impl Looks {
 
     fn spawn(&self, commands: &mut Commands, v: &Vehicle) -> Entity {
         let style = Style::of(v.kind, v.id);
-        let pose = (v.pos, v.yaw);
         let root = commands
             .spawn((
-                Car {
-                    before: pose,
-                    now: pose,
-                },
                 WorldPos(v.pos),
                 Transform::from_rotation(Quat::from_rotation_y(v.yaw as f32)),
                 Visibility::default(),
             ))
             .id();
+        let mut lamps = [root; 4];
         for (part, mesh) in &self.meshes[style as usize] {
             let material = match part {
                 Part::Paint => self.paint(style, v.id),
@@ -215,23 +247,39 @@ impl Looks {
                 Part::Tail => self.tail[0].clone(),
                 Part::Left | Part::Right => self.signal[0].clone(),
             };
-            let entity = commands.spawn((
+            let mut entity = commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 ChildOf(root),
             ));
-            let entity = entity.id();
             // Only the body's volume casts a shadow worth drawing.
             if !matches!(part, Part::Paint | Part::Glass | Part::Trim) {
-                commands.entity(entity).insert(NotShadowCaster);
+                entity.insert(NotShadowCaster);
+            }
+            let lamp = [Part::Head, Part::Tail, Part::Left, Part::Right]
+                .iter()
+                .position(|p| p == part);
+            if let Some(k) = lamp {
+                lamps[k] = entity.id();
             }
         }
+        let pose = (v.pos, v.yaw);
+        commands.entity(root).insert(Car {
+            id: v.id,
+            before: pose,
+            now: pose,
+            braking: v.braking,
+            signal: v.signal,
+            flash: f64::NEG_INFINITY,
+            lamps,
+        });
         root
     }
 }
 
 /// One fixed step, after the player's car has moved: runs the traffic on
-/// with the world clock around it, then brings the drawn cars up to date.
+/// with the world clock around it, then brings the drawn cars up to date and
+/// passes on what their drivers did.
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut commands: Commands,
@@ -242,6 +290,7 @@ fn step(
     mut traffic: ResMut<Traffic>,
     mut drawn: ResMut<Drawn>,
     mut cars: Query<&mut Car>,
+    mut said: MessageWriter<TrafficEvent>,
 ) {
     // Traffic fills in around the car once the ground there has loaded.
     if !WORLD_LOADED.load(Relaxed) {
@@ -257,7 +306,7 @@ fn step(
             traffic.sim.step(dt, t - before, HOUR, &me);
         }
     }
-    traffic.sim.step(dt, t, HOUR, &me);
+    let events = traffic.sim.step(dt, t, HOUR, &me).to_vec();
     if drawn.stamp % 600 == 0 {
         let cars = traffic.sim.vehicles();
         let stopped = cars.iter().filter(|v| v.speed < 0.1).count();
@@ -275,6 +324,18 @@ fn step(
         if let Ok(mut car) = cars.get_mut(entry.0) {
             car.before = car.now;
             car.now = (v.pos, v.yaw);
+            (car.braking, car.signal) = (v.braking, v.signal);
+        }
+    }
+    for event in events {
+        let (Event::Honk(id) | Event::Flash(id) | Event::HardBrake(id)) = event;
+        let Some(v) = traffic.sim.vehicles().iter().find(|v| v.id == id) else {
+            continue;
+        };
+        said.write(TrafficEvent { event, pos: v.pos });
+        let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
+        if let (Event::Flash(_), Some(mut car)) = (event, car) {
+            car.flash = t + FLASH;
         }
     }
     // The simulation removes cars only out of the player's sight.
@@ -294,5 +355,63 @@ fn place(time: Res<Time<Fixed>>, mut cars: Query<(&Car, &mut WorldPos, &mut Tran
         let turn = (y1 - y0 + PI).rem_euclid(TAU) - PI;
         at.0 = p0.lerp(p1, a);
         transform.rotation = Quat::from_rotation_y((y0 + turn * a) as f32);
+    }
+}
+
+/// Lights brake lamps while braking, blinks turn signals, and flashes the
+/// head lamps twice after a driver's flash.
+fn lamps(
+    clock: Res<WorldClock>,
+    looks: Res<Looks>,
+    cars: Query<&Car>,
+    mut lit: Query<&mut MeshMaterial3d<StandardMaterial>>,
+) {
+    for car in &cars {
+        let on = car.lit(clock.0);
+        let sets = [&looks.head, &looks.tail, &looks.signal, &looks.signal];
+        for k in 0..4 {
+            let wanted = &sets[k][usize::from(on[k])];
+            if let Ok(mut material) = lit.get_mut(car.lamps[k]) {
+                if material.0 != *wanted {
+                    material.0 = wanted.clone();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lamps_blink_brake_and_flash() {
+        let at = (DVec3::ZERO, 0.0);
+        let mut car = Car {
+            id: 3,
+            before: at,
+            now: at,
+            braking: true,
+            signal: Blinker::Left,
+            flash: f64::NEG_INFINITY,
+            lamps: [Entity::PLACEHOLDER; 4],
+        };
+        // Over ten seconds the left signal is on half the time, at 1.5 Hz.
+        let samples: Vec<[bool; 4]> = (0..6000).map(|k| car.lit(f64::from(k) / 600.0)).collect();
+        let on = samples.iter().filter(|s| s[2]).count();
+        let flips = samples.windows(2).filter(|w| w[0][2] != w[1][2]).count();
+        assert!(
+            (2900..3100).contains(&on) && (29..=31).contains(&flips),
+            "{on} {flips}"
+        );
+        assert!(samples.iter().all(|s| s[1] && !s[0] && !s[3]));
+        // A flash lights the head lamps twice, then they stay dark.
+        car.flash = 10.0 + FLASH;
+        let head: Vec<bool> = (0..120)
+            .map(|k| car.lit(10.0 + f64::from(k) / 100.0)[0])
+            .collect();
+        let pulses = head.windows(2).filter(|w| !w[0] && w[1]).count() + usize::from(head[0]);
+        assert_eq!(pulses, 2, "{head:?}");
+        assert!(!head[(FLASH * 100.0) as usize + 1..].iter().any(|&h| h));
     }
 }
