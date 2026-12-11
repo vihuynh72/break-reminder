@@ -1,0 +1,366 @@
+"""Helpers shared by the part scripts: materials, meshes, curves.
+
+Blender axes: x right, y forward, z up. The glTF export turns this into
+x right, y up, car facing -z.
+"""
+import math
+
+import bmesh
+import bpy
+from mathutils import Matrix, Vector
+
+# Car layout, from game/crates/vehicle/src/spec.rs (origin under the middle of the wheelbase).
+WHEELBASE = 2.55
+AXLE_F = WHEELBASE / 2
+AXLE_R = -WHEELBASE / 2
+RIM_R = 17 * 0.0254 / 2
+TIRE_F = dict(half_track=0.760, width=0.235, radius=RIM_R + 0.235 * 0.45)
+TIRE_R = dict(half_track=0.7625, width=0.255, radius=RIM_R + 0.255 * 0.40)
+
+# Driver's eye, left seat.
+EYE = Vector((-0.37, -0.70, 1.10))
+
+
+def srgb(h):
+    """'#rrggbb' to linear RGB."""
+    def lin(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    h = h.lstrip("#")
+    return tuple(lin(int(h[i:i + 2], 16)) for i in (0, 2, 4))
+
+
+_mats = {}
+
+
+def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, coat=0.0):
+    """Principled material, created once per name."""
+    if name in _mats:
+        return _mats[name]
+    m = bpy.data.materials.new(name)
+    b = m.node_tree.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value = (*srgb(color), 1)
+    b.inputs["Metallic"].default_value = metallic
+    b.inputs["Roughness"].default_value = rough
+    if coat:
+        b.inputs["Coat Weight"].default_value = coat
+        b.inputs["Coat Roughness"].default_value = 0.03
+    if alpha < 1:
+        b.inputs["Alpha"].default_value = alpha
+        m.surface_render_method = "BLENDED"
+    if emit:
+        b.inputs["Emission Color"].default_value = (*srgb(emit[0]), 1)
+        b.inputs["Emission Strength"].default_value = emit[1]
+    m.diffuse_color = (*srgb(color), alpha)
+    _mats[name] = m
+    return m
+
+
+def materials():
+    """Every material the car uses, by short name."""
+    return dict(
+        paint=mat("paint", "#b01515", rough=0.25, coat=1.0),
+        trim=mat("trim_black", "#121212", rough=0.55),
+        satin=mat("trim_satin", "#1c1c1e", rough=0.35),
+        glass=mat("glass", "#0d1418", rough=0.03, alpha=0.32),
+        rubber=mat("rubber", "#141414", rough=0.85),
+        chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
+        alloy=mat("alloy", "#b9bcc0", metallic=1.0, rough=0.28),
+        brake=mat("brake_disc", "#5d5f62", metallic=1.0, rough=0.45),
+        caliper=mat("caliper", "#8a1010", rough=0.4),
+        head=mat("lamp_head", "#d9dde2", metallic=0.6, rough=0.12),
+        tail=mat("lamp_tail", "#5a0606", rough=0.15),
+        brake_lamp=mat("lamp_brake", "#7a0808", rough=0.15),
+        turn=mat("lamp_turn", "#c86a10", rough=0.15),
+        reverse=mat("lamp_reverse", "#d8d8d8", rough=0.15),
+        housing=mat("lamp_housing", "#2a2c2f", metallic=0.8, rough=0.3),
+        mirror=mat("mirror_glass", "#c8ccd0", metallic=1.0, rough=0.02),
+        dash=mat("interior_dash", "#1e1f21", rough=0.7),
+        plastic=mat("interior_plastic", "#2a2b2e", rough=0.6),
+        cloth=mat("interior_cloth", "#3a3b3f", rough=0.95),
+        cloth_insert=mat("interior_cloth_insert", "#55575c", rough=0.95),
+        lining=mat("interior_lining", "#8d8b86", rough=0.95),
+        carpet=mat("interior_carpet", "#1a1a1b", rough=1.0),
+        leather=mat("interior_leather", "#1b1b1c", rough=0.45),
+        dial=mat("dial_face", "#0b0b0c", rough=0.5),
+        marking=mat("dial_marking", "#f2f2f2", rough=0.5, emit=("#f2f2f2", 0.0)),
+        redline=mat("dial_redline", "#e01010", rough=0.5),
+        needle=mat("needle", "#ff4a10", rough=0.4),
+        metal=mat("metal", "#8a8c8f", metallic=1.0, rough=0.35),
+    )
+
+
+def link(ob):
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def mesh_object(name, verts, faces, mats, face_mats=None, smooth=True, sharp_angle=None):
+    """Object from vertex and face lists. face_mats indexes mats per face."""
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
+    for m in mats:
+        me.materials.append(m)
+    if face_mats is not None:
+        me.polygons.foreach_set("material_index", face_mats)
+    me.validate()
+    me.update()
+    ob = link(bpy.data.objects.new(name, me))
+    if smooth:
+        shade(ob, sharp_angle)
+    return ob
+
+
+def shade(ob, sharp_angle=None):
+    """Smooth shading, with hard edges above sharp_angle degrees."""
+    ob.data.shade_smooth()
+    if sharp_angle is not None:
+        ob.data.set_sharp_from_angle(angle=math.radians(sharp_angle))
+
+
+def join(name, obs):
+    """Join objects into the first one and rename it."""
+    obs = [o for o in obs if o is not None]
+    with bpy.context.temp_override(active_object=obs[0], selected_editable_objects=obs):
+        bpy.ops.object.join()
+    obs[0].name = name
+    obs[0].data.name = name
+    return obs[0]
+
+
+def apply_modifiers(ob):
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = me
+    bpy.data.meshes.remove(old)
+    return ob
+
+
+def boolean(ob, cutter, op="DIFFERENCE"):
+    m = ob.modifiers.new("bool", "BOOLEAN")
+    m.operation = op
+    m.object = cutter
+    m.solver = "EXACT"
+    apply_modifiers(ob)
+    bpy.data.objects.remove(cutter)
+
+
+def set_origin(ob, point):
+    """Move the object's origin to point (world) without moving its mesh."""
+    point = Vector(point)
+    ob.data.transform(Matrix.Translation(-point))
+    ob.matrix_world = Matrix.Translation(point) @ ob.matrix_world
+
+
+def tri_count(ob):
+    return sum(len(p.vertices) - 2 for p in ob.data.polygons)
+
+
+def copy_object(ob, name):
+    c = link(ob.copy())
+    c.data = ob.data.copy()
+    c.name = c.data.name = name
+    return c
+
+
+def mirror_x(ob, name):
+    """Mirrored copy across x = 0, normals kept outward."""
+    c = copy_object(ob, name)
+    c.data.transform(Matrix.Scale(-1, 4, (1, 0, 0)))
+    c.data.flip_normals()
+    c.data.update()
+    return c
+
+
+def closed_mesh(name, verts, faces, mats):
+    """Mesh object with normals made consistent and outward (faces must close a volume)."""
+    ob = mesh_object(name, verts, faces, mats, smooth=False)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(ob.data)
+    bm.free()
+    return ob
+
+
+def prism(outline, origin, u, v, n, depth=0.3, name="cutter", mats=()):
+    """Closed prism: outline (list of (a, b)) in the plane origin + a*u + b*v, extruded +-depth along n."""
+    o, u, v, n = Vector(origin), Vector(u), Vector(v), Vector(n)
+    N = len(outline)
+    verts = [o + u * a + v * b + n * d for d in (-depth, depth) for a, b in outline]
+    faces = [tuple(range(N)), tuple(range(2 * N - 1, N - 1, -1))]
+    faces += [(i, (i + 1) % N, N + (i + 1) % N, N + i) for i in range(N)]
+    return closed_mesh(name, verts, faces, list(mats))
+
+
+def circle(r, n=32, cx=0.0, cy=0.0):
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+def rounded_rect(w, h, r, n=6):
+    """Rounded rectangle outline centred on the origin, counter-clockwise."""
+    pts = []
+    for cx, cy, a0 in ((w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90),
+                       (-w / 2 + r, -h / 2 + r, 180), (w / 2 - r, -h / 2 + r, 270)):
+        for i in range(n + 1):
+            a = math.radians(a0 + 90 * i / n)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+def surface_frame(ref, origin, direction, up=(0, 0, 1)):
+    """Where a ray hits ref: (point, outward normal, u, v) with u level and v roughly up."""
+    ok, p, n, _ = ref.ray_cast(Vector(origin), Vector(direction).normalized())
+    assert ok, f"ray from {origin} missed the body"
+    u = Vector(up).cross(n).normalized()
+    return p, n, u, n.cross(u)
+
+
+_cut = None
+
+
+def patch(ref, cutter, name, material, offset):
+    """The part of ref's surface inside cutter, lifted offset along its normals."""
+    global _cut
+    _cut = _cut or mat("_cutter")
+    cutter.data.materials.clear()
+    cutter.data.materials.append(_cut)
+    p = copy_object(ref, name)
+    boolean(p, cutter, "INTERSECT")
+    bm = bmesh.new()
+    bm.from_mesh(p.data)
+    cut_idx = [i for i, m in enumerate(p.data.materials) if m == _cut]
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index in cut_idx], context="FACES")
+    for f in bm.faces:
+        f.material_index = 0
+    bm.normal_update()
+    for v in bm.verts:
+        v.co += v.normal * offset
+    bm.to_mesh(p.data)
+    bm.free()
+    p.data.materials.clear()
+    p.data.materials.append(material)
+    shade(p)
+    return p
+
+
+# ---- curves -------------------------------------------------------------
+
+class Smooth:
+    """Monotone cubic through (x, y) keys (Fritsch-Carlson), straight beyond the ends.
+
+    A key written (x, y, "k") is a crease: each side keeps its own slope.
+    """
+
+    def __init__(self, keys):
+        keys = sorted(keys, key=lambda k: k[0])
+        self.x = [k[0] for k in keys]
+        self.y = [k[1] for k in keys]
+        kink = [len(k) > 2 for k in keys]
+        n = len(keys)
+        d = [(self.y[i + 1] - self.y[i]) / (self.x[i + 1] - self.x[i]) for i in range(n - 1)]
+        ml, mr = [0.0] * n, [0.0] * n
+        if n > 1:
+            ml[0] = mr[0] = d[0]
+            ml[-1] = mr[-1] = d[-1]
+        for i in range(1, n - 1):
+            if kink[i]:
+                ml[i], mr[i] = d[i - 1], d[i]
+            else:
+                ml[i] = mr[i] = 0.0 if d[i - 1] * d[i] <= 0 else (d[i - 1] + d[i]) / 2
+        for i in range(n - 1):
+            if d[i] == 0:
+                mr[i] = ml[i + 1] = 0.0
+                continue
+            a, b = mr[i] / d[i], ml[i + 1] / d[i]
+            s = a * a + b * b
+            if s > 9:
+                t = 3 / math.sqrt(s)
+                mr[i], ml[i + 1] = t * a * d[i], t * b * d[i]
+        self.ml, self.mr = ml, mr
+
+    def __call__(self, x):
+        xs, ys = self.x, self.y
+        if len(xs) == 1:
+            return ys[0]
+        if x <= xs[0]:
+            return ys[0] + self.mr[0] * (x - xs[0])
+        if x >= xs[-1]:
+            return ys[-1] + self.ml[-1] * (x - xs[-1])
+        lo, hi = 0, len(xs) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if xs[mid] <= x:
+                lo = mid
+            else:
+                hi = mid
+        h = xs[hi] - xs[lo]
+        t = (x - xs[lo]) / h
+        t2, t3 = t * t, t * t * t
+        return ((2 * t3 - 3 * t2 + 1) * ys[lo] + (t3 - 2 * t2 + t) * h * self.mr[lo]
+                + (-2 * t3 + 3 * t2) * ys[hi] + (t3 - t2) * h * self.ml[hi])
+
+
+def catmull(p0, p1, p2, p3, n):
+    """n points from p1 (included) towards p2 (excluded), centripetal Catmull-Rom."""
+    p0, p1, p2, p3 = (Vector(p) for p in (p0, p1, p2, p3))
+
+    def tj(ti, a, b):
+        return ti + max((b - a).length, 1e-6) ** 0.5
+    t0 = 0.0
+    t1 = tj(t0, p0, p1)
+    t2 = tj(t1, p1, p2)
+    t3 = tj(t2, p2, p3)
+    out = []
+    for i in range(n):
+        t = t1 + (t2 - t1) * i / n
+        a1 = (t1 - t) / (t1 - t0) * p0 + (t - t0) / (t1 - t0) * p1
+        a2 = (t2 - t) / (t2 - t1) * p1 + (t - t1) / (t2 - t1) * p2
+        a3 = (t3 - t) / (t3 - t2) * p2 + (t - t2) / (t3 - t2) * p3
+        b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2
+        b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3
+        out.append((t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2)
+    return out
+
+
+def lathe(name, profile, segments, mats, face_mats=None, axis="X", smooth=True, sharp_angle=None):
+    """Revolve a (radius, axial) profile around an axis through the origin.
+
+    The outside of the surface is on the left of the profile's direction in
+    the (axial, radius) plane. face_mats gives a material index per interval.
+    """
+    def put(r, a, c, s):
+        return {"X": (a, r * c, r * s), "Y": (r * s, a, r * c), "Z": (r * c, r * s, a)}[axis]
+    n = len(profile)
+    ax = Vector(put(0, 1, 1, 0))
+    verts, faces, fm = [], [], []
+    for s in range(segments):
+        ang = 2 * math.pi * s / segments
+        verts += [put(r, a, math.cos(ang), math.sin(ang)) for r, a in profile]
+    for s in range(segments):
+        s2 = (s + 1) % segments
+        mid = 2 * math.pi * (s + 0.5) / segments
+        for i in range(n - 1):
+            (r0, a0), (r1, a1) = profile[i], profile[i + 1]
+            if r0 == r1 == 0 or (r0, a0) == (r1, a1):
+                continue
+            # Left normal of (da, dr) is (-dr, da): radial part da, axial part -dr.
+            want = Vector(put(1, 0, math.cos(mid), math.sin(mid))) * (a1 - a0) - ax * (r1 - r0)
+            f = [s * n + i, s * n + i + 1, s2 * n + i + 1, s2 * n + i]
+            p = [Vector(verts[k]) for k in f]
+            got = (p[2] - p[0]).cross(p[3] - p[1])
+            if got.length < 1e-12:
+                got = (p[1] - p[0]).cross(p[2] - p[0])
+            faces.append(f if got.dot(want) >= 0 else f[::-1])
+            fm.append(face_mats[i] if face_mats else 0)
+    ob = mesh_object(name, verts, faces, mats, fm, smooth=False)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
+    bm.to_mesh(ob.data)
+    bm.free()
+    if smooth:
+        shade(ob, sharp_angle)
+    return ob
