@@ -6,7 +6,9 @@
 //! The chase camera hangs on a springy arm: it swings round after the car,
 //! looks a little into the turn, drops back and widens with speed, and eases
 //! back under power and closer under braking. It stays out of buildings and
-//! above the ground.
+//! above the ground. From the seat the head gives a little to the car's pull,
+//! the view widens slightly with speed, and the horizon rolls half as much as
+//! the body.
 
 use crate::car::Player;
 use crate::ground::WorldGround;
@@ -21,6 +23,10 @@ use bevy::{
 use pitstop_core::ground::Ground;
 use pitstop_vehicle::collide::Wall;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+/// Whether the car has a cockpit to sit in. Until it does, the chase view
+/// comes first.
+const COCKPIT: bool = false;
 
 /// The driver's eye in the car's frame (x right, y up, z back): the left
 /// seat, about 1.1 m above the ground.
@@ -39,7 +45,7 @@ const LIFT: f64 = 0.3;
 const FULL: f64 = 32.0;
 /// Vertical field of view at rest and the most speed adds, degrees.
 const CHASE_FOV: (f64, f64) = (56.0, 14.0);
-const DRIVER_FOV: f64 = 70.0;
+const DRIVER_FOV: (f64, f64) = (64.0, 6.0);
 
 /// How briskly each spring follows, rad/s: a critically damped spring settles
 /// in about 5 / this seconds without passing its target.
@@ -47,6 +53,7 @@ const SWING: f64 = 5.0;
 const FEEL: f64 = 5.0;
 const WIDEN: f64 = 3.0;
 const GLANCE: f64 = 10.0;
+const STEADY: f64 = 10.0;
 /// The chase arm trails the car's heading by at most this much, rad.
 const MAX_LAG: f64 = 0.2;
 /// The chase camera aims where the car will head this far ahead, s, turning
@@ -62,6 +69,17 @@ const MARGIN: f64 = 0.4;
 const CLEAR: f64 = 0.5;
 const OVER: f64 = 1.8;
 const OUT: f64 = 1.5;
+/// The driver's head moves this many meters per m/s² of pull, at most
+/// `HEAD` m, and nods this many radians, at most `MAX_NOD`.
+const HEAD_GIVE: f64 = 0.006;
+const HEAD: f64 = 0.06;
+const NOD: f64 = 0.004;
+const MAX_NOD: f64 = 0.04;
+/// The driver looks into a turn as far as the car turns in this time, s, at
+/// most `MAX_INTO` rad, and keeps this share of the body's roll.
+const INTO: f64 = 0.12;
+const MAX_INTO: f64 = 0.08;
+const ROLL: f64 = 0.5;
 /// The driver's view tilts down this far, rad.
 const TILT: f64 = 0.03;
 
@@ -97,7 +115,7 @@ impl Plugin for CameraPlugin {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
         app.insert_resource(View {
-            chase: args.chase,
+            chase: args.chase || !COCKPIT,
             rig: Rig::default(),
         })
         .add_systems(Startup, spawn);
@@ -218,7 +236,7 @@ fn follow(
         let walls = world.walls_near(m.pos.x, m.pos.z, BACK + PULL + MAX_SURGE + MARGIN);
         rig.chase(&m, look, &world.ground, &walls, dt)
     } else {
-        rig.driver(&m, look)
+        rig.driver(&m, look, dt)
     };
     let (at, transform, projection) = &mut *camera;
     at.0 = shot.at;
@@ -272,15 +290,20 @@ fn chase_fov(speed: f64) -> f64 {
     CHASE_FOV.0 + CHASE_FOV.1 * widen(speed)
 }
 
+fn driver_fov(speed: f64) -> f64 {
+    DRIVER_FOV.0 + DRIVER_FOV.1 * widen(speed)
+}
+
 /// How the car moves, from its last step.
 #[derive(Clone, Copy, Debug, Default)]
 struct Motion {
     /// Ground point and rotation drawn this frame.
     pos: DVec3,
     rot: DQuat,
-    /// Forward speed, m/s, and forward acceleration, m/s².
+    /// Forward speed, m/s, and forward and leftward acceleration, m/s².
     speed: f64,
     surge: f64,
+    sway: f64,
     /// Turn rate, rad/s, positive left.
     turn: f64,
 }
@@ -293,6 +316,7 @@ impl Motion {
         let fwd = (now.rot * DVec3::NEG_Z)
             .with_y(0.0)
             .normalize_or(DVec3::NEG_Z);
+        let left = DVec3::new(fwd.z, 0.0, -fwd.x);
         let acc = (now.vel - before.vel) / step;
         let yaw = |r: DQuat| route::yaw_of(r * DVec3::NEG_Z);
         Self {
@@ -300,6 +324,7 @@ impl Motion {
             rot,
             speed: now.vel.dot(fwd),
             surge: acc.dot(fwd),
+            sway: acc.dot(left),
             turn: wrap(yaw(now.rot) - yaw(before.rot)) / step,
         }
     }
@@ -325,6 +350,7 @@ struct Rig {
     /// The car's pull and turn rate, smoothed so the camera answers them
     /// with a shift rather than a shake.
     surge: Spring,
+    sway: Spring,
     turn: Spring,
     /// Which view the springs below are set for, if any.
     chase: Option<bool>,
@@ -332,11 +358,15 @@ struct Rig {
     /// The chase arm's heading, and its length that walls allow, m.
     arm: Spring,
     reach: f64,
+    /// The driver's view pitch and roll.
+    pitch: Spring,
+    roll: Spring,
 }
 
 impl Rig {
     fn feel(&mut self, m: &Motion, dt: f64) {
         self.surge.step(m.surge.clamp(-12.0, 12.0), FEEL, dt);
+        self.sway.step(m.sway.clamp(-12.0, 12.0), FEEL, dt);
         self.turn.step(m.turn.clamp(-3.0, 3.0), FEEL, dt);
     }
 
@@ -347,6 +377,8 @@ impl Rig {
             self.fov = Spring::at(fov);
             self.arm = Spring::at(m.heading());
             self.reach = f64::INFINITY;
+            let (_, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
+            (self.pitch, self.roll) = (Spring::at(pitch), Spring::at(roll * ROLL));
         }
     }
 
@@ -400,12 +432,22 @@ impl Rig {
         }
     }
 
-    fn driver(&mut self, m: &Motion, look: f64) -> Shot {
-        self.cut(false, m, DRIVER_FOV);
+    fn driver(&mut self, m: &Motion, look: f64, dt: f64) -> Shot {
+        self.cut(false, m, driver_fov(m.speed));
+        let (yaw, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
+        // Slopes come through, bumps and body roll only in part.
+        let pitch = self.pitch.step(pitch, STEADY, dt);
+        let roll = self.roll.turn(roll * ROLL, STEADY, dt);
+        let give = |pull: f64| (HEAD_GIVE * pull).clamp(-HEAD, HEAD);
+        // Pushed back under power, forward under braking, out in a turn.
+        let head = DVec3::new(give(self.sway.x), 0.0, give(self.surge.x));
+        let nod = (NOD * self.surge.x).clamp(-MAX_NOD, MAX_NOD);
+        let into = (INTO * self.turn.x).clamp(-MAX_INTO, MAX_INTO);
         Shot {
-            at: m.pos + m.rot * EYE,
-            rot: (m.rot * DQuat::from_rotation_y(look) * DQuat::from_rotation_x(-TILT)).as_quat(),
-            fov: DRIVER_FOV,
+            at: m.pos + m.rot * (EYE + head),
+            rot: DQuat::from_euler(EulerRot::YXZ, yaw + look + into, pitch - TILT + nod, roll)
+                .as_quat(),
+            fov: self.fov.step(driver_fov(m.speed), WIDEN, dt),
         }
     }
 }
@@ -454,7 +496,7 @@ mod tests {
 
     #[test]
     fn springs_settle_without_overshoot() {
-        for w in [SWING, FEEL, WIDEN, GLANCE] {
+        for w in [SWING, FEEL, WIDEN, GLANCE, STEADY] {
             for dt in [1.0 / 120.0, DT, 1.0 / 20.0, 0.25] {
                 let mut s = Spring::at(0.0);
                 let (mut top, mut t) = (0.0_f64, 0.0);
@@ -520,8 +562,8 @@ mod tests {
         let mut last = 0.0;
         for k in 0..=200 {
             let speed = f64::from(k) * 0.5;
-            let c = chase_fov(speed);
-            assert!((56.0..=70.0).contains(&c));
+            let (c, d) = (chase_fov(speed), driver_fov(speed));
+            assert!((56.0..=70.0).contains(&c) && (64.0..=70.0).contains(&d));
             assert!(c >= last && chase_fov(-speed) == c);
             last = c;
         }
@@ -533,7 +575,7 @@ mod tests {
                 let f = if k % 2 == 0 {
                     rig.chase(&m, 0.0, &FlatGround(0.0), &[], DT).fov
                 } else {
-                    rig.driver(&m, 0.0).fov
+                    rig.driver(&m, 0.0, DT).fov
                 };
                 assert!((56.0..=70.0).contains(&f), "{f}");
             }
@@ -600,5 +642,35 @@ mod tests {
             b: DVec2::new(1.0, 10.0),
         };
         assert_eq!(room(DVec2::ZERO, DVec2::new(0.0, 6.0), &[side]), 6.0);
+    }
+
+    #[test]
+    fn driver_head_gives_and_horizon_steadies() {
+        let mut rig = Rig::default();
+        // Braking hard in a left turn on a body rolled 4° to the right.
+        let m = Motion {
+            rot: DQuat::from_rotation_z(-0.07),
+            speed: 15.0,
+            surge: -8.0,
+            sway: 5.0,
+            turn: 0.4,
+            ..default()
+        };
+        for _ in 0..120 {
+            rig.feel(&m, DT);
+            rig.driver(&m, 0.0, DT);
+        }
+        let shot = rig.driver(&m, 0.0, DT);
+        let eye = m.rot * EYE;
+        let moved = m.rot.inverse() * (shot.at - eye);
+        // Thrown forward and out to the right, by a few centimeters.
+        assert!(
+            moved.z < -0.03 && moved.x > 0.02 && moved.length() < 0.09,
+            "{moved}"
+        );
+        let (yaw, pitch, roll) = shot.rot.to_euler(EulerRot::YXZ);
+        assert!(yaw > 0.0 && f64::from(yaw) <= MAX_INTO + 1e-6, "{yaw}");
+        assert!(f64::from(pitch) < -TILT, "{pitch}");
+        assert!((f64::from(roll) + 0.035).abs() < 1e-3, "{roll}");
     }
 }

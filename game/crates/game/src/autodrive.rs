@@ -10,7 +10,7 @@ use pitstop_map::{
     graph::{LaneId, RoadGraph},
     index::LaneIndex,
 };
-use pitstop_vehicle::{gearbox::Gearbox, Controls};
+use pitstop_vehicle::{gearbox::Gearbox, input, Controls};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
@@ -67,7 +67,14 @@ impl Autodrive {
         let right = DVec3::new(-fwd.z, 0.0, fwd.x);
         let alpha = (-to.dot(right)).atan2(to.dot(fwd));
         let wheel = (2.0 * spec.steering.wheelbase * alpha.sin() / to.length().max(1.0)).atan();
-        let steer = (wheel / spec.steering.max_angle).clamp(-1.0, 1.0);
+        // With the steering helper on, the car takes `steer` as a share of a
+        // lock that narrows with speed.
+        let lock = if player.assists.steering {
+            input::lock(spec, speed)
+        } else {
+            spec.steering.max_angle
+        };
+        let steer = (wheel / lock).clamp(-1.0, 1.0);
 
         let target = self.safe_speed(on_path);
         let error = target - speed;
