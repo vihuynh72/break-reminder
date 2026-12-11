@@ -1,7 +1,8 @@
 //! `--bench <seconds>`: the car drives itself, the picture is drawn off
 //! screen as fast as it can be, and after a few seconds to settle the frames
 //! of the next `<seconds>` are timed. Then one line goes to the log with the
-//! frame times' median and worst percentiles, and the game exits.
+//! frame times' percentiles, and the game exits. Other work on the machine
+//! slows the slow frames most, so the 10th percentile is the steadiest.
 
 use crate::{ipc, screen::Drawn, world::sky::Graphics, Args};
 use bevy::prelude::*;
@@ -35,9 +36,9 @@ pub fn measure(
     if now - start < seconds {
         return;
     }
-    let [median, p95, p99, worst] = percentiles(&mut frames, [0.5, 0.95, 0.99, 1.0]);
+    let [p10, median, p95, p99, worst] = percentiles(&mut frames, [0.1, 0.5, 0.95, 0.99, 1.0]);
     info!(
-        "bench {}x{} drawn {}x{} {:?} {}: {} frames, median {median:.1} ms, 95% {p95:.1} ms, \
+        "bench {}x{} drawn {}x{} {:?} {}: {} frames, 10% {p10:.1} ms, median {median:.1} ms, 95% {p95:.1} ms, \
          99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps",
         args.size[0],
         args.size[1],
