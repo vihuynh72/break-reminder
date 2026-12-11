@@ -20,6 +20,10 @@ pub static READY: AtomicBool = AtomicBool::new(false);
 #[derive(Resource)]
 struct Inbox(Mutex<mpsc::Receiver<ToGame>>);
 
+/// Each message from the app, for the systems that act on it.
+#[derive(Message, Clone, Debug)]
+pub struct Received(pub ToGame);
+
 pub struct IpcPlugin;
 
 impl Plugin for IpcPlugin {
@@ -27,6 +31,7 @@ impl Plugin for IpcPlugin {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || read_stdin(tx));
         app.insert_resource(Inbox(Mutex::new(rx)))
+            .add_message::<Received>()
             .add_systems(PreUpdate, receive)
             .add_systems(Last, exit_on_request);
         app.sub_app_mut(RenderApp)
@@ -67,8 +72,10 @@ fn receive(
     mut windows: Query<&mut Window>,
     mut winit: ResMut<WinitSettings>,
     mut exit: MessageWriter<AppExit>,
+    mut received: MessageWriter<Received>,
 ) {
     for message in inbox.0.lock().unwrap().try_iter() {
+        received.write(Received(message.clone()));
         match message {
             ToGame::Show { .. } => {
                 for mut window in &mut windows {
@@ -90,7 +97,7 @@ fn receive(
 /// Exits the process as soon as anything asks to. Bevy's own teardown can
 /// deadlock on macOS: the main thread waits for the render thread, which waits
 /// for the main thread to release the window.
-fn exit_on_request(mut exits: MessageReader<AppExit>) {
+pub fn exit_on_request(mut exits: MessageReader<AppExit>) {
     if let Some(exit) = exits.read().last() {
         send(&FromGame::Exiting);
         std::process::exit(match exit {

@@ -96,6 +96,8 @@ fn spawn(
         WorldPos(DVec3::new(x, y, z)),
         OriginFocus,
         crate::world::sky::view(),
+        // The overlays draw over this view even when it renders to an image.
+        IsDefaultUiCamera,
     ));
     if args.screenshot.is_some() {
         let image = images.add(Image::new_target_texture(

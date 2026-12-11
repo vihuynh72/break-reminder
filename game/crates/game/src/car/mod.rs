@@ -6,10 +6,10 @@ mod model;
 use crate::autodrive::{self, Autodrive};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
-use crate::ipc::READY;
-use crate::route;
+use crate::ipc::{self, READY};
 use crate::world::Roads;
 use crate::Args;
+use crate::{route, save};
 use bevy::{
     math::{DQuat, DVec3},
     prelude::*,
@@ -33,16 +33,23 @@ impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
         let graph = app.world().resource::<Roads>().0.clone();
         let lanes = LaneIndex::new(&graph);
-        let (pos, yaw) = start(&graph, &lanes);
+        let saved = save::load(coupe90().id);
+        let (pos, yaw) = saved.as_ref().map_or_else(
+            || start(&graph, &lanes),
+            |s| (DVec3::from_array(s.pos), s.yaw),
+        );
+        let mut player = Player::new(pos, yaw);
+        player.odometer = saved.map_or(0.0, |s| s.odometer_m);
         let auto = app.world().resource::<Args>().autodrive;
-        app.insert_resource(Player::new(pos, yaw))
+        app.insert_resource(player)
             .insert_resource(Autodrive::new(auto))
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
             .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
-            .add_systems(Update, (switches, autodrive::toggle, model::place));
+            .add_systems(Update, (switches, autodrive::toggle, model::place))
+            .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
     }
 }
 
@@ -155,7 +162,7 @@ impl Player {
     }
 }
 
-/// The start of the lane nearest the origin.
+/// Where a car without a save starts: the start of the lane nearest the origin.
 fn start(graph: &RoadGraph, lanes: &LaneIndex) -> (DVec3, f64) {
     lanes
         .nearest(DVec3::ZERO, 0.0)
@@ -186,7 +193,11 @@ fn drive(
     } else {
         input::controls(&keys)
     };
+    let was_parked = player.parked();
     player.step(time.delta_secs_f64(), controls, &world, &lanes.0, &roads.0);
+    if player.parked() && !was_parked {
+        save::store(&player);
+    }
     state.0 = player.observe(&switches);
 }
 
