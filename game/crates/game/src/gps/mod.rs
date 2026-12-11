@@ -2,7 +2,7 @@
 //! corner such as "1st and Santa Clara", a building, a park or a
 //! neighborhood, or pick a suggestion, and the quickest route there shows
 //! on the mini-map, with the next turn above it and a beam of light over the
-//! place. Leaving the route plans a new one; Backspace ends it.
+//! place. Leaving the route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
