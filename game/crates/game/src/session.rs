@@ -123,7 +123,7 @@ fn receive(
                 break_seconds,
                 grace_seconds,
                 ..
-            } => session.show(mode, break_seconds, grace_seconds, time.elapsed_secs_f64()),
+            } => session.show(mode, break_seconds, grace_seconds, now(&time)),
             ToGame::Settings(s) => {
                 player.assists = Assists {
                     abs: s.abs,
@@ -137,6 +137,13 @@ fn receive(
             ToGame::Quit => {}
         }
     }
+}
+
+/// The time since startup on `Time<Real>`'s own base, read now. The frame
+/// that wakes a resting game still carries the time it went to rest, and a
+/// break timed from that would be over before it began.
+fn now(time: &Time<Real>) -> f64 {
+    time.startup().elapsed().as_secs_f64()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,7 +175,7 @@ fn advance(
             yaw,
         }
     };
-    let (now, at, parked) = (time.elapsed_secs_f64(), player.now.pos, player.parked());
+    let (now, at, parked) = (now(&time), player.now.pos, player.parked());
     session.tick(now, at, parked, spot);
     match (before, session.phase) {
         (Phase::Driving { .. }, Phase::Parking { spot, .. }) => {
