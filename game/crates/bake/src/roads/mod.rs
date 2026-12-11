@@ -4,6 +4,7 @@
 //! only from git, cannot use the city's curb widths, and its intersection
 //! shapes overlapped at downtown's complex junctions.
 
+mod bridges;
 mod connections;
 mod controls;
 mod geom;
@@ -27,6 +28,7 @@ use pitstop_map::graph::{
 };
 
 use crate::Raw;
+pub use bridges::BridgeStats;
 use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.
@@ -57,7 +59,13 @@ pub(crate) struct Context<'a> {
     pub lengths: Vec<f64>,
 }
 
+/// The road graph alone.
 pub fn build_graph(raw: &Raw) -> RoadGraph {
+    build(raw).0
+}
+
+/// The road graph, and what grading the bridges found.
+pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let ways = ways::select(&raw.osm);
     let dem = &raw.dem;
     let lo = dem.origin - DVec2::splat(dem.spacing / 2.0);
@@ -165,14 +173,26 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
         }
     }
 
-    for (s, (line, layout)) in lines.iter().zip(&layouts).enumerate() {
+    // Heights along each trimmed centerline: the smoothed ground, then
+    // straight grades for bridges.
+    let (mut centers, mut heights, mut lengths) = (Vec::new(), Vec::new(), Vec::new());
+    for (s, line) in lines.iter().enumerate() {
         let len = geom::length(line);
         let center = geom::cut(line, trims[s][0], len - trims[s][1]);
-        let mut heights = geom::smooth_heights(dem, &center, SMOOTHING);
-        geom::limit_grade_change(&center, &mut heights, grade_change(graph.segments[s].class));
+        let mut h = geom::smooth_heights(dem, &center, SMOOTHING);
+        geom::limit_grade_change(&center, &mut h, grade_change(graph.segments[s].class));
+        centers.push(center);
+        heights.push(h);
+        lengths.push(len);
+    }
+    let starts: Vec<f64> = trims.iter().map(|t| t[0]).collect();
+    let stats = bridges::grade(&mut graph, dem, &centers, &mut heights, &starts, &lengths);
+
+    for (s, layout) in layouts.iter().enumerate() {
+        let (center, heights) = (&centers[s], &heights[s]);
         let lift = |p: &[DVec2]| -> Vec<DVec3> {
             p.iter()
-                .zip(&heights)
+                .zip(heights)
                 .map(|(q, &y)| DVec3::new(q.x, y, q.y))
                 .collect()
         };
@@ -182,7 +202,7 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
             let mid = left + f64::from(slot.width) / 2.0;
             left += f64::from(slot.width);
             let Some(kind) = slot.kind else { continue };
-            let mut path = lift(&geom::offset(&center, mid));
+            let mut path = lift(&geom::offset(center, mid));
             if !slot.forward {
                 path.reverse();
             }
@@ -203,7 +223,7 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
             }
         }
         let segment = &mut graph.segments[s];
-        segment.centerline = lift(&center);
+        segment.centerline = lift(center);
         for (lanes, ids) in [
             (fwd, &mut segment.lanes_fwd),
             (back, &mut segment.lanes_back),
@@ -221,7 +241,7 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
 
     connections::connect(&mut graph, &ctx, &raw.osm);
     controls::assign(&mut graph, &ctx, &raw.osm);
-    graph
+    (graph, stats)
 }
 
 /// The segment ends at node `n`: each segment, and whether it is its `to` end.

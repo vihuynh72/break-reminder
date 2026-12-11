@@ -27,7 +27,8 @@ fn run() -> Result<(), String> {
         raw.dem.cols, raw.dem.rows, raw.dem.spacing
     );
 
-    let (graph, tiles) = write_pack(&raw, &args)?;
+    let baked = write_pack(&raw, &args)?;
+    let (graph, tiles, bridges) = (&baked.graph, &baked.tiles, baked.bridges);
     let count =
         |items: fn(&pitstop_map::tile::Tile) -> usize| tiles.iter().map(items).sum::<usize>();
     let (low, high) = tiles
@@ -43,6 +44,26 @@ fn run() -> Result<(), String> {
         graph.lanes.len(),
         graph.connections.len(),
         graph.signals.len()
+    );
+    let grade = graph
+        .segments
+        .iter()
+        .flat_map(|s| s.centerline.windows(2))
+        .filter_map(|w| {
+            let run = (w[1] - w[0]).with_y(0.0).length();
+            (run > 2.0).then(|| (w[1].y - w[0].y).abs() / run)
+        })
+        .fold(0.0, f64::max);
+    println!("pack steepest road grade: {:.1}%", 100.0 * grade);
+    println!(
+        "pack bridges: {} chains, {} road crossings, least clearance {}, {} raised (most {:.1} m)",
+        bridges.chains,
+        bridges.crossings,
+        bridges
+            .min_clearance
+            .map_or("none".into(), |c| format!("{c:.1} m")),
+        bridges.raised,
+        bridges.max_raise
     );
     println!("pack tiles: {}", tiles.len());
     println!("pack buildings: {}", count(|t| t.buildings.len()));
