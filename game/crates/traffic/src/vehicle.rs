@@ -60,6 +60,21 @@ pub(crate) enum Edge {
     Conn(ConnId),
 }
 
+/// What holds a car up.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) enum Cause {
+    #[default]
+    Nothing,
+    /// The car with this id, ahead on its route.
+    Car(u32),
+    /// The stop line before this connection.
+    Line(ConnId),
+    /// The end of a lane that leads nowhere.
+    End,
+    /// The player's car.
+    Player,
+}
+
 /// A connection reserved by a car, with the odometer readings at which its
 /// front reaches the connection and its rear is out of it.
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +104,8 @@ pub(crate) struct Driver {
     /// The connection the car is waiting its turn for, and since when.
     pub claim: Option<(ConnId, f64)>,
     pub acc: f64,
+    /// What the car is closing on or waiting for.
+    pub cause: Cause,
     /// How far the car may move this step without reaching what is ahead.
     pub room: f64,
     /// When the driver last honked.
