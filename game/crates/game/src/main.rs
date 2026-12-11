@@ -13,6 +13,7 @@
 //! `--size <width>x<height>` sizes the window, or the picture drawn off
 //! screen, in pixels; 1920x1080 by default. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
+//! `--goto <query>` and `--search <query>`: see `gps`.
 
 mod autodrive;
 mod bench;
@@ -59,6 +60,8 @@ pub struct Args {
     pub quality: pitstop_core::ipc::Quality,
     pub size: [u32; 2],
     pub bench: Option<f64>,
+    pub goto: Option<String>,
+    pub search: Option<String>,
 }
 
 impl Args {
@@ -117,6 +120,8 @@ impl Args {
                 "--screenshot" => {
                     parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?);
                 }
+                "--goto" => parsed.goto = Some(args.next().ok_or("--goto needs a place")?),
+                "--search" => parsed.search = Some(args.next().ok_or("--search needs text")?),
                 "--pack" => {
                     parsed.pack = Some(args.next().ok_or("--pack needs a directory")?.into())
                 }
@@ -185,7 +190,7 @@ fn main() -> AppExit {
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
-    .add_plugins(world::WorldPlugin(source))
+    .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.
     .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
     .add_plugins((session::SessionPlugin, hud::HudPlugin))
@@ -194,6 +199,7 @@ fn main() -> AppExit {
         sound::SoundPlugin,
         minimap::MinimapPlugin,
         street_names::StreetNamesPlugin,
+        gps::GpsPlugin(source),
     ))
     .add_observer(car::mirrors::show_in_mirrors)
     .add_systems(PostStartup, screen::setup)
@@ -277,5 +283,10 @@ mod tests {
         assert_eq!(args("").unwrap().size, [1920, 1080]);
         assert!(args("--size 3024").is_err() && args("--size 0x10").is_err());
         assert!(args("--bench").is_err());
+        let parsed = args("--goto japantown --search park --size 3024x1964").unwrap();
+        assert_eq!(parsed.goto.as_deref(), Some("japantown"));
+        assert_eq!(parsed.search.as_deref(), Some("park"));
+        assert_eq!(parsed.size, [3024, 1964]);
+        assert!(args("--goto").is_err() && args("--search").is_err());
     }
 }
