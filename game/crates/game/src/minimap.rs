@@ -1,12 +1,11 @@
 //! The mini-map in the bottom-right corner: a second camera looks straight
-//! down on flat shapes of the roads, buildings and signals and draws them
-//! into an image shown in the corner. The map turns so the car points up,
-//! puts the car below the middle to show more road ahead, and zooms out as
-//! the car speeds up.
+//! down on flat shapes of the roads, signals, buildings, ground cover and
+//! rails and draws them into an image shown in the corner. The map turns so
+//! the car points up, puts the car below the middle to show more road ahead,
+//! and zooms out as the car speeds up.
 //!
-//! Roads come from the road graph once at startup. Buildings come from the
-//! map tiles near the car, read on a worker thread of their own; land cover
-//! such as parks and water joins them in `tile_mesh` once tiles carry it.
+//! Roads come from the road graph once at startup. The rest comes from the
+//! map tiles near the car, read on a worker thread of their own.
 
 use crate::car::Player;
 use crate::world::{Roads, TileId};
@@ -24,7 +23,7 @@ use bevy::{
 };
 use pitstop_map::{
     graph::{Control, RoadClass, RoadGraph, Segment},
-    tile::{tile_of, Tile, TILE_SIZE},
+    tile::{tile_of, AreaKind, RailKind, Tile, TILE_SIZE},
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -52,15 +51,20 @@ const ZOOM_EASE: f32 = 1.2;
 const SIGNALS_UNDER: f32 = 420.0;
 /// The car arrow is this tall on screen, UI pixels.
 const ARROW: f32 = 15.0;
-/// Tiles whose nearest point is this close to the car get their buildings
-/// drawn; beyond the second distance they are dropped, m.
+/// Tiles whose nearest point is this close to the car get their buildings,
+/// ground cover and rails drawn; beyond the second distance they are
+/// dropped, m.
 const LOAD: f64 = 800.0;
 const UNLOAD: f64 = 1_200.0;
 /// Minimap shapes live on their own render layer.
 const LAYER: usize = 1;
 
-/// Depth of each kind of shape: higher draws on top.
+/// Depth of each kind of shape: higher draws on top. Ground cover lies
+/// under the buildings, railways under the roads and light rail, which runs
+/// in the streets, over them.
 const Z_BUILDING: f32 = 1.0;
+const Z_RAILWAY: f32 = 1.5;
+const Z_LIGHT_RAIL: f32 = 2.95;
 const Z_SIGNAL: f32 = 6.0;
 const Z_ARROW: f32 = 8.0;
 /// Bridges lift this far above the roads they cross.
@@ -72,6 +76,26 @@ pub fn background() -> Color {
 
 fn building() -> Color {
     Color::srgb(0.235, 0.25, 0.275)
+}
+
+/// Color and depth of each kind of ground cover.
+fn cover(kind: AreaKind) -> (Color, f32) {
+    match kind {
+        AreaKind::Parking => (Color::srgb(0.15, 0.16, 0.18), 0.2),
+        AreaKind::Grass => (Color::srgb(0.15, 0.24, 0.17), 0.3),
+        AreaKind::Park => (Color::srgb(0.16, 0.31, 0.19), 0.4),
+        AreaKind::Pitch => (Color::srgb(0.19, 0.36, 0.22), 0.5),
+        AreaKind::Water => (Color::srgb(0.14, 0.28, 0.44), 0.6),
+        AreaKind::Plaza => (Color::srgb(0.21, 0.22, 0.25), 0.7),
+    }
+}
+
+/// Color, depth and half width in meters of each kind of track.
+fn track(kind: RailKind) -> (Color, f32, f32) {
+    match kind {
+        RailKind::LightRail => (Color::srgb(0.72, 0.5, 0.95), Z_LIGHT_RAIL, 2.0),
+        RailKind::Railway => (Color::srgb(0.42, 0.4, 0.38), Z_RAILWAY, 1.5),
+    }
 }
 
 /// Color, depth and narrowest drawn width in meters of each road class.
@@ -108,9 +132,9 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         let pack = app.world().resource::<Args>().pack.clone();
-        app.insert_resource(Buildings::new(pack))
+        app.insert_resource(MapTiles::new(pack))
             .add_systems(Startup, (spawn, roads))
-            .add_systems(Update, (follow, load_buildings));
+            .add_systems(Update, (follow, load_tiles));
     }
 }
 
@@ -501,10 +525,10 @@ fn arrow_mesh() -> Mesh {
     shapes.into_mesh().expect("the arrow has triangles")
 }
 
-/// Building footprints near the car, read from the map tiles on a thread of
-/// their own and drawn one mesh per tile.
+/// The shapes of the map tiles near the car, read on a thread of their own
+/// and drawn one mesh per tile.
 #[derive(Resource)]
-struct Buildings {
+struct MapTiles {
     requests: mpsc::Sender<TileId>,
     results: Mutex<mpsc::Receiver<(TileId, Option<Mesh>)>>,
     wanted: HashSet<TileId>,
@@ -512,7 +536,7 @@ struct Buildings {
     material: Option<Handle<ColorMaterial>>,
 }
 
-impl Buildings {
+impl MapTiles {
     fn new(pack: Option<std::path::PathBuf>) -> Self {
         let (requests, jobs) = mpsc::channel::<TileId>();
         let (done, results) = mpsc::channel();
@@ -541,36 +565,49 @@ impl Buildings {
     }
 }
 
-/// The flat shapes of one tile's buildings.
+/// The flat shapes of one tile's ground cover, rails and buildings.
 fn tile_mesh(tile: &Tile) -> Option<Mesh> {
     let mut shapes = Shapes::default();
+    for area in &tile.areas {
+        let (color, z) = cover(area.kind);
+        shapes.polygon(&area.outline, z, color);
+    }
+    for rail in &tile.rails {
+        let (color, z, half) = track(rail.kind);
+        let line: Vec<Vec2> = rail
+            .path
+            .iter()
+            .map(|p| Vec2::new(p.x as f32, -p.y as f32))
+            .collect();
+        shapes.band(&line, half, z, color);
+    }
     for b in &tile.buildings {
         shapes.polygon(&b.footprint, Z_BUILDING, building());
     }
     shapes.into_mesh()
 }
 
-fn load_buildings(
+fn load_tiles(
     mut commands: Commands,
     player: Res<Player>,
-    mut buildings: ResMut<Buildings>,
+    mut tiles: ResMut<MapTiles>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     let (x, z) = (player.now.pos.x, player.now.pos.z);
-    let Buildings {
+    let MapTiles {
         requests,
         results,
         wanted,
         spawned,
         material,
-    } = &mut *buildings;
+    } = &mut *tiles;
     let (cx, cz) = tile_of(x, z);
     let reach = (LOAD / TILE_SIZE).ceil() as i32 + 1;
     for tx in cx - reach..=cx + reach {
         for tz in cz - reach..=cz + reach {
             if distance((tx, tz), x, z) <= LOAD && wanted.insert((tx, tz)) {
-                // A failed loader just leaves the map without buildings.
+                // A failed loader just leaves the map with only its roads.
                 let _ = requests.send((tx, tz));
             }
         }
@@ -670,6 +707,51 @@ mod tests {
                 .map(|&[a, b, c]| (outline[b] - outline[a]).perp_dot(outline[c] - outline[a]) / 2.0)
                 .sum();
             assert!((area - 3.0).abs() < 1e-9, "{area}");
+        }
+    }
+
+    #[test]
+    fn ground_cover_lies_under_buildings_and_light_rail_over_roads() {
+        let square = [(0., 0.), (20., 0.), (20., 20.), (0., 20.)].map(DVec2::from);
+        let tile = Tile {
+            tx: 0,
+            tz: 0,
+            terrain: pitstop_map::tile::HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: vec![pitstop_map::tile::Building {
+                footprint: square.to_vec(),
+                base_y: 0.0,
+                height: 10.0,
+                kind: Default::default(),
+                name: None,
+            }],
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: vec![pitstop_map::tile::Area {
+                kind: AreaKind::Park,
+                outline: square.map(|p| p + 30.0).to_vec(),
+                name: None,
+            }],
+            rails: vec![pitstop_map::tile::Rail {
+                kind: RailKind::LightRail,
+                path: vec![DVec2::ZERO, DVec2::new(100.0, 0.0)],
+            }],
+        };
+        let mesh = tile_mesh(&tile).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions");
+        };
+        let depths: HashSet<u32> = points.iter().map(|p| p[2].to_bits()).collect();
+        let park = cover(AreaKind::Park).1;
+        assert!(park < Z_BUILDING && Z_BUILDING < style(RoadClass::Residential).1);
+        assert!(Z_LIGHT_RAIL > style(RoadClass::Arterial).1);
+        for z in [park, Z_BUILDING, Z_LIGHT_RAIL] {
+            assert!(depths.contains(&z.to_bits()), "{z}");
         }
     }
 
