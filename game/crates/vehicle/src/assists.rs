@@ -12,7 +12,7 @@ const TC_PROPORTION: f64 = 3.0;
 /// The automatic clutch starts to bite this far above idle, rpm, and this
 /// much higher at full throttle, so a hard launch holds the revs up.
 const BITE: f64 = 150.0;
-const LAUNCH_BITE: f64 = 1800.0;
+const LAUNCH_BITE: f64 = 500.0;
 /// While the engine runs faster than the gearbox, the automatic clutch
 /// carries at most this share of its torque, slipping rather than dumping
 /// the flywheel's speed into the tires.
@@ -35,6 +35,8 @@ pub struct Assists {
     pub auto_shift: bool,
     /// Keyboard steering that eases in and narrows with speed.
     pub steering: bool,
+    /// The throttle and brake keys ramp their pedals.
+    pub pedals: bool,
 }
 
 impl Assists {
@@ -44,6 +46,7 @@ impl Assists {
         auto_clutch: false,
         auto_shift: false,
         steering: false,
+        pedals: false,
     };
 }
 
@@ -55,6 +58,7 @@ impl Default for Assists {
             auto_clutch: true,
             auto_shift: false,
             steering: true,
+            pedals: true,
         }
     }
 }

@@ -19,6 +19,8 @@ const AIR_DENSITY: f64 = 1.225;
 const SLIP_FLOOR: f64 = 5.0;
 /// The speed limiter closes the throttle over this much speed, m/s.
 const LIMITER_BAND: f64 = 0.5;
+/// Below this speed, m/s, the throttle in neutral selects first.
+const CREEP: f64 = 1.0;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -108,7 +110,7 @@ pub struct Car {
     wheels: [Wheel; 4],
     pub(crate) drivetrain: Drivetrain,
     steer: f64,
-    /// Controls as given, and after the steering helper, at the last step.
+    /// Controls as given, and as the keyboard helpers eased them, at the last step.
     last: Controls,
     smoothed: Controls,
     /// Traction control's running total.
@@ -160,14 +162,27 @@ impl Car {
             return;
         }
         self.start = self.body.pos;
-        let c = if assists.steering {
-            let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
-            input::smooth(*controls, &self.smoothed, ahead, dt)
-        } else {
-            *controls
-        };
+        let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
+        let eased = input::smooth(*controls, &self.smoothed, ahead, dt);
+        let mut c = *controls;
+        if assists.pedals {
+            (c.throttle, c.brake) = (eased.throttle, eased.brake);
+        }
+        if assists.steering {
+            c.steer = eased.steer;
+        }
         let clutch_free = assists.auto_clutch || clutch::engagement(controls.clutch) < 0.1;
         self.shift(controls, clutch_free);
+        let gearbox = &self.drivetrain.gearbox;
+        // With the automatic clutch the throttle pulls away from neutral.
+        if assists.auto_clutch
+            && gearbox.gear() == 0
+            && gearbox.shifting_from().is_none()
+            && c.throttle > 0.0
+            && ahead.abs() < CREEP
+        {
+            self.drivetrain.request(1, true);
+        }
         let gearbox = &self.drivetrain.gearbox;
         if assists.auto_shift && gearbox.shifting_from().is_none() {
             let rpm = self.drivetrain.engine.rpm();
