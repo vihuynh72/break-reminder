@@ -131,23 +131,24 @@ pub fn follow_quality(
     }
 }
 
-/// Once, a second after the world is ready: reads the mirrors' image back
+/// Once, on the first frame a second or more after the world is ready, which
+/// for a game loaded out of sight is when it is shown: reads the mirrors' image back
 /// and logs an error if nothing was ever drawn into it, which is all zeros.
 pub fn check_drawn(
     mut commands: Commands,
     views: Query<&RenderTarget, With<MirrorView>>,
     time: Res<Time<Real>>,
     mut ready_at: Local<Option<f64>>,
+    mut checked: Local<bool>,
 ) {
-    if !crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
+    if *checked || !crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let now = time.elapsed_secs_f64();
-    let at = *ready_at.get_or_insert(now);
-    if now - at < 1.0 || now - at > 1.5 {
+    let now = crate::session::now(&time);
+    if now - *ready_at.get_or_insert(now) < 1.0 {
         return;
     }
-    *ready_at = Some(f64::NEG_INFINITY);
+    *checked = true;
     for target in &views {
         if let RenderTarget::Image(image) = target {
             commands

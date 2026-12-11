@@ -121,7 +121,7 @@ impl Plugin for SessionPlugin {
 /// The time since startup on `Time<Real>`'s own base, read now. The frame
 /// that wakes a resting game still carries the time it went to rest, and a
 /// break timed from that would be over before it began.
-fn now(time: &Time<Real>) -> f64 {
+pub fn now(time: &Time<Real>) -> f64 {
     time.startup().elapsed().as_secs_f64()
 }
 

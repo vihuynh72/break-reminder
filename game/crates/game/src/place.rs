@@ -86,7 +86,7 @@ fn place(
         info!("window focused: {}", f.focused);
         asking.focused = f.focused;
     }
-    let now = time.elapsed_secs_f64();
+    let now = crate::session::now(&time);
     for Received(message) in messages.read() {
         if let (ToGame::Show { place, .. }, false) = (message, args.offscreen()) {
             #[cfg(target_os = "macos")]
