@@ -1,8 +1,12 @@
 //! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
 //! building walls, and put back on a lane when it leaves the map. Its model
-//! follows the simulation.
+//! follows the simulation, with a working cockpit and lamps.
 
+mod cockpit;
+mod lights;
 mod model;
+
+pub use cockpit::CockpitView;
 
 use crate::autodrive::{self, Autodrive};
 use crate::ground::WorldGround;
@@ -52,9 +56,20 @@ impl Plugin for CarPlugin {
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
+            .init_resource::<CockpitView>()
             .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
-            .add_systems(Update, (switches, autodrive::toggle, model::place))
+            .add_systems(
+                Update,
+                (
+                    switches,
+                    autodrive::toggle,
+                    model::place,
+                    cockpit::animate,
+                    cockpit::view,
+                    lights::glow,
+                ),
+            )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
     }
 }
