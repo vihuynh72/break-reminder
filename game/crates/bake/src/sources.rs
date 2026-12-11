@@ -517,35 +517,94 @@ pub fn dem_grid(b: &Bbox) -> (DVec2, usize, usize) {
     )
 }
 
+/// One request to the elevation service.
+pub struct DemPiece {
+    pub key: String,
+    /// West, south, east and north edges in degrees.
+    pub bbox: [f64; 4],
+    pub w: usize,
+    pub h: usize,
+    /// Where its top-left pixel sits in the whole raster.
+    pub col: usize,
+    pub row: usize,
+}
+
+/// The raster the service is asked for: its north-west corner in degrees,
+/// the size of a pixel in degrees, its columns and rows, and the pieces.
+/// The service hands out pixels square in degrees whatever size is asked
+/// for, widening the box to fit, so the pixels are 2 m tall and as many
+/// degrees wide (about 1.6 m here); [`dem`] resamples them onto the local
+/// 2 m grid.
+pub fn dem_raster(b: &Bbox) -> ((f64, f64), f64, usize, usize, Vec<DemPiece>) {
+    let (nw, cols, rows) = dem_grid(b);
+    let (north, west) = to_latlon(nw);
+    let (south, east) = to_latlon(nw + DVec2::new(cols as f64, rows as f64) * DEM_SPACING);
+    let d = north - to_latlon(nw + DVec2::new(0.0, DEM_SPACING)).0;
+    // One more pixel each way, so every local sample has neighbours to blend.
+    let dc = ((east - west) / d).ceil() as usize + 1;
+    let dr = ((north - south) / d).ceil() as usize + 1;
+    let mut pieces = Vec::new();
+    for row in (0..dr).step_by(PIECE) {
+        for col in (0..dc).step_by(PIECE) {
+            let (w, h) = (PIECE.min(dc - col), PIECE.min(dr - row));
+            let bbox = [
+                west + col as f64 * d,
+                north - (row + h) as f64 * d,
+                west + (col + w) as f64 * d,
+                north - row as f64 * d,
+            ];
+            let key = format!("usgs/deg_{}_{}.tif", row / PIECE, col / PIECE);
+            pieces.push(DemPiece {
+                key,
+                bbox,
+                w,
+                h,
+                col,
+                row,
+            });
+        }
+    }
+    ((north, west), d, dc, dr, pieces)
+}
+
 pub fn dem(f: &Fetcher, b: &Bbox) -> Result<Dem, String> {
     let (nw, cols, rows) = dem_grid(b);
-    let mut heights = vec![0f32; cols * rows];
-    for r0 in (0..rows).step_by(PIECE) {
-        for c0 in (0..cols).step_by(PIECE) {
-            let (w, h) = (PIECE.min(cols - c0), PIECE.min(rows - r0));
-            // The local frame is linear in latitude and longitude, so pixels
-            // of a latitude-longitude image are exact 2 m squares in it.
-            let (north, west) = to_latlon(nw + DVec2::new(c0 as f64, r0 as f64) * DEM_SPACING);
-            let (south, east) =
-                to_latlon(nw + DVec2::new((c0 + w) as f64, (r0 + h) as f64) * DEM_SPACING);
-            let query = [
-                ("bbox", format!("{west},{south},{east},{north}")),
-                ("bboxSR", "4326".into()),
-                ("imageSR", "4326".into()),
-                ("size", format!("{w},{h}")),
-                ("format", "tiff".into()),
-                ("pixelType", "F32".into()),
-                ("interpolation", "RSP_BilinearInterpolation".into()),
-                ("f", "image".into()),
-            ];
-            let key = format!("usgs/dem_{}_{}.tif", r0 / PIECE, c0 / PIECE);
-            let piece = f.get("usgs elevation", &key, USGS, &query, |bytes| {
-                parse_tiff(bytes, w, h)
-            })?;
-            for (i, row) in piece.chunks(w).enumerate() {
-                let start = (r0 + i) * cols + c0;
-                heights[start..start + w].copy_from_slice(row);
-            }
+    let ((north, west), d, dc, dr, pieces) = dem_raster(b);
+    let mut raster = vec![0f32; dc * dr];
+    for p in &pieces {
+        let [w, s, e, n] = p.bbox;
+        let query = [
+            ("bbox", format!("{w},{s},{e},{n}")),
+            ("bboxSR", "4326".into()),
+            ("imageSR", "4326".into()),
+            ("size", format!("{},{}", p.w, p.h)),
+            ("format", "tiff".into()),
+            ("pixelType", "F32".into()),
+            ("interpolation", "RSP_BilinearInterpolation".into()),
+            ("f", "image".into()),
+        ];
+        let piece = f.get("usgs elevation", &p.key, USGS, &query, |bytes| {
+            parse_tiff(bytes, p.w, p.h)
+        })?;
+        for (i, line) in piece.chunks(p.w).enumerate() {
+            let start = (p.row + i) * dc + p.col;
+            raster[start..start + p.w].copy_from_slice(line);
+        }
+    }
+    let at = |c: usize, r: usize| f64::from(raster[r.min(dr - 1) * dc + c.min(dc - 1)]);
+    let mut heights = Vec::with_capacity(cols * rows);
+    for r in 0..rows {
+        for c in 0..cols {
+            let (lat, lon) = to_latlon(nw + (DVec2::new(c as f64, r as f64) + 0.5) * DEM_SPACING);
+            let (fx, fy) = (
+                ((lon - west) / d - 0.5).max(0.0),
+                ((north - lat) / d - 0.5).max(0.0),
+            );
+            let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+            let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
+            let bottom = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
+            heights.push((top * (1.0 - ty) + bottom * ty) as f32);
         }
     }
     Ok(Dem {
@@ -738,6 +797,38 @@ mod tests {
             .err()
             .unwrap()
             .contains("malformed"));
+    }
+
+    #[test]
+    fn elevation_lands_where_it_belongs() {
+        // Each pixel holds its own distance east plus three times its
+        // distance south of the raster corner, in meters, so the resampled
+        // grid must hold the same for its own cells.
+        let dir = std::env::temp_dir().join("pitstop-bake-elevation-lands");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("usgs")).unwrap();
+        let ((north, west), d, _, _, pieces) = dem_raster(&BBOX);
+        let corner = to_local(north, west);
+        let mx = to_local(north, west + d).x - corner.x;
+        let my = to_local(north - d, west).y - corner.y;
+        for p in &pieces {
+            let v: Vec<f32> = (0..p.w * p.h)
+                .map(|i| {
+                    ((p.col + i % p.w) as f64 + 0.5) * mx
+                        + 3.0 * ((p.row + i / p.w) as f64 + 0.5) * my
+                })
+                .map(|v| v as f32)
+                .collect();
+            std::fs::write(dir.join(&p.key), tiff(p.w as u32, p.h as u32, &v)).unwrap();
+        }
+        let dem = dem(&Fetcher::new(dir, true), &BBOX).unwrap();
+        for (c, r) in [(0, 0), (40, 7), (88, 111)] {
+            let want = (c as f64 + 0.5) * 2.0 + 3.0 * (r as f64 + 0.5) * 2.0;
+            assert!(
+                (f64::from(dem.heights[r * dem.cols + c]) - want).abs() < 0.01,
+                "{c},{r}"
+            );
+        }
     }
 
     #[test]
