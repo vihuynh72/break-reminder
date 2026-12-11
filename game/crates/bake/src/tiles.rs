@@ -33,8 +33,15 @@ pub type KindCounts = BTreeMap<(BuildingKind, Source), usize>;
 
 /// Every tile the bbox touches, its terrain fitted to `roads`. Each building
 /// goes to the tile holding its centroid, and everything stands on that
-/// tile's terrain; ground cover and rails are cut at tile edges.
-pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> (Vec<Tile>, KindCounts) {
+/// tile's terrain; ground cover and rails are cut at tile edges. Trees and
+/// light poles stand at `trees` and `poles`, one place for each in `raw`.
+pub fn build(
+    raw: &Raw,
+    bbox: &Bbox,
+    roads: &MapGround,
+    trees: &[DVec2],
+    poles: &[DVec2],
+) -> (Vec<Tile>, KindCounts) {
     let (nw, se) = (to_local(bbox.n, bbox.w), to_local(bbox.s, bbox.e));
     let ((x0, z0), (x1, z1)) = (tile_of(nw.x, nw.y), tile_of(se.x, se.y));
     let mut tiles = Tiles::new();
@@ -75,8 +82,8 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> (Vec<Tile>, KindCount
             });
         }
     }
-    for t in &raw.trees {
-        if let Some((tile, y)) = ground(&mut tiles, t.pos) {
+    for (t, &pos) in raw.trees.iter().zip(trees) {
+        if let Some((tile, y)) = ground(&mut tiles, pos) {
             let height = t.height.filter(|h| *h > 0.0).unwrap_or(TREE_HEIGHT);
             let kind = tree_kind(&t.species);
             let crown = match kind {
@@ -84,7 +91,7 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> (Vec<Tile>, KindCount
                 _ => (0.6 * height).max(2.0),
             };
             tile.trees.push(Tree {
-                pos: DVec3::new(t.pos.x, y, t.pos.y),
+                pos: DVec3::new(pos.x, y, pos.y),
                 height: height as f32,
                 // The city's spread where it is plausible.
                 crown: t
@@ -95,10 +102,10 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> (Vec<Tile>, KindCount
             });
         }
     }
-    for p in &raw.lights {
-        if let Some((tile, y)) = ground(&mut tiles, p.pos) {
+    for &pos in poles {
+        if let Some((tile, y)) = ground(&mut tiles, pos) {
             tile.lights.push(LightPole {
-                pos: DVec3::new(p.pos.x, y, p.pos.y),
+                pos: DVec3::new(pos.x, y, pos.y),
                 height: POLE_HEIGHT,
             });
         }
@@ -185,6 +192,13 @@ mod tests {
         }
     }
 
+    /// The tiles with every tree and pole where the sources put it.
+    fn build_here(raw: &Raw, bbox: &Bbox) -> Vec<Tile> {
+        let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
+        let poles: Vec<DVec2> = raw.lights.iter().map(|p| p.pos).collect();
+        build(raw, bbox, &no_roads(), &trees, &poles).0
+    }
+
     fn no_roads() -> MapGround {
         MapGround::new(std::sync::Arc::new(pitstop_map::graph::RoadGraph::default()))
     }
@@ -247,7 +261,7 @@ mod tests {
     #[test]
     fn buildings_sit_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads()).0;
+        let tiles = build_here(&raw, &bbox);
         let buildings: Vec<&Building> = tiles.iter().flat_map(|t| &t.buildings).collect();
         // The triangle's tile comes first, from the north-west.
         assert_eq!(
@@ -267,7 +281,7 @@ mod tests {
     #[test]
     fn neighbouring_tiles_share_edges() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads()).0;
+        let tiles = build_here(&raw, &bbox);
         assert_eq!(tiles.len(), 4);
         let at = |tx, tz| {
             &tiles
@@ -287,7 +301,7 @@ mod tests {
     #[test]
     fn trees_and_poles_stand_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads()).0;
+        let tiles = build_here(&raw, &bbox);
         let trees: Vec<&Tree> = tiles.iter().flat_map(|t| &t.trees).collect();
         assert_eq!(trees.len(), 3);
         for t in trees {

@@ -76,6 +76,10 @@ fn run() -> Result<(), String> {
     println!("pack buildings: {}", count(|t| t.buildings.len()));
     println!("pack trees: {}", count(|t| t.trees.len()));
     println!("pack light poles: {}", count(|t| t.lights.len()));
+    println!(
+        "pack trees and light poles moved behind the curb: {}, left in lanes or intersections: {}",
+        baked.moved, baked.in_road
+    );
 
     let (areas, rails) = cover::cover(&raw.cover);
     let mut by_kind = BTreeMap::new();

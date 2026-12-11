@@ -90,6 +90,7 @@ fn offline_uses_cache() {
         "osm ground cover and outlines: 4",
         "city land-use areas: 1",
         "city neighborhoods: 1",
+        "left in lanes or intersections: 0",
     ] {
         assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
     }
