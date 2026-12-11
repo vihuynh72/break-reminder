@@ -42,10 +42,9 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
     window::WindowResolution,
-    winit::{UpdateMode, WinitSettings},
+    winit::WinitSettings,
 };
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
 
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Args {
@@ -156,15 +155,11 @@ fn main() -> AppExit {
     let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| fail(err));
     let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
     // Runs drawn off screen keep the window out of sight and must not be
-    // throttled while it is.
+    // throttled while it is; a hidden game loads at full speed, then rests
+    // (see `ipc`).
     let shot = args.offscreen();
-    let winit = if shot {
+    let winit = if shot || args.hidden {
         WinitSettings::continuous()
-    } else if args.hidden {
-        WinitSettings {
-            unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(100)),
-            ..WinitSettings::game()
-        }
     } else {
         WinitSettings::game()
     };
