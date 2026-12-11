@@ -80,6 +80,7 @@ mod museum_of_art;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
+mod tech_museum;
 mod tower_hall;
 
 use super::{corner, Geometry, Part};
@@ -110,6 +111,7 @@ const LANDMARKS: &[Landmark] = &[
     plaza_hotel::PLAZA_HOTEL,
     king_library::KING_LIBRARY,
     cathedral_basilica::CATHEDRAL,
+    tech_museum::TECH_MUSEUM,
 ];
 
 pub struct Landmark {
