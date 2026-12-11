@@ -17,7 +17,7 @@
 //! and the colors are by eye from photographs on Wikimedia Commons
 //! (category "Hotel De Anza"), for shape and color only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{arch, dir, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -117,6 +117,7 @@ fn build(kit: &mut Kit) {
 /// marquee over the door.
 fn base(kit: &mut Kit) {
     let tower = block([-15.7, 15.7], [-7.7, 7.7]);
+    kit.solid(&tower);
     kit.body.extrude(&tower, 0.0, 5.0, CORAL, CORAL);
     kit.body.extrude(&tower, 5.0, BASE, SALMON, SALMON);
     kit.body
@@ -132,13 +133,18 @@ fn base(kit: &mut Kit) {
             f.extrude(&awning, 3.55, 4.15, AWNING, AWNING);
         }
     }
-    // The band of arched windows, drawn square: seven in the middle between
-    // two with balconies, and three at each side.
+    // The band of arched windows: seven in the middle between two square
+    // ones with balconies, and three at each side.
     let arches = (-3..=3)
         .map(|k| 1.2 * f64::from(k))
         .chain([9.6, 11.0, 12.4].into_iter().flat_map(|u| [-u, u]));
+    // shortcut: the heads rise a hair under half the width, as the kit's
+    // round head 0.84 m wide comes out NaN (asin of 1 + 2e-16); rise 0.42
+    // once `arch_curve` clamps it.
+    let opening = arch(0.84, [5.8, 7.48], 0.4199);
     for u in arches {
-        f.extrude(&front([u - 0.42, u + 0.42]), 5.8, 7.9, GLASS, GLASS);
+        let [x, z] = at(u, 7.74);
+        f.upright(&opening, [x, 0.0, z], FRONT, 0.08, GLASS);
     }
     for u in [-5.0, 5.0] {
         f.extrude(&front([u - 0.55, u + 0.55]), 5.9, 7.6, GLASS, GLASS);
@@ -322,16 +328,21 @@ fn sides(kit: &mut Kit) {
 
 /// The low wings behind the tower and the porch at its east end.
 fn wings(kit: &mut Kit) {
-    let b = &mut kit.body;
-    b.extrude(&plan(&BACK_WING), 0.0, 8.95, CORAL, ROOF);
-    b.extrude(&plan(&BACK_HALL), 0.0, 8.26, CORAL, ROOF);
-    b.extrude(&block([7.05, 15.7], [-21.0, -7.7]), 0.0, 15.14, PINK, ROOF);
-    b.extrude(&block([15.7, 19.85], [-7.6, -2.75]), 0.0, 4.5, CORAL, ROOF);
+    for (outline, top, walls) in [
+        (plan(&BACK_WING), 8.95, CORAL),
+        (plan(&BACK_HALL), 8.26, CORAL),
+        (block([7.05, 15.7], [-21.0, -7.7]), 15.14, PINK),
+        (block([15.7, 19.85], [-7.6, -2.75]), 4.5, CORAL),
+    ] {
+        kit.body.extrude(&outline, 0.0, top, walls, ROOF);
+        kit.solid(&outline);
+    }
 }
 
 /// The sign: HOTEL over DE ANZA on each of two faces meeting in a point
-/// toward the street, each turned toward one end of Santa Clara Street,
-/// on a frame of posts and chords standing on the roof.
+/// toward the street, each turned toward one end of Santa Clara Street and
+/// reading from both sides, on a braced frame of posts and chords standing
+/// on the roof. It is what the hotel is known by from afar.
 fn sign(kit: &mut Kit) {
     const APEX: [f64; 2] = [0.0, 5.2];
     /// Each face's length and its angle back from the front.
@@ -339,40 +350,42 @@ fn sign(kit: &mut Kit) {
     const SPREAD: f64 = 58.0;
     /// Each line's letters: how tall, and how high their foot is.
     const LINES: [(&str, f64, f64); 2] = [("DE ANZA", 2.5, 38.8), ("HOTEL", 2.1, 41.65)];
-    /// The frame's chords, across its legs and under and over the letters,
-    /// and its top.
-    const CHORDS: [f64; 3] = [36.9, 38.5, 43.8];
+    /// The frame's chords, across its legs, under, between and over the
+    /// letters, and its top.
+    const CHORDS: [f64; 4] = [36.9, 38.5, 41.45, 43.8];
     const TOP: f64 = 43.95;
-    const RAIL: [f64; 3] = [LENGTH, 0.3, 0.2];
 
-    let f = &mut kit.fine;
+    let s = &mut kit.signature;
     let (cos, sin) = (SPREAD.to_radians().cos(), SPREAD.to_radians().sin());
-    let along = |side: f64, s: f64| at(APEX[0] + side * s * cos, APEX[1] - s * sin);
-    let post = |p: [f64; 2]| rect(p, [0.2, 0.2], ALONG);
+    let along = |side: f64, d: f64| at(APEX[0] + side * d * cos, APEX[1] - d * sin);
+    let up = |[x, z]: [f64; 2], y: f64| [x, y, z];
+    let apex = along(1.0, 0.0);
+    s.bar(up(apex, SIDES), up(apex, TOP), 0.2, STEEL);
     for side in [-1.0, 1.0] {
         let facing = FRONT - side * SPREAD;
-        let middle = along(side, LENGTH / 2.0);
-        // Each line's letters stand across a rail through their middle.
+        // The letters stand just in front of the frame.
+        let [x, z] = along(side, LENGTH / 2.0);
+        let ahead = dir(facing) * 0.12;
         for (text, letter, foot) in LINES {
-            let rail = foot + (letter - RAIL[1]) / 2.0;
-            let at = [middle[0], rail, middle[1]];
-            f.sign(at, facing, RAIL, text, letter, [STEEL, ROSE]);
+            let at = [x + ahead.x, foot, z + ahead.y];
+            s.letters_both(at, facing, text, letter, ROSE);
         }
-        let chord = rect(middle, [LENGTH, 0.15], facing + 90.0);
+        let end = along(side, LENGTH);
         for y in CHORDS {
-            f.extrude(&chord, y, y + 0.15, STEEL, STEEL);
+            s.bar(up(apex, y), up(end, y), 0.15, STEEL);
         }
+        // A post at each quarter, and the bays between braced across.
         for k in 1..=4 {
-            let p = along(side, LENGTH * f64::from(k) / 4.0);
-            f.extrude(&post(p), SIDES, TOP, STEEL, STEEL);
+            let p = along(side, LENGTH * f64::from(k - 1) / 4.0);
+            let q = along(side, LENGTH * f64::from(k) / 4.0);
+            s.bar(up(q, SIDES), up(q, TOP), 0.2, STEEL);
+            s.bar(up(p, CHORDS[0]), up(q, CHORDS[3]), 0.12, STEEL);
+            s.bar(up(p, CHORDS[3]), up(q, CHORDS[0]), 0.12, STEEL);
         }
     }
-    f.extrude(&post(at(APEX[0], APEX[1])), SIDES, TOP, STEEL, STEEL);
-    let back = APEX[1] - LENGTH * sin;
-    let reach = LENGTH * cos;
-    let chord = block([-reach, reach], [back - 0.075, back + 0.075]);
+    let ends = [along(-1.0, LENGTH), along(1.0, LENGTH)];
     for y in CHORDS {
-        f.extrude(&chord, y, y + 0.15, STEEL, STEEL);
+        s.bar(up(ends[0], y), up(ends[1], y), 0.15, STEEL);
     }
 }
 

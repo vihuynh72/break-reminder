@@ -16,7 +16,7 @@
 //! Heights and the rest are by eye from photographs on Wikimedia Commons
 //! (the arena's category), for shape only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{bow, dir, inset, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use std::f64::consts::SQRT_2;
@@ -24,7 +24,7 @@ use std::f64::consts::SQRT_2;
 pub const ARENA: Landmark = Landmark {
     name: "San José Arena",
     // Inside the north wall at the foot of the loading ramp, the lowest
-    // ground under the arena, so that the walls reach down to it.
+    // ground under the arena; every height is measured from it.
     at: (37.333363, -121.900918),
     // The map's outline carries a sponsor's name, so it is picked by place:
     // the middle of the roof.
@@ -131,11 +131,10 @@ fn on(middle: [f64; 2], out: [f64; 2], along: f64, ahead: f64) -> [f64; 2] {
     )
 }
 
-/// The outline `out` m outside the walls, clockwise from the north side.
-fn outline(out: f64) -> Vec<[f64; 2]> {
-    let [hu, hv] = HALF.map(|h| h + out);
-    // An outline moved out keeps its cut faces parallel.
-    let [big, small] = CUT.map(|c| c + out * (2.0 - SQRT_2));
+/// The outline of the walls, clockwise from the north side.
+fn outline() -> Vec<[f64; 2]> {
+    let [hu, hv] = HALF;
+    let [big, small] = CUT;
     vec![
         at(-hu + big, -hv),
         at(hu - small, -hv),
@@ -152,18 +151,21 @@ fn outline(out: f64) -> Vec<[f64; 2]> {
 /// courses of steel parted by dark bands, and over a white coping the
 /// truss in the shade under the roof's white edge.
 fn walls(kit: &mut Kit) {
-    let wall = outline(0.0);
+    let wall = outline();
+    let plinth = inset(&wall, 0.8);
+    kit.solid(&plinth);
     let b = &mut kit.body;
-    b.extrude(&outline(-0.8), 0.0, PLINTH, OPENINGS, ROOF);
+    b.extrude(&plinth, 0.0, PLINTH, OPENINGS, ROOF);
     let bands = [8.0, 8.7, 12.6, 13.3].map(|h| STREET + h);
     let courses = [PLINTH, bands[0], bands[1], bands[2], bands[3], WALL];
     for (k, w) in courses.windows(2).enumerate() {
         let finish = if k % 2 == 0 { STEEL } else { REVEAL };
         b.extrude(&wall, w[0], w[1], finish, ROOF);
     }
-    b.extrude(&outline(0.3), WALL, WALL + 0.5, WHITE, WHITE);
-    b.extrude(&outline(-0.4), WALL + 0.5, TRUSS, SHADE, ROOF);
-    b.extrude(&outline(0.3), TRUSS, EAVE, WHITE, ROOF);
+    let edge = inset(&wall, -0.3);
+    b.extrude(&edge, WALL, WALL + 0.5, WHITE, WHITE);
+    b.extrude(&inset(&wall, 0.4), WALL + 0.5, TRUSS, SHADE, ROOF);
+    b.extrude(&edge, TRUSS, EAVE, WHITE, ROOF);
 
     for k in 0..wall.len() {
         let (p, q) = (wall[k], wall[(k + 1) % wall.len()]);
@@ -172,26 +174,17 @@ fn walls(kit: &mut Kit) {
         if (length - CUT[0] * SQRT_2).abs() < 0.1 {
             continue;
         }
-        // Outward, to the left of the clockwise outline.
-        let side = (q[0] - p[0]).atan2(p[1] - q[1]).to_degrees() - 90.0;
-        // The kit draws thin slanting strokes only as lettering, so the
-        // truss's diagonals are a run of V's, each with its margins 0.89 of
-        // its height wide.
-        let letter = TRUSS - WALL - 0.7;
-        let count = ((length - 1.0) / (0.89 * letter)).floor() as usize;
-        let back = dir(side) * -0.05;
-        kit.fine.sign(
-            [
-                (p[0] + q[0]) / 2.0 + back.x,
-                WALL + 0.6,
-                (p[1] + q[1]) / 2.0 + back.y,
-            ],
-            side,
-            [length - 0.6, letter, 0.1],
-            &"V".repeat(count),
-            letter,
-            [SHADE, WHITE],
-        );
+        // The truss's diagonals zigzag about 4.4 m a pair from the coping
+        // to the roof's edge, their ends hidden in both.
+        let steps = 2 * (length / 4.4).round().max(1.0) as usize;
+        let node = |j: usize| {
+            let t = j as f64 / steps as f64;
+            let y = if j % 2 == 0 { WALL + 0.25 } else { TRUSS + 0.3 };
+            [p[0] + (q[0] - p[0]) * t, y, p[1] + (q[1] - p[1]) * t]
+        };
+        for j in 0..steps {
+            kit.fine.bar(node(j), node(j + 1), 0.25, WHITE);
+        }
     }
 }
 
@@ -218,6 +211,7 @@ fn piers(kit: &mut Kit, turn: f64) {
                 };
                 let pier = rect(at(turn * u, turn * v), [0.9, 0.5], bearing(out) + 90.0);
                 kit.fine.extrude(&pier, 0.0, WALL, CONCRETE, CONCRETE);
+                kit.solid(&pier);
             }
         }
     }
@@ -247,14 +241,10 @@ fn roof(kit: &mut Kit) {
 /// braced in white X's under a glass pyramid.
 fn hall(kit: &mut Kit, middle: [f64; 2], out: [f64; 2]) {
     let side = bearing(out);
-    kit.body.hipped(
-        on(middle, out, 0.0, PROUD - HALL / 2.0),
-        [HALL, HALL],
-        side,
-        [HALL_TOP, APEX],
-        GLASS,
-        PYRAMID,
-    );
+    let center = on(middle, out, 0.0, PROUD - HALL / 2.0);
+    kit.body
+        .hipped(center, [HALL, HALL], side, [HALL_TOP, APEX], GLASS, PYRAMID);
+    kit.solid(&rect(center, [HALL, HALL], side));
     braces(
         kit,
         middle,
@@ -276,6 +266,7 @@ fn stair(kit: &mut Kit, middle: [f64; 2], out: [f64; 2]) {
         bearing(out) + 90.0,
     );
     kit.body.extrude(&tower, 0.0, WALL, GLASS, ROOF);
+    kit.solid(&tower);
     braces(
         kit,
         middle,
@@ -298,25 +289,25 @@ fn braces(
     bays: usize,
 ) {
     let side = bearing(out);
+    let reach = width / 2.0 - 0.25;
+    let posts: Vec<[f64; 2]> = (0..=bays)
+        .map(|k| {
+            let along = -reach + 2.0 * reach * k as f64 / bays as f64;
+            on(middle, out, along, PROUD + 0.2)
+        })
+        .collect();
+    kit.posts(&posts, 0.3);
     let f = &mut kit.fine;
-    for w in heights.windows(2) {
-        let [x, z] = on(middle, out, 0.0, PROUD + 0.07);
-        let tall = w[1] - w[0];
-        f.sign(
-            [x, w[0], z],
-            side,
-            [width - 0.4, tall, 0.1],
-            &"X".repeat(bays),
-            tall,
-            [GLASS, WHITE],
-        );
+    for &post in &posts {
+        let outline = rect(post, [0.5, 0.4], side + 90.0);
+        f.extrude(&outline, 0.0, heights[2], WHITE, WHITE);
     }
-    // An X with its margins is 0.87 of its height wide.
-    let bay = 0.87 * (heights[1] - heights[0]);
-    let posts = (0..=bays).map(|k| (k as f64 - bays as f64 / 2.0) * bay);
-    for along in posts.map(|a| a.clamp(-width / 2.0 + 0.25, width / 2.0 - 0.25)) {
-        let post = rect(on(middle, out, along, PROUD + 0.2), [0.5, 0.4], side + 90.0);
-        f.extrude(&post, 0.0, heights[2], WHITE, WHITE);
+    for w in heights.windows(2) {
+        for bay in posts.windows(2) {
+            let [a, b] = [bay[0], bay[1]];
+            f.bar([a[0], w[0], a[1]], [b[0], w[1], b[1]], 0.3, WHITE);
+            f.bar([a[0], w[1], a[1]], [b[0], w[0], b[1]], 0.3, WHITE);
+        }
     }
     let beam = rect(on(middle, out, 0.0, PROUD + 0.2), [width, 0.4], side + 90.0);
     f.extrude(&beam, heights[0] - 0.6, heights[0], CONCRETE, CONCRETE);
@@ -327,38 +318,33 @@ fn braces(
 /// steel wall with piers curving 3 m out to 10.5 m up, a banded rim
 /// curving 4.6 m out, glass block and a band to the coping.
 fn drum(kit: &mut Kit, middle: [f64; 2], out: [f64; 2]) {
-    let half = 22.5;
-    // The curve `swell` m out at its middle, `s` m across.
-    let curve = |swell: f64, s: f64| {
-        let radius = (half * half + swell * swell) / (2.0 * swell);
-        (radius * radius - s * s).sqrt() - (radius - swell)
-    };
+    // The ends of the curve on the wall, the outside on the right going
+    // from the first to the second.
+    let ends = [22.5, -22.5].map(|s| on(middle, out, s, 0.0));
     let slab = |swell: f64| -> Vec<[f64; 2]> {
-        (0..=8)
-            .map(|k| {
-                let s = -half + half * f64::from(k) / 4.0;
-                on(middle, out, s, curve(swell, s))
-            })
-            .chain([on(middle, out, half, -0.5), on(middle, out, -half, -0.5)])
-            .collect()
+        let mut outline = bow(ends[0], ends[1], swell, 8);
+        outline.extend([-22.5, 22.5].map(|s| on(middle, out, s, -0.5)));
+        outline
     };
+    let base = slab(3.0);
+    kit.solid(&base);
     let b = &mut kit.body;
-    b.extrude(&slab(3.0), 0.0, STREET + 10.5, STEEL, ROOF);
+    b.extrude(&base, 0.0, STREET + 10.5, STEEL, ROOF);
     b.extrude(&slab(4.6), STREET + 10.5, STREET + 12.6, BAND, ROOF);
     b.extrude(&slab(4.2), STREET + 12.6, STREET + 15.3, BLOCK, ROOF);
     b.extrude(&slab(4.4), STREET + 15.3, WALL, BAND, ROOF);
-    for k in -4..=4 {
-        let s = 5.0 * f64::from(k);
-        // Square to the curve, which slopes this much there.
-        let slope = (curve(3.0, s + 0.1) - curve(3.0, s - 0.1)) / 0.2;
-        let way = [-out[1] + out[0] * slope, out[0] + out[1] * slope];
+    // Piers about 4.5 m apart, square to the curve.
+    for w in bow(ends[0], ends[1], 3.0, 10).windows(3) {
+        let along = super::kit::bearing(w[0], w[2]);
+        let outward = dir(along + 90.0) * 0.2;
         let pier = rect(
-            on(middle, out, s, curve(3.0, s) + 0.2),
+            [w[1][0] + outward.x, w[1][1] + outward.y],
             [0.8, 0.5],
-            bearing(way),
+            along,
         );
         kit.fine
             .extrude(&pier, 0.0, STREET + 10.5, CONCRETE, CONCRETE);
+        kit.solid(&pier);
     }
 }
 
@@ -373,22 +359,18 @@ fn front(kit: &mut Kit) {
     kit.body
         .extrude(&panel, STREET + 12.9, STREET + 16.5, FROSTED, FROSTED);
     let stripes = [(-0.5, 1.0), (1.0, 1.6), (1.6, 2.6), (2.6, 3.2), (3.2, 4.4)];
+    let posts: Vec<[f64; 2]> = (0..7)
+        .map(|k| on(middle, out, 7.5 - 2.5 * f64::from(k), PROUD + 1.8))
+        .collect();
+    kit.posts(&posts, 0.3);
     let f = &mut kit.fine;
-    for (k, c) in "SANJOSE".chars().enumerate() {
-        let p = on(middle, out, 7.5 - 2.5 * k as f64, PROUD + 1.8);
+    for (p, c) in posts.into_iter().zip("SANJOSE".chars()) {
         let post = rect(p, [0.45, 0.45], side);
         for (j, (from, to)) in stripes.into_iter().enumerate() {
             let finish = if j % 2 == 0 { WHITE } else { REVEAL };
             f.extrude(&post, STREET + from, STREET + to, finish, finish);
         }
-        // A letter 1 m tall stands on the post, held at its middle.
-        f.sign(
-            [p[0], STREET + 4.4 + 0.45, p[1]],
-            side,
-            [0.12, 0.1, 0.12],
-            &c.to_string(),
-            1.0,
-            [WHITE, WHITE],
-        );
+        // A letter 1 m tall stands on the post.
+        f.letters([p[0], STREET + 4.4, p[1]], side, &c.to_string(), 1.0, WHITE);
     }
 }
