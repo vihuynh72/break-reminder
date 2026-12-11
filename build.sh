@@ -12,9 +12,11 @@ TARGET=aarch64-apple-darwin
 SWIFT_BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/PitStop"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
 cp "game/target/$TARGET/release/pitstop-game" "$APP/Contents/Helpers/pitstop-game"
+# The game finds these at ../Resources/assets from its own folder.
+cp -R assets "$APP/Contents/Resources/assets"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
