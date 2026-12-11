@@ -1,0 +1,280 @@
+//! Tower Hall (George Sellon and Edward Hemmings, 1910) and the Morris
+//! Dailey Auditorium inside it, at the middle of San José State University:
+//! a stucco tower with buttressed corners under a steep red tile roof with
+//! gables, at the west corner of two-storey wings with red tile roofs
+//! round the auditorium. The tower's wings face two lawns, one toward
+//! San Fernando Street and one toward 4th Street; the main door is under a
+//! gabled porch with five arched windows on the south-west front.
+//!
+//! Sources: the outline is the county's, as the pack has it, which puts
+//! the top of the tower at 26.4 m. The heights of the tower (25.4 m),
+//! wings (11.0 m), auditorium (12.7 m) and stage (13.2 m) are those of
+//! OpenStreetMap's building parts (ways 25774628 and 973338171 to
+//! 973338175; © OpenStreetMap contributors, ODbL). Wikipedia's "Tower Hall
+//! (San Jose State University)" gives the date and style. The rest is by
+//! eye from photographs on Wikimedia Commons, for shape and color only.
+
+use super::kit::{dir, rect, Finish, Kit, Shapes};
+use super::{Landmark, Replace};
+
+pub const TOWER_HALL: Landmark = Landmark {
+    name: "Tower Hall",
+    // The Morris Dailey Auditorium, OpenStreetMap node 368171539.
+    at: (37.3352979, -121.8831438),
+    replaces: &[Replace::Named("Tower Hall")],
+    bounds: [[-42.0, -1.5, -19.0], [20.0, 27.0, 30.0]],
+    build,
+};
+
+/// The warm grey stucco of every wall, painted cooler than it is because
+/// the sun warms it toward cream.
+const STUCCO: Finish = Finish::Paint(0x9CA2A8, 0.9, 0.0);
+/// The auditorium's walls, rising above the wings.
+const HALL: Finish = Finish::Paint(0x949296, 0.9, 0.0);
+/// Red clay tile.
+const TILE: Finish = Finish::Paint(0xA8604E, 0.8, 0.0);
+/// The dark red brick and tile of the trim, balconies and base.
+const BRICK: Finish = Finish::Paint(0x7A3E32, 0.85, 0.0);
+const GLASS: Finish = Finish::Paint(0x262B2E, 0.2, 0.6);
+const ROOF: Finish = Finish::Deck(0);
+
+/// The bearing of the campus grid, the length of the lawn front.
+const GRID: f64 = 148.6;
+/// The bearing the lawn front faces, south-west.
+const FRONT: f64 = GRID + 90.0;
+/// The north-west faces and the back.
+const NORTH: f64 = GRID + 180.0;
+const BACK: f64 = GRID - 90.0;
+
+/// The tower's middle as [a, b] (see [`p`]) and its side; its faces are
+/// half a side from the middle.
+const TOWER: [f64; 2] = [-17.4, 28.9];
+const SIDE: f64 = 8.6;
+/// Where its walls end and its gables start.
+const EAVE: f64 = 20.2;
+
+/// A point `a` m along the grid (south-south-east) and `b` m toward the
+/// front (west-south-west) from the auditorium.
+fn p(a: f64, b: f64) -> [f64; 2] {
+    let v = dir(GRID) * a + dir(FRONT) * b;
+    [v.x, v.y]
+}
+
+/// The rectangle over `a` and `b`, each [from, to].
+fn block([a0, a1]: [f64; 2], [b0, b1]: [f64; 2]) -> Vec<[f64; 2]> {
+    rect(
+        p((a0 + a1) / 2.0, (b0 + b1) / 2.0),
+        [a1 - a0, b1 - b0],
+        GRID,
+    )
+}
+
+/// A wing over `a` and `b` with walls to the eaves and a hipped tile roof
+/// to the ridge, `rise` = [eaves, ridge], or a gabled one along its longer
+/// side.
+fn wing(s: &mut Shapes, [a0, a1]: [f64; 2], [b0, b1]: [f64; 2], rise: [f64; 2], gabled: bool) {
+    let (middle, size) = (p((a0 + a1) / 2.0, (b0 + b1) / 2.0), [a1 - a0, b1 - b0]);
+    if gabled {
+        s.gabled(middle, size, GRID, rise, STUCCO, TILE);
+    } else {
+        s.hipped(middle, size, GRID, rise, STUCCO, TILE);
+    }
+}
+
+/// A box `size` = [width, depth] m standing out from the wall at `on`,
+/// facing `facing`, from `from` to `to` m up.
+fn slab(
+    s: &mut Shapes,
+    on: [f64; 2],
+    facing: f64,
+    [width, out]: [f64; 2],
+    [from, to]: [f64; 2],
+    finish: Finish,
+) {
+    // A tenth of a meter of it is in the wall, so it meets it with no seam.
+    let c = dir(facing) * (out - 0.1) / 2.0;
+    let outline = rect(
+        [on[0] + c.x, on[1] + c.y],
+        [width, out + 0.1],
+        facing + 90.0,
+    );
+    s.extrude(&outline, from, to, finish, finish);
+}
+
+/// A window `width` m wide from `from` to `to` m up in the wall at `on`
+/// facing `facing`, with a round head if `arched`, in a brick frame if
+/// `framed`.
+fn window(
+    s: &mut Shapes,
+    on: [f64; 2],
+    facing: f64,
+    width: f64,
+    [from, to]: [f64; 2],
+    arched: bool,
+    framed: bool,
+) {
+    let w = width;
+    slab(s, on, facing, [w, 0.08], [from, to], GLASS);
+    let mut top = to;
+    if arched {
+        // The head in two steps, near enough a half circle from the street.
+        slab(s, on, facing, [0.72 * w, 0.08], [to, to + 0.33 * w], GLASS);
+        slab(
+            s,
+            on,
+            facing,
+            [0.4 * w, 0.08],
+            [to + 0.33 * w, to + 0.46 * w],
+            GLASS,
+        );
+        top += 0.5 * w;
+    }
+    if framed {
+        let lip = 0.18 * w.max(1.0);
+        slab(
+            s,
+            on,
+            facing,
+            [w + 2.0 * lip, 0.04],
+            [from - lip, top + lip],
+            BRICK,
+        );
+    }
+}
+
+/// An arched window on each floor of a wing at each of `points` [a, b],
+/// in a wall facing `facing`.
+fn bays(s: &mut Shapes, facing: f64, points: &[[f64; 2]]) {
+    for &[a, b] in points {
+        window(s, p(a, b), facing, 0.9, [1.2, 3.4], true, false);
+        window(s, p(a, b), facing, 0.9, [4.9, 6.5], true, false);
+    }
+}
+
+fn build(kit: &mut Kit) {
+    tower(kit);
+    wings(kit);
+    auditorium(kit);
+}
+
+/// The tower: walls to 20 m with a buttress at each corner rising past
+/// them to a point, a gable to the north-west and south-east with three
+/// arched windows over a balcony, an oriel under a tiled hood on the
+/// other two faces, and three tall windows at the foot of the front.
+fn tower(kit: &mut Kit) {
+    let [ta, tb] = TOWER;
+    let h = SIDE / 2.0;
+    let b = &mut kit.body;
+    b.gabled(p(ta, tb), [SIDE, SIDE], GRID, [EAVE, 26.0], STUCCO, TILE);
+    for (da, db) in [(-h, -h), (-h, h), (h, -h), (h, h)] {
+        let corner = p(ta + da, tb + db);
+        b.extrude(&rect(corner, [2.4, 2.4], GRID), 0.0, 9.0, STUCCO, STUCCO);
+        b.hipped(corner, [1.8, 1.8], GRID, [21.2, 22.8], STUCCO, STUCCO);
+    }
+    b.extrude(
+        &block([ta - h - 0.2, ta + h + 0.2], [tb - h - 0.2, tb + h + 0.2]),
+        0.0,
+        0.9,
+        BRICK,
+        BRICK,
+    );
+
+    let f = &mut kit.fine;
+    // The gables, north-west and south-east.
+    for (a, facing) in [(ta - h, NORTH), (ta + h, GRID)] {
+        for k in [-1.1, 0.0, 1.1] {
+            window(f, p(a, tb + k), facing, 0.75, [19.0, 20.9], true, true);
+        }
+        slab(f, p(a, tb), facing, [3.8, 0.7], [17.8, 18.7], BRICK);
+    }
+    // The oriels, front and back.
+    for (b, facing) in [(tb + h, FRONT), (tb - h, BACK)] {
+        let face = |out: f64| {
+            let d = dir(facing) * out;
+            let q = p(ta, b);
+            [q[0] + d.x, q[1] + d.y]
+        };
+        slab(f, face(0.0), facing, [2.8, 1.0], [15.4, 18.6], STUCCO);
+        slab(f, face(0.0), facing, [3.4, 1.5], [18.6, 18.95], TILE);
+        slab(f, face(0.0), facing, [3.0, 1.2], [15.0, 15.4], BRICK);
+        for k in [-0.6, 0.6] {
+            let side = dir(facing + 90.0) * k;
+            let q = face(1.0);
+            window(
+                f,
+                [q[0] + side.x, q[1] + side.y],
+                facing,
+                0.55,
+                [15.9, 17.6],
+                true,
+                false,
+            );
+        }
+    }
+    // Tall windows at the foot of the lawn faces, in a panel of brick.
+    slab(f, p(ta, tb + h), FRONT, [3.9, 0.04], [1.2, 8.3], BRICK);
+    slab(f, p(ta - h, tb), NORTH, [3.9, 0.04], [1.2, 8.3], BRICK);
+    for k in [-1.15, 0.0, 1.15] {
+        window(f, p(ta + k, tb + h), FRONT, 0.75, [1.6, 7.4], true, false);
+        window(f, p(ta - h, tb + k), NORTH, 0.75, [1.6, 7.4], true, false);
+    }
+}
+
+/// The wings round the auditorium: the front on the lawn with its gabled
+/// porch and a cupola behind it, the north-west wing and the south-east
+/// wing with a second cupola, all two storeys under red tile.
+fn wings(kit: &mut Kit) {
+    let b = &mut kit.body;
+    // The front, from in the tower, where its hipped end is hidden, to the
+    // south corner.
+    wing(b, [-18.5, 14.8], [19.4, 30.0], [8.0, 10.6], false);
+    // The porch, deep enough that its back gable is in the auditorium.
+    wing(b, [-6.45, 6.45], [16.8, 30.4], [8.4, 11.4], true);
+    // Behind the tower, and the north-west wing.
+    wing(b, [-21.4, -13.6], [10.7, 25.0], [8.0, 10.4], false);
+    wing(b, [-15.4, -9.2], [-9.3, 20.0], [8.0, 9.8], false);
+    // The south-east wing and the block at the south corner.
+    wing(b, [10.0, 15.2], [-9.0, 19.8], [8.0, 9.6], false);
+    wing(b, [10.4, 19.3], [11.1, 24.1], [8.0, 10.4], false);
+    // Cupolas, one behind the porch and one at the south corner.
+    b.hipped(p(9.2, 22.0), [3.4, 3.4], GRID, [12.6, 14.4], STUCCO, TILE);
+    b.hipped(p(16.0, 14.5), [3.0, 3.0], GRID, [12.2, 13.8], STUCCO, TILE);
+
+    let f = &mut kit.fine;
+    // A base of patterned tile along the front.
+    f.extrude(&block([-13.6, 14.9], [29.0, 30.1]), 0.0, 0.8, BRICK, BRICK);
+    f.extrude(&block([-6.55, 6.55], [29.0, 30.5]), 0.0, 0.8, BRICK, BRICK);
+    // The porch: five arched windows over an arched door, framed in brick.
+    for k in [-4.4, -2.2, 0.0, 2.2, 4.4] {
+        window(f, p(k, 30.4), FRONT, 1.15, [4.6, 6.4], true, true);
+    }
+    window(f, p(0.0, 30.4), FRONT, 2.4, [0.0, 3.0], true, true);
+    // Between the tower and the porch: a balcony and small windows.
+    slab(f, p(-9.8, 30.0), FRONT, [3.2, 0.6], [4.0, 4.9], BRICK);
+    for k in [-0.9, 0.0, 0.9] {
+        window(f, p(-9.8 + k, 30.0), FRONT, 0.6, [5.1, 6.4], true, false);
+    }
+    window(f, p(-11.6, 30.0), FRONT, 0.8, [1.2, 3.0], false, false);
+    window(f, p(-8.0, 30.0), FRONT, 1.2, [0.3, 2.6], true, true);
+    bays(f, FRONT, &[[9.0, 30.0], [11.6, 30.0], [17.0, 24.1]]);
+    // The cupolas' vents.
+    window(f, p(9.2, 23.7), FRONT, 0.9, [10.6, 11.6], true, true);
+    window(f, p(16.0, 16.0), FRONT, 0.8, [10.4, 11.3], true, true);
+    // The north-west faces, toward San Fernando Street.
+    let north = [-6.5, -2.5, 1.5, 5.5].map(|b| [-15.4, b]);
+    bays(f, NORTH, &north);
+    bays(f, NORTH, &[[-21.4, 13.5], [-21.4, 18.5]]);
+    // The south-east faces.
+    let south = [-5.5, -1.0, 3.5, 8.0].map(|b| [15.2, b]);
+    bays(f, GRID, &south);
+    bays(f, GRID, &[[19.3, 14.0], [19.3, 17.5], [19.3, 21.0]]);
+}
+
+/// The Morris Dailey Auditorium: a flat-roofed hall above the wings, with
+/// the stage house and a low block behind.
+fn auditorium(kit: &mut Kit) {
+    let b = &mut kit.body;
+    b.extrude(&block([-9.6, 10.4], [-9.4, 19.8]), 0.0, 12.7, HALL, ROOF);
+    b.extrude(&block([-8.0, 8.2], [-15.8, -9.0]), 0.0, 13.2, HALL, ROOF);
+    b.extrude(&block([8.0, 10.3], [-15.8, -8.8]), 0.0, 4.6, STUCCO, ROOF);
+}
