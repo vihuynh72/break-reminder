@@ -3,16 +3,73 @@
 //! of the next `<seconds>` are timed. Then one line goes to the log with the
 //! frame times' percentiles, and the game exits. Other work on the machine
 //! slows the slow frames most, so the 10th percentile is the steadiest.
+//!
+//! Every frame slower than [`SLOW`] is logged as it happens, with where the
+//! car was, how long the main and render threads worked, and what arrived in
+//! it and the two frames before: tiles, meshes, images and mesh entities.
 
-use crate::{ipc, screen::Drawn, world::sky::Graphics, Args};
-use bevy::prelude::*;
-use std::sync::atomic::Ordering::Relaxed;
+use crate::{car::Player, ipc, screen::Drawn, world::sky::Graphics, world::Tiles, Args};
+use bevy::{
+    prelude::*,
+    render::{render_resource::PipelineCache, Render, RenderApp, RenderSystems},
+};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::Instant;
 
 /// Seconds after `ready` before timing starts, for the car to get going and
 /// the tiles around it to load.
 const SETTLE: f64 = 5.0;
+/// Frames slower than this, ms, are logged one by one.
+const SLOW: f64 = 25.0;
 
-pub fn measure(
+/// The render thread's work on its last frame, µs, and the pipelines it had
+/// left to compile.
+static RENDER_US: AtomicU64 = AtomicU64::new(0);
+static COMPILING: AtomicU64 = AtomicU64::new(0);
+/// When the main and the render thread began their current frames.
+static MAIN_START: Mutex<Option<Instant>> = Mutex::new(None);
+static RENDER_START: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn stamp(start: &Mutex<Option<Instant>>) {
+    *start.lock().unwrap() = Some(Instant::now());
+}
+
+/// Milliseconds since `start` was stamped.
+fn since(start: &Mutex<Option<Instant>>) -> f64 {
+    start
+        .lock()
+        .unwrap()
+        .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
+}
+
+pub struct BenchPlugin;
+
+impl Plugin for BenchPlugin {
+    fn build(&self, app: &mut App) {
+        if app.world().resource::<Args>().bench.is_none() {
+            return;
+        }
+        app.add_systems(First, || stamp(&MAIN_START))
+            .add_systems(Update, measure)
+            .add_systems(Last, watch);
+        app.sub_app_mut(RenderApp)
+            .add_systems(
+                Render,
+                (|| stamp(&RENDER_START)).in_set(RenderSystems::ExtractCommands),
+            )
+            .add_systems(
+                Render,
+                (|cache: Res<PipelineCache>| {
+                    RENDER_US.store((since(&RENDER_START) * 1000.0) as u64, Relaxed);
+                    COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
+                })
+                .in_set(RenderSystems::Cleanup),
+            );
+    }
+}
+
+fn measure(
     args: Res<Args>,
     time: Res<Time<Real>>,
     graphics: Res<Graphics>,
@@ -50,6 +107,58 @@ pub fn measure(
         frames.len() as f64 / (now - start),
     );
     exit.write(AppExit::Success);
+}
+
+/// What arrived in one frame.
+#[derive(Clone, Copy, Default)]
+struct Arrived {
+    tiles: usize,
+    meshes: u32,
+    images: u32,
+    entities: u32,
+}
+
+/// Logs each slow frame once `ready` has been sent.
+#[allow(clippy::too_many_arguments)]
+fn watch(
+    time: Res<Time<Real>>,
+    player: Res<Player>,
+    tiles: Res<Tiles>,
+    mut meshes: MessageReader<AssetEvent<Mesh>>,
+    mut images: MessageReader<AssetEvent<Image>>,
+    spawned: Query<(), Added<Mesh3d>>,
+    mut recent: Local<[Arrived; 3]>,
+) {
+    recent.rotate_left(1);
+    recent[2] = Arrived {
+        tiles: if tiles.is_changed() { tiles.0.len() } else { 0 },
+        meshes: meshes
+            .read()
+            .filter(|e| matches!(e, AssetEvent::Added { .. }))
+            .count() as u32,
+        images: images
+            .read()
+            .filter(|e| matches!(e, AssetEvent::Added { .. }))
+            .count() as u32,
+        entities: spawned.iter().count() as u32,
+    };
+    let ms = time.delta_secs_f64() * 1000.0;
+    if ms < SLOW || !ipc::READY.load(Relaxed) {
+        return;
+    }
+    let p = player.now.pos;
+    let arrived =
+        recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
+    info!(
+        "slow frame at {:.2} s: {ms:.1} ms, main {:.1} ms, render {:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
+        time.elapsed_secs_f64(),
+        since(&MAIN_START),
+        RENDER_US.load(Relaxed) as f64 / 1000.0,
+        COMPILING.load(Relaxed),
+        p.x,
+        p.z,
+        arrived.join(" | "),
+    );
 }
 
 /// The values below which each share of `values` lies.
