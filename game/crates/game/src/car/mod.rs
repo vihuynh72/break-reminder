@@ -129,8 +129,17 @@ impl Player {
     }
 
     /// The driver's eye in the car's frame: x right, y up, z back.
+    #[allow(dead_code)] // For the camera's driver view.
     pub fn eye(&self) -> DVec3 {
         model::origin(&self.spec) + model::EYE.as_dvec3()
+    }
+
+    /// The box the eye can move in, corners in the car's frame, at least 5 cm
+    /// clear of the cabin: a view with its near plane at 5 cm or less never
+    /// cuts into the trim.
+    #[allow(dead_code)] // For the camera's driver view.
+    pub fn head_room(&self) -> [DVec3; 2] {
+        model::HEAD_ROOM.map(|c| model::origin(&self.spec) + c.as_dvec3())
     }
 
     pub fn yaw(&self) -> f64 {
