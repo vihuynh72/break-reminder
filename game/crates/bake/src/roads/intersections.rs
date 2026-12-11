@@ -81,11 +81,9 @@ fn corners(arms: &[Arm]) -> (Vec<f64>, Vec<usize>, Vec<Corner>) {
         .iter()
         .map(|a| a.line[0].distance(centre))
         .fold(0.0, f64::max);
-    if spread > 0.5 && n == 2 {
-        // Two pieces of one road, merged where a short piece went: no curbs meet.
-        return (vec![0.5; 2], vec![0, 1], vec![None; 2]);
-    }
-    let merged = spread > 0.5;
+    // Two pieces of one road may start apart where it was moved to line up
+    // its lanes, or where a short piece went; their curbs need no more.
+    let merged = spread > 0.5 && n > 2;
     let angle = |i: usize| {
         let (_, d) = geom::at(&near[i], 5.0f64.min(lens[i] / 2.0));
         // Around a merged node, arms go by where they leave a circle around it.
@@ -112,6 +110,13 @@ fn corners(arms: &[Arm]) -> (Vec<f64>, Vec<usize>, Vec<Corner>) {
     };
 
     let mut trim = vec![if n == 2 { 0.5 } else { MARGIN }; n];
+    if n == 2 {
+        // Where a road bends, its lanes on the inside need room to turn.
+        let dir = |i: usize| geom::at(&near[i], 5.0f64.min(lens[i] / 2.0)).1;
+        let bend = std::f64::consts::PI - dir(0).angle_to(dir(1)).abs();
+        let t = widest_all * (bend / 2.0).tan() + 0.5;
+        trim = vec![t.min(2.0 * widest_all + MARGIN); 2];
+    }
     let mut corners = vec![None; n];
     for k in 0..n {
         // The next arm by angle lies to this arm's right.

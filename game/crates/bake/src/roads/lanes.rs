@@ -65,13 +65,16 @@ impl Layout {
     }
 }
 
-/// How far to move each segment sideways so its lanes line up with the
-/// next piece of the same road where only two segments meet. `next` lists,
+/// How much further to move each segment sideways, past the `moved` meters
+/// it already was to fit between street trees (`None` where none told), so
+/// its lanes line up with the next piece of the same road. `next` lists,
 /// for each segment, the pieces it runs on into and whether they run the
 /// same way. Each run of pieces lines up on the anchor most of its length
-/// already has.
+/// already has, counting only pieces the trees placed if there are any,
+/// which stay where they are.
 pub fn shifts(
     layouts: &[Layout],
+    moved: &[Option<f64>],
     oneway: &[bool],
     lens: &[f64],
     next: &[Vec<(usize, bool)>],
@@ -96,10 +99,13 @@ pub fn shifts(
             }
             i += 1;
         }
-        let anchor = |s: usize| layouts[s].anchor(oneway[s]);
+        let anchor = |s: usize| layouts[s].anchor(oneway[s]) + moved[s].unwrap_or(0.0);
         let mut by: Vec<(f64, f64)> = run
             .iter()
-            .map(|&(s, sign)| (sign * anchor(s), lens[s]))
+            .map(|&(s, sign)| {
+                let trust = if moved[s].is_some() { 1e3 } else { 1.0 };
+                (sign * anchor(s), lens[s] * trust)
+            })
             .collect();
         by.sort_by(|a, b| a.0.total_cmp(&b.0));
         let half = by.iter().map(|b| b.1).sum::<f64>() / 2.0;
@@ -111,7 +117,8 @@ pub fn shifts(
                 sum >= half
             })
             .map_or(0.0, |b| b.0);
-        for &(s, sign) in &run {
+        // Pieces the trees placed stay put.
+        for &(s, sign) in run.iter().filter(|r| moved[r.0].is_none()) {
             shift[s] = sign * median - anchor(s);
         }
     }
@@ -264,6 +271,113 @@ pub fn layout(way: &Way, city_width: Option<f32>) -> Layout {
         slots.push(slot(park, PARKING, true));
     }
     Layout(slots)
+}
+
+/// Street trees stand behind the curb, at least this far.
+const CLEAR: f64 = 0.5;
+/// Trees closer than this to a road's middle stand on an island in it.
+const ISLAND: f64 = 1.5;
+/// A road with trees on one side only moves at most this far from them.
+const MOVE: f64 = 3.0;
+/// Lanes squeezed between tree rows get no narrower than this.
+const NARROWEST: f32 = 2.9;
+
+/// City street trees by grid cell.
+pub struct Trees(HashMap<(i32, i32), Vec<DVec2>>);
+
+impl Trees {
+    pub fn new(trees: &[DVec2]) -> Self {
+        let mut cells: HashMap<(i32, i32), Vec<DVec2>> = HashMap::new();
+        for &t in trees {
+            cells.entry(cell(t)).or_default().push(t);
+        }
+        Trees(cells)
+    }
+
+    /// How far the curbs can lie left and right of a road along `points`
+    /// that is `half` wide each way: where a row of trees stands in or just
+    /// beside it, before the row. Trees near the ends belong to the cross
+    /// streets, and a row near the middle stands on an island the lanes go
+    /// around, so neither counts.
+    pub fn room(&self, points: &[DVec2], half: f64) -> [Option<f64>; 2] {
+        let len = geom::length(points);
+        let mut sides: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut seen = std::collections::HashSet::new();
+        for p in geom::resample(points, CELL / 2.0) {
+            let (cx, cy) = cell(p);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if !seen.insert((cx + dx, cy + dy)) {
+                        continue;
+                    }
+                    for &t in self.0.get(&(cx + dx, cy + dy)).into_iter().flatten() {
+                        let (along, dist) = geom::project(points, t);
+                        if dist > half + 2.0 || along < 8.0 || along > len - 8.0 {
+                            continue;
+                        }
+                        let (q, d) = geom::at(points, along);
+                        let right = (t - q).dot(geom::right(d)) > 0.0;
+                        sides[usize::from(right)].push(dist);
+                    }
+                }
+            }
+        }
+        sides.map(|mut v| {
+            v.sort_by(f64::total_cmp);
+            let median = *v.get(v.len() / 2)?;
+            (v.len() >= 2 && median > ISLAND).then_some(median - CLEAR)
+        })
+    }
+}
+
+impl Layout {
+    /// The layout narrowed to fit between curbs `left` and `right` meters
+    /// from the middle, where known: it moves away from a curb on one side
+    /// only, up to `MOVE`, then parking on a squeezed side goes, then lanes
+    /// narrow; and how far right to move the road to sit between them.
+    pub fn fit(&self, left: Option<f64>, right: Option<f64>) -> (Layout, f64) {
+        let half = f64::from(self.width()) / 2.0;
+        let away = |near: f64| (2.0 * half - near).min(half + MOVE);
+        let (l, r) = match (left, right) {
+            (Some(l), Some(r)) => (l, r),
+            (Some(l), None) => (l, away(l)),
+            (None, Some(r)) => (away(r), r),
+            (None, None) => return (self.clone(), 0.0),
+        };
+        let mut slots = self.0.clone();
+        let parked = |s: &Slot| s.kind == Some(LaneKind::Parking);
+        let width = |s: &[Slot]| f64::from(s.iter().map(|s| s.width).sum::<f32>());
+        while width(&slots) > l + r {
+            // The left curb is the tighter one when it has less room.
+            let tight_left = left.is_some() && (right.is_none() || l <= r);
+            let at = if tight_left { 0 } else { slots.len() - 1 };
+            let other = slots.len() - 1 - at;
+            if parked(&slots[at]) {
+                slots.remove(at);
+            } else if parked(&slots[other]) {
+                slots.remove(other);
+            } else {
+                break;
+            }
+        }
+        let over = width(&slots) - (l + r);
+        let drive: Vec<usize> = (0..slots.len())
+            .filter(|&i| slots[i].kind == Some(LaneKind::Drive))
+            .collect();
+        if over > 0.0 && !drive.is_empty() {
+            for &i in &drive {
+                let w = &mut slots[i].width;
+                *w = (*w - over as f32 / drive.len() as f32).max(NARROWEST.min(*w));
+            }
+        }
+        let w = width(&slots);
+        let shift = if w > l + r - 1e-6 {
+            (r - l) / 2.0
+        } else {
+            0.0f64.clamp(w / 2.0 - l, r - w / 2.0)
+        };
+        (Layout(slots), shift)
+    }
 }
 
 /// City street segments by grid cell, for matching them to edges.

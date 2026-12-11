@@ -130,15 +130,12 @@ fn angle(a: DVec2, b: DVec2) -> f64 {
 }
 
 /// Direction at the end of the lane a connection leaves, and at the start of
-/// the lane it joins, from their last and first steps longer than 1 cm.
+/// the lane it joins, over their last and first 3 m.
 fn ends(g: &RoadGraph, c: u32) -> (DVec2, DVec2) {
     let conn = &g.connections[c as usize];
     let step = |p: &[DVec3]| {
-        p.windows(2)
-            .map(|w| flat(w[1] - w[0]))
-            .find(|d| d.length() > 0.01)
-            .unwrap_or_default()
-            .normalize_or_zero()
+        let p: Vec<DVec2> = p.iter().map(|&q| flat(q)).collect();
+        (geom::at(&p, 3.0).0 - p[0]).normalize_or_zero()
     };
     let p: Vec<DVec3> = g.lanes[conn.from as usize]
         .path
@@ -175,7 +172,7 @@ pub fn bent_straights(g: &RoadGraph, max: f64) -> Vec<u32> {
 }
 
 /// `Straight` connections at nodes where only two segment ends meet that move
-/// sideways more than half a meter, faster than one meter in six along: a
+/// sideways more than half a meter, faster than a 3.6 m lane over 20 m: a
 /// lane jump rather than a taper.
 pub fn lane_jumps(g: &RoadGraph) -> Vec<u32> {
     (0..g.connections.len() as u32)
@@ -191,7 +188,7 @@ pub fn lane_jumps(g: &RoadGraph) -> Vec<u32> {
             ends.len() == 2
                 && conn.turn == pitstop_map::graph::Turn::Straight
                 && side.abs() > 0.5
-                && side.abs() > f64::from(conn.length) / 6.0
+                && side.abs() > f64::from(conn.length) * 0.18
         })
         .collect()
 }

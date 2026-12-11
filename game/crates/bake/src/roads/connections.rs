@@ -7,7 +7,7 @@ use pitstop_map::graph::{
     path_length, ConnId, Connection, LaneId, LaneKind, NodeId, RoadGraph, SegId, Turn,
 };
 
-use super::{ends_at, Context};
+use super::{ends_at, geom, Context};
 use crate::sources::Osm;
 
 /// One segment end at a node, with its drive lanes left to right as a driver sees them.
@@ -20,6 +20,8 @@ pub(crate) struct Approach {
     /// Direction of travel arriving at the node, and leaving it.
     pub dir_in: DVec2,
     pub dir_out: DVec2,
+    /// Where the road ends at the node.
+    pub end: DVec2,
 }
 
 fn flat(p: DVec3) -> DVec2 {
@@ -43,14 +45,13 @@ pub(crate) fn approaches(graph: &RoadGraph, ctx: &Context, n: NodeId) -> Vec<App
             } else {
                 (drive(&seg.lanes_back), drive(&seg.lanes_fwd))
             };
-            let c = &seg.centerline;
-            let k = c.len();
-            let toward = if at_to {
-                flat(c[k - 1] - c[k - 2])
-            } else {
-                flat(c[0] - c[1])
-            };
-            let dir_in = toward.normalize_or(DVec2::X);
+            // From the node out, and the way in over its last meters, so a
+            // kink right at the end does not turn it.
+            let mut line: Vec<DVec2> = seg.centerline.iter().map(|&p| flat(p)).collect();
+            if at_to {
+                line.reverse();
+            }
+            let dir_in = (line[0] - geom::at(&line, 5.0).0).normalize_or(DVec2::X);
             Approach {
                 seg: s,
                 at_to,
@@ -59,6 +60,7 @@ pub(crate) fn approaches(graph: &RoadGraph, ctx: &Context, n: NodeId) -> Vec<App
                 lanes_out,
                 dir_in,
                 dir_out: -dir_in,
+                end: line[0],
             }
         })
         .collect()
@@ -237,11 +239,14 @@ fn movements(
         allowed = every;
     }
     // Sharp turns back are left out, unless they are the only way on, as at
-    // the end of a crossover between the halves of a divided road.
+    // the end of a crossover between the halves of a divided road; so is
+    // going straight on to a road that starts behind, as between parallel
+    // roads at a merged node.
     let mut moves: Vec<(&Approach, Turn)> = allowed
         .iter()
         .copied()
         .filter(|(_, t)| dead_end || *t != Turn::UTurn)
+        .filter(|(b, t)| *t != Turn::Straight || (b.end - a.end).dot(a.dir_in) > -2.0)
         .collect();
     if moves.is_empty() {
         moves = allowed;
@@ -329,17 +334,28 @@ fn curve(graph: &RoadGraph, from: LaneId, to: LaneId, uturn: bool) -> Vec<DVec3>
     let p = &graph.lanes[from as usize].path;
     let q = &graph.lanes[to as usize].path;
     let (a, b) = (p[p.len() - 1], q[0]);
-    let da = flat(a - p[p.len() - 2]).normalize_or_zero();
-    let db = flat(q[1] - b).normalize_or_zero();
+    // Headings over the lanes' last and first meters, so a kink right at the
+    // end does not bend the path.
+    let p2: Vec<DVec2> = p.iter().rev().map(|&v| flat(v)).collect();
+    let q2: Vec<DVec2> = q.iter().map(|&v| flat(v)).collect();
+    let da = (flat(a) - geom::at(&p2, 3.0).0).normalize_or_zero();
+    let db = (geom::at(&q2, 3.0).0 - flat(b)).normalize_or_zero();
     let chord = flat(b - a).length();
     let theta = da.angle_to(db).abs();
-    let mut l = if theta < 0.05 {
+    let l = if theta < 0.05 {
         chord / 3.0
     } else {
         4.0 / 3.0 * (theta / 4.0).tan() * chord / (2.0 * (theta / 2.0).sin())
     };
-    l = if uturn { l.max(4.0) } else { l.min(chord) };
-    let (c1, c2) = (flat(a) + da * l, flat(b) - db * l);
+    // Handles no longer than the way ahead at each end, so the path never
+    // heads back against either lane.
+    let ahead = |d: DVec2| flat(b - a).dot(d).max(0.0);
+    let (l1, l2) = if uturn {
+        (l.max(4.0), l.max(4.0))
+    } else {
+        (l.min(chord).min(ahead(da)), l.min(chord).min(ahead(db)))
+    };
+    let (c1, c2) = (flat(a) + da * l1, flat(b) - db * l2);
     let steps = ((chord + l) / 2.0).ceil().clamp(4.0, 16.0) as usize;
     (0..=steps)
         .map(|i| {
@@ -352,4 +368,35 @@ fn curve(graph: &RoadGraph, from: LaneId, to: LaneId, uturn: bool) -> Vec<DVec3>
             DVec3::new(xz.x, a.y + (b.y - a.y) * t, xz.y)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_map::graph::Lane;
+
+    fn lane(path: [(f64, f64); 2]) -> Lane {
+        Lane {
+            segment: 0,
+            forward: true,
+            index: 0,
+            kind: LaneKind::Drive,
+            width: 3.3,
+            path: path.iter().map(|&(x, z)| DVec3::new(x, 0.0, z)).collect(),
+            length: 10.0,
+            outgoing: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_path_to_a_lane_far_to_the_side_never_heads_back() {
+        // Straight on, but 10 m sideways and only 2 m ahead.
+        let mut g = RoadGraph::default();
+        g.lanes.push(lane([(-10.0, 0.0), (0.0, 0.0)]));
+        g.lanes.push(lane([(2.0, 10.0), (12.0, 10.0)]));
+        let path = curve(&g, 0, 1, false);
+        for w in path.windows(2) {
+            assert!(w[1].x - w[0].x >= -1e-9, "{} to {}", w[0], w[1]);
+        }
+    }
 }
