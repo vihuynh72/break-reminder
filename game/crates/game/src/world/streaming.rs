@@ -1,12 +1,11 @@
 //! Tiles within 1,000 m of the camera load on a worker thread; tiles beyond
 //! 1,400 m are dropped. The gap keeps a tile on the border from flickering.
 
-use super::{BuiltTile, Palette, TileId, WorldSource};
+use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
 use crate::ground::WorldGround;
 use crate::ipc::WORLD_LOADED;
 use crate::origin::{OriginFocus, WorldPos};
 use bevy::prelude::*;
-use pitstop_map::graph::RoadGraph;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
@@ -60,7 +59,7 @@ fn distance((tx, tz): TileId, x: f64, z: f64) -> f64 {
 pub struct Streaming {
     ring: Ring,
     requests: mpsc::Sender<TileId>,
-    results: Mutex<mpsc::Receiver<(TileId, Option<(BuiltTile, Tile)>)>>,
+    results: Mutex<mpsc::Receiver<(TileId, Option<(BuiltTile, Arc<Tile>)>)>>,
     pending: usize,
     spawned: HashMap<TileId, Entity>,
 }
@@ -74,14 +73,11 @@ impl Streaming {
             .spawn(move || {
                 let graph = source.graph();
                 let index = super::TileIndex::new(&graph);
-                let keep = Keep {
-                    source,
-                    last: Mutex::new(None),
-                };
                 for id in jobs {
-                    let built = super::build(&keep, &graph, &index, id);
-                    let tile = keep.last.lock().unwrap().take();
-                    if done.send((id, built.zip(tile))).is_err() {
+                    let built = source
+                        .tile(id.0, id.1)
+                        .map(|tile| (super::build(&tile, &graph, &index, id), Arc::new(tile)));
+                    if done.send((id, built)).is_err() {
                         break;
                     }
                 }
@@ -97,29 +93,12 @@ impl Streaming {
     }
 }
 
-/// Keeps the last tile the mesh builder read, for the ground.
-struct Keep {
-    source: Arc<dyn WorldSource>,
-    last: Mutex<Option<Tile>>,
-}
-
-impl WorldSource for Keep {
-    fn graph(&self) -> Arc<RoadGraph> {
-        self.source.graph()
-    }
-
-    fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-        let tile = self.source.tile(tx, tz);
-        self.last.lock().unwrap().clone_from(&tile);
-        tile
-    }
-}
-
 pub fn stream(
     mut commands: Commands,
     focus: Single<&WorldPos, With<OriginFocus>>,
     mut streaming: ResMut<Streaming>,
     mut ground: ResMut<WorldGround>,
+    mut tiles: ResMut<Tiles>,
     mut meshes: ResMut<Assets<Mesh>>,
     palette: Res<Palette>,
 ) {
@@ -137,6 +116,7 @@ pub fn stream(
     }
     for id in drop {
         ground.remove(id);
+        tiles.0.remove(&id);
         if let Some(root) = spawned.remove(&id) {
             commands.entity(root).despawn();
         }
@@ -149,6 +129,7 @@ pub fn stream(
         }
         if let Some((built, tile)) = built {
             ground.add(&tile);
+            tiles.0.insert(id, tile);
             let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
             spawned.insert(id, root);
         }

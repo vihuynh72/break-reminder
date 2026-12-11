@@ -3,7 +3,7 @@
 //! gutter, the curb and the walk. Each intersection is a patch of asphalt
 //! with the walk carried round its corners.
 
-use super::landcover::{noise, on_road, ASPHALT, CONCRETE, CURB_FACE, GRASS, GUTTER_PAN};
+use super::landcover::{noise, shade, ASPHALT, CONCRETE, CURB_FACE, GRASS, GUTTER_PAN};
 use super::shape::{hull, length, polygon, right_of};
 use super::Geometry;
 use bevy::{
@@ -87,7 +87,7 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nod
             &outline,
             node.pos.y + LIFT,
             Vec2::ZERO,
-            on_road(ASPHALT, tone),
+            shade(ASPHALT, tone),
         );
         corners(geometry, graph, id, &outline, &walks);
     }
@@ -138,7 +138,7 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
         }
     };
     surface(geometry, &stations, &across, LIFT, |p, x| {
-        on_road(ASPHALT, tone * wear(x) * (0.92 + 0.16 * noise(p, 23.0)))
+        shade(ASPHALT, tone * wear(x) * (0.92 + 0.16 * noise(p, 23.0)))
     });
 
     let Some((strip, paved)) = walk else {
@@ -152,12 +152,12 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
             gutter
         };
         surface(geometry, &stations, &gutter, LIFT, |p, _| {
-            on_road(GUTTER_PAN, 0.95 + 0.1 * noise(p, 7.0))
+            shade(GUTTER_PAN, 0.95 + 0.1 * noise(p, 7.0))
         });
         let (profile, colors) = curb_and_walk(edge, strip, paved);
         sweep(geometry, &stations, &profile, side, |k, p| {
-            colors[k].map_or(on_road(GRASS, 0.85 + 0.3 * noise(p, 5.0)), |c| {
-                on_road(c, 0.96 + 0.08 * noise(p, 9.0))
+            colors[k].map_or(shade(GRASS, 0.85 + 0.3 * noise(p, 5.0)), |c| {
+                shade(c, 0.96 + 0.08 * noise(p, 9.0))
             })
         });
     }
@@ -243,7 +243,7 @@ fn corners(
         if let (true, Some(stations)) = (width > 0.0, stations(&line)) {
             let (profile, colors) = curb_and_walk(0.0, 0.0, width);
             sweep(geometry, &stations, &profile, 1.0, |k, p| {
-                on_road(colors[k].unwrap_or(CONCRETE), 0.96 + 0.08 * noise(p, 9.0))
+                shade(colors[k].unwrap_or(CONCRETE), 0.96 + 0.08 * noise(p, 9.0))
             });
         }
         k = j;

@@ -5,12 +5,12 @@
 //! and zooms out as the car speeds up.
 //!
 //! Roads come from the road graph once at startup. The rest comes from the
-//! map tiles near the car, read on a worker thread of their own, which also
-//! hands out the map's neighborhoods.
+//! map tiles the world has loaded near the car, turned into shapes on a
+//! worker thread.
 
 use crate::car::Player;
-use crate::world::{Roads, TileId};
-use crate::{route, Args};
+use crate::route;
+use crate::world::{Roads, TileId, Tiles};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
@@ -24,11 +24,11 @@ use bevy::{
 };
 use pitstop_map::{
     graph::{Control, RoadClass, RoadGraph, Segment},
-    tile::{tile_of, AreaKind, Neighborhood, RailKind, Tile, TILE_SIZE},
+    tile::{tile_of, AreaKind, RailKind, Tile, TILE_SIZE},
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// The frame on screen, in UI pixels, and its gap from the screen's corner.
 pub const WIDTH: f32 = 340.0;
@@ -132,10 +132,7 @@ pub struct MinimapPlugin;
 
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
-        let pack = app.world().resource::<Args>().pack.clone();
-        let tiles = MapTiles::new(pack);
-        app.insert_resource(Neighborhoods(tiles.neighborhoods.clone()))
-            .insert_resource(tiles)
+        app.insert_resource(MapTiles::new())
             .add_systems(Startup, (spawn, roads))
             .add_systems(Update, (follow, load_tiles));
     }
@@ -528,49 +525,34 @@ fn arrow_mesh() -> Mesh {
     shapes.into_mesh().expect("the arrow has triangles")
 }
 
-/// The map's neighborhoods, there once the mini-map's loader has opened the
-/// map.
-#[derive(Resource, Clone)]
-pub struct Neighborhoods(pub Arc<OnceLock<Arc<Vec<Neighborhood>>>>);
-
-/// The shapes of the map tiles near the car, read on a thread of their own
+/// The shapes of the map tiles near the car, made on a thread of their own
 /// and drawn one mesh per tile.
 #[derive(Resource)]
 struct MapTiles {
-    requests: mpsc::Sender<TileId>,
+    requests: mpsc::Sender<(TileId, Arc<Tile>)>,
     results: Mutex<mpsc::Receiver<(TileId, Option<Mesh>)>>,
-    neighborhoods: Arc<OnceLock<Arc<Vec<Neighborhood>>>>,
     wanted: HashSet<TileId>,
     spawned: HashMap<TileId, Entity>,
     material: Option<Handle<ColorMaterial>>,
 }
 
 impl MapTiles {
-    fn new(pack: Option<std::path::PathBuf>) -> Self {
-        let (requests, jobs) = mpsc::channel::<TileId>();
+    fn new() -> Self {
+        let (requests, jobs) = mpsc::channel::<(TileId, Arc<Tile>)>();
         let (done, results) = mpsc::channel();
-        let neighborhoods = Arc::new(OnceLock::new());
-        let found = neighborhoods.clone();
         std::thread::Builder::new()
-            .name("minimap loader".into())
+            .name("minimap shapes".into())
             .spawn(move || {
-                // The world already reported it if this fails.
-                let Ok(source) = crate::world::source(pack.as_deref()) else {
-                    return;
-                };
-                let _ = found.set(source.neighborhoods());
-                for id in jobs {
-                    let mesh = source.tile(id.0, id.1).and_then(|t| tile_mesh(&t));
-                    if done.send((id, mesh)).is_err() {
+                for (id, tile) in jobs {
+                    if done.send((id, tile_mesh(&tile))).is_err() {
                         break;
                     }
                 }
             })
-            .expect("the minimap loader thread starts");
+            .expect("the minimap shapes thread starts");
         Self {
             requests,
             results: Mutex::new(results),
-            neighborhoods,
             wanted: HashSet::new(),
             spawned: HashMap::new(),
             material: None,
@@ -603,6 +585,7 @@ fn tile_mesh(tile: &Tile) -> Option<Mesh> {
 fn load_tiles(
     mut commands: Commands,
     player: Res<Player>,
+    loaded: Res<Tiles>,
     mut tiles: ResMut<MapTiles>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
@@ -616,18 +599,14 @@ fn load_tiles(
         material,
         ..
     } = &mut *tiles;
-    let (cx, cz) = tile_of(x, z);
-    let reach = (LOAD / TILE_SIZE).ceil() as i32 + 1;
-    for tx in cx - reach..=cx + reach {
-        for tz in cz - reach..=cz + reach {
-            if distance((tx, tz), x, z) <= LOAD && wanted.insert((tx, tz)) {
-                // A failed loader just leaves the map with only its roads.
-                let _ = requests.send((tx, tz));
-            }
+    for (&id, tile) in &loaded.0 {
+        if distance(id, x, z) <= LOAD && wanted.insert(id) {
+            // A failed worker just leaves the map with only its roads.
+            let _ = requests.send((id, tile.clone()));
         }
     }
     wanted.retain(|&id| {
-        let keep = distance(id, x, z) <= UNLOAD;
+        let keep = distance(id, x, z) <= UNLOAD && loaded.0.contains_key(&id);
         if !keep {
             if let Some(entity) = spawned.remove(&id) {
                 commands.entity(entity).despawn();

@@ -3,7 +3,9 @@
 
 use super::{Palette, Roads};
 use bevy::{math::DVec3, prelude::*};
-use pitstop_map::graph::{ConnId, Control, Light, NodeId, RoadGraph, SignalId, Turn};
+use pitstop_map::graph::{
+    ConnId, Control, LaneId, Light, NodeId, RoadGraph, SegId, SignalId, Turn,
+};
 
 const POLE: f32 = 6.5;
 const HEAD: f32 = 5.6;
@@ -29,6 +31,55 @@ pub struct Lamp {
     color: Light,
 }
 
+/// Where a signalized approach's mast arm stands: its pole past the
+/// intersection on the arriving drivers' right, its arm reaching left over
+/// their lanes.
+pub struct Mast {
+    /// The foot of the pole.
+    pub pole: DVec3,
+    /// The way arriving drivers face, level, and their right.
+    pub ahead: DVec3,
+    pub right: DVec3,
+    /// From the pole to over the lane nearest the centerline, m.
+    pub reach: f64,
+    /// That lane.
+    pub lane: LaneId,
+}
+
+/// The mast arm for traffic arriving at `node` on `segment`, if it has a
+/// lane that goes on.
+pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
+    let id = node;
+    let node = &graph.nodes[id as usize];
+    let segment = &graph.segments[segment as usize];
+    let (arriving, end) = if segment.to == id {
+        (
+            &segment.lanes_fwd,
+            segment.centerline[segment.centerline.len() - 1],
+        )
+    } else {
+        (&segment.lanes_back, segment.centerline[0])
+    };
+    let lane = *arriving.first()?;
+    let path = &graph.lanes[lane as usize].path;
+    if graph.lanes[lane as usize].outgoing.is_empty() {
+        return None;
+    }
+    let (last, before) = (path[path.len() - 1], path[path.len() - 2]);
+    let ahead = (last - before).with_y(0.0).normalize();
+    let right = DVec3::new(-ahead.z, 0.0, ahead.x);
+    let across = 2.0 * (node.pos - end).dot(ahead);
+    let pole =
+        (end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0)).with_y(node.pos.y);
+    Some(Mast {
+        pole,
+        ahead,
+        right,
+        reach: (pole - (last + ahead * across)).dot(right),
+        lane,
+    })
+}
+
 pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
     let mut heads = Vec::new();
     for &id in nodes {
@@ -37,19 +88,10 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
             continue;
         };
         for &s in &node.segments {
-            let segment = &graph.segments[s as usize];
-            let (arriving, end) = if segment.to == id {
-                (
-                    &segment.lanes_fwd,
-                    segment.centerline[segment.centerline.len() - 1],
-                )
-            } else {
-                (&segment.lanes_back, segment.centerline[0])
-            };
-            let Some(&lane) = arriving.first() else {
+            let Some(mast) = mast(graph, id, s) else {
                 continue;
             };
-            let lane = &graph.lanes[lane as usize];
+            let lane = &graph.lanes[mast.lane as usize];
             let Some(conn) = lane
                 .outgoing
                 .iter()
@@ -58,19 +100,10 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
             else {
                 continue;
             };
-            let (last, before) = (
-                lane.path[lane.path.len() - 1],
-                lane.path[lane.path.len() - 2],
-            );
-            let ahead = (last - before).with_y(0.0).normalize();
-            let right = DVec3::new(-ahead.z, 0.0, ahead.x);
-            let across = 2.0 * (node.pos - end).dot(ahead);
-            let base = (end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0))
-                .with_y(node.pos.y);
             heads.push(Head {
-                base: (base - corner).as_vec3(),
-                toward: -ahead.as_vec3(),
-                reach: (base - (last + ahead * across)).dot(right) as f32,
+                base: (mast.pole - corner).as_vec3(),
+                toward: -mast.ahead.as_vec3(),
+                reach: mast.reach as f32,
                 signal,
                 conn: *conn,
             });

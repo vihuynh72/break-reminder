@@ -23,30 +23,10 @@ const DRY: Color = Color::srgb(0.46, 0.43, 0.26);
 const SOIL: Color = Color::srgb(0.4, 0.33, 0.24);
 const PAVED: Color = Color::srgb(0.5, 0.49, 0.46);
 
-// shortcut: the palette tints the road and terrain materials, and vertex
-// colors multiply that tint, so these divide it out; once those materials
-// are white, drop the division.
-const ROAD_TINT: Color = Color::srgb(0.17, 0.17, 0.18);
-const TERRAIN_TINT: Color = Color::srgb(0.55, 0.54, 0.5);
-
-/// The vertex color that shows `color`, brightened by `tone`, on the road material.
-pub fn on_road(color: Color, tone: f64) -> Color {
-    over(ROAD_TINT, color, tone)
-}
-
-/// The vertex color that shows `color` on the terrain material.
-pub fn on_ground(color: Color) -> Color {
-    over(TERRAIN_TINT, color, 1.0)
-}
-
-fn over(tint: Color, color: Color, tone: f64) -> Color {
-    let (t, c) = (tint.to_linear(), color.to_linear());
-    let tone = tone as f32;
-    Color::linear_rgb(
-        c.red * tone / t.red,
-        c.green * tone / t.green,
-        c.blue * tone / t.blue,
-    )
+/// `color` brightened by `tone`.
+pub fn shade(color: Color, tone: f64) -> Color {
+    let c = color.to_linear() * tone as f32;
+    Color::linear_rgb(c.red, c.green, c.blue)
 }
 
 /// The color of each kind of ground cover.

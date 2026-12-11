@@ -7,9 +7,9 @@
 //! them share a few meshes and materials, so Bevy draws each kind as one
 //! instanced batch.
 
-use super::landcover::{self, on_ground, Cover};
+use super::landcover;
 use super::roads::hash;
-use super::{terrain, Geometry, Palette, Roads};
+use super::{Geometry, Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
@@ -107,22 +107,17 @@ impl Plant {
     }
 }
 
-/// Trees, poles as (base, height), the ground's vertex colors for the near
-/// and far terrain meshes, and the tracks, relative to the tile corner.
+/// Trees, poles as (base, height), and the tracks, relative to the tile
+/// corner.
 pub struct Props {
     corner: DVec3,
     trees: Vec<Plant>,
     poles: Vec<(Vec3, f32)>,
-    ground: [Vec<[f32; 4]>; 2],
     rails: Option<Mesh>,
 }
 
 impl Props {
     pub fn new(tile: &Tile, corner: DVec3) -> Self {
-        let cover = Cover::new(tile, corner);
-        let ground = [1, terrain::FAR_STEP].map(|step| {
-            terrain::colors(&tile.terrain, corner, step, |p| on_ground(cover.color(p)))
-        });
         let mut rails = Geometry::new(corner);
         landcover::rails(&mut rails, tile, corner);
         Self {
@@ -134,7 +129,6 @@ impl Props {
                 .iter()
                 .map(|l| ((l.pos - corner).as_vec3(), l.height))
                 .collect(),
-            ground,
         }
     }
 
@@ -142,7 +136,6 @@ impl Props {
     /// earlier commands.
     pub fn spawn(self, commands: &mut Commands, root: Entity, palette: &Palette) {
         let shared = Shared {
-            terrain: palette.terrain.clone(),
             bark: palette.bark.clone(),
             leaves: palette.leaves.clone(),
             metal: palette.metal.clone(),
@@ -153,7 +146,6 @@ impl Props {
     }
 
     fn place(self, world: &mut World, root: Entity, palette: &Shared) {
-        paint(world, root, &palette.terrain, &self.ground);
         let kit = Kit::get(world);
         if let Some(rails) = self.rails {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(rails);
@@ -283,41 +275,6 @@ pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
     trees.chain(poles).collect()
 }
 
-/// Gives the terrain meshes under `root` the ground's colors, matching
-/// each mesh by its vertex count.
-// shortcut: the world module builds terrain before it reads the tile's
-// buildings, so the colors arrive here; pass the tile to `terrain::build`
-// and paint them there instead.
-fn paint(
-    world: &mut World,
-    root: Entity,
-    terrain: &Handle<StandardMaterial>,
-    ground: &[Vec<[f32; 4]>],
-) {
-    let Some(children) = world.get::<Children>(root) else {
-        return;
-    };
-    let meshes: Vec<Handle<Mesh>> = children
-        .iter()
-        .filter(|&c| {
-            world
-                .get::<MeshMaterial3d<StandardMaterial>>(c)
-                .is_some_and(|m| m.0 == *terrain)
-        })
-        .filter_map(|c| world.get::<Mesh3d>(c).map(|m| m.0.clone()))
-        .collect();
-    let mut assets = world.resource_mut::<Assets<Mesh>>();
-    for handle in meshes {
-        let Some(mut mesh) = assets.get_mut(&handle) else {
-            continue;
-        };
-        let count = mesh.count_vertices();
-        if let Some(colors) = ground.iter().find(|c| c.len() == count) {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
-        }
-    }
-}
-
 /// The turn about the vertical that points a lamp arm (built along −Z)
 /// from `pole` toward the nearest lane, or a turn from a hash of the
 /// position when no lane is near.
@@ -358,7 +315,6 @@ fn point_at(path: &[DVec3], s: f64) -> DVec3 {
 
 /// The palette's handles that trees and poles use.
 struct Shared {
-    terrain: Handle<StandardMaterial>,
     bark: Handle<StandardMaterial>,
     leaves: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
