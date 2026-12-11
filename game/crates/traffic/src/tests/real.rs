@@ -117,10 +117,18 @@ fn root(sim: &TrafficSim, i: usize, t: f64) -> (String, String) {
     }
 }
 
-/// Runs ten minutes at level Real and prints what happened.
-fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str) {
-    let mut sim = TrafficSim::new(g.clone(), config(TrafficLevel::Real));
+/// Runs ten minutes at level Real from `hour`, prints what happened and
+/// returns how often cars overlapped.
+fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str, hour: f32) -> usize {
+    // `PITSTOP_SEED` draws other traffic, to tell a change from chance.
+    let seed = std::env::var("PITSTOP_SEED").map_or(1, |s| s.parse().unwrap());
+    let cfg = TrafficConfig {
+        seed,
+        ..config(TrafficLevel::Real)
+    };
+    let mut sim = TrafficSim::new(g.clone(), cfg);
     let (mut overlaps, mut stopped, mut seen, mut took) = (0, 0, 0, Duration::ZERO);
+    let mut long = 0;
     let mut since: HashMap<u32, f64> = HashMap::new();
     // Per spot: the cars that waited there over 120 s, the longest wait, and why.
     let mut spots: BTreeMap<String, (HashSet<u32>, f64, String)> = BTreeMap::new();
@@ -128,7 +136,7 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str) {
     for k in 0..steps {
         let t = f64::from(k) * DT;
         let start = Instant::now();
-        sim.step(DT, t, HOUR, player);
+        sim.step(DT, t, hour, player);
         took += start.elapsed();
         let cars = sim.vehicles();
         if k % 30 == 0 {
@@ -162,6 +170,10 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str) {
             }
             stopped += cars.iter().filter(|v| v.speed < 0.1).count();
             seen += cars.len();
+            long += cars
+                .iter()
+                .filter(|v| since.get(&v.id).is_some_and(|&s| t - s > 60.0))
+                .count();
         }
         for v in cars {
             if v.speed > 0.1 {
@@ -183,10 +195,11 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str) {
     }
     let samples = f64::from(steps / 30);
     println!(
-        "{label}: {} cars now, {:.0} on average, {overlaps} overlaps, {:.0}% stopped, {:?} per step",
+        "{label}: {} cars now, {:.0} on average, {overlaps} overlaps, {:.0}% stopped, {:.0}% waiting over 60 s, {:?} per step",
         sim.vehicles().len(),
         seen as f64 / samples,
         100.0 * stopped as f64 / seen.max(1) as f64,
+        100.0 * long as f64 / seen.max(1) as f64,
         took / steps,
     );
     let mut worst: Vec<_> = spots.into_iter().collect();
@@ -195,17 +208,31 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str) {
         let n = cars.len();
         println!("  {spot}: {n} cars waited over 120 s, longest {longest:.0} s, for {reason}");
     }
-    assert_eq!(overlaps, 0, "{label}: cars overlapped");
+    overlaps
+}
+
+/// Both reports from `hour`: the player at the origin and out on an arterial.
+fn downtown_at(hour: f32) {
+    let Some(g) = downtown() else { return };
+    let overlaps = report(&g, &player_at(0.0, 0.0), "parked at the origin", hour)
+        + report(
+            &g,
+            &parked_on_arterial(&g, 1500.0),
+            "parked on an arterial 1.5 km out",
+            hour,
+        );
+    assert_eq!(overlaps, 0, "cars overlapped");
 }
 
 #[test]
 #[ignore]
 fn downtown_ten_minutes() {
-    let Some(g) = downtown() else { return };
-    report(&g, &player_at(0.0, 0.0), "parked at the origin");
-    report(
-        &g,
-        &parked_on_arterial(&g, 1500.0),
-        "parked on an arterial 1.5 km out",
-    );
+    downtown_at(HOUR);
+}
+
+/// The same at 14:00, in the afternoon lull.
+#[test]
+#[ignore]
+fn downtown_afternoon() {
+    downtown_at(14.0);
 }
