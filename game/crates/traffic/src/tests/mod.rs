@@ -1,6 +1,7 @@
 //! Shared helpers for the traffic tests.
 
 mod drivers;
+mod real;
 mod sim;
 
 use crate::personality::Personality;

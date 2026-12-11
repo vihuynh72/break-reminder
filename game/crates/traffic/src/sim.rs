@@ -5,7 +5,7 @@ use crate::idm::{self, B_COMF, S0};
 use crate::net::{pick_next, Net};
 use crate::personality::Personality;
 use crate::spawn::Spawner;
-use crate::vehicle::{Blinker, Driver, Edge, Kind, Vehicle};
+use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
 use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
@@ -20,13 +20,12 @@ pub(crate) fn horizon(v: f64) -> f64 {
 
 /// What a driver sees ahead.
 pub(crate) struct Sight {
-    /// The gap to the nearest car or closed stop line, and its speed.
+    /// The gap to the nearest car or closed stop line, its speed, and what it is.
     gap: f64,
     speed: f64,
+    cause: Cause,
     /// The highest speed from which the turns and limits ahead can still be met.
     cap: f64,
-    /// The nearest thing is a stop line rather than a car.
-    wall: bool,
 }
 
 const NO_CLAIM: (f64, u32) = (f64::INFINITY, u32::MAX);
@@ -140,6 +139,7 @@ impl TrafficSim {
             stopped_at: None,
             claim: None,
             acc: 0.0,
+            cause: Cause::Nothing,
             room: 0.0,
             honked: f64::NEG_INFINITY,
             yielding: false,
@@ -288,14 +288,14 @@ impl TrafficSim {
     /// The car just ahead on this car's own edge, a car on a connection from
     /// the same lane still in its way, or the car ahead in the lane it is
     /// leaving: the gap to the nearest one's rear and its speed.
-    fn nearby(&self, i: usize) -> (f64, f64) {
+    fn nearby(&self, i: usize) -> Near {
         let d = &self.vehicles[i].d;
-        let mut best = (f64::INFINITY, 0.0);
+        let mut best = (f64::INFINITY, 0.0, Cause::Nothing);
         let k = self.slot[i];
         if k > 0 && self.index[k - 1].key == self.index[k].key {
             let e = &self.index[k - 1];
             let car = self.car(e);
-            nearer(&mut best, e.s - f64::from(car.length) - d.s, car.speed);
+            nearer(&mut best, e.s - f64::from(car.length) - d.s, car);
         }
         // Just through a connection, cars that took one beside it still count.
         match (d.edge, d.trail[0]) {
@@ -312,7 +312,7 @@ impl TrafficSim {
             let cars = self.range(Edge::Lane(old)).iter().rev();
             if let Some(e) = cars.filter(|e| e.car() != i).find(|e| e.s > s) {
                 let car = self.car(e);
-                nearer(&mut best, e.s - f64::from(car.length) - s, car.speed);
+                nearer(&mut best, e.s - f64::from(car.length) - s, car);
             }
         }
         best
@@ -322,11 +322,11 @@ impl TrafficSim {
     /// of lanes and connections, for the nearest car or closed stop line, and
     /// for the turns and lower limits it must slow for.
     fn look(&mut self, i: usize, t: f64) -> Sight {
-        let (mut gap, mut speed) = self.nearby(i);
+        let (mut gap, mut speed, mut cause) = self.nearby(i);
         let v = &self.vehicles[i];
         let (far, taste) = (horizon(v.speed), v.d.me.speed);
         let (mut edge, mut dist) = (v.d.edge, self.net.len(v.d.edge) - v.d.s);
-        let (mut cap, mut wall, mut k) = (f64::INFINITY, false, 0);
+        let (mut cap, mut k) = (f64::INFINITY, 0);
         // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
         let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
         while dist < gap && dist < far {
@@ -340,11 +340,11 @@ impl TrafficSim {
                     let near = self.net.brushed_by[l as usize].iter().filter(used);
                     let keep = near.map(|&(_, depth)| depth).fold(0.0, f64::max);
                     let Some(c) = self.vehicles[i].d.route.get(k).copied() else {
-                        (gap, speed, wall) = (dist - keep, 0.0, true);
+                        (gap, speed, cause) = (dist - keep, 0.0, Cause::End);
                         break;
                     };
                     if !self.line(i, c, k, dist, keep, t) {
-                        (gap, speed, wall) = ((dist - keep).max(0.0), 0.0, true);
+                        (gap, speed, cause) = ((dist - keep).max(0.0), 0.0, Cause::Line(c));
                         break;
                     }
                     k += 1;
@@ -355,30 +355,30 @@ impl TrafficSim {
             if let Edge::Lane(_) = next {
                 cap = cap.min(slow_for(self.net.limit(next) * taste, dist));
             }
-            let mut best = (gap, speed);
+            let mut best = (gap, speed, cause);
             if let Some(e) = self.range(next).last() {
                 let car = self.car(e);
-                nearer(&mut best, dist + e.s - f64::from(car.length), car.speed);
+                nearer(&mut best, dist + e.s - f64::from(car.length), car);
             }
             if let Edge::Conn(c) = next {
                 self.blockers(c, dist, f64::NEG_INFINITY, &mut best);
             }
-            (gap, speed) = best;
+            (gap, speed, cause) = best;
             dist += self.net.len(next);
             edge = next;
         }
         Sight {
             gap,
             speed,
+            cause,
             cap,
-            wall,
         }
     }
 
     /// Cars that took a connection from the same lane as `c`, on it or just
     /// past it, whose rears still block `c`: `base` meters on from the start
     /// of `c`, with fronts beyond `past`.
-    fn blockers(&self, c: ConnId, base: f64, past: f64, best: &mut (f64, f64)) {
+    fn blockers(&self, c: ConnId, base: f64, past: f64, best: &mut Near) {
         for &(sib, shared) in &self.net.siblings[c as usize] {
             let len = self.net.len(Edge::Conn(sib));
             let after = Edge::Lane(self.net.to(sib));
@@ -388,7 +388,7 @@ impl TrafficSim {
                 let car = self.car(e);
                 let rear = front - f64::from(car.length);
                 if rear < shared && front > past {
-                    nearer(best, base + rear, car.speed);
+                    nearer(best, base + rear, car);
                 }
             }
         }
@@ -427,7 +427,8 @@ impl TrafficSim {
         let mut acc = idm::accel(speed, v0, time_gap, sight.gap, sight.speed);
         let mut room = sight.gap;
         // About every half second, see whether the next lane over is better.
-        if !sight.wall && (self.steps + u64::from(v.id)).is_multiple_of(30) {
+        let car_ahead = matches!(sight.cause, Cause::Car(_) | Cause::Nothing);
+        if car_ahead && (self.steps + u64::from(v.id)).is_multiple_of(30) {
             if let Some((acc, room)) = self.change_lane(i, acc, player) {
                 let d = &mut self.vehicles[i].d;
                 (d.acc, d.room) = (acc, room.max(0.0));
@@ -435,10 +436,15 @@ impl TrafficSim {
             }
         }
         let merging = merging.filter(|_| !pushy);
-        self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
+        let player_first = self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
         let d = &mut self.vehicles[i].d;
         d.acc = acc;
         d.room = room.max(0.0);
+        d.cause = if player_first {
+            Cause::Player
+        } else {
+            sight.cause
+        };
     }
 
     /// Moves a car along its route, never further than its room.
@@ -507,8 +513,11 @@ impl TrafficSim {
     }
 }
 
-fn nearer(best: &mut (f64, f64), gap: f64, speed: f64) {
+/// The gap to the nearest thing ahead, its speed, and what it is.
+type Near = (f64, f64, Cause);
+
+fn nearer(best: &mut Near, gap: f64, car: &Vehicle) {
     if gap < best.0 {
-        *best = (gap, speed);
+        *best = (gap, car.speed, Cause::Car(car.id));
     }
 }

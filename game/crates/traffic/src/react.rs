@@ -48,7 +48,8 @@ impl TrafficSim {
 
     /// Adjusts car `i`'s acceleration and room for the player and raises the
     /// events its driver makes. `merging` is the player signalling into this
-    /// car's lane, when the driver is willing to make room.
+    /// car's lane, when the driver is willing to make room. True when the
+    /// player is the nearest thing ahead.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn react(
         &mut self,
@@ -59,14 +60,15 @@ impl TrafficSim {
         merging: Option<(f64, f64)>,
         acc: &mut f64,
         room: &mut f64,
-    ) {
+    ) -> bool {
         let (speed, me, id) = (
             self.vehicles[i].speed,
             self.vehicles[i].d.me,
             self.vehicles[i].id,
         );
-        let mut honk = false;
+        let (mut honk, mut first) = (false, false);
         if let Some((gap, v_p)) = self.player_ahead(i, p) {
+            first = gap < *room;
             *acc = acc.min(idm::accel(speed, v0, time_gap, gap, v_p));
             *room = room.min(gap);
             // Cut off: this close, or braking this hard to miss the player.
@@ -90,6 +92,7 @@ impl TrafficSim {
         if *acc <= -HARD && d.acc > -HARD {
             self.events.push(Event::HardBrake(id));
         }
+        first
     }
 
     /// The player's car on this car's route ahead, now or in a second: the gap
