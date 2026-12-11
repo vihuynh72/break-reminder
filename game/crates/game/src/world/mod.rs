@@ -1,0 +1,170 @@
+//! The drawn world. Tiles stream in around the camera from a [`WorldSource`];
+//! a worker thread builds their meshes.
+
+pub mod demo;
+mod streaming;
+mod terrain;
+
+use crate::origin::WorldPos;
+use bevy::{
+    asset::RenderAssetUsages,
+    light::NotShadowCaster,
+    math::DVec3,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use pitstop_map::tile::{Tile, TILE_SIZE};
+use std::sync::Arc;
+
+/// Where the drawn world comes from: the demo city for now, a map pack later.
+pub trait WorldSource: Send + Sync + 'static {
+    /// `None` outside the mapped area.
+    fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
+}
+
+pub type TileId = (i32, i32);
+
+pub struct WorldPlugin(pub Arc<dyn WorldSource>);
+
+impl Plugin for WorldPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(streaming::Streaming::new(self.0.clone()))
+            .add_systems(Startup, Palette::setup)
+            .add_systems(Update, streaming::stream);
+    }
+}
+
+/// The materials of each part of a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Terrain,
+}
+
+#[derive(Resource)]
+pub struct Palette {
+    terrain: Handle<StandardMaterial>,
+}
+
+impl Palette {
+    fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
+        let mut matte = |color: Color| {
+            materials.add(StandardMaterial {
+                base_color: color,
+                perceptual_roughness: 0.95,
+                reflectance: 0.3,
+                ..default()
+            })
+        };
+        commands.insert_resource(Palette {
+            terrain: matte(Color::srgb(0.55, 0.54, 0.5)),
+        });
+    }
+
+    fn material(&self, part: Part) -> Handle<StandardMaterial> {
+        match part {
+            Part::Terrain => self.terrain.clone(),
+        }
+    }
+}
+
+/// A tile's meshes, built on the worker thread, relative to its north-west corner.
+pub struct BuiltTile {
+    meshes: Vec<(Part, Mesh)>,
+}
+
+pub fn corner((tx, tz): TileId) -> DVec3 {
+    DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE
+}
+
+/// Builds one tile's meshes. Runs on the worker thread.
+fn build(source: &dyn WorldSource, id: TileId) -> Option<BuiltTile> {
+    let tile = source.tile(id.0, id.1)?;
+    let corner = corner(id);
+    let mut meshes = Vec::new();
+    let mut add = |part, geometry: Geometry| {
+        if let Some(mesh) = geometry.into_mesh() {
+            meshes.push((part, mesh));
+        }
+    };
+    add(Part::Terrain, terrain::build(&tile.terrain, corner));
+    Some(BuiltTile { meshes })
+}
+
+/// Spawns a built tile under one root entity placed at its corner.
+fn spawn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    palette: &Palette,
+    id: TileId,
+    built: BuiltTile,
+) -> Entity {
+    let root = commands
+        .spawn((
+            WorldPos(corner(id)),
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    for (part, mesh) in built.meshes {
+        let mut entity = commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(palette.material(part)),
+            ChildOf(root),
+        ));
+        if part == Part::Terrain {
+            entity.insert(NotShadowCaster);
+        }
+    }
+    root
+}
+
+/// Triangles under construction, stored relative to a tile corner.
+pub struct Geometry {
+    corner: DVec3,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl Geometry {
+    pub fn new(corner: DVec3) -> Self {
+        Self {
+            corner,
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    /// Adds a vertex at a world position and returns its index.
+    pub fn vertex(&mut self, p: DVec3, normal: Vec3, uv: Vec2, color: Color) -> u32 {
+        self.positions.push((p - self.corner).as_vec3().to_array());
+        self.normals.push(normal.to_array());
+        self.uvs.push(uv.to_array());
+        self.colors.push(color.to_linear().to_f32_array());
+        (self.positions.len() - 1) as u32
+    }
+
+    /// Two triangles; the corners go counter-clockwise seen from the front.
+    pub fn quad(&mut self, [a, b, c, d]: [u32; 4]) {
+        self.indices.extend([a, b, c, a, c, d]);
+    }
+
+    fn into_mesh(self) -> Option<Mesh> {
+        (!self.indices.is_empty()).then(|| {
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_indices(Indices::U32(self.indices))
+        })
+    }
+}

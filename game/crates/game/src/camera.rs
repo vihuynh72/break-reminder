@@ -3,7 +3,7 @@
 
 use crate::origin::{OriginFocus, WorldPos};
 use crate::Args;
-use bevy::{math::DVec3, prelude::*};
+use bevy::{camera::RenderTarget, math::DVec3, prelude::*, render::render_resource::TextureFormat};
 
 /// Where the camera starts: x, y, z in meters, then yaw and pitch in degrees.
 /// Yaw 0 faces north (−Z) and positive yaw turns left.
@@ -22,6 +22,11 @@ impl Look {
     }
 }
 
+/// With `--screenshot`, the camera draws into this image instead of the
+/// window, which macOS stops drawing while another app has focus.
+#[derive(Resource)]
+pub struct Offscreen(pub Handle<Image>);
+
 pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
@@ -33,13 +38,13 @@ impl Plugin for CameraPlugin {
     }
 }
 
-fn spawn(mut commands: Commands, args: Res<Args>) {
+fn spawn(mut commands: Commands, args: Res<Args>, mut images: ResMut<Assets<Image>>) {
     let [x, y, z, yaw, pitch] = args.at.unwrap_or(START);
     let look = Look {
         yaw: (yaw as f32).to_radians(),
         pitch: (pitch as f32).to_radians(),
     };
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         Projection::from(PerspectiveProjection {
             fov: 70f32.to_radians(),
@@ -51,6 +56,16 @@ fn spawn(mut commands: Commands, args: Res<Args>) {
         WorldPos(DVec3::new(x, y, z)),
         OriginFocus,
     ));
+    if args.screenshot.is_some() {
+        let image = images.add(Image::new_target_texture(
+            1920,
+            1080,
+            TextureFormat::Rgba8Unorm,
+            Some(TextureFormat::Rgba8UnormSrgb),
+        ));
+        camera.insert(RenderTarget::Image(image.clone().into()));
+        commands.insert_resource(Offscreen(image));
+    }
 }
 
 fn fly(
