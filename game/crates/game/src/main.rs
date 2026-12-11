@@ -4,7 +4,8 @@
 //! Flags: `--hidden` keeps the window hidden until `show` arrives.
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
 //! `--fly` lets the keys move the camera; `--at x,y,z,yaw,pitch` places it
-//! (meters, then degrees).
+//! (meters, then degrees). `--pack <dir>` draws that map pack instead of the
+//! installed one.
 
 mod camera;
 mod ipc;
@@ -18,7 +19,6 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -27,6 +27,7 @@ pub struct Args {
     pub screenshot: Option<String>,
     pub fly: bool,
     pub at: Option<[f64; 5]>,
+    pub pack: Option<std::path::PathBuf>,
 }
 
 impl Args {
@@ -49,6 +50,9 @@ impl Args {
                 "--screenshot" => {
                     parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?);
                 }
+                "--pack" => {
+                    parsed.pack = Some(args.next().ok_or("--pack needs a directory")?.into())
+                }
                 other => return Err(format!("unknown flag {other}")),
             }
         }
@@ -57,10 +61,12 @@ impl Args {
 }
 
 fn main() -> AppExit {
-    let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| {
+    fn fail(err: String) -> ! {
         eprintln!("pitstop-game: {err}");
         std::process::exit(2);
-    });
+    }
+    let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| fail(err));
+    let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
     // Screenshot runs must not take focus or be throttled while unfocused.
     let shot = args.screenshot.is_some();
     let winit = if shot {
@@ -91,7 +97,7 @@ fn main() -> AppExit {
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
-    .add_plugins(world::WorldPlugin(Arc::new(world::demo::DemoWorld::new())))
+    .add_plugins(world::WorldPlugin(source))
     .add_systems(Update, screenshot)
     .run()
 }
@@ -141,11 +147,14 @@ mod tests {
     #[test]
     fn parses_flags() {
         let args = |s: &str| Args::parse(s.split_whitespace().map(String::from));
-        let parsed = args("--hidden --screenshot /tmp/a.png --at 1,2.5,-3,90,-10").unwrap();
+        let parsed =
+            args("--hidden --screenshot /tmp/a.png --at 1,2.5,-3,90,-10 --pack /tmp/p").unwrap();
         assert!(parsed.hidden && !parsed.fly);
         assert_eq!(parsed.screenshot.as_deref(), Some("/tmp/a.png"));
         assert_eq!(parsed.at, Some([1.0, 2.5, -3.0, 90.0, -10.0]));
+        assert_eq!(parsed.pack, Some("/tmp/p".into()));
         assert!(args("--screenshot").is_err());
+        assert!(args("--pack").is_err());
         assert!(args("--at 1,2,3").is_err());
         assert!(args("--fast").is_err());
     }
