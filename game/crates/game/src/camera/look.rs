@@ -76,6 +76,13 @@ impl Gaze {
         }
     }
 
+    /// Holds the look at `yaw` and `pitch`, rad, within `reach`.
+    pub fn hold(&mut self, yaw: f64, pitch: f64, reach: Reach) {
+        self.set(yaw, pitch, reach);
+        self.shown = (self.yaw.x, self.pitch.x);
+        self.rest = 0.0;
+    }
+
     fn set(&mut self, yaw: f64, pitch: f64, reach: Reach) {
         let yaw = reach.yaw.map_or(wrap(yaw), |most| yaw.clamp(-most, most));
         self.yaw = Spring::at(yaw);

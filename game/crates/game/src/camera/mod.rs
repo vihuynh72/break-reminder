@@ -119,7 +119,10 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
-        let (chase, shot) = (args.chase || !COCKPIT, args.screenshot.is_some());
+        let (chase, shot) = (
+            !args.driver && (args.chase || !COCKPIT),
+            args.screenshot.is_some(),
+        );
         app.insert_resource(View {
             chase,
             rig: Rig::default(),
@@ -214,6 +217,7 @@ fn follow(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
+    args: Res<Args>,
     pointer: Res<pointer::Pointer>,
     player: Res<Player>,
     world: Res<WorldGround>,
@@ -233,7 +237,10 @@ fn follow(
     );
     rig.feel(&m, dt);
     let reach = if chase { look::ORBIT } else { look::SEAT };
-    rig.gaze.turn(pointer.turn.x, pointer.turn.y, reach);
+    match args.look {
+        Some([yaw, pitch]) => rig.gaze.hold(yaw.to_radians(), pitch.to_radians(), reach),
+        None => rig.gaze.turn(pointer.turn.x, pointer.turn.y, reach),
+    }
     // Back over the shoulder on the passenger's side, unless already turned left.
     let back = reach.yaw.unwrap_or(PI);
     let glance = if keys.pressed(KeyCode::KeyK) {
