@@ -16,8 +16,9 @@ fn points(p: impl IntoIterator<Item = DVec2>) -> String {
         .join(" ")
 }
 
-/// The square of `size` meters around `centre` (x, z), north up.
-pub fn render(g: &RoadGraph, centre: DVec2, size: f64) -> String {
+/// The square of `size` meters around `centre` (x, z), north up, with
+/// `trees` as green dots.
+pub fn render(g: &RoadGraph, trees: &[DVec2], centre: DVec2, size: f64) -> String {
     let lo = centre - DVec2::splat(size / 2.0);
     let near = |p: DVec2| p.cmpge(lo - 50.0).all() && p.cmple(lo + size + 50.0).all();
     let mut s = String::new();
@@ -117,6 +118,13 @@ pub fn render(g: &RoadGraph, centre: DVec2, size: f64) -> String {
             &mark
                 .replace("X", &format!("{:.2}", p.x))
                 .replace("Y", &format!("{:.2}", p.y)),
+        );
+    }
+    for t in trees.iter().filter(|&&t| near(t)) {
+        let _ = write!(
+            s,
+            r##"<circle cx="{:.2}" cy="{:.2}" r="0.8" fill="#2f7d32" stroke="#103d12" stroke-width="0.2"/>"##,
+            t.x, t.y
         );
     }
     s.push_str("</svg>\n");

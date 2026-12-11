@@ -79,14 +79,19 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
     let edges = topology::edges(&raw.osm, &ways, lo, hi);
     let city = lanes::CityIndex::new(&raw.streets);
-    let all_layouts: Vec<lanes::Layout> = edges
+    // Street trees stand behind the curbs: the road fits between their rows.
+    let trees = lanes::Trees::new(&raw.trees.iter().map(|t| t.pos).collect::<Vec<_>>());
+    let (all_layouts, sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
         .iter()
         .map(|e| {
             let way = &ways[e.way];
             let width = city.width(&e.points, &ways::name(way.tags()), way.oneway);
-            lanes::layout(way, width)
+            let layout = lanes::layout(way, width);
+            let [left, right] = trees.room(&e.points, f64::from(layout.width()) / 2.0);
+            let (layout, shift) = layout.fit(left, right);
+            (layout, (left.is_some() || right.is_some()).then_some(shift))
         })
-        .collect();
+        .unzip();
     let merged = clusters::merge(
         &edges,
         &all_layouts
@@ -110,6 +115,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     };
     let mut lines = Vec::new();
     let mut layouts = Vec::new();
+    let mut moved = Vec::new();
     for &e in &merged.keep {
         let edge = &edges[e];
         let [from, to] = [
@@ -167,8 +173,15 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         });
         ctx.end_ways.push(edge.end_ways);
         ctx.lengths.push(geom::length(&edge.points));
-        lines.push(geom::resample(&edge.points, STEP));
+        let line = geom::resample(&edge.points, STEP);
+        let shift = sideways[e].unwrap_or(0.0);
+        lines.push(if shift.abs() > 1e-3 {
+            geom::offset(&line, shift)
+        } else {
+            line
+        });
         layouts.push(layout);
+        moved.push(sideways[e]);
     }
     // Signs and turn rules on any member of a merged node, or on the road
     // dropped inside it, belong to the merged node.
@@ -185,6 +198,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     // the node is long enough to taper over.
     let mut next = vec![Vec::new(); graph.segments.len()];
     let mut taper = vec![false; graph.nodes.len()];
+    let mut pairs = Vec::new();
     for (n, node) in graph.nodes.iter().enumerate() {
         let ends = ends_at(&graph.segments, n as u32, &node.segments);
         let leave = |(s, at_to): (u32, bool)| {
@@ -234,16 +248,21 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             v
         };
         taper[n] = drive(a, false) != drive(b, !same);
+        pairs.push((n, a as usize, b as usize, same));
     }
     let oneway: Vec<bool> = graph.segments.iter().map(|s| s.oneway).collect();
     let lens: Vec<f64> = lines.iter().map(|l| geom::length(l)).collect();
-    for (line, shift) in lines
-        .iter_mut()
-        .zip(lanes::shifts(&layouts, &oneway, &lens, &next))
-    {
+    let shifts = lanes::shifts(&layouts, &moved, &oneway, &lens, &next);
+    for (line, &shift) in lines.iter_mut().zip(&shifts) {
         if shift.abs() > 1e-3 {
             *line = geom::offset(line, shift);
         }
+    }
+    // Lanes also taper where trees moved one piece of a road from the next.
+    let anchor = |s: usize| layouts[s].anchor(oneway[s]) + moved[s].unwrap_or(0.0) + shifts[s];
+    for (n, a, b, same) in pairs {
+        let b_here = if same { anchor(b) } else { -anchor(b) };
+        taper[n] |= (anchor(a) - b_here).abs() > 0.3;
     }
 
     // Cut each road end back to its intersection.

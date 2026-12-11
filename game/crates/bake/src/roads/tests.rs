@@ -601,6 +601,53 @@ fn a_junction_mapped_as_several_nodes_is_one() {
 }
 
 #[test]
+fn lanes_stay_clear_of_street_trees() {
+    // A two-lane one-way street 50 ft curb to curb, as the city has it, with
+    // a row of trees 4 m left of its middle where its left parking would be,
+    // and a row 9 m right of it, past its curb.
+    let mut raw = map(
+        &[(
+            &[("highway", "secondary"), ("oneway", "yes"), ("lanes", "2")],
+            &[(1, -300.0, 0.0), (2, 0.0, 0.0), (3, 300.0, 0.0)],
+        )],
+        &[],
+    );
+    raw.streets = vec![Street {
+        id: 1,
+        name: String::new(),
+        speed_limit: None,
+        width: Some(50.0 * 0.3048),
+        paths: vec![vec![DVec2::new(-300.0, 0.0), DVec2::new(300.0, 0.0)]],
+    }];
+    raw.trees = (-20..20)
+        .flat_map(|i| {
+            [
+                (f64::from(i) * 10.0, -4.0),
+                (f64::from(i) * 10.0 + 5.0, 9.0),
+            ]
+        })
+        .map(|(x, z)| crate::sources::Tree {
+            id: 0,
+            pos: DVec2::new(x, z),
+            species: String::new(),
+            height: None,
+            spread: None,
+        })
+        .collect();
+    let g = build_graph(&raw);
+    let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
+    assert_eq!(check::inside_lanes(&g, &trees, |_| true), (vec![], vec![]));
+    // The tag still says how many lanes there are.
+    let drive = |s: &pitstop_map::graph::Segment| {
+        s.lanes_fwd
+            .iter()
+            .filter(|&&l| g.lanes[l as usize].kind == LaneKind::Drive)
+            .count()
+    };
+    assert!(!g.segments.is_empty() && g.segments.iter().all(|s| drive(s) == 2));
+}
+
+#[test]
 fn every_stop_has_room_before_it() {
     // Streets crossing at an all-way stop 3 m inside the east edge of the map.
     let street = [("highway", "residential")];
@@ -692,7 +739,8 @@ fn real_downtown() {
         for w in windows.split(';').filter(|w| !w.is_empty()) {
             let (name, nums) = w.split_once(':').unwrap();
             let v: Vec<f64> = nums.split(',').map(|n| n.parse().unwrap()).collect();
-            let svg = super::svg::render(&g, DVec2::new(v[0], v[1]), v[2]);
+            let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
+            let svg = super::svg::render(&g, &trees, DVec2::new(v[0], v[1]), v[2]);
             std::fs::write(format!("{dir}/{name}.svg"), svg).unwrap();
         }
     }

@@ -172,7 +172,7 @@ pub fn bent_straights(g: &RoadGraph, max: f64) -> Vec<u32> {
 }
 
 /// `Straight` connections at nodes where only two segment ends meet that move
-/// sideways more than half a meter, faster than one meter in six along: a
+/// sideways more than half a meter, faster than a 3.6 m lane over 20 m: a
 /// lane jump rather than a taper.
 pub fn lane_jumps(g: &RoadGraph) -> Vec<u32> {
     (0..g.connections.len() as u32)
@@ -188,7 +188,7 @@ pub fn lane_jumps(g: &RoadGraph) -> Vec<u32> {
             ends.len() == 2
                 && conn.turn == pitstop_map::graph::Turn::Straight
                 && side.abs() > 0.5
-                && side.abs() > f64::from(conn.length) / 6.0
+                && side.abs() > f64::from(conn.length) * 0.18
         })
         .collect()
 }
