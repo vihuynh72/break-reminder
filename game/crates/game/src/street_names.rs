@@ -6,6 +6,7 @@
 //! on posts at the corners, each naming a street.
 
 use crate::car::{Lanes, Player};
+use crate::gps::NextTurn;
 use crate::hud::{tabular, BOLD};
 use crate::minimap::{Above, Frame, BOTTOM_STRIP, TOP_STRIP};
 use crate::origin::{OriginFocus, WorldPos};
@@ -213,6 +214,9 @@ fn locate(
 
 /// Meters the car moves before its neighborhood is looked up again.
 const NEIGHBORHOOD_STEP: f64 = 10.0;
+/// A turn this close to the cross street is at the same corner, m: the
+/// halves of a divided road meet a few meters apart.
+const SAME_CORNER: f64 = 25.0;
 /// Seconds the banner shows on entering a neighborhood, and to fade in and out.
 const BANNER: f64 = 4.0;
 const BANNER_FADE: f64 = 0.5;
@@ -397,6 +401,7 @@ fn show(
     mut strip: Single<&mut Visibility, With<CrossStrip>>,
     mut banner: Single<(&mut Banner, &mut Text)>,
     mut was_in: Local<String>,
+    turn: Res<NextTurn>,
 ) {
     let w = &*whereabouts;
     // Not while the world loads, out of sight.
@@ -408,7 +413,7 @@ fn show(
             text.0 = w.neighborhood.clone();
         }
     }
-    if !whereabouts.is_changed() {
+    if !whereabouts.is_changed() && !turn.is_changed() {
         return;
     }
     for (label, mut text) in &mut labels {
@@ -427,10 +432,11 @@ fn show(
     if neighborhood.0 != after {
         neighborhood.0 = after;
     }
-    strip.set_if_neq(if w.cross.is_some() {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
+    // The turn panel already shows a turn at this cross street.
+    let turning = |meters: f64| turn.0.is_some_and(|t| (t - meters).abs() < SAME_CORNER);
+    strip.set_if_neq(match &w.cross {
+        Some((_, meters)) if !turning(*meters) => Visibility::Inherited,
+        _ => Visibility::Hidden,
     });
 }
 

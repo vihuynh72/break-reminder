@@ -4,8 +4,7 @@
 //! Then the arrival. The arrows are drawn here, as the typeface has none.
 
 use super::guide::{instruction, minutes, Move};
-use super::Nav;
-use super::ROUTE;
+use super::{Nav, NextTurn, ROUTE};
 use crate::hud::{tabular, BOLD};
 use crate::minimap::Above;
 use crate::street_names::distance;
@@ -192,7 +191,7 @@ pub(super) struct Shown {
     lanes: Vec<(Move, bool)>,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn show(
     mut commands: Commands,
     nav: Res<Nav>,
@@ -203,16 +202,16 @@ pub(super) fn show(
     mut fields: Query<(&Field, Option<&mut Text>, Option<&mut ImageNode>)>,
     lanes: Single<(Entity, &mut Node), (With<Lanes>, Without<Panel>)>,
     mut footer: Single<&mut Node, (With<Footer>, Without<Panel>, Without<Lanes>)>,
+    mut next_turn: ResMut<NextTurn>,
 ) {
     let now = time.elapsed_secs_f64();
+    let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
+    let turn = plan.filter(|p| p.next().act != Move::Arrive);
+    next_turn.set_if_neq(NextTurn(turn.map(|p| p.next().at - p.done)));
     let shown = match (&nav.trip, &nav.arrived) {
         (Some(trip), _) => match &trip.plan {
             Some(plan) => {
-                // The next manoeuvre not yet passed.
-                let next = plan.steps.iter().find(|m| m.at > plan.done - 3.0);
-                let next = next
-                    .or(plan.steps.last())
-                    .expect("a route ends in an arrival");
+                let next = plan.next();
                 let (meters, seconds) = plan.left();
                 let street = match next.act {
                     Move::Arrive => trip.name.clone(),
