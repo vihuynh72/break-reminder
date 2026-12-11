@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod cover;
 pub mod fetch;
+pub mod kinds;
 pub mod roads;
 pub mod sources;
 pub mod terrain;
@@ -144,6 +145,7 @@ pub struct Baked {
     pub graph: RoadGraph,
     pub tiles: Vec<Tile>,
     pub bridges: roads::BridgeStats,
+    pub kinds: tiles::KindCounts,
 }
 
 /// Writes the pack for `raw` to `args.out`. A failure leaves `args.out` as it was.
@@ -153,7 +155,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     }
     let (graph, bridges) = roads::build(raw);
     let roads = pitstop_map::ground::MapGround::new(std::sync::Arc::new(graph.clone()));
-    let tiles = tiles::build(raw, &args.bbox, &roads);
+    let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads);
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),
@@ -169,6 +171,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         graph,
         tiles,
         bridges,
+        kinds,
     })
 }
 
