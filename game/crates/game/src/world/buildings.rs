@@ -3,6 +3,7 @@
 //! with windows laid out in meters (see `facade`).
 
 use super::facade::{tag, Surface};
+use super::landmarks;
 use super::roofs::{self, Flat, Frame, Pitched};
 use super::Geometry;
 use bevy::{
@@ -155,11 +156,13 @@ fn homes_around(sites: &[(DVec2, f64, f64)]) -> Vec<bool> {
         .collect()
 }
 
-/// Adds the buildings of the tile at `corner`, standing on its `ground`.
+/// Adds the buildings of the tile at `corner`, standing on its `ground`,
+/// but for those a landmark stands in for.
 pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
     let mut drawn = HashSet::new();
     let mut outlines = Vec::new();
-    for building in buildings {
+    let replaced = landmarks::replaced(buildings);
+    for (building, _) in buildings.iter().zip(replaced).filter(|(_, r)| !r) {
         // The county lists some outlines twice; two copies would flicker.
         let key: Vec<[u64; 2]> = building
             .footprint
