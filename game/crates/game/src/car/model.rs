@@ -2,7 +2,7 @@
 //! scripts beside it), placed from the telemetry: the body from the car's
 //! pose, and the wheels where the suspension holds them, steered and turning.
 
-use super::{cockpit, lights, mirrors, Player};
+use super::{cockpit, lights, mirrors, paint, Player};
 use crate::origin::WorldPos;
 use bevy::{math::DVec3, prelude::*, world_serialization::WorldInstanceReady};
 use pitstop_vehicle::CarSpec;
@@ -39,6 +39,7 @@ pub fn spawn(mut commands: Commands, assets: Res<AssetServer>, player: Res<Playe
         .observe(tag)
         .observe(cockpit::tag)
         .observe(lights::tag)
+        .observe(paint::tag)
         .observe(mirrors::fit);
 }
 

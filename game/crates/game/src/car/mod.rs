@@ -7,6 +7,7 @@ mod cockpit;
 mod lights;
 pub mod mirrors;
 mod model;
+mod paint;
 
 pub use cockpit::CockpitView;
 
