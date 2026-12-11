@@ -14,6 +14,7 @@ use bevy::{
     math::{DQuat, DVec3},
     prelude::*,
 };
+use pitstop_core::ground::Ground;
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::{collide, coupe90, Assists, Car, CarSpec, Controls, Telemetry};
@@ -25,6 +26,10 @@ const LOST: f64 = 0.5;
 const REACH: f64 = 6.0;
 /// Half the height of the car's box, m.
 const HALF_HEIGHT: f64 = 0.65;
+/// A car left further than this from a drive lane, or with a wall this close
+/// to its middle, starts on the nearest lane instead, m.
+const ROADSIDE: f64 = 6.0;
+const CLEARANCE: f64 = 2.5;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct CarPlugin;
@@ -75,6 +80,8 @@ pub struct Player {
     pub odometer: f64,
     /// Seconds since a wheel last touched the ground.
     lost: f64,
+    /// Whether the car has been set on the loaded ground.
+    arrived: bool,
 }
 
 impl Player {
@@ -91,6 +98,7 @@ impl Player {
             assists: Assists::default(),
             odometer: 0.0,
             lost: 0.0,
+            arrived: false,
         }
     }
 
@@ -119,8 +127,28 @@ impl Player {
         )
     }
 
+    /// Sets the car on the ground where it was left, or at rest on the
+    /// nearest lane when that is off the road, against a building or over no
+    /// ground, as a save from another map can be.
+    fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
+        self.arrived = true;
+        let (p, yaw) = (self.now.pos, self.yaw());
+        let lane = lanes.nearest(p, yaw).map(|(lane, along)| {
+            let (q, dir) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
+            (q, route::yaw_of(dir))
+        });
+        let stray = |(q, _): (DVec3, f64)| {
+            q.with_y(0.0).distance(p.with_y(0.0)) > ROADSIDE
+                || world.ground.contact(p.x, p.z, p.y).is_none()
+                || !world.walls_near(p.x, p.z, CLEARANCE).is_empty()
+        };
+        let (pos, yaw) = lane.filter(|&l| stray(l)).unwrap_or((p, yaw));
+        self.place(world.settle(pos), yaw);
+    }
+
     /// One fixed step: drives, pushes the car out of walls, and puts it back
     /// on the nearest lane once no wheel has touched ground for `LOST` seconds.
+    /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
         dt: f64,
@@ -129,6 +157,9 @@ impl Player {
         lanes: &LaneIndex,
         graph: &RoadGraph,
     ) {
+        if !self.arrived {
+            self.arrive(world, lanes, graph);
+        }
         self.controls = controls;
         self.before = self.now;
         self.car.step(dt, &controls, &self.assists, &world.ground);
@@ -208,18 +239,20 @@ fn switches(keys: Res<ButtonInput<KeyCode>>, mut switches: ResMut<Switches>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::DVec2;
     use pitstop_map::{
         fixtures::grid_city,
-        tile::{HeightGrid, Tile},
+        tile::{Building, HeightGrid, Tile},
     };
+    use std::f64::consts::{FRAC_PI_2, PI};
     use std::sync::Arc;
 
-    #[test]
-    fn off_map_recovers() {
+    /// A small city on flat ground at height 0, nothing beyond, with
+    /// `buildings` in the tile north-west of the origin.
+    fn city(buildings: Vec<Building>) -> (Arc<RoadGraph>, LaneIndex, WorldGround) {
         let graph = Arc::new(grid_city(3));
         let lanes = LaneIndex::new(&graph);
         let mut world = WorldGround::new(graph.clone());
-        // Flat ground under the city, nothing beyond.
         for (tx, tz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
             world.add(&Tile {
                 tx,
@@ -229,14 +262,25 @@ mod tests {
                     cell: 512.0,
                     heights: vec![0.0; 4],
                 },
-                buildings: Vec::new(),
+                buildings: if (tx, tz) == (-1, -1) {
+                    buildings.clone()
+                } else {
+                    Vec::new()
+                },
                 trees: Vec::new(),
                 lights: Vec::new(),
             });
         }
-        // Off the east edge of the map: it falls for half a second, then
-        // stands at rest on the nearest lane.
+        (graph, lanes, world)
+    }
+
+    #[test]
+    fn off_map_recovers() {
+        let (graph, lanes, world) = city(Vec::new());
+        // Driven off the east edge of the map: it falls for half a second,
+        // then stands at rest on the nearest lane.
         let mut player = Player::new(DVec3::new(600.0, 0.0, 20.0), 0.0);
+        player.arrived = true;
         let (mut steps, mut lowest) = (0, 0.0_f64);
         while steps == 0 || player.now.speed > 0.0 {
             player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
@@ -257,5 +301,41 @@ mod tests {
         }
         assert!(player.now.speed < 0.05 && player.now.pos.distance(on_lane) < 0.05);
         assert!(player.now.wheels.iter().all(|w| w.contact));
+    }
+
+    #[test]
+    fn stray_save_starts_on_a_lane() {
+        // A building filling most of the north-west block, its east face
+        // 4.3 m from the middle of the southbound lane along x = -60.
+        let footprint = [
+            (-160.0, -160.0),
+            (-66.0, -160.0),
+            (-66.0, -80.0),
+            (-160.0, -80.0),
+        ];
+        let (graph, lanes, world) = city(vec![Building {
+            footprint: footprint.map(|(x, z)| DVec2::new(x, z)).to_vec(),
+            base_y: 0.0,
+            height: 20.0,
+        }]);
+        let from_lane = |pos: DVec3, yaw: f64| {
+            let mut player = Player::new(pos, yaw);
+            for _ in 0..60 {
+                player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
+            }
+            assert!(player.now.speed < 0.05, "{}", player.now.vel);
+            let (lane, along) = lanes.nearest(player.now.pos, player.yaw()).unwrap();
+            let (on_lane, _) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
+            (player.now.pos, player.now.pos.distance(on_lane))
+        };
+        // Inside the building and a meter under the ground: on the nearest lane.
+        assert!(from_lane(DVec3::new(-120.0, -1.0, -120.0), 0.3).1 < 0.05);
+        // Near the road but against the building's face: the same.
+        assert!(from_lane(DVec3::new(-64.5, 0.5, -120.0), PI).1 < 0.05);
+        // At the curb, half a meter up: where it was left, on the ground.
+        let lane = &graph.lanes[graph.segments[0].lanes_fwd[0] as usize];
+        let curb = lane.path[0] + DVec3::new(40.0, 0.5, 0.45);
+        let (pos, _) = from_lane(curb, -FRAC_PI_2);
+        assert!(pos.distance(curb.with_y(0.0)) < 0.05, "{pos}");
     }
 }
