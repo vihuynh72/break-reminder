@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn the_point_is_found_from_the_crown() {
         let origin = DVec3::new(300.0, 25.0, -200.0);
-        let mut kit = Kit::new(origin, DVec3::new(256.0, 0.0, -256.0));
+        let mut kit = Kit::new(origin, DVec3::new(256.0, 0.0, -256.0), None);
         kit.body.dome(&DOME, DOME_METAL);
         assert!(point(&kit.body, &DOME).distance(origin) < 1e-3);
     }

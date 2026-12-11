@@ -110,7 +110,7 @@ fn drum(shapes: &mut Shapes) {
 fn origin(kit: &mut Kit) -> DVec3 {
     let first = kit.body.geometry.vertex_count() as usize;
     drum(&mut kit.body);
-    let mut alone = Kit::new(DVec3::ZERO, DVec3::ZERO);
+    let mut alone = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
     drum(&mut alone.body);
     let corner = |g: &Geometry, k: usize| Vec3::from(g.positions[k]).as_dvec3();
     let g = &kit.body.geometry;
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn stands_where_the_kit_puts_it() {
         let draw = |origin: DVec3, corner: DVec3| {
-            let mut kit = Kit::new(origin, corner);
+            let mut kit = Kit::new(origin, corner, None);
             build(&mut kit);
             kit
         };
