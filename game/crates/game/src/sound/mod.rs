@@ -9,6 +9,7 @@ mod knock;
 #[cfg(test)]
 mod render;
 mod synth;
+mod traffic;
 mod watch;
 
 use crate::camera::View;
@@ -18,6 +19,7 @@ use crate::input::Switches;
 use crate::ipc::Received;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
+use crate::traffic_view::Traffic;
 use crate::Args;
 use bevy::{
     math::{DVec2, DVec3},
@@ -79,6 +81,8 @@ struct Feed {
     tx: SyncSender<Packet>,
     volume: f32,
     watch: Watch,
+    /// The traffic car each voice follows.
+    voices: [Option<u32>; traffic::VOICES],
 }
 
 /// Opens the sound device and starts the stream on it. Runs that only take
@@ -113,6 +117,7 @@ fn start(world: &mut World) {
         tx,
         volume: 1.0,
         watch: Watch::default(),
+        voices: [None; traffic::VOICES],
     });
 }
 
@@ -132,7 +137,7 @@ impl Ear {
 #[allow(clippy::too_many_arguments)]
 fn feed(
     mut feed: ResMut<Feed>,
-    (player, world): (Res<Player>, Res<WorldGround>),
+    (player, world, cars): (Res<Player>, Res<WorldGround>, Option<Res<Traffic>>),
     (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
     (time, fixed): (Res<Time<Real>>, Res<Time<Fixed>>),
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -172,6 +177,13 @@ fn feed(
     frame.horn = switches.horn;
     frame.chase = view.chase;
     frame.pan = [ear.pan(bay), ear.pan(pipes)];
+    if let Some(cars) = cars {
+        let moving = cars.sim.vehicles().iter().map(|v| {
+            let ahead = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
+            (v.id, v.pos, ahead * v.speed)
+        });
+        frame.traffic = traffic::hear(ear.at, ear.right, p.now.vel, moving, &mut feed.voices);
+    }
     frame.gain = feed.volume * f32::from(u8::from(shown)) * fade as f32;
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();

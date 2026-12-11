@@ -3,9 +3,17 @@
 //! `PITSTOP_SOUND_OUT=<dir> cargo test -p pitstop-game sound::render -- --ignored --nocapture`
 
 use super::*;
+use crate::car::Player;
 use pitstop_core::ground::FlatGround;
-use pitstop_vehicle::{coupe90, Assists, Car, Controls, Telemetry};
+use pitstop_map::{
+    fixtures::shaped_city,
+    graph::{RoadClass, RoadGraph},
+    index::LaneIndex,
+    tile::{tile_of, HeightGrid, LightPole, Tile, Tree, TreeKind},
+};
+use pitstop_vehicle::{coupe90, Assists, Car, Controls};
 use std::io::Write;
+use std::sync::Arc;
 use std::time::Instant;
 
 const STEP: f64 = 1.0 / 60.0;
@@ -45,6 +53,106 @@ fn record(
             watch.see(&spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
             });
+            Step {
+                frame,
+                cues,
+                gear: now.gear,
+            }
+        })
+        .collect()
+}
+
+/// A small city of arterial streets with walks and curbs on flat ground,
+/// with trees 9 m tall at `trees` and lamp poles at `poles`, as the car's
+/// own tests build it.
+fn city(trees: &[DVec3], poles: &[DVec3]) -> (Arc<RoadGraph>, LaneIndex, WorldGround) {
+    let mut graph = shaped_city(3);
+    for segment in &mut graph.segments {
+        segment.class = RoadClass::Arterial;
+    }
+    let graph = Arc::new(graph);
+    let lanes = LaneIndex::new(&graph);
+    let mut world = WorldGround::new(graph.clone());
+    for (tx, tz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+        world.add(&Tile {
+            tx,
+            tz,
+            terrain: HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: Vec::new(),
+            trees: trees
+                .iter()
+                .filter(|p| tile_of(p.x, p.z) == (tx, tz))
+                .map(|&pos| Tree {
+                    pos,
+                    height: 9.0,
+                    crown: 6.0,
+                    kind: TreeKind::Broadleaf,
+                })
+                .collect(),
+            lights: poles
+                .iter()
+                .filter(|p| tile_of(p.x, p.z) == (tx, tz))
+                .map(|&pos| LightPole { pos, height: 8.0 })
+                .collect(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        });
+    }
+    (graph, lanes, world)
+}
+
+/// Sets the car rolling at `speed` m/s from `from` toward `dir` in `gear`,
+/// holding the line, and records `seconds` of it, braking hard after
+/// `brake_after` m.
+fn ride(
+    (graph, lanes, world): &(Arc<RoadGraph>, LaneIndex, WorldGround),
+    from: DVec3,
+    dir: DVec3,
+    (speed, gear): (f64, i8),
+    seconds: f64,
+    brake_after: f64,
+) -> Vec<Step> {
+    let mut player = Player::new(world.settle(from), crate::route::yaw_of(dir));
+    player.step(STEP, Controls::default(), world, lanes, graph);
+    let cg = player.now.pos + player.now.rot * DVec3::Y * player.spec.cg_height;
+    let mass = player.spec.mass;
+    player.car.apply_impulse(dir * speed * mass, cg);
+    let right = DVec3::new(-dir.z, 0.0, dir.x);
+    let mut watch = Watch::default();
+    (0..(seconds / STEP) as usize)
+        .map(|_| {
+            let before = player.now;
+            let off = (before.pos - from).dot(right);
+            let braking = (before.pos - from).dot(dir) > brake_after;
+            let controls = Controls {
+                throttle: if braking {
+                    0.0
+                } else {
+                    (0.3 + 0.5 * (speed - before.speed)).clamp(0.0, 1.0)
+                },
+                brake: f64::from(u8::from(braking)),
+                steer: (0.3 * off).clamp(-1.0, 1.0),
+                gear: Some(gear),
+                ..Default::default()
+            };
+            player.step(STEP, controls, world, lanes, graph);
+            let now = player.now;
+            let spec = &player.spec;
+            let mut frame = frame(spec, &before, &now, &controls, &player.assists, STEP);
+            frame.gain = 1.0;
+            let mut cues = Vec::new();
+            watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
+                cues.push(c)
+            });
+            for cue in &mut cues {
+                if let Cue::Hit { what, .. } = cue {
+                    *what = struck(world, spec, &now);
+                }
+            }
             Step {
                 frame,
                 cues,
@@ -255,13 +363,69 @@ fn drives() {
     };
     let steady: Vec<Step> = (0..240).map(held).collect();
 
-    let runs: [(&str, &[Step]); 6] = [
+    // Cruising north at 15 m/s: a car overtakes in the lane to the right at
+    // 25 m/s, then one comes the other way in the lane to the left.
+    let mut voices = [None; traffic::VOICES];
+    let passing: Vec<Step> = (0..600)
+        .map(|i| {
+            let t = i as f64 * STEP;
+            let me = DVec3::new(0.0, 0.0, -15.0 * t);
+            let north = DVec3::new(0.0, 0.0, -1.0);
+            let cars = [
+                (1, DVec3::new(3.5, 0.0, 40.0 - 25.0 * t), north * 25.0),
+                (2, DVec3::new(-3.5, 0.0, -240.0 + 15.0 * t), -north * 15.0),
+            ];
+            let ear = me + DVec3::new(-0.37, 1.1, 0.0);
+            let heard = traffic::hear(ear, DVec3::X, north * 15.0, cars.into_iter(), &mut voices);
+            Step {
+                frame: Frame {
+                    rpm: 2200.0,
+                    throttle: 0.25,
+                    boost: 0.05,
+                    speed: 15.0,
+                    grounded: 1.0,
+                    traffic: heard,
+                    gain: 1.0,
+                    ..Frame::default()
+                },
+                cues: Vec::new(),
+                gear: 4,
+            }
+        })
+        .collect();
+
+    // Straight at a curb at 5, 20 and 50 mph: west into the T junction whose
+    // walk starts at x = -188, braking once the front wheels are on it.
+    const MPH: f64 = 0.44704;
+    let plain = city(&[], &[]);
+    let curbs = [(5.0, 1), (20.0, 2), (50.0, 3)].map(|(mph, gear)| {
+        let (speed, from) = (mph * MPH, DVec3::new(-170.0, 0.0, -61.65));
+        let seconds = 18.0 / speed + 2.5;
+        ride(&plain, from, DVec3::NEG_X, (speed, gear), seconds, 19.8)
+    });
+    // A tree at 60 mph and a lamp pole at 40 in the eastbound lane of the
+    // street at z = -180.
+    let post = DVec3::new(-100.0, 0.0, -178.35);
+    let hit = |world, mph: f64| {
+        let from = post + DVec3::new(-5.0 - mph * MPH, 0.0, 0.0);
+        ride(world, from, DVec3::X, (mph * MPH, 3), 3.0, 1e9)
+    };
+    let (wood, steel) = (city(&[post], &[]), city(&[], &[post]));
+    let (tree, pole) = (hit(&wood, 60.0), hit(&steel, 40.0));
+
+    let runs: [(&str, &[Step]); 12] = [
         ("gears", &gears),
         ("lift", &lift),
         ("corner", &corner),
         ("cruise30", &thirty[thirty.len() - 600..]),
         ("cruise70", &seventy[seventy.len() - 600..]),
         ("steady", &steady),
+        ("curb5", &curbs[0]),
+        ("curb20", &curbs[1]),
+        ("curb50", &curbs[2]),
+        ("tree60", &tree),
+        ("pole40", &pole),
+        ("passing", &passing),
     ];
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);
@@ -281,8 +445,16 @@ fn drives() {
 #[test]
 #[ignore = "measures time; run by hand"]
 fn cost() {
-    // Everything sounding at once: flat out on boost, sliding, horn on.
+    // Everything sounding at once: flat out on boost, sliding, horn on,
+    // four cars going by and a pole ringing.
     let mut synth = Synth::new(6800.0);
+    let car = traffic::Passer {
+        gain: 0.3,
+        pan: 0.5,
+        speed: 15.0,
+        closing: 5.0,
+        distance: 10.0,
+    };
     synth.set(Frame {
         rpm: 5000.0,
         throttle: 1.0,
@@ -291,8 +463,14 @@ fn cost() {
         squeal: 0.8,
         grounded: 1.0,
         horn: true,
+        traffic: [car; traffic::VOICES],
         gain: 1.0,
         ..Frame::default()
+    });
+    synth.cue(Cue::Hit {
+        what: Struck::Pole,
+        strength: 1.0,
+        pan: 0.0,
     });
     let seconds = 60.0;
     let started = Instant::now();
