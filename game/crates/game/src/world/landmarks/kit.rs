@@ -808,10 +808,17 @@ impl Shapes {
     }
 
     /// A round shape standing upright, `radius` m across its middle `at`,
-    /// facing `facing`, `depth` m thick: a clock face, a rose window.
+    /// facing `facing`, `depth` m thick: a clock face, a rose window. It
+    /// takes a side for every 0.5 m or so of its edge.
     pub fn disc(&mut self, at: [f64; 3], facing: f64, radius: f64, depth: f64, finish: Finish) {
-        let round = circle([0.0, 0.0], radius, sides(radius).max(16));
-        self.upright(&round, at, facing, depth, finish);
+        let sides = ((TAU * radius / 0.5).ceil() as usize).clamp(8, 32);
+        self.upright(
+            &circle([0.0, 0.0], radius, sides),
+            at,
+            facing,
+            depth,
+            finish,
+        );
     }
 
     /// A panel `size` = [width, height, depth] m standing on its bottom
@@ -1210,7 +1217,8 @@ pub fn arch_curve(width: f64, [spring, rise]: [f64; 2], steps: usize) -> Vec<[f6
     let rise = rise.clamp(1e-3, half);
     let radius = (half * half + rise * rise) / (2.0 * rise);
     let center = spring + rise - radius;
-    let open = (half / radius).asin();
+    // A round arch rounds to just over one here.
+    let open = (half / radius).min(1.0).asin();
     (0..=steps)
         .map(|k| {
             let a = -open + 2.0 * open * k as f64 / steps as f64;
@@ -1222,10 +1230,15 @@ pub fn arch_curve(width: f64, [spring, rise]: [f64; 2], steps: usize) -> Vec<[f6
 /// The outline of an arched opening or panel, in `[u, v]` about its foot's
 /// middle: `width` m across, upright sides from `sill` to `spring` m, and
 /// an arch rising `rise` m above them, half the width for a round head.
+/// The arch takes a piece for every 0.35 m or so of its curve.
 pub fn arch(width: f64, [sill, spring]: [f64; 2], rise: f64) -> Vec<[f64; 2]> {
     let half = width / 2.0;
+    let rise = rise.clamp(1e-3, half);
+    let radius = (half * half + rise * rise) / (2.0 * rise);
+    let length = 2.0 * radius * (half / radius).min(1.0).asin();
+    let steps = ((length / 0.35).ceil() as usize).clamp(4, 12);
     let mut outline = vec![[half, sill]];
-    outline.extend(arch_curve(width, [spring, rise], 12).into_iter().rev());
+    outline.extend(arch_curve(width, [spring, rise], steps).into_iter().rev());
     outline.push([-half, sill]);
     outline
 }
@@ -1594,5 +1607,10 @@ pub(super) mod tests {
         assert!((head[6][1] - 4.0).abs() < 1e-9 && (head[0][0] + 1.0).abs() < 1e-9);
         let low = arch_curve(4.0, [3.0, 0.5], 12);
         assert!((low[6][1] - 3.5).abs() < 1e-9 && (low[12][1] - 3.0).abs() < 1e-9);
+        // Round heads whose ratio rounds past one still draw.
+        for width in [0.84, 2.5, 2.72, 3.3, 3.52] {
+            let head = arch(width, [0.0, 2.0], width / 2.0);
+            assert!(head.iter().flatten().all(|c| c.is_finite()), "{width}");
+        }
     }
 }
