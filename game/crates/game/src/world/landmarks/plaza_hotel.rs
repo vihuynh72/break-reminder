@@ -20,7 +20,7 @@
 //! annex's 13 floors. The rest is by eye from photographs on Wikimedia
 //! Commons (category "Fairmont San Jose"), for shape and color only.
 
-use super::kit::{band, dir, rect, stations, Finish, Kit, Shapes};
+use super::kit::{arch, band, dir, inset, rect, stations, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -112,6 +112,9 @@ const CORNICE: f64 = EAVES + 0.7;
 /// pavilions' front, before it.
 const FRONT: f64 = -68.4;
 const PAVILION: f64 = -68.7;
+/// The ground floor's glass on Market Street, a little behind the
+/// podium's front.
+const GLASS_FRONT: f64 = -68.2;
 
 /// A point `u` m down Market Street and `v` m back from it, from the middle
 /// of the tower.
@@ -128,19 +131,13 @@ fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
     plan(&[[u0, v0], [u1, v0], [u1, v1], [u0, v1]])
 }
 
-/// A block between `u` and `v`, deeper than it is wide, whose gables face
-/// the street and the back.
+/// A gable roof over the rectangle between `u` and `v`, its ridge running
+/// back from the street and its stone gables facing the street and the
+/// back.
 fn gable(shapes: &mut Shapes, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2], heights: [f64; 2]) {
-    debug_assert!(v1 - v0 > u1 - u0, "the ridge runs back from the street");
     let middle = at((u0 + u1) / 2.0, (v0 + v1) / 2.0);
-    shapes.gabled(
-        middle,
-        [v1 - v0, u1 - u0],
-        STREET - 90.0,
-        heights,
-        STONE,
-        ROOF,
-    );
+    let size = [v1 - v0, u1 - u0];
+    shapes.roof(middle, size, STREET - 90.0, heights, false, [ROOF, STONE]);
 }
 
 /// The bearing a wall faces: toward the street or away from it.
@@ -155,28 +152,9 @@ fn toward(street: bool) -> f64 {
 /// A pane of glass `width` m wide set in the wall through `middle` facing
 /// `facing`, from `sill` to `head` m up, its head round.
 fn arched(shapes: &mut Shapes, middle: [f64; 2], facing: f64, width: f64, [sill, head]: [f64; 2]) {
-    let r = width / 2.0;
-    let spring = head - r;
-    let pane = |w: f64| rect(middle, [w, 0.12], facing + 90.0);
-    shapes.extrude(&pane(width), sill, spring, GLASS, GLASS);
-    // The head in three courses.
-    for k in 0..3 {
-        let y = r * f64::from(k) / 3.0;
-        let w = 2.0 * (r * r - (y + r / 6.0).powi(2)).sqrt();
-        shapes.extrude(&pane(w), spring + y, spring + y + r / 3.0, GLASS, GLASS);
-    }
-}
-
-/// A round pane `radius` m across its middle at `y` m up, in six courses.
-fn round(shapes: &mut Shapes, middle: [f64; 2], facing: f64, radius: f64, y: f64) {
-    let course = radius / 3.0;
-    for k in 0..6 {
-        let low = -radius + course * f64::from(k);
-        let mid = low + course / 2.0;
-        let w = 2.0 * (radius * radius - mid * mid).sqrt();
-        let pane = rect(middle, [w, 0.12], facing + 90.0);
-        shapes.extrude(&pane, y + low, y + low + course, GLASS, GLASS);
-    }
+    let ([x, z], r) = (middle, width / 2.0);
+    let pane = arch(width, [sill, head - r], r);
+    shapes.upright(&pane, [x, 0.0, z], facing, 0.12, GLASS);
 }
 
 fn build(kit: &mut Kit) {
@@ -199,17 +177,14 @@ const STEPS: [[f64; 2]; 5] = [
     [37.8, 5.45],
 ];
 
-/// The tower's outline, grown `by` m on every side.
-fn tower_plan(by: f64) -> Vec<[f64; 2]> {
-    // A quarter, from the middle of the back face to the south end: a step's
-    // end moves out with the wall it turns onto.
+/// The tower's outline.
+fn tower_plan() -> Vec<[f64; 2]> {
+    // A quarter, from the middle of the back face to the south end.
     let mut quarter = Vec::new();
     let mut from = 0.0;
-    for (k, &[u, v]) in STEPS.iter().enumerate() {
-        let next = STEPS.get(k + 1).map_or(0.0, |s| s[1]);
-        let to = if next < v { u + by } else { u - by };
-        quarter.extend([[from, v + by], [to, v + by]]);
-        from = to;
+    for &[u, v] in &STEPS {
+        quarter.extend([[from, v], [u, v]]);
+        from = u;
     }
     let back = quarter.iter().map(|&[u, v]| [u, v]);
     let south = quarter.iter().rev().map(|&[u, v]| [u, -v]);
@@ -229,8 +204,8 @@ fn tower_plan(by: f64) -> Vec<[f64; 2]> {
 /// bays on both faces.
 fn tower(kit: &mut Kit) {
     let b = &mut kit.body;
-    b.extrude(&tower_plan(0.0), 15.0, EAVES, ROOMS, DECK);
-    b.extrude(&tower_plan(0.35), EAVES, CORNICE, STONE, DECK);
+    b.extrude(&tower_plan(), 15.0, EAVES, ROOMS, DECK);
+    b.extrude(&inset(&tower_plan(), -0.35), EAVES, CORNICE, STONE, DECK);
     b.extrude(
         &block([-5.6, 5.6], [-18.0, 18.0]),
         CORNICE,
@@ -245,30 +220,26 @@ fn tower(kit: &mut Kit) {
         STONE,
         DECK,
     );
-    b.hipped(
+    b.roof(
         at(0.0, 0.0),
         [65.8, 21.4],
         STREET,
         [CORNICE, 75.5],
-        STONE,
-        ROOF,
+        true,
+        [ROOF, STONE],
     );
     gable(b, [-5.4, 5.4], [-17.8, 17.8], [73.0, 77.0]);
     for u in [-27.5, 27.5] {
         gable(b, [u - 5.4, u + 5.4], [-13.9, 13.9], [CORNICE, 73.6]);
     }
+    // The arched windows in the pediments mark them out from afar.
+    let s = &mut kit.signature;
     for side in [-1.0, 1.0] {
         let facing = toward(side < 0.0);
-        arched(
-            &mut kit.fine,
-            at(0.0, 17.8 * side),
-            facing,
-            2.6,
-            [73.3, 75.9],
-        );
+        arched(s, at(0.0, 17.8 * side), facing, 2.6, [73.3, 75.9]);
         for u in [-27.5, 27.5] {
             let window = [CORNICE + 0.2, 72.6];
-            arched(&mut kit.fine, at(u, 13.9 * side), facing, 2.4, window);
+            arched(s, at(u, 13.9 * side), facing, 2.4, window);
         }
     }
     kit.fine
@@ -358,21 +329,21 @@ const SOUTH_WING: [[f64; 2]; 12] = [
 /// pool deck round the tower.
 fn podium(kit: &mut Kit) {
     let b = &mut kit.body;
-    b.extrude(&podium_plan(-66.0), 0.0, ARCADE, LOBBY, DECK);
+    let ground = podium_plan(GLASS_FRONT);
+    b.extrude(&ground, 0.0, ARCADE, LOBBY, DECK);
     b.extrude(&podium_plan(FRONT), ARCADE, PODIUM, STONE, DECK);
     for bay in BAYS {
         b.extrude(&plan(bay), 0.0, ARCADE, LOBBY, DECK);
         b.extrude(&plan(bay), ARCADE, PODIUM, STONE, DECK);
     }
-    // The roof along Market Street; its front wall is the glass behind the
-    // arcade's piers.
-    b.hipped(
-        at(-0.3, -64.7),
+    // The roof along Market Street, its eaves over the glass.
+    b.roof(
+        at(-0.3, GLASS_FRONT + 3.5),
         [83.2, 7.0],
         STREET,
         [PODIUM, 18.4],
-        LOBBY,
-        ROOF,
+        true,
+        [ROOF, STONE],
     );
     b.extrude(&plan(&NORTH_WING), PODIUM - 1.0, 21.7, ROOMS, DECK);
     b.extrude(&plan(&SOUTH_WING), PODIUM - 1.0, 21.7, ROOMS, DECK);
@@ -406,14 +377,19 @@ fn podium(kit: &mut Kit) {
     // The pavilions: the entrance in the middle under a canopy, with an
     // arched window and a round one in its gable, and one with a fan window
     // at the north corner.
+    let mut pavilions = Vec::new();
     for [u0, u1] in [[-5.6, 5.3], [-41.9, -31.0]] {
-        gable(b, [u0, u1], [PAVILION, -56.0], [18.8, 23.2]);
         let middle = (u0 + u1) / 2.0;
+        let center = at(middle, (PAVILION - 56.0) / 2.0);
+        let size = [-56.0 - PAVILION, u1 - u0];
+        b.gabled(center, size, STREET - 90.0, [18.8, 23.2], STONE, ROOF);
+        pavilions.push(block([u0, u1], [PAVILION, -56.0]));
         let doors = rect(at(middle, PAVILION - 0.05), [u1 - u0 - 2.0, 0.12], STREET);
         b.extrude(&doors, 0.0, 5.5, GLASS, GLASS);
         arched(b, at(middle, PAVILION), toward(true), 6.0, [7.2, 14.6]);
     }
-    round(b, at(-0.15, PAVILION), toward(true), 1.1, 20.6);
+    let [x, z] = at(-0.15, PAVILION);
+    b.disc([x, 20.6, z], toward(true), 1.1, 0.12, GLASS);
     b.extrude(
         &block([-5.3, 5.0], [-71.6, -68.6]),
         5.6,
@@ -447,6 +423,10 @@ fn podium(kit: &mut Kit) {
             kit.body.extrude(&curve, low, high, GLASS, GLASS);
         }
     }
+    kit.solid(&ground);
+    for outline in BAYS.map(plan).iter().chain(&pavilions) {
+        kit.solid(outline);
+    }
 }
 
 /// Dark windows along the podium's wall from `a` to `b`, standing proud of
@@ -464,10 +444,13 @@ fn windows(kit: &mut Kit, [a, b]: [[f64; 2]; 2], out: [f64; 2], heights: &[[f64;
         kit.body.extrude(&pane, low, high, GLASS, GLASS);
     }
     if piers {
-        for p in stations(&[shift(a, 0.0), shift(b, 0.0)], 5.6) {
+        let piers = stations(&[shift(a, 0.0), shift(b, 0.0)], 5.6);
+        for &p in &piers {
             let pier = rect(p, [1.2, 1.2], STREET);
             kit.fine.extrude(&pier, 0.0, 14.9, GRANITE, GRANITE);
         }
+        // They stand out of the glass.
+        kit.posts(&piers, 0.6);
     }
 }
 
@@ -577,6 +560,8 @@ fn annex(kit: &mut Kit) {
     b.extrude(&plan(&ANNEX_TOWER), 40.4, 46.45, ANNEX_TOP, DECK);
     b.extrude(&band(&plan(&CURVE), 4.0), 46.45, 47.2, BRIM, BRIM);
     b.extrude(&plan(&ANNEX_ROOF), 46.45, 49.4, STONE, DECK);
+    kit.solid(&plan(&ANNEX_PLAN));
+    kit.solid(&plan(&ANNEX_LOW));
 }
 
 /// Way 39018229, Casa del Pueblo, twelve floors of flats.
@@ -608,4 +593,6 @@ const HALL_PLAN: [[f64; 2]; 10] = [
 fn neighbours(kit: &mut Kit) {
     kit.body.extrude(&plan(&CASA), 0.0, 36.7, FLATS, DECK);
     kit.body.extrude(&plan(&HALL_PLAN), 0.0, 3.95, HALL, DECK);
+    kit.solid(&plan(&CASA));
+    kit.solid(&plan(&HALL_PLAN));
 }
