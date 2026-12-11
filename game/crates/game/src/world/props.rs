@@ -18,7 +18,38 @@ use bevy::{
     prelude::*,
 };
 use pitstop_map::tile::{Tile, Tree, TreeKind};
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
+
+/// A tree's trunk or crown, or a pole or its lamp.
+type Part = (
+    Mesh3d,
+    MeshMaterial3d<StandardMaterial>,
+    Transform,
+    VisibilityRange,
+    ChildOf,
+);
+
+/// Parts placed a frame once the game is shown: a tile brings a thousand or
+/// more, which in one frame stall it for tens of milliseconds. Tiles load
+/// 1,000 m out and trees show within 450 m, so none is seen arriving.
+const PER_FRAME: usize = 200;
+
+/// Trees and poles waiting to be placed.
+#[derive(Resource, Default)]
+pub struct Unplaced(VecDeque<Part>);
+
+/// Places the next waiting parts whose tile is still there.
+pub fn place_some(mut commands: Commands, mut unplaced: ResMut<Unplaced>, tiles: Query<Entity>) {
+    let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    let take = if shown { PER_FRAME } else { usize::MAX }.min(unplaced.0.len());
+    let parts: Vec<Part> = unplaced
+        .0
+        .drain(..take)
+        .filter(|part| tiles.contains(part.4.parent()))
+        .collect();
+    commands.spawn_batch(parts);
+}
 
 /// The city's records list a few trees far taller than any street tree,
 /// up to 585 m; they are drawn at this height, with crowns in proportion.
@@ -257,7 +288,7 @@ impl Props {
                 ChildOf(root),
             ));
         }
-        world.spawn_batch(parts);
+        world.resource_mut::<Unplaced>().0.extend(parts);
     }
 }
 

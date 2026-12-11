@@ -121,13 +121,12 @@ pub fn stream(
             commands.entity(root).despawn();
         }
     }
-    while let Ok((id, built)) = results.get_mut().unwrap().try_recv() {
+    // One tile a frame: each brings meshes to upload and props to place.
+    if let Ok((id, built)) = results.get_mut().unwrap().try_recv() {
         *pending -= 1;
         // Dropped while it loaded, or loaded twice after a quick return.
-        if !ring.wanted.contains(&id) || spawned.contains_key(&id) {
-            continue;
-        }
-        if let Some((built, tile)) = built {
+        let wanted = ring.wanted.contains(&id) && !spawned.contains_key(&id);
+        if let Some((built, tile)) = built.filter(|_| wanted) {
             ground.add(&tile);
             tiles.0.insert(id, tile);
             let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
