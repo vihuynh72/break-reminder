@@ -17,8 +17,8 @@ use pitstop_map::graph::RoadGraph;
 use pitstop_map::pack::{
     write_graph, write_manifest, write_neighborhoods, write_tile, Manifest, PACK_VERSION,
 };
-use pitstop_map::tile::Tile;
-use sources::{Building, CitySignal, Dem, Osm, Pole, Street, Tree};
+use pitstop_map::tile::{Neighborhood, Tile};
+use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree};
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
@@ -113,6 +113,10 @@ pub struct Raw {
     pub trees: Vec<Tree>,
     pub buildings: Vec<Building>,
     pub dem: Dem,
+    /// Ground cover, rails and tagged building outlines.
+    pub cover: Vec<OsmShape>,
+    pub land_use: Vec<LandUse>,
+    pub neighborhoods: Vec<Neighborhood>,
 }
 
 /// Loads every source from the cache, downloading what is missing unless
@@ -128,6 +132,9 @@ pub fn load(args: &Args) -> Result<Raw, String> {
         trees: sources::trees(&f, b)?,
         buildings: sources::buildings(&f, b)?,
         dem: sources::dem(&f, b)?,
+        cover: sources::osm_shapes(&f, b)?,
+        land_use: sources::land_use(&f, b)?,
+        neighborhoods: sources::neighborhoods(&f, b)?,
     })
 }
 
@@ -153,7 +160,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     replace_dir(&args.out, |dir| {
         write_manifest(dir, &manifest)?;
         write_graph(dir, &graph)?;
-        write_neighborhoods(dir, &[])?;
+        write_neighborhoods(dir, &raw.neighborhoods)?;
         tiles.iter().try_for_each(|tile| write_tile(dir, tile))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;

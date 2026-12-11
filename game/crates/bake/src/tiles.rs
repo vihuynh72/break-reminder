@@ -200,6 +200,9 @@ mod tests {
                 building(square(DVec2::splat(5000.0), 10.0), Some(5.0)),
             ],
             dem,
+            cover: Vec::new(),
+            land_use: Vec::new(),
+            neighborhoods: Vec::new(),
         };
         let ((n, w), (s, e)) = (
             to_latlon(DVec2::splat(-50.0)),

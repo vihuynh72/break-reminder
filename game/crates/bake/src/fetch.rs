@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::cache;
 
-const USER_AGENT: &str = "pitstop-bake/0.1";
+const USER_AGENT: &str = "map-bake/0.1";
 const RETRY_PAUSE: Duration = Duration::from_secs(20);
 const MAX_BODY: u64 = 2 << 30;
 

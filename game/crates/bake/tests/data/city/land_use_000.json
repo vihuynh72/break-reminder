@@ -1,0 +1,15 @@
+{
+  "displayFieldName": "GPDESIGNATION",
+  "geometryType": "esriGeometryPolygon",
+  "spatialReference": {"wkid": 4326, "latestWkid": 4326},
+  "features": [
+    {
+      "attributes": {"OBJECTID": 601, "GPDESIGNATION": "Downtown"},
+      "geometry": {"rings": [[[-121.891, 37.334], [-121.891, 37.336], [-121.889, 37.336], [-121.889, 37.334], [-121.891, 37.334]]]}
+    },
+    {
+      "attributes": {"OBJECTID": 602, "GPDESIGNATION": null},
+      "geometry": {"rings": [[[-121.891, 37.334], [-121.891, 37.335], [-121.890, 37.335], [-121.891, 37.334]]]}
+    }
+  ]
+}
