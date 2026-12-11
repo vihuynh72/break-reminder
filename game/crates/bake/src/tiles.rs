@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, DVec3};
 use pitstop_core::geo::to_local;
+use pitstop_map::ground::MapGround;
 use pitstop_map::tile::{tile_of, Building, LightPole, Tile, Tree, TILE_SIZE};
 
-use crate::terrain::tile_terrain;
+use crate::terrain::{fit_to_roads, tile_terrain};
 use crate::{Bbox, Raw};
 
 /// Outlines enclosing less than this many square meters are not buildings.
@@ -20,18 +21,21 @@ const POLE_HEIGHT: f32 = 9.0;
 /// Tiles keyed by `(tz, tx)`, so they come out row by row from the north-west.
 type Tiles = BTreeMap<(i32, i32), Tile>;
 
-/// Every tile the bbox touches. Each building goes to the tile holding its
-/// centroid, and everything stands on that tile's terrain.
-pub fn build(raw: &Raw, bbox: &Bbox) -> Vec<Tile> {
+/// Every tile the bbox touches, its terrain fitted to `roads`. Each building
+/// goes to the tile holding its centroid, and everything stands on that
+/// tile's terrain.
+pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
     let (nw, se) = (to_local(bbox.n, bbox.w), to_local(bbox.s, bbox.e));
     let ((x0, z0), (x1, z1)) = (tile_of(nw.x, nw.y), tile_of(se.x, se.y));
     let mut tiles = Tiles::new();
     for tz in z0..=z1 {
         for tx in x0..=x1 {
+            let mut terrain = tile_terrain(&raw.dem, tx, tz);
+            fit_to_roads(&mut terrain, tx, tz, roads);
             let tile = Tile {
                 tx,
                 tz,
-                terrain: tile_terrain(&raw.dem, tx, tz),
+                terrain,
                 buildings: Vec::new(),
                 trees: Vec::new(),
                 lights: Vec::new(),
@@ -148,6 +152,10 @@ mod tests {
         }
     }
 
+    fn no_roads() -> MapGround {
+        MapGround::new(std::sync::Arc::new(pitstop_map::graph::RoadGraph::default()))
+    }
+
     /// Sources around the origin, and a bbox 50 m around it that touches four tiles.
     fn fixture() -> (Raw, Bbox) {
         let (n, origin) = (101, DVec2::splat(-100.0));
@@ -198,7 +206,7 @@ mod tests {
     #[test]
     fn buildings_sit_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox);
+        let tiles = build(&raw, &bbox, &no_roads());
         let buildings: Vec<&Building> = tiles.iter().flat_map(|t| &t.buildings).collect();
         // The triangle's tile comes first, from the north-west.
         assert_eq!(
@@ -218,7 +226,7 @@ mod tests {
     #[test]
     fn neighbouring_tiles_share_edges() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox);
+        let tiles = build(&raw, &bbox, &no_roads());
         assert_eq!(tiles.len(), 4);
         let at = |tx, tz| {
             &tiles
@@ -238,7 +246,7 @@ mod tests {
     #[test]
     fn trees_and_poles_stand_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox);
+        let tiles = build(&raw, &bbox, &no_roads());
         let trees: Vec<&Tree> = tiles.iter().flat_map(|t| &t.trees).collect();
         assert_eq!(trees.len(), 3);
         for t in trees {

@@ -59,16 +59,31 @@ pub fn grade(
     let (mut y, mut held, mut vertex) = (Vec::new(), Vec::new(), BTreeMap::new());
     for (&n, list) in &at {
         let node = &graph.nodes[n as usize];
+        // Where roads off the bridge meet the chain, the deck starts at their
+        // height there, so it joins them without a step.
+        let (mut sum, mut count) = (0.0, 0.0);
+        for &r in &node.segments {
+            let (r, segment) = (r as usize, &graph.segments[r as usize]);
+            if segment.bridge || heights[r].is_empty() {
+                continue;
+            }
+            for (end, y) in [
+                (segment.from, heights[r][0]),
+                (segment.to, heights[r][heights[r].len() - 1]),
+            ] {
+                if end == n {
+                    (sum, count) = (sum + y, count + 1.0);
+                }
+            }
+        }
         vertex.insert(n, y.len());
-        y.push(geom::height(dem, DVec2::new(node.pos.x, node.pos.z)));
-        // Held at the ground where another road meets the chain or it ends.
-        held.push(
-            list.len() < 2
-                || node
-                    .segments
-                    .iter()
-                    .any(|&s| !graph.segments[s as usize].bridge),
-        );
+        y.push(if count > 0.0 {
+            sum / count
+        } else {
+            geom::height(dem, DVec2::new(node.pos.x, node.pos.z))
+        });
+        // Held where another road meets the chain or it ends.
+        held.push(list.len() < 2 || count > 0.0);
     }
     // Along each bridge segment: meters from `from` and the point there.
     let mut along: Vec<Vec<(f64, usize)>> = Vec::new();
