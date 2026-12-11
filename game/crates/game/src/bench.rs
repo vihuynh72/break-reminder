@@ -27,9 +27,14 @@ const SLOW: f64 = 25.0;
 /// left to compile.
 static RENDER_US: AtomicU64 = AtomicU64::new(0);
 static COMPILING: AtomicU64 = AtomicU64::new(0);
-/// When the main and the render thread began their current frames.
+/// The main thread's time between its last frame's end and this one's
+/// start, µs: the event loop and handing the frame to the render thread.
+static BETWEEN_US: AtomicU64 = AtomicU64::new(0);
+/// When the main and the render thread began their current frames, and
+/// when the main thread ended its last.
 static MAIN_START: Mutex<Option<Instant>> = Mutex::new(None);
 static RENDER_START: Mutex<Option<Instant>> = Mutex::new(None);
+static MAIN_END: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn stamp(start: &Mutex<Option<Instant>>) {
     *start.lock().unwrap() = Some(Instant::now());
@@ -50,9 +55,12 @@ impl Plugin for BenchPlugin {
         if app.world().resource::<Args>().bench.is_none() {
             return;
         }
-        app.add_systems(First, || stamp(&MAIN_START))
-            .add_systems(Update, measure)
-            .add_systems(Last, watch);
+        app.add_systems(First, || {
+            BETWEEN_US.store((since(&MAIN_END) * 1000.0) as u64, Relaxed);
+            stamp(&MAIN_START);
+        })
+        .add_systems(Update, measure)
+        .add_systems(Last, watch);
         app.sub_app_mut(RenderApp)
             .add_systems(
                 Render,
@@ -129,6 +137,8 @@ fn watch(
     spawned: Query<(), Added<Mesh3d>>,
     mut recent: Local<[Arrived; 3]>,
 ) {
+    let main = since(&MAIN_START);
+    stamp(&MAIN_END);
     recent.rotate_left(1);
     recent[2] = Arrived {
         tiles: if tiles.is_changed() { tiles.0.len() } else { 0 },
@@ -150,9 +160,9 @@ fn watch(
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
     info!(
-        "slow frame at {:.2} s: {ms:.1} ms, main {:.1} ms, render {:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
+        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms, between {:.1} ms, render {:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
         time.elapsed_secs_f64(),
-        since(&MAIN_START),
+        BETWEEN_US.load(Relaxed) as f64 / 1000.0,
         RENDER_US.load(Relaxed) as f64 / 1000.0,
         COMPILING.load(Relaxed),
         p.x,
