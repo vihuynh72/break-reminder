@@ -60,21 +60,32 @@ pub(crate) enum Edge {
     Conn(ConnId),
 }
 
+/// A connection reserved by a car, with the odometer readings at which its
+/// front reaches the connection and its rear is out of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hold {
+    pub conn: ConnId,
+    pub enter: f64,
+    pub leave: f64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Driver {
     pub me: Personality,
     pub edge: Edge,
     /// How far the front bumper is along the edge's path.
     pub s: f64,
+    /// Meters driven.
+    pub odo: f64,
     /// The edges just driven, latest first, where the rear may still be.
     pub trail: [Option<Edge>; 4],
     /// The connections ahead in order. The first is at the end of the lane
     /// the car is on, or of the lane it is heading for.
     pub route: VecDeque<ConnId>,
-    /// The connection this car has reserved through an intersection.
-    pub held: Option<ConnId>,
-    /// When the car came to a stop at its stop line.
-    pub stopped_at: Option<f64>,
+    /// The connections this car has reserved through intersections.
+    pub held: Vec<Hold>,
+    /// The connection the car came to a full stop for, and when.
+    pub stopped_at: Option<(ConnId, f64)>,
     pub acc: f64,
     /// How far the car may move this step without reaching what is ahead.
     pub room: f64,
@@ -95,5 +106,9 @@ impl Driver {
     /// The connection at the end of the lane the car is on.
     pub fn next(&self) -> Option<ConnId> {
         self.route.front().copied()
+    }
+
+    pub fn holds(&self, c: ConnId) -> bool {
+        self.held.iter().any(|h| h.conn == c)
     }
 }

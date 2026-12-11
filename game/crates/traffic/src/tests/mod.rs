@@ -90,6 +90,81 @@ pub(crate) fn two_lane_road() -> RoadGraph {
     g
 }
 
+/// A road east made of `n` lanes `piece` meters long joined by 1 m
+/// connections, then a light that is never green for it, then a long lane.
+pub(crate) fn chain_to_red(n: u32, piece: f64) -> RoadGraph {
+    let mut g = RoadGraph::default();
+    let mut x = 0.0;
+    for k in 0..=n {
+        let len = if k == n { 100.0 } else { piece };
+        let (a, b) = (DVec3::new(x, 0.0, 1.65), DVec3::new(x + len, 0.0, 1.65));
+        g.nodes.push(Node {
+            pos: DVec3::new(x - 0.5, 0.0, 0.0),
+            control: Control::None,
+            outline: Vec::new(),
+            segments: vec![k],
+        });
+        g.lanes.push(Lane {
+            segment: k,
+            forward: true,
+            index: 0,
+            kind: LaneKind::Drive,
+            width: 3.3,
+            length: len as f32,
+            path: vec![a, b],
+            outgoing: Vec::new(),
+        });
+        g.segments.push(Segment {
+            from: k,
+            to: k + 1,
+            name: format!("Piece {k}"),
+            class: RoadClass::Arterial,
+            speed_limit: 13.4,
+            oneway: true,
+            centerline: vec![a, b],
+            width: 3.3,
+            lanes_fwd: vec![k],
+            lanes_back: Vec::new(),
+            bridge: false,
+            way_id: 0,
+        });
+        if k > 0 {
+            let path = vec![g.lanes[k as usize - 1].path[1], a];
+            g.lanes[k as usize - 1].outgoing.push(k - 1);
+            g.nodes[k as usize].segments.push(k - 1);
+            g.connections.push(Connection {
+                from: k - 1,
+                to: k,
+                node: k,
+                turn: Turn::Straight,
+                length: path_length(&path),
+                path,
+                yields_to: Vec::new(),
+                stop: false,
+            });
+        }
+        x += len + 1.0;
+    }
+    g.nodes.push(Node {
+        pos: DVec3::new(x, 0.0, 0.0),
+        control: Control::None,
+        outline: Vec::new(),
+        segments: vec![n],
+    });
+    g.signals.push(Signal {
+        node: n,
+        phases: vec![Phase {
+            green: 30.0,
+            yellow: 3.0,
+            all_red: 2.0,
+            connections: Vec::new(),
+        }],
+        offset: 0.0,
+    });
+    g.nodes[n as usize].control = Control::Signal(0);
+    g
+}
+
 /// The player's car at a point on the two-lane road, driving east.
 pub(crate) fn player_east(x: f64, z: f64, speed: f64) -> PlayerObs {
     PlayerObs {

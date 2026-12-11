@@ -54,7 +54,7 @@ impl TrafficSim {
         };
         let (speed, s, len, me) = (v.speed, v.d.s, f64::from(v.length), v.d.me);
         let lane_len = self.net.len(v.d.edge);
-        let settled = v.d.offset.length() < 0.3 && v.d.held.is_none() && v.d.bumped.is_none();
+        let settled = v.d.offset.length() < 0.3 && v.d.held.is_empty() && v.d.bumped.is_none();
         if !settled || speed < 5.0 || lane_len - s < 50.0 || s < len + 10.0 {
             return None;
         }

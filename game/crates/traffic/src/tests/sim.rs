@@ -146,3 +146,27 @@ fn steps_fast() {
     println!("{} cars: {per_step:?} per step", sim.vehicles().len());
     assert_eq!(sim.vehicles().len(), 300);
 }
+
+#[test]
+fn sees_a_red_light_across_short_lanes() {
+    let n = 24;
+    let mut sim = manual(chain_to_red(n, 5.0));
+    let id = place(&mut sim, 0, 4.7, 13.0, calm(), Some(0));
+    let (mut hardest, mut events) = (0.0_f64, Vec::new());
+    for k in 0..60 * 30 {
+        events.extend_from_slice(sim.step(DT, f64::from(k) * DT, HOUR, &player_far()));
+        let v = car(&sim, id);
+        hardest = hardest.max(-v.d.acc);
+        assert_ne!(v.d.edge, Edge::Conn(n - 1), "ran the red light");
+    }
+    let v = car(&sim, id);
+    let to_line = sim.net.len(v.d.edge) - v.d.s;
+    assert_eq!(v.d.edge, Edge::Lane(n - 1));
+    assert!(
+        v.speed < 0.1 && to_line < 4.0,
+        "{to_line:.2} m short going {:.2} m/s",
+        v.speed
+    );
+    assert!(hardest < 3.0, "braked at {hardest:.2} m/s²");
+    assert!(events.is_empty(), "{events:?}");
+}

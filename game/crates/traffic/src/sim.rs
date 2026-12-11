@@ -12,13 +12,21 @@ use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// How far ahead a driver looks for other cars, in meters.
-const LOOK: f64 = 150.0;
-
 /// How far ahead a car at `v` m/s must see: twice its comfortable stopping
 /// distance and then some.
 pub(crate) fn horizon(v: f64) -> f64 {
     50.0 + v * v / B_COMF
+}
+
+/// What a driver sees ahead.
+pub(crate) struct Sight {
+    /// The gap to the nearest car or closed stop line, and its speed.
+    gap: f64,
+    speed: f64,
+    /// The highest speed from which the turns and limits ahead can still be met.
+    cap: f64,
+    /// The nearest thing is a stop line rather than a car.
+    wall: bool,
 }
 
 /// Marks an index entry that stands for a car still leaving its old lane.
@@ -118,9 +126,10 @@ impl TrafficSim {
             me,
             edge: Edge::Lane(lane),
             s,
+            odo: 0.0,
             trail: [None; 4],
             route,
-            held: None,
+            held: Vec::with_capacity(2),
             stopped_at: None,
             acc: 0.0,
             room: 0.0,
@@ -148,41 +157,10 @@ impl TrafficSim {
     }
 
     pub(crate) fn remove(&mut self, i: usize) {
-        if let Some(c) = self.vehicles[i].d.held {
-            self.holders[c as usize] -= 1;
+        for h in &self.vehicles[i].d.held {
+            self.holders[h.conn as usize] -= 1;
         }
         self.vehicles.swap_remove(i);
-    }
-
-    /// Picks connections ahead until every car's route reaches past all it
-    /// must see.
-    fn plan(&mut self) {
-        let Self {
-            vehicles, net, rng, ..
-        } = self;
-        for v in vehicles.iter_mut() {
-            let want = horizon(v.speed) + 30.0;
-            let d = &mut v.d;
-            let (mut dist, mut last) = match d.edge {
-                Edge::Lane(l) => (net.len(d.edge) - d.s, l),
-                Edge::Conn(c) => (
-                    net.len(d.edge) - d.s + net.len(Edge::Lane(net.to(c))),
-                    net.to(c),
-                ),
-            };
-            for &c in &d.route {
-                last = net.to(c);
-                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
-            }
-            while dist < want && d.route.len() < 64 {
-                let Some(c) = pick_next(net, rng, last) else {
-                    break;
-                };
-                d.route.push_back(c);
-                last = net.to(c);
-                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
-            }
-        }
     }
 
     fn build_index(&mut self) {
@@ -218,11 +196,44 @@ impl TrafficSim {
         }
         self.touched.clear();
         for v in &self.vehicles {
-            let Some(c) = v.d.held else { continue };
-            let to = self.net.g.connections[c as usize].to;
-            if v.d.edge != Edge::Lane(to) {
-                self.committed[to as usize] += f64::from(v.length) + S0;
-                self.touched.push(to);
+            for h in &v.d.held {
+                // Until the front is on the lane after it.
+                if v.d.odo < h.enter + self.net.len(Edge::Conn(h.conn)) {
+                    let to = self.net.to(h.conn);
+                    self.committed[to as usize] += f64::from(v.length) + S0;
+                    self.touched.push(to);
+                }
+            }
+        }
+    }
+
+    /// Picks connections ahead until every car's route reaches past all it
+    /// must see.
+    fn plan(&mut self) {
+        let Self {
+            vehicles, net, rng, ..
+        } = self;
+        for v in vehicles.iter_mut() {
+            let want = horizon(v.speed) + 30.0;
+            let d = &mut v.d;
+            let (mut dist, mut last) = match d.edge {
+                Edge::Lane(l) => (net.len(d.edge) - d.s, l),
+                Edge::Conn(c) => (
+                    net.len(d.edge) - d.s + net.len(Edge::Lane(net.to(c))),
+                    net.to(c),
+                ),
+            };
+            for &c in &d.route {
+                last = net.to(c);
+                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
+            }
+            while dist < want && d.route.len() < 64 {
+                let Some(c) = pick_next(net, rng, last) else {
+                    break;
+                };
+                d.route.push_back(c);
+                last = net.to(c);
+                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
             }
         }
     }
@@ -239,8 +250,10 @@ impl TrafficSim {
         &self.vehicles[e.car()]
     }
 
-    /// The nearest car ahead along this car's route: the gap to its rear and its speed.
-    pub(crate) fn ahead(&self, i: usize) -> (f64, f64) {
+    /// The car just ahead on this car's own edge, a car on a connection from
+    /// the same lane still in its way, or the car ahead in the lane it is
+    /// leaving: the gap to the nearest one's rear and its speed.
+    fn nearby(&self, i: usize) -> (f64, f64) {
         let d = &self.vehicles[i].d;
         let mut best = (f64::INFINITY, 0.0);
         let k = self.slot[i];
@@ -261,28 +274,56 @@ impl TrafficSim {
                 nearer(&mut best, e.s - f64::from(car.length) - s, car.speed);
             }
         }
-        let (mut edge, mut base) = (d.edge, self.net.len(d.edge) - d.s);
-        for _ in 0..2 {
-            if best.0 < base || base > LOOK {
-                break;
-            }
-            edge = match edge {
-                Edge::Lane(_) => match d.next() {
-                    Some(c) => Edge::Conn(c),
-                    None => break,
-                },
-                Edge::Conn(c) => Edge::Lane(self.net.g.connections[c as usize].to),
-            };
-            if let Some(e) = self.range(edge).last() {
-                let car = self.car(e);
-                nearer(&mut best, base + e.s - f64::from(car.length), car.speed);
-            }
-            if let Edge::Conn(c) = edge {
-                self.blockers(c, base, f64::NEG_INFINITY, &mut best);
-            }
-            base += self.net.len(edge);
-        }
         best
+    }
+
+    /// Looks along car `i`'s route as far as it needs to, across any number
+    /// of lanes and connections, for the nearest car or closed stop line, and
+    /// for the turns and lower limits it must slow for.
+    fn look(&mut self, i: usize, t: f64) -> Sight {
+        let (mut gap, mut speed) = self.nearby(i);
+        let v = &self.vehicles[i];
+        let (far, taste) = (horizon(v.speed), v.d.me.speed);
+        let (mut edge, mut dist) = (v.d.edge, self.net.len(v.d.edge) - v.d.s);
+        let (mut cap, mut wall, mut k) = (f64::INFINITY, false, 0);
+        // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
+        let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
+        while dist < gap && dist < far {
+            let next = match edge {
+                Edge::Conn(c) => Edge::Lane(self.net.to(c)),
+                Edge::Lane(_) => {
+                    let c = self.vehicles[i].d.route.get(k).copied();
+                    if !c.is_some_and(|c| self.line(i, c, k, dist, t)) {
+                        (gap, speed, wall) = (dist, 0.0, true);
+                        break;
+                    }
+                    let c = c.unwrap_or_default();
+                    k += 1;
+                    cap = cap.min(slow_for(self.net.v_turn[c as usize], dist));
+                    Edge::Conn(c)
+                }
+            };
+            if let Edge::Lane(_) = next {
+                cap = cap.min(slow_for(self.net.limit(next) * taste, dist));
+            }
+            let mut best = (gap, speed);
+            if let Some(e) = self.range(next).last() {
+                let car = self.car(e);
+                nearer(&mut best, dist + e.s - f64::from(car.length), car.speed);
+            }
+            if let Edge::Conn(c) = next {
+                self.blockers(c, dist, f64::NEG_INFINITY, &mut best);
+            }
+            (gap, speed) = best;
+            dist += self.net.len(next);
+            edge = next;
+        }
+        Sight {
+            gap,
+            speed,
+            cap,
+            wall,
+        }
     }
 
     /// Cars on connections from the same lane as `c` whose rears still block
@@ -299,18 +340,14 @@ impl TrafficSim {
         }
     }
 
-    /// The speed this driver wants here: the limit to taste, and slow enough
-    /// for the turn ahead.
+    /// The speed this driver wants on its edge: the limit to taste, and slow
+    /// enough for the turn it is in.
     pub(crate) fn desired(&self, v: &Vehicle) -> f64 {
         let d = &v.d;
         let v0 = self.net.limit(d.edge) * d.me.speed;
-        match (d.edge, d.next()) {
-            (Edge::Conn(c), _) => v0.min(self.net.v_turn[c as usize]),
-            (Edge::Lane(_), Some(c)) => {
-                let to_end = (self.net.len(d.edge) - d.s).max(0.0);
-                v0.min((self.net.v_turn[c as usize].powi(2) + 3.0 * to_end).sqrt())
-            }
-            _ => v0,
+        match d.edge {
+            Edge::Conn(c) => v0.min(self.net.v_turn[c as usize]),
+            Edge::Lane(_) => v0,
         }
     }
 
@@ -321,38 +358,26 @@ impl TrafficSim {
             (d.acc, d.room) = (0.0, 0.0);
             return;
         }
-        let (gap, v_lead) = self.ahead(i);
+        let sight = self.look(i, t);
         let merging = self.player_merging(i, player);
         let v = &self.vehicles[i];
-        let (speed, me, edge, s) = (v.speed, v.d.me, v.d.edge, v.d.s);
+        let (speed, me) = (v.speed, v.d.me);
+        let v0 = self.desired(v).min(sight.cap);
         // An aggressive driver speeds up and closes in on a player who wants in.
         let pushy = merging.is_some() && me.politeness < 0.4;
         let (v0, time_gap) = if pushy {
-            (self.desired(v) * 1.1, me.time_gap * 0.5)
+            (v0 * 1.1, me.time_gap * 0.5)
         } else {
-            (self.desired(v), me.time_gap)
+            (v0, me.time_gap)
         };
-        let mut acc = idm::accel(speed, v0, time_gap, gap, v_lead);
-        let mut room = gap;
+        let mut acc = idm::accel(speed, v0, time_gap, sight.gap, sight.speed);
+        let mut room = sight.gap;
         // About every half second, see whether the next lane over is better.
-        if (self.steps + u64::from(v.id)).is_multiple_of(30) {
+        if !sight.wall && (self.steps + u64::from(v.id)).is_multiple_of(30) {
             if let Some((acc, room)) = self.change_lane(i, acc, player) {
                 let d = &mut self.vehicles[i].d;
                 (d.acc, d.room) = (acc, room.max(0.0));
                 return;
-            }
-        }
-        // shortcut: a car sees a stop line only once on its lane, so a lane
-        // shorter than its stopping distance ends in a hard stop; look one lane
-        // further ahead if baked maps have such lanes.
-        if let Edge::Lane(_) = edge {
-            let to_end = self.net.len(edge) - s;
-            if !self.gate(i, t) {
-                acc = acc.min(idm::accel(speed, v0, time_gap, to_end, 0.0));
-                room = room.min(to_end);
-            }
-            if to_end < S0 + 1.5 && speed < me.stop_speed {
-                self.vehicles[i].d.stopped_at.get_or_insert(t);
             }
         }
         let merging = merging.filter(|_| !pushy);
@@ -367,6 +392,7 @@ impl TrafficSim {
         let Self {
             vehicles,
             net,
+
             holders,
             ..
         } = self;
@@ -384,6 +410,7 @@ impl TrafficSim {
         }
         v.speed = speed;
         d.s += ds;
+        d.odo += ds;
         while d.s > net.len(d.edge) {
             let over = d.s - net.len(d.edge);
             let next = match d.edge {
@@ -396,9 +423,6 @@ impl TrafficSim {
                 },
                 Edge::Conn(c) => Edge::Lane(net.to(c)),
             };
-            if let Edge::Conn(_) = next {
-                d.stopped_at = None;
-            }
             d.trail.rotate_right(1);
             d.trail[0] = Some(d.edge);
             d.edge = next;
@@ -413,16 +437,15 @@ impl TrafficSim {
                 d.from_lane = None;
             }
         }
-        // The reservation ends once the rear is out of the connection.
-        if let Some(c) = d.held {
-            let to = net.g.connections[c as usize].to;
-            let inside = d.edge == Edge::Conn(c)
-                || (d.edge == Edge::Lane(to) && d.s < f64::from(v.length) + 0.5);
-            if !inside && d.edge != Edge::Lane(net.g.connections[c as usize].from) {
-                holders[c as usize] -= 1;
-                d.held = None;
+        // A reservation ends once the rear is out of the connection.
+        let odo = d.odo;
+        d.held.retain(|h| {
+            let through = odo >= h.leave;
+            if through {
+                holders[h.conn as usize] -= 1;
             }
-        }
+            !through
+        });
         net.pose(v);
     }
 }
