@@ -1,11 +1,12 @@
-//! Buildings: footprints extruded to their height, with a grid of windows on
-//! the walls.
+//! Buildings: footprints raised to their height under pitched or flat
+//! roofs. Each gets a kind, and the facade shader paints its walls by kind
+//! with windows laid out in meters (see `facade`).
 
-use super::shape::polygon;
+use super::facade::{tag, Surface};
+use super::roofs::{self, Flat, Frame, Pitched};
 use super::Geometry;
 use bevy::{
     asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     math::{DVec2, DVec3},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -13,20 +14,14 @@ use bevy::{
 use pitstop_map::tile::{Building, HeightGrid};
 use std::collections::{HashMap, HashSet};
 
-/// One window of the texture covers a bay this wide and a floor this tall.
-const BAY: f64 = 3.0;
-const FLOOR: f64 = 3.5;
 /// Walls start this far below the lowest ground under the outline.
 const SINK: f64 = 0.5;
-
-const WALLS: [(f32, f32, f32); 6] = [
-    (0.78, 0.76, 0.72),
-    (0.82, 0.72, 0.56),
-    (0.62, 0.36, 0.28),
-    (0.55, 0.62, 0.7),
-    (0.9, 0.9, 0.88),
-    (0.6, 0.6, 0.62),
-];
+/// Walls that meet at a turn gentler than 30 degrees (this is its cosine)
+/// make one facade, so a curved wall gets one evenly spaced row of windows.
+const SMOOTH: f64 = 0.866;
+/// Each facade's bays are numbered from a multiple of this, so the shader
+/// can tell facades apart.
+const FACADE: f64 = 100.0;
 
 /// What a building is used for. The numbers are the facade shader's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +136,154 @@ fn homes_around(sites: &[(DVec2, f64, f64)]) -> Vec<bool> {
         .collect()
 }
 
+/// Adds the buildings of the tile at `corner`, standing on its `ground`.
+pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
+    let mut drawn = HashSet::new();
+    let mut outlines = Vec::new();
+    for building in buildings {
+        // The county lists some outlines twice; two copies would flicker.
+        let key: Vec<[u64; 2]> = building
+            .footprint
+            .iter()
+            .map(|p| [p.x.to_bits(), p.y.to_bits()])
+            .collect();
+        if !drawn.insert(key) {
+            continue;
+        }
+        let outline = clean(&building.footprint);
+        if outline.len() >= 3 {
+            outlines.push((building, outline));
+        }
+    }
+    let sites: Vec<(DVec2, f64, f64)> = outlines
+        .iter()
+        .map(|(building, outline)| {
+            let middle = outline.iter().sum::<DVec2>() / outline.len() as f64;
+            let area = -signed_area(outline) / 2.0;
+            (middle, area, f64::from(building.height))
+        })
+        .collect();
+    let homes = homes_around(&sites);
+    for (k, (building, outline)) in outlines.iter().enumerate() {
+        let (middle, area, height) = sites[k];
+        let frame = Frame::of(outline);
+        let hash = hash(middle);
+        let rectangular = area / frame.area().max(1e-9);
+        let kind = kind(area, height, rectangular, homes[k], hash);
+
+        // The base is the ground at the middle; on a slope the walls reach
+        // further down, to the lowest corner.
+        let base = f64::from(building.base_y);
+        let low = outline
+            .iter()
+            .map(|p| ground.sample(p.x - corner.x, p.y - corner.z))
+            .fold(base, f64::min);
+        let top = base + height;
+        let style = kind.style();
+        let id = kind as u32;
+        match pitched(kind, &frame, rectangular, area, base, top, hash) {
+            Some(roof) => {
+                let (floor, ground) = floors(&style, roof.eave - base);
+                let surface = Surface::Wall {
+                    floor: floor as f32,
+                    ground: ground as f32,
+                    top: (roof.eave - base) as f32,
+                };
+                let wall = Wall {
+                    bottom: low - SINK,
+                    base,
+                    bay: style.bay,
+                    color: tag(id, hash, surface),
+                    plain: tag(id, hash, Surface::Plain),
+                };
+                walls(
+                    geometry,
+                    outline,
+                    &wall,
+                    |p| roof.height(p),
+                    |a, b| roof.breaks(a, b),
+                );
+                roofs::pitched(
+                    geometry,
+                    &roof,
+                    outline,
+                    tag(id, hash, Surface::Roof),
+                    tag(id, hash, Surface::Plain),
+                );
+            }
+            None => {
+                let parapet = style.parapet.min(height * 0.2);
+                let deck = top - parapet;
+                let (floor, ground) = floors(&style, deck - base);
+                let surface = Surface::Wall {
+                    floor: floor as f32,
+                    ground: ground as f32,
+                    top: (deck - base) as f32,
+                };
+                let wall = Wall {
+                    bottom: low - SINK,
+                    base,
+                    bay: style.bay,
+                    color: tag(id, hash, surface),
+                    plain: tag(id, hash, Surface::Plain),
+                };
+                walls(geometry, outline, &wall, |_| top, |_, _| Vec::new());
+                let units = match kind {
+                    Kind::House | Kind::Shed | Kind::Garage => 0,
+                    _ if area < 150.0 => 0,
+                    _ => 1 + (hash >> 20) as usize % 3,
+                };
+                let penthouse = matches!(kind, Kind::Tower | Kind::Office) && height > 20.0;
+                roofs::flat(
+                    geometry,
+                    &Flat { deck, top },
+                    outline,
+                    &frame,
+                    (id, hash),
+                    units,
+                    penthouse,
+                );
+            }
+        }
+    }
+}
+
+/// A pitched roof for houses and other small low buildings: hipped when the
+/// footprint is nearly its bounding box, else gabled along its long side.
+/// The building's height is the ridge's.
+fn pitched(
+    kind: Kind,
+    frame: &Frame,
+    rectangular: f64,
+    area: f64,
+    base: f64,
+    top: f64,
+    hash: u32,
+) -> Option<Pitched> {
+    let small = matches!(kind, Kind::House | Kind::Shed) || kind == Kind::Apartment && area < 700.0;
+    if !small || !(1.0..=9.0).contains(&frame.half_width) {
+        return None;
+    }
+    // Between 4 and 6.5 in 12, as American roofs are.
+    let slope = 0.33 + 0.21 * f64::from((hash >> 12) & 255) / 255.0;
+    // Eaves on a whole number of floors, then the pitch that meets the
+    // ridge, within reason.
+    let floor = kind.style().floor;
+    let storeys = ((top - slope * frame.half_width - base - 0.3) / floor)
+        .round()
+        .max(1.0);
+    let eave = (base + 0.3 + storeys * floor)
+        .clamp(top - 0.75 * frame.half_width, top - 0.25 * frame.half_width);
+    let eave = eave.max(base + 2.4);
+    let slope = (top - eave) / frame.half_width;
+    (slope > 0.12).then_some(Pitched {
+        frame: *frame,
+        eave,
+        slope,
+        hipped: rectangular > 0.85,
+    })
+}
+
 /// Floor height and ground floor height for walls rising `height` meters
 /// from the ground floor's floor to the eaves or roof deck, so that the
 /// floors above the ground floor fill them exactly.
@@ -153,60 +296,128 @@ fn floors(style: &Style, height: f64) -> (f64, f64) {
     (above / n, style.ground)
 }
 
-/// Adds the buildings of the tile at `corner`, standing on its `ground`.
-pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
-    let mut drawn = HashSet::new();
-    for building in buildings {
-        // The county lists some outlines twice; two copies would flicker.
-        let key: Vec<[u64; 2]> = building
-            .footprint
-            .iter()
-            .map(|p| [p.x.to_bits(), p.y.to_bits()])
-            .collect();
-        if !drawn.insert(key) {
-            continue;
-        }
-        let mut outline = building.footprint.clone();
-        // Counter-clockwise seen from above, so the walls face out.
-        if signed_area(&outline) > 0.0 {
-            outline.reverse();
-        }
-        // The base is the ground at the middle; on a slope the walls reach
-        // further down, to the lowest corner.
-        let low = outline
-            .iter()
-            .map(|p| ground.sample(p.x - corner.x, p.y - corner.z))
-            .fold(f64::from(building.base_y), f64::min);
-        let (bottom, top) = (low - SINK, f64::from(building.base_y + building.height));
-        let seed = (outline[0].x * 7.0 + outline[0].y * 13.0).abs() as usize;
-        let (r, g, b) = WALLS[seed % WALLS.len()];
-        let wall = Color::srgb(r, g, b);
+/// How a building's walls are drawn.
+struct Wall {
+    /// Height where the walls start, below ground.
+    bottom: f64,
+    /// Height of the ground floor's floor.
+    base: f64,
+    /// Width of one bay of windows.
+    bay: f64,
+    color: Color,
+    /// For walls too short for a window.
+    plain: Color,
+}
 
-        let mut around = 0.0;
-        for (k, &p0) in outline.iter().enumerate() {
-            let p1 = outline[(k + 1) % outline.len()];
-            let along = p1.distance(p0);
-            if along < 1e-6 {
+/// Adds the walls of a counter-clockwise outline up to `top`. Walls that
+/// meet at gentle turns form one facade whose bays fit it exactly; `breaks`
+/// gives where along a wall its top changes slope.
+fn walls(
+    geometry: &mut Geometry,
+    outline: &[DVec2],
+    wall: &Wall,
+    top: impl Fn(DVec2) -> f64,
+    breaks: impl Fn(DVec2, DVec2) -> Vec<f64>,
+) {
+    let n = outline.len();
+    let next = |k: usize| outline[(k + 1) % n];
+    let dir: Vec<DVec2> = (0..n)
+        .map(|k| (next(k) - outline[k]).normalize_or_zero())
+        .collect();
+    let length: Vec<f64> = (0..n).map(|k| next(k).distance(outline[k])).collect();
+    let out = |k: usize| DVec2::new(-dir[k].y, dir[k].x);
+    // Whether the corner where wall k starts is gentle.
+    let smooth = |k: usize| dir[(k + n - 1) % n].dot(dir[k]) > SMOOTH;
+    let start = (0..n).find(|&k| !smooth(k)).unwrap_or(0);
+    let order: Vec<usize> = (0..n).map(|i| (start + i) % n).collect();
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for (i, &k) in order.iter().enumerate() {
+        if i == 0 || !smooth(k) {
+            runs.push(Vec::new());
+        }
+        runs.last_mut().expect("a run was started").push(k);
+    }
+
+    for (r, run) in runs.iter().enumerate() {
+        let span: f64 = run.iter().map(|&k| length[k]).sum();
+        let bays = (span / wall.bay).round().max(1.0);
+        let color = if span < wall.bay * 0.5 {
+            wall.plain
+        } else {
+            wall.color
+        };
+        let u0 = FACADE * (r % 250) as f64;
+        let mut along = 0.0;
+        for &k in run {
+            if length[k] < 1e-6 {
                 continue;
             }
-            let d = (p1 - p0) / along;
-            let normal = Vec3::new(-d.y as f32, 0.0, d.x as f32);
-            let (u0, u1) = ((around / BAY) as f32, ((around + along) / BAY) as f32);
-            let v = ((top - bottom) / FLOOR) as f32;
-            let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
-            let corners = [
-                geometry.vertex(at(p0, bottom), normal, Vec2::new(u0, v), wall),
-                geometry.vertex(at(p1, bottom), normal, Vec2::new(u1, v), wall),
-                geometry.vertex(at(p1, top), normal, Vec2::new(u1, 0.0), wall),
-                geometry.vertex(at(p0, top), normal, Vec2::new(u0, 0.0), wall),
-            ];
-            geometry.quad(corners);
-            around += along;
+            let (p0, p1) = (outline[k], next(k));
+            // Shared corners of a facade take the mean of both walls' facing.
+            let n0 = if smooth(k) {
+                out((k + n - 1) % n) + out(k)
+            } else {
+                out(k)
+            };
+            let n1 = if smooth((k + 1) % n) {
+                out(k) + out((k + 1) % n)
+            } else {
+                out(k)
+            };
+            let mut stops = vec![0.0];
+            stops.extend(breaks(p0, p1));
+            stops.push(1.0);
+            for w in stops.windows(2) {
+                let corners = [w[0], w[1]].map(|t| {
+                    let p = p0.lerp(p1, t);
+                    let normal = n0.lerp(n1, t).normalize_or_zero();
+                    let normal = Vec3::new(normal.x as f32, 0.0, normal.y as f32);
+                    let u = (u0 + (along + t * length[k]) * bays / span) as f32;
+                    (p, normal, u)
+                });
+                let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+                let v = |y: f64| (y - wall.base) as f32;
+                let [(pa, na, ua), (pb, nb, ub)] = corners;
+                let (ta, tb) = (top(pa), top(pb));
+                let quad = [
+                    geometry.vertex(
+                        at(pa, wall.bottom),
+                        na,
+                        Vec2::new(ua, v(wall.bottom)),
+                        color,
+                    ),
+                    geometry.vertex(
+                        at(pb, wall.bottom),
+                        nb,
+                        Vec2::new(ub, v(wall.bottom)),
+                        color,
+                    ),
+                    geometry.vertex(at(pb, tb), nb, Vec2::new(ub, v(tb)), color),
+                    geometry.vertex(at(pa, ta), na, Vec2::new(ua, v(ta)), color),
+                ];
+                geometry.quad(quad);
+            }
+            along += length[k];
         }
-        // The roof samples the wall between windows.
-        let roof = Color::srgb(r * 0.6, g * 0.6, b * 0.6);
-        polygon(geometry, &outline, top, Vec2::splat(0.02), roof);
     }
+}
+
+/// The footprint without repeated corners, counter-clockwise seen from
+/// above so the walls face out.
+fn clean(footprint: &[DVec2]) -> Vec<DVec2> {
+    let mut outline: Vec<DVec2> = Vec::with_capacity(footprint.len());
+    for &p in footprint {
+        if outline.last().is_none_or(|q| q.distance(p) > 0.05) {
+            outline.push(p);
+        }
+    }
+    while outline.len() > 2 && outline[0].distance(outline[outline.len() - 1]) <= 0.05 {
+        outline.pop();
+    }
+    if signed_area(&outline) > 0.0 {
+        outline.reverse();
+    }
+    outline
 }
 
 /// Twice the signed area of an (x, z) outline; negative when it runs
@@ -217,65 +428,26 @@ fn signed_area(outline: &[DVec2]) -> f64 {
         .sum()
 }
 
-/// One bay of wall with one window, white so each building tints it, with
-/// mipmaps so distant facades do not shimmer.
-pub fn window_texture() -> Image {
-    const N: usize = 128;
-    let (wall, glass) = ([235u8, 235, 235, 255], [64u8, 78, 92, 255]);
-    let mut level: Vec<[u8; 4]> = (0..N * N)
-        .map(|k| {
-            let (x, y) = (k % N, k / N);
-            if (N * 7 / 32..N * 25 / 32).contains(&x) && (N / 4..N * 13 / 16).contains(&y) {
-                glass
-            } else {
-                wall
-            }
-        })
-        .collect();
-    let mut data: Vec<u8> = level.iter().flatten().copied().collect();
-    let (mut size, mut levels) = (N, 1);
-    while size > 1 {
-        let half = size / 2;
-        level = (0..half * half)
-            .map(|k| {
-                let (x, y) = (k % half * 2, k / half * 2);
-                let texels = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
-                std::array::from_fn(|c| {
-                    (texels
-                        .iter()
-                        .map(|&(x, y)| u32::from(level[y * size + x][c]))
-                        .sum::<u32>()
-                        / 4) as u8
-                })
-            })
-            .collect();
-        data.extend(level.iter().flatten());
-        (size, levels) = (half, levels + 1);
-    }
+/// A number from a building's position, the same on every run.
+fn hash(p: DVec2) -> u32 {
+    let (x, z) = ((p.x * 10.0).round() as i64, (p.y * 10.0).round() as i64);
+    // SplitMix64.
+    let mut h = (x as u64 ^ (z as u64).rotate_left(32)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (h ^ (h >> 31)) as u32
+}
 
-    let mut image = Image::new_fill(
-        Extent3d {
-            width: N as u32,
-            height: N as u32,
-            depth_or_array_layers: 1,
-        },
+/// The building material's texture. The facade shader paints the walls, so
+/// this is plain white.
+pub fn window_texture() -> Image {
+    Image::new_fill(
+        Extent3d::default(),
         TextureDimension::D2,
-        &wall,
+        &[255, 255, 255, 255],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
-    );
-    image.data = Some(data);
-    image.texture_descriptor.mip_level_count = levels;
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
-        ..default()
-    });
-    image
+    )
 }
 
 #[cfg(test)]
@@ -291,64 +463,80 @@ mod tests {
         }
     }
 
-    fn building(outline: &[(f64, f64)]) -> Building {
+    fn building(outline: &[(f64, f64)], height: f32) -> Building {
         Building {
             footprint: outline.iter().map(|&(x, z)| DVec2::new(x, z)).collect(),
             base_y: 15.0,
-            height: 12.0,
+            height,
             kind: Default::default(),
             name: None,
         }
     }
 
-    fn inside(outline: &[DVec2], p: DVec2) -> bool {
-        let mut inside = false;
-        for (k, &a) in outline.iter().enumerate() {
-            let b = outline[(k + 1) % outline.len()];
-            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-                inside = !inside;
-            }
+    const L: [(f64, f64); 6] = [
+        (250.0, 250.0),
+        (270.0, 250.0),
+        (270.0, 260.0),
+        (260.0, 260.0),
+        (260.0, 270.0),
+        (250.0, 270.0),
+    ];
+    const HOUSE: [(f64, f64); 4] = [
+        (300.0, 300.0),
+        (312.0, 300.0),
+        (312.0, 308.0),
+        (300.0, 308.0),
+    ];
+
+    /// The vertex tag's surface: 0 for walls, else minus the tag's green.
+    fn surface(g: &Geometry, index: u32) -> i32 {
+        let green = g.colors[index as usize][1];
+        if green >= 0.0 {
+            0
+        } else {
+            -green as i32
         }
-        inside
     }
 
     #[test]
     fn roofs_face_up_and_walls_out_in_either_winding() {
-        let l = [
-            (250.0, 250.0),
-            (270.0, 250.0),
-            (270.0, 260.0),
-            (260.0, 260.0),
-            (260.0, 270.0),
-            (250.0, 270.0),
-        ];
-        for outline in [l.to_vec(), l.iter().rev().copied().collect()] {
-            let b = building(&outline);
-            let mut g = Geometry::new(DVec3::ZERO);
-            build(&mut g, &[b.clone()], &slope(), DVec3::ZERO);
-            // Six walls of two triangles, and a roof of four.
-            assert_eq!(g.indices.len() / 3, 16);
-            for t in g.indices.chunks(3) {
-                let [a, b2, c] = [0, 1, 2].map(|k| Vec3::from(g.positions[t[k] as usize]));
-                let normal = (b2 - a).cross(c - a).normalize();
-                if normal.y.abs() > 0.5 {
-                    assert!(normal.y > 0.0, "roof faces down at {a}");
-                } else {
-                    let out = ((a + b2 + c) / 3.0 + normal * 0.1).xz().as_dvec2();
-                    assert!(!inside(&b.footprint, out), "wall faces in at {a}");
+        for (shape, height, roof) in [(&L[..], 12.0, 2), (&HOUSE[..], 6.0, 1)] {
+            for outline in [shape.to_vec(), shape.iter().rev().copied().collect()] {
+                let b = building(&outline, height);
+                let mut g = Geometry::new(DVec3::ZERO);
+                build(&mut g, &[b.clone()], &slope(), DVec3::ZERO);
+                let mut roofs = 0;
+                for t in g.indices.chunks(3) {
+                    let [a, b2, c] = [0, 1, 2].map(|k| Vec3::from(g.positions[t[k] as usize]));
+                    let normal = (b2 - a).cross(c - a).normalize();
+                    match surface(&g, t[0]) {
+                        0 => {
+                            let out = ((a + b2 + c) / 3.0 + normal * 0.1).xz().as_dvec2();
+                            assert!(!roofs::inside(&b.footprint, out), "wall faces in at {a}");
+                        }
+                        s if s == roof => {
+                            assert!(normal.y > 0.0, "roof faces down at {a}");
+                            roofs += 1;
+                        }
+                        _ => {}
+                    }
                 }
+                assert!(roofs > 0, "no roof of surface {roof}");
             }
         }
     }
 
     #[test]
     fn walls_reach_the_lowest_ground_and_twins_are_drawn_once() {
-        let b = building(&[
-            (100.0, 100.0),
-            (140.0, 100.0),
-            (140.0, 140.0),
-            (100.0, 140.0),
-        ]);
+        let b = building(
+            &[
+                (100.0, 100.0),
+                (140.0, 100.0),
+                (140.0, 140.0),
+                (100.0, 140.0),
+            ],
+            12.0,
+        );
         let (mut once, mut twice) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
         build(&mut once, &[b.clone()], &slope(), DVec3::ZERO);
         build(&mut twice, &[b.clone(), b], &slope(), DVec3::ZERO);
@@ -360,6 +548,64 @@ mod tests {
             (f64::from(bottom) - (ground - SINK)).abs() < 1e-4,
             "{bottom}"
         );
+    }
+
+    #[test]
+    fn house_walls_reach_the_roof_and_the_ridge_is_the_top() {
+        let b = building(&HOUSE, 6.0);
+        let mut g = Geometry::new(DVec3::ZERO);
+        build(&mut g, &[b], &slope(), DVec3::ZERO);
+        let top = g.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!((top - 21.0).abs() < 1e-4, "ridge at {top}");
+        // Every wall's top corner lies on a roof corner.
+        let roof: Vec<[f32; 3]> = (0..g.positions.len())
+            .filter(|&k| surface(&g, k as u32) == 1)
+            .map(|k| g.positions[k])
+            .collect();
+        let wall_tops = (0..g.positions.len())
+            .filter(|&k| surface(&g, k as u32) == 0 && g.positions[k][1] > 16.0)
+            .map(|k| Vec3::from(g.positions[k]));
+        for p in wall_tops {
+            let on = roof.iter().any(|r| Vec3::from(*r).distance(p) < 1e-3);
+            assert!(on, "wall top {p} misses the roof");
+        }
+    }
+
+    #[test]
+    fn a_curved_wall_is_one_facade_of_whole_bays() {
+        let circle: Vec<DVec2> = (0..36)
+            .map(|k| {
+                DVec2::new(200.0, 200.0)
+                    + DVec2::from_angle(f64::from(k) * 10f64.to_radians()) * 20.0
+            })
+            .collect();
+        let wall = Wall {
+            bottom: 0.0,
+            base: 0.0,
+            bay: 3.0,
+            color: Color::WHITE,
+            plain: Color::BLACK,
+        };
+        let mut g = Geometry::new(DVec3::ZERO);
+        walls(&mut g, &clean(&circle), &wall, |_| 10.0, |_, _| Vec::new());
+        let u: Vec<f32> = g.uvs.iter().map(|uv| uv[0]).collect();
+        let (lo, hi) = u
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+        let perimeter = 36.0 * 2.0 * 20.0 * (5f64.to_radians()).sin();
+        assert_eq!(lo, 0.0);
+        assert!(
+            (f64::from(hi) - (perimeter / 3.0).round()).abs() < 1e-3,
+            "{hi}"
+        );
+        // The walls shade as one curve: neighbouring quads share normals.
+        assert!(g.normals.iter().all(|n| n[1] == 0.0));
+        let distinct: HashSet<[i32; 3]> = g
+            .normals
+            .iter()
+            .map(|n| n.map(|c| (c * 1e4).round() as i32))
+            .collect();
+        assert_eq!(distinct.len(), 36);
     }
 
     #[test]
