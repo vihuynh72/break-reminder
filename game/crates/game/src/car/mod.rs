@@ -1,6 +1,8 @@
 //! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
 //! building walls, and put back on a lane when it leaves the map.
 
+mod model;
+
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::READY;
@@ -34,8 +36,9 @@ impl Plugin for CarPlugin {
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
+            .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
-            .add_systems(Update, switches);
+            .add_systems(Update, (switches, model::place));
     }
 }
 

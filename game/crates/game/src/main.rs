@@ -5,7 +5,7 @@
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
 //! `--fly` lets the keys move the camera; `--at x,y,z,yaw,pitch` places it
 //! (meters, then degrees). `--pack <dir>` draws that map pack instead of the
-//! installed one.
+//! installed one. `--chase` starts with the chase camera.
 
 mod camera;
 mod car;
@@ -33,6 +33,7 @@ pub struct Args {
     pub fly: bool,
     pub at: Option<[f64; 5]>,
     pub pack: Option<std::path::PathBuf>,
+    pub chase: bool,
 }
 
 impl Args {
@@ -42,6 +43,7 @@ impl Args {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
                 "--fly" => parsed.fly = true,
+                "--chase" => parsed.chase = true,
                 "--at" => {
                     let pose = args.next().unwrap_or_default();
                     let numbers: Vec<f64> =
