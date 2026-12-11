@@ -574,6 +574,8 @@ fn a_junction_mapped_as_several_nodes_is_one() {
     assert_eq!(check::signal_conflicts(&g), vec![]);
     assert_eq!(check::stuck_lanes(&g), 0);
     assert_eq!(check::short_drive_lanes(&g, 3.0), 0);
+    assert_eq!(check::hooks(&g), Vec::<u32>::new());
+    assert_eq!(check::bent_straights(&g, 45.0), Vec::<u32>::new());
     // A left off the street goes straight onto the far half: southbound,
     // which runs the way the street is drawn, onto the eastbound half.
     let way_of = |lane: u32| g.segments[g.lanes[lane as usize].segment as usize].way_id;

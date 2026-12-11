@@ -130,15 +130,12 @@ fn angle(a: DVec2, b: DVec2) -> f64 {
 }
 
 /// Direction at the end of the lane a connection leaves, and at the start of
-/// the lane it joins, from their last and first steps longer than 1 cm.
+/// the lane it joins, over their last and first 3 m.
 fn ends(g: &RoadGraph, c: u32) -> (DVec2, DVec2) {
     let conn = &g.connections[c as usize];
     let step = |p: &[DVec3]| {
-        p.windows(2)
-            .map(|w| flat(w[1] - w[0]))
-            .find(|d| d.length() > 0.01)
-            .unwrap_or_default()
-            .normalize_or_zero()
+        let p: Vec<DVec2> = p.iter().map(|&q| flat(q)).collect();
+        (geom::at(&p, 3.0).0 - p[0]).normalize_or_zero()
     };
     let p: Vec<DVec3> = g.lanes[conn.from as usize]
         .path
