@@ -153,9 +153,49 @@ pub fn smooth_heights(dem: &Dem, p: &[DVec2], radius: f64) -> Vec<f64> {
         .collect()
 }
 
+/// Bends the heights `h` at points `p` as little as it can so the grade
+/// changes by at most `max` per meter of road, keeping both ends.
+pub fn limit_grade_change(p: &[DVec2], h: &mut [f64], max: f64) {
+    let len: Vec<f64> = p
+        .windows(2)
+        .map(|w| w[0].distance(w[1]).max(1e-6))
+        .collect();
+    for _ in 0..500 {
+        let mut worst = 0.0f64;
+        for i in 1..h.len().saturating_sub(1) {
+            let (l0, l1) = (len[i - 1], len[i]);
+            let change = (h[i + 1] - h[i]) / l1 - (h[i] - h[i - 1]) / l0;
+            let excess = change.abs() - max * (l0 + l1) / 2.0;
+            if excess > 0.0 {
+                // Raising point `i` by `d` lowers the change by `d / l0 + d / l1`.
+                h[i] += excess.copysign(change) / (1.0 / l0 + 1.0 / l1);
+                worst = worst.max(excess);
+            }
+        }
+        if worst < 1e-4 {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grade_changes_stay_within_the_limit() {
+        // A 2 m step halfway along 200 m of road, sampled every 10 m.
+        let p: Vec<DVec2> = (0..=20)
+            .map(|i| DVec2::new(10.0 * f64::from(i), 0.0))
+            .collect();
+        let mut h: Vec<f64> = (0..=20).map(|i| if i < 10 { 0.0 } else { 2.0 }).collect();
+        limit_grade_change(&p, &mut h, 0.002);
+        assert_eq!((h[0], h[20]), (0.0, 2.0));
+        for i in 1..20 {
+            let change = (h[i + 1] - h[i]) / 10.0 - (h[i] - h[i - 1]) / 10.0;
+            assert!(change.abs() <= 0.002 * 10.0 + 1e-3, "{change} at {i}");
+        }
+    }
 
     #[test]
     fn offsets_keep_their_distance_around_a_corner() {

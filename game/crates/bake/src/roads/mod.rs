@@ -31,13 +31,15 @@ use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.
 const STEP: f64 = 10.0;
-/// Meters each way road heights are averaged over: freeways ride over the
-/// cuts and fills that bare-earth elevation keeps, small streets follow it.
-fn smoothing(class: RoadClass) -> f64 {
+/// Meters each way road heights are averaged over, so roads follow the ground
+/// without its bumps.
+const SMOOTHING: f64 = 20.0;
+/// The most a road's grade may change per meter, so crests and dips stay
+/// gentle at the road's speed.
+fn grade_change(class: RoadClass) -> f64 {
     match class {
-        RoadClass::Motorway | RoadClass::Ramp => 100.0,
-        RoadClass::Arterial => 50.0,
-        _ => 30.0,
+        RoadClass::Motorway | RoadClass::Ramp => 0.0005,
+        _ => 0.002,
     }
 }
 
@@ -166,7 +168,8 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
     for (s, (line, layout)) in lines.iter().zip(&layouts).enumerate() {
         let len = geom::length(line);
         let center = geom::cut(line, trims[s][0], len - trims[s][1]);
-        let heights = geom::smooth_heights(dem, &center, smoothing(graph.segments[s].class));
+        let mut heights = geom::smooth_heights(dem, &center, SMOOTHING);
+        geom::limit_grade_change(&center, &mut heights, grade_change(graph.segments[s].class));
         let lift = |p: &[DVec2]| -> Vec<DVec3> {
             p.iter()
                 .zip(&heights)
