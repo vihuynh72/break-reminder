@@ -22,16 +22,46 @@ use bevy::{
 };
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
+    pack::Pack,
     tile::{tile_of, Tile, TILE_SIZE},
 };
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
-/// Where the drawn world comes from: the demo city for now, a map pack later.
+/// Where the drawn world comes from: a map pack, or the demo city.
 pub trait WorldSource: Send + Sync + 'static {
     fn graph(&self) -> Arc<RoadGraph>;
     /// `None` outside the mapped area.
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
+}
+
+impl WorldSource for Pack {
+    fn graph(&self) -> Arc<RoadGraph> {
+        Pack::graph(self)
+    }
+
+    fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
+        Pack::tile(self, tx, tz)
+    }
+}
+
+/// The pack in `dir` if given, else the installed downtown pack if there is
+/// one, else the demo city.
+pub fn source(dir: Option<&Path>) -> Result<Arc<dyn WorldSource>, String> {
+    let installed = std::env::var_os("HOME")
+        .map(|home| Path::new(&home).join("Library/Application Support/Pit Stop/packs/downtown"));
+    let Some(dir) = dir
+        .map(Path::to_path_buf)
+        .or(installed.filter(|d| d.is_dir()))
+    else {
+        return Ok(Arc::new(demo::DemoWorld::new()));
+    };
+    let pack = Pack::open(&dir)
+        .map_err(|err| format!("cannot open the map pack at {}: {err}", dir.display()))?;
+    // Logging starts with the app, after this.
+    eprintln!("pitstop-game: drawing the map pack at {}", dir.display());
+    Ok(Arc::new(pack))
 }
 
 pub type TileId = (i32, i32);
