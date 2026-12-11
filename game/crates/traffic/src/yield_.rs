@@ -1,6 +1,7 @@
 //! Who goes first: arrival order at all-way stops, and gaps in priority
 //! traffic everywhere else.
 
+use crate::idm::S0;
 use crate::sim::TrafficSim;
 use crate::vehicle::Edge;
 use pitstop_map::graph::{ConnId, Control, Light};
@@ -26,7 +27,7 @@ impl TrafficSim {
     /// first when its path crosses this one.
     fn first_to_stop(&self, i: usize, c: ConnId) -> bool {
         let me = &self.vehicles[i];
-        let Some(mine) = me.d.stopped_at else {
+        let Some((_, mine)) = me.d.stopped_at else {
             return false;
         };
         let node = self.net.g.connections[c as usize].node;
@@ -35,23 +36,22 @@ impl TrafficSim {
                 return true;
             };
             let other = self.car(e);
-            let (Some(theirs), Some(k)) = (other.d.stopped_at, other.d.next()) else {
+            let Some((k, theirs)) = other.d.stopped_at else {
                 return true;
             };
             let earlier = (theirs, other.id) < (mine, me.id);
-            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(e.car(), k)
+            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(k)
         })
     }
 
-    /// Whether the lane after `c` is full of stopped cars, so car `i` cannot
-    /// take `c` any time soon.
-    fn jammed(&self, i: usize, c: ConnId) -> bool {
-        let to = Edge::Lane(self.net.g.connections[c as usize].to);
-        let moving = self
-            .range(to)
-            .last()
-            .is_some_and(|e| self.car(e).speed > 1.0);
-        !self.exit_clear(i, c) && !moving
+    /// Whether the lane after `c` starts with a stopped car, so a car taking
+    /// `c` cannot go any time soon.
+    fn jammed(&self, c: ConnId) -> bool {
+        let to = Edge::Lane(self.net.to(c));
+        self.range(to).last().is_some_and(|e| {
+            let car = self.car(e);
+            e.s - f64::from(car.length) < S0 + 6.0 && car.speed < 1.0
+        })
     }
 
     /// Whether no car will come through priority connection `p` within

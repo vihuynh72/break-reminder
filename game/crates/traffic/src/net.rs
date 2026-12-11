@@ -112,6 +112,13 @@ impl Net {
         self.g.connections[c as usize].to
     }
 
+    /// Whether cars taking `c` must take turns with others: something crosses
+    /// it or has priority over it.
+    pub fn busy(&self, c: ConnId) -> bool {
+        !self.conflicts[c as usize].is_empty()
+            || !self.g.connections[c as usize].yields_to.is_empty()
+    }
+
     /// The edges after a car's current one along its route.
     pub fn upcoming<'a>(&'a self, d: &'a Driver) -> impl Iterator<Item = Edge> + 'a {
         let first = match d.edge {

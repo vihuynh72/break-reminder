@@ -192,7 +192,9 @@ pub(crate) fn slide(net: &Net, v: &mut Vehicle, dt: f64) {
     v.speed = slower;
     // Cars behind stop for it where it now is along the edge.
     let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
-    v.d.s = net.project(v.d.edge, v.pos + fwd * (f64::from(v.length) / 2.0));
+    let s = net.project(v.d.edge, v.pos + fwd * (f64::from(v.length) / 2.0));
+    v.d.odo += s - v.d.s;
+    v.d.s = s;
     v.d.bumped = if slower > 0.0 {
         Some((vel * scale, wait))
     } else if wait > dt {
