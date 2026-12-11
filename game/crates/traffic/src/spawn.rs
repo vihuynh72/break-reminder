@@ -22,10 +22,10 @@ pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
     let base = match class {
         RoadClass::Motorway => 20.0,
         RoadClass::Ramp => 8.0,
-        RoadClass::Arterial => 12.0,
-        RoadClass::Collector => 9.0,
+        RoadClass::Arterial => 15.0,
+        RoadClass::Collector => 10.0,
         RoadClass::Residential => 5.0,
-        RoadClass::Service => 2.0,
+        RoadClass::Service => 1.0,
     };
     let level = match level {
         TrafficLevel::None => 0.0,

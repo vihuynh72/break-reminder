@@ -239,7 +239,9 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
         let conn = &g.connections[c as usize];
         let w = match conn.turn {
             Turn::Straight => 3.0,
-            Turn::Left | Turn::Right => 1.0,
+            Turn::Right => 1.0,
+            // Fewer lefts: short left phases downtown pass only a car or two.
+            Turn::Left => 0.6,
             Turn::UTurn => 0.1,
         };
         if net.doomed[conn.to as usize] {

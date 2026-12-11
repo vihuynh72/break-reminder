@@ -272,7 +272,9 @@ fn reach(path: &[DVec3], other: &[DVec2], clear: f64) -> f64 {
             // from there back counts.
             let waits_here = (S0 - 0.5..=STAND).contains(&d);
             if waits_here && other.windows(2).any(|o| pt_seg(p, o[0], o[1]) < clear) {
-                depth = d + 0.5;
+                // A small margin: a car stopped at its gap just short of
+                // the path leaves a turn the room it needs.
+                depth = d + 0.2;
             }
         }
         back += seg;
