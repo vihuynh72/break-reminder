@@ -163,7 +163,7 @@ impl Car {
         }
         self.start = self.body.pos;
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
-        let eased = input::smooth(*controls, &self.smoothed, ahead, dt);
+        let eased = input::ease(*controls, &self.smoothed, ahead, dt, assists.self_centering);
         let mut c = *controls;
         if assists.pedals {
             (c.throttle, c.brake) = (eased.throttle, eased.brake);
@@ -190,7 +190,11 @@ impl Car {
                 self.drivetrain.request(g, clutch_free);
             }
         }
-        self.steer = c.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle;
+        self.steer = if assists.steering {
+            c.steer * input::lock(&self.spec, ahead)
+        } else {
+            c.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle
+        };
         let n = (dt / MAX_SUBSTEP).ceil();
         for _ in 0..n as usize {
             self.substep(dt / n, &c, assists, ground);

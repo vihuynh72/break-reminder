@@ -1,33 +1,45 @@
-//! Keyboard steering that eases in and narrows with speed, and pedals that
-//! ease in.
+//! Keyboard steering that eases in, slower at speed, to a lock that narrows
+//! with speed to what the front tires can use, and pedals that ease in.
 
+use crate::spec::{CarSpec, GRAVITY};
 use crate::Controls;
 
-// shortcut: the narrowing is tuned for about a 2.5 m wheelbase and 30° of lock;
-// take both from the car's spec when a car far from that arrives.
-/// Wheelbase times 1.2 g over full lock, in steer units: m²/s².
-const TURN: f64 = 55.0;
-/// Front slip angle at the grip limit, in steer units.
-const SLIP: f64 = 0.16;
+/// Time for a held key to take the steering to its lock in town and on the
+/// highway, s, and the speeds between which it goes from one to the other, m/s.
+const STEER_TIME: [f64; 2] = [0.14, 0.25];
+const STEER_SPEED: [f64; 2] = [15.0, 30.0];
+/// Letting go brings the steering back this much faster than it went out.
+const CENTERING: f64 = 1.6;
 /// Time for the throttle key to take its pedal down and back up, and for the
 /// brake key both ways, s.
 const THROTTLE_TIME: [f64; 2] = [0.08, 0.15];
 const BRAKE_TIME: f64 = 0.06;
+/// Cornering the lock aims for, as a share of the front tires' grip.
+const AIM: f64 = 0.9;
+/// Front slip the lock allows beyond the turning angle, as a share of the
+/// tires' peak slip angle: the rear tires slip too, so this is about the
+/// difference between the two at the limit.
+const MARGIN: f64 = 0.25;
 
-/// Moves the steering from `last` toward the keys in `raw` at a rate a hand
-/// could manage, and no further than about the grip limit allows at `speed`
-/// (m/s), and the pedals at a rate a foot could. Buttons pass through.
+/// Moves the steering (as a share of the lock) and the pedals from `last`
+/// toward the keys in `raw` at rates a hand and foot could manage, the
+/// steering slower at `speed` (m/s). Buttons pass through.
 pub fn smooth(raw: Controls, last: &Controls, speed: f64, dt: f64) -> Controls {
-    let limit = (TURN / speed.abs().max(1.0).powi(2) + SLIP).min(1.0);
-    let target = raw.steer.clamp(-1.0, 1.0) * limit;
-    let mut rate = 0.5 + 2.0 * limit;
-    if target.abs() < last.steer.abs() || target * last.steer < 0.0 {
-        rate *= 2.0;
+    ease(raw, last, speed, dt, true)
+}
+
+/// As [`smooth`], bringing the steering back faster when `centering`.
+pub fn ease(raw: Controls, last: &Controls, speed: f64, dt: f64, centering: bool) -> Controls {
+    let fast = ((speed.abs() - STEER_SPEED[0]) / (STEER_SPEED[1] - STEER_SPEED[0])).clamp(0.0, 1.0);
+    let mut rate = 1.0 / (STEER_TIME[0] + fast * (STEER_TIME[1] - STEER_TIME[0]));
+    let steer = raw.steer.clamp(-1.0, 1.0);
+    if centering && (steer.abs() < last.steer.abs() || steer * last.steer < 0.0) {
+        rate *= CENTERING;
     }
     let throttle = raw.throttle.clamp(0.0, 1.0);
     let lift = THROTTLE_TIME[usize::from(throttle < last.throttle)];
     Controls {
-        steer: toward(last.steer, target, rate * dt),
+        steer: toward(last.steer, steer, rate * dt),
         throttle: toward(last.throttle, throttle, dt / lift),
         brake: toward(last.brake, raw.brake.clamp(0.0, 1.0), dt / BRAKE_TIME),
         ..raw
@@ -38,9 +50,19 @@ fn toward(from: f64, to: f64, step: f64) -> f64 {
     from + (to - from).clamp(-step, step)
 }
 
+/// Road wheel angle a held key steers to at `speed` (m/s), rad: the angle
+/// that turns the car at the front tires' grip, plus a little slip, and
+/// never more than full lock.
+pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
+    let tire = &spec.front.tire;
+    let turn = spec.steering.wheelbase * AIM * tire.mu_y * GRAVITY / speed.powi(2).max(1e-6);
+    (turn.atan() + MARGIN * tire.peak_angle.atan()).min(spec.steering.max_angle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coupe90;
 
     fn hold(steer: f64, speed: f64, seconds: f64) -> Vec<f64> {
         let mut last = Controls::default();
@@ -57,20 +79,26 @@ mod tests {
     }
 
     #[test]
-    fn eases_in() {
+    fn eases_in_slower_at_speed() {
         let s = hold(1.0, 2.0, 1.0);
-        assert!(s[0] > 0.0 && s[0] < 0.1, "{}", s[0]);
+        assert!(s[0] > 0.0 && s[0] < 0.15, "{}", s[0]);
         assert!(s.windows(2).all(|w| w[1] >= w[0]));
-        assert!((s[59] - 1.0).abs() < 1e-9, "{}", s[59]);
+        assert!((s[9] - 1.0).abs() < 1e-9, "{}", s[9]);
+        let fast = hold(-1.0, 40.0, 1.0);
+        assert!(fast[9] > -0.8 && (fast[20] + 1.0).abs() < 1e-9, "{fast:?}");
     }
 
     #[test]
-    fn narrows_with_speed() {
-        let slow = *hold(1.0, 5.0, 2.0).last().unwrap();
-        let fast = *hold(1.0, 30.0, 2.0).last().unwrap();
-        let faster = *hold(-1.0, 60.0, 2.0).last().unwrap();
-        assert!(slow > 0.9 && fast < 0.3 && fast > 0.15, "{slow} {fast}");
-        assert!(-faster < fast && -faster > 0.1, "{faster}");
+    fn lock_narrows_to_the_tires_grip() {
+        let spec = coupe90();
+        let peak = spec.front.tire.peak_angle.atan();
+        assert_eq!(lock(&spec, 3.0), spec.steering.max_angle);
+        let (city, highway) = (lock(&spec, 13.4), lock(&spec, 26.8));
+        assert!(
+            city > highway && highway > MARGIN * peak,
+            "{city} {highway}"
+        );
+        assert!(highway < peak, "{highway}");
     }
 
     #[test]
@@ -90,7 +118,7 @@ mod tests {
             "{}",
             last.throttle
         );
-        for _ in 0..30 {
+        for _ in 0..10 {
             last = smooth(raw, &last, 10.0, 1.0 / 60.0);
         }
         assert_eq!(last.steer, 0.0);
