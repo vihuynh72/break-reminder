@@ -1,0 +1,340 @@
+//! Paths through each node from incoming lanes to the lanes they may take.
+
+use std::collections::HashMap;
+
+use glam::{DVec2, DVec3};
+use pitstop_map::graph::{
+    path_length, ConnId, Connection, LaneId, LaneKind, NodeId, RoadGraph, SegId, Turn,
+};
+
+use super::{ends_at, Context};
+use crate::sources::Osm;
+
+/// One segment end at a node, with its drive lanes left to right as a driver sees them.
+pub(crate) struct Approach {
+    pub seg: SegId,
+    pub at_to: bool,
+    pub way: i64,
+    pub lanes_in: Vec<LaneId>,
+    pub lanes_out: Vec<LaneId>,
+    /// Direction of travel arriving at the node, and leaving it.
+    pub dir_in: DVec2,
+    pub dir_out: DVec2,
+}
+
+fn flat(p: DVec3) -> DVec2 {
+    DVec2::new(p.x, p.z)
+}
+
+pub(crate) fn approaches(graph: &RoadGraph, ctx: &Context, n: NodeId) -> Vec<Approach> {
+    let node = &graph.nodes[n as usize];
+    ends_at(&graph.segments, n, &node.segments)
+        .into_iter()
+        .map(|(s, at_to)| {
+            let seg = &graph.segments[s as usize];
+            let drive = |ids: &[LaneId]| -> Vec<LaneId> {
+                ids.iter()
+                    .copied()
+                    .filter(|&l| graph.lanes[l as usize].kind == LaneKind::Drive)
+                    .collect()
+            };
+            let (lanes_in, lanes_out) = if at_to {
+                (drive(&seg.lanes_fwd), drive(&seg.lanes_back))
+            } else {
+                (drive(&seg.lanes_back), drive(&seg.lanes_fwd))
+            };
+            let c = &seg.centerline;
+            let k = c.len();
+            let toward = if at_to {
+                flat(c[k - 1] - c[k - 2])
+            } else {
+                flat(c[0] - c[1])
+            };
+            let dir_in = toward.normalize_or(DVec2::X);
+            Approach {
+                seg: s,
+                at_to,
+                way: ctx.end_ways[s as usize][usize::from(at_to)],
+                lanes_in,
+                lanes_out,
+                dir_in,
+                dir_out: -dir_in,
+            }
+        })
+        .collect()
+}
+
+/// Positive when `to` bends right of `from`.
+fn bend(from: DVec2, to: DVec2) -> f64 {
+    from.perp_dot(to).atan2(from.dot(to))
+}
+
+fn turn_of(angle: f64) -> Turn {
+    match angle {
+        a if a.abs() > 2.6 => Turn::UTurn,
+        a if a.abs() < 0.6 => Turn::Straight,
+        a if a > 0.0 => Turn::Right,
+        _ => Turn::Left,
+    }
+}
+
+/// `turn:lanes` values allow a movement: "slight" turns also count as straight on.
+fn allows(values: &[&str], turn: Turn) -> bool {
+    values.iter().any(|v| match (*v, turn) {
+        ("through" | "none" | "" | "merge_to_left" | "merge_to_right", Turn::Straight) => true,
+        ("left" | "sharp_left", Turn::Left) | ("right" | "sharp_right", Turn::Right) => true,
+        ("slight_left", Turn::Left | Turn::Straight)
+        | ("slight_right", Turn::Right | Turn::Straight) => true,
+        ("reverse", Turn::UTurn) => true,
+        _ => false,
+    })
+}
+
+/// A turn restriction from one way at a node: "only" or "no", onto which
+/// way, and which turn it names, if one.
+struct Rule {
+    only: bool,
+    to: i64,
+    turn: Option<Turn>,
+}
+
+/// Turn restrictions by (from way, via node).
+fn restrictions(osm: &Osm) -> HashMap<(i64, i64), Vec<Rule>> {
+    let mut out: HashMap<(i64, i64), Vec<Rule>> = HashMap::new();
+    for r in &osm.restrictions {
+        let Some(kind) = r
+            .tags
+            .get("restriction")
+            .or_else(|| r.tags.get("restriction:motorcar"))
+        else {
+            continue;
+        };
+        let role = |role: &str, kind: &str| {
+            r.members
+                .iter()
+                .find(|m| m.role == role && m.kind == kind)
+                .map(|m| m.id)
+        };
+        if let (Some(from), Some(via), Some(to)) =
+            (role("from", "way"), role("via", "node"), role("to", "way"))
+        {
+            let turn = match kind.split_once('_').map(|k| k.1) {
+                Some("left_turn") => Some(Turn::Left),
+                Some("right_turn") => Some(Turn::Right),
+                Some("straight_on") => Some(Turn::Straight),
+                Some("u_turn") => Some(Turn::UTurn),
+                _ => None,
+            };
+            out.entry((from, via)).or_default().push(Rule {
+                only: kind.starts_with("only_"),
+                to,
+                turn,
+            });
+        }
+    }
+    out
+}
+
+pub fn connect(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
+    let rules = restrictions(osm);
+    for n in 0..graph.nodes.len() as NodeId {
+        let apps = approaches(graph, ctx, n);
+        let first = graph.connections.len() as ConnId;
+        for a in &apps {
+            for (from, to, turn) in movements(graph, ctx, &rules, n, a, &apps) {
+                let conn = graph.connections.len() as ConnId;
+                let path = curve(graph, from, to, turn == Turn::UTurn);
+                graph.lanes[from as usize].outgoing.push(conn);
+                graph.connections.push(Connection {
+                    from,
+                    to,
+                    node: n,
+                    turn,
+                    length: path_length(&path),
+                    path,
+                    yields_to: Vec::new(),
+                    stop: false,
+                });
+            }
+        }
+        // Left turns give way to oncoming traffic going straight on or right.
+        let last = graph.connections.len() as ConnId;
+        let dirs: Vec<DVec2> = (first..last)
+            .map(|c| {
+                let p = &graph.lanes[graph.connections[c as usize].from as usize].path;
+                flat(p[p.len() - 1] - p[p.len() - 2]).normalize_or_zero()
+            })
+            .collect();
+        let dir_in = |c: ConnId| dirs[(c - first) as usize];
+        for c in first..last {
+            if graph.connections[c as usize].turn != Turn::Left {
+                continue;
+            }
+            let yields: Vec<ConnId> = (first..last)
+                .filter(|&o| {
+                    matches!(
+                        graph.connections[o as usize].turn,
+                        Turn::Straight | Turn::Right
+                    ) && dir_in(o).dot(dir_in(c)) < -0.5
+                })
+                .collect();
+            graph.connections[c as usize].yields_to = yields;
+        }
+    }
+}
+
+/// Lane pairs from approach `a` into the other approaches at node `n`.
+fn movements(
+    graph: &RoadGraph,
+    ctx: &Context,
+    rules: &HashMap<(i64, i64), Vec<Rule>>,
+    n: NodeId,
+    a: &Approach,
+    apps: &[Approach],
+) -> Vec<(LaneId, LaneId, Turn)> {
+    let k = a.lanes_in.len();
+    if k == 0 {
+        return Vec::new();
+    }
+    let dead_end = apps.len() == 1;
+    let rule = rules.get(&(a.way, ctx.node_keys[n as usize]));
+    let every: Vec<(&Approach, Turn)> = apps
+        .iter()
+        .filter(|b| !b.lanes_out.is_empty())
+        .filter(|b| dead_end || !(b.seg == a.seg && b.at_to == a.at_to))
+        .map(|b| (b, turn_of(bend(a.dir_in, b.dir_out))))
+        .collect();
+    let mut allowed: Vec<(&Approach, Turn)> = every
+        .iter()
+        .copied()
+        .filter(|&(b, t)| {
+            let Some(rs) = rule else { return true };
+            // Onto a way with one leg here the way says it all; a way that runs
+            // through the node needs the named turn to tell its legs apart.
+            let legs = |way: i64| {
+                apps.iter()
+                    .filter(|x| x.way == way && !x.lanes_out.is_empty())
+                    .count()
+            };
+            let hits =
+                |r: &Rule| r.to == b.way && (legs(r.to) <= 1 || r.turn.is_none_or(|k| k == t));
+            if rs.iter().any(|r| r.only) {
+                rs.iter().any(|r| r.only && hits(r))
+            } else {
+                !rs.iter().any(hits)
+            }
+        })
+        .collect();
+    // A restriction that leaves no way on at all does not fit our roads, as
+    // when it names a way we left out; ignore it rather than strand the lanes.
+    if allowed.is_empty() {
+        allowed = every;
+    }
+    // Sharp turns back are left out, unless they are the only way on, as at
+    // the end of a crossover between the halves of a divided road.
+    let mut moves: Vec<(&Approach, Turn)> = allowed
+        .iter()
+        .copied()
+        .filter(|(_, t)| dead_end || *t != Turn::UTurn)
+        .collect();
+    if moves.is_empty() {
+        moves = allowed;
+    }
+    // A two-way road that leads nowhere else, such as where a dropped service
+    // road went on, turns around.
+    if moves.is_empty() && !a.lanes_out.is_empty() {
+        moves.push((a, Turn::UTurn));
+    }
+    // Furthest left first, so leftmost lanes pair with left turns.
+    moves.sort_by(|x, y| bend(a.dir_in, x.0.dir_out).total_cmp(&bend(a.dir_in, y.0.dir_out)));
+
+    let way = ctx.ways.get(&a.way);
+    let key = match (graph.segments[a.seg as usize].oneway, a.at_to) {
+        (true, _) => "turn:lanes",
+        (false, true) => "turn:lanes:forward",
+        (false, false) => "turn:lanes:backward",
+    };
+    let marks: Option<Vec<Vec<&str>>> = way
+        .and_then(|w| w.tag(key))
+        .map(|v| {
+            v.split('|')
+                .map(|l| l.split(';').map(str::trim).collect())
+                .collect()
+        })
+        .filter(|m: &Vec<Vec<&str>>| m.len() == k);
+
+    let mut pairs = Vec::new();
+    for (b, turn) in &moves {
+        let cands: Vec<usize> = match &marks {
+            Some(m) => (0..k).filter(|&i| allows(&m[i], *turn)).collect(),
+            None if k == 1 => vec![0],
+            None => match turn {
+                Turn::Left | Turn::UTurn => vec![0],
+                Turn::Right => vec![k - 1],
+                Turn::Straight => (0..k).collect(),
+            },
+        };
+        let m = b.lanes_out.len();
+        let c = cands.len();
+        for (j, &i) in cands.iter().enumerate() {
+            let out = match turn {
+                Turn::Right => (m + j).saturating_sub(c).min(m - 1),
+                _ => j.min(m - 1),
+            };
+            pairs.push((a.lanes_in[i], b.lanes_out[out], *turn));
+        }
+        // Lanes that open on the right are reached from the rightmost lane.
+        if *turn == Turn::Straight && c > 0 && c < m {
+            pairs.extend((c..m).map(|o| (a.lanes_in[cands[c - 1]], b.lanes_out[o], *turn)));
+        }
+    }
+    // A lane the rules above leave stranded takes the nearest movement on its side.
+    for i in 0..k {
+        if pairs.iter().any(|p| p.0 == a.lanes_in[i]) || moves.is_empty() {
+            continue;
+        }
+        let pick = moves
+            .iter()
+            .find(|m| m.1 == Turn::Straight)
+            .unwrap_or(if 2 * i < k {
+                &moves[0]
+            } else {
+                &moves[moves.len() - 1]
+            });
+        let out = &pick.0.lanes_out;
+        pairs.push((a.lanes_in[i], out[i.min(out.len() - 1)], pick.1));
+    }
+    pairs.sort_unstable_by_key(|p| (p.0, p.1));
+    pairs.dedup_by_key(|p| (p.0, p.1));
+    pairs
+}
+
+/// A smooth path from the end of lane `from` to the start of lane `to`.
+fn curve(graph: &RoadGraph, from: LaneId, to: LaneId, uturn: bool) -> Vec<DVec3> {
+    let p = &graph.lanes[from as usize].path;
+    let q = &graph.lanes[to as usize].path;
+    let (a, b) = (p[p.len() - 1], q[0]);
+    let da = flat(a - p[p.len() - 2]).normalize_or_zero();
+    let db = flat(q[1] - b).normalize_or_zero();
+    let chord = flat(b - a).length();
+    let theta = da.angle_to(db).abs();
+    let mut l = if theta < 0.05 {
+        chord / 3.0
+    } else {
+        4.0 / 3.0 * (theta / 4.0).tan() * chord / (2.0 * (theta / 2.0).sin())
+    };
+    l = if uturn { l.max(4.0) } else { l.min(chord) };
+    let (c1, c2) = (flat(a) + da * l, flat(b) - db * l);
+    let steps = ((chord + l) / 2.0).ceil().clamp(4.0, 16.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let u = 1.0 - t;
+            let xz = flat(a) * u * u * u
+                + c1 * 3.0 * u * u * t
+                + c2 * 3.0 * u * t * t
+                + flat(b) * t * t * t;
+            DVec3::new(xz.x, a.y + (b.y - a.y) * t, xz.y)
+        })
+        .collect()
+}
