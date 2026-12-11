@@ -17,6 +17,8 @@ mod ways;
 #[cfg(test)]
 mod check;
 #[cfg(test)]
+mod drive;
+#[cfg(test)]
 mod svg;
 #[cfg(test)]
 mod tests;
