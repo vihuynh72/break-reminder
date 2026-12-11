@@ -332,6 +332,41 @@ fn bridge_over_a_street_gives_two_levels() {
     assert_eq!(on_deck.height, deck.height);
 }
 
+#[test]
+fn a_short_bridge_over_a_cut_stays_gentle() {
+    // Avenue A runs in a cut 6 m deep and 50 m wide; a street crosses it on
+    // a bridge mapped only 20 m long, its ends on the slopes of the cut.
+    let mut raw = town();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let z = dem.origin.y + (k / dem.cols) as f64 * dem.spacing;
+        *h -= (6.0 * (1.0 - (z.abs() - 15.0).max(0.0) / 10.0)).clamp(0.0, 6.0) as f32;
+    }
+    for (id, z) in [(40, -200.0), (41, -10.0), (42, 10.0), (43, 200.0)] {
+        raw.osm.nodes.insert(
+            id,
+            OsmNode {
+                pos: DVec2::new(75.0, z),
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    let street = [("highway", "residential")];
+    for (id, nodes, bridge) in [
+        (105, vec![40, 41], false),
+        (106, vec![41, 42], true),
+        (107, vec![42, 43], false),
+    ] {
+        let mut t = tags(&street);
+        if bridge {
+            t.insert("bridge".into(), "yes".into());
+        }
+        raw.osm.ways.push(OsmWay { id, nodes, tags: t });
+    }
+    let g = build_graph(&raw);
+    assert_eq!(check::steep_bridges(&g, 0.10).0, 0);
+}
+
 /// The sloped town with 0.6 m bumps every 50 m from west to east, too short
 /// for the roads to follow.
 fn bumpy_town() -> Raw {
@@ -445,6 +480,16 @@ fn signal_phases_never_conflict() {
     // Both avenues have four lanes, so lefts get their own phases.
     assert_eq!(g.signals[0].phases.len(), 4);
     assert_eq!(g.signals[0].cycle(), 90.0);
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+}
+
+#[test]
+fn every_signal_phase_has_time_to_go() {
+    // The divided avenue's junction has more phases than one cycle fits.
+    let g = build_graph(&split_junctions());
+    let phases = g.signals.iter().flat_map(|s| &s.phases);
+    assert!(phases.clone().count() > 0 && phases.clone().all(|p| p.green >= 7.0));
+    // Paths at one node closer than a car's width are never green together.
     assert_eq!(check::signal_conflicts(&g), vec![]);
 }
 
@@ -702,8 +747,10 @@ fn lanes_stay_in_line_where_their_count_changes() {
             if p.index == 0 && q.index == 0 {
                 assert!((a.z - b.z).abs() < 0.05, "{a} to {b}");
             }
-            // An added lane opens over at least 20 m.
+            // An added lane opens over at least 20 m, beside the lane before
+            // it rather than split off it.
             assert!(c.length >= 20.0, "{} m at {z}", c.length);
+            assert_eq!(g.lanes[c.from as usize].outgoing.len(), 1);
         }
     }
 }
@@ -711,7 +758,8 @@ fn lanes_stay_in_line_where_their_count_changes() {
 /// Builds the real downtown graph from the cache and reports on it. Set
 /// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
 /// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
-/// to a pack folder to write the graph into.
+/// to a pack folder to write the graph into. Set `PITSTOP_READ` to a pack
+/// folder to report on its graph instead, as one baked before.
 #[test]
 #[ignore]
 fn real_downtown() {
@@ -729,7 +777,10 @@ fn real_downtown() {
     .map(String::from);
     let raw = crate::load(&crate::Args::parse(args.into_iter()).unwrap()).unwrap();
     let start = std::time::Instant::now();
-    let g = build_graph(&raw);
+    let g = match std::env::var("PITSTOP_READ") {
+        Ok(dir) => (*Pack::open(dir).unwrap().graph()).clone(),
+        Err(_) => build_graph(&raw),
+    };
     let took = start.elapsed();
     report(&raw, &g, took);
     if let (Ok(dir), Ok(windows)) = (

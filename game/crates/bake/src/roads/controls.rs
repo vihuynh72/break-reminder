@@ -16,6 +16,10 @@ const REACH: f64 = 40.0;
 /// Signals closer than this share one timing, like the halves of a divided road.
 const GROUP: f64 = 60.0;
 const YELLOW: f32 = 4.0;
+/// Paths of connections closer than this touch: about a car's width.
+const CLEAR: f64 = 2.3;
+/// No phase is greener for less, however many a merged junction has.
+const MIN_GREEN: f32 = 7.0;
 const ALL_RED: f32 = 2.0;
 
 /// The nodes and approaches an OpenStreetMap node with a sign applies to:
@@ -209,7 +213,9 @@ fn signals(graph: &mut RoadGraph, ctx: &Context, by_node: &[Vec<ConnId>], mut no
                     Turn::Left | Turn::UTurn
                 )
             };
-            if protected {
+            // A one-lane approach turns left with the rest, or a car waiting
+            // to turn would hold up those behind it through their green.
+            if protected && a.lanes_in.len() > 1 {
                 units.push((
                     on_main(a),
                     true,
@@ -258,7 +264,7 @@ fn signals(graph: &mut RoadGraph, ctx: &Context, by_node: &[Vec<ConnId>], mut no
             let phases = phases
                 .iter()
                 .map(|(_, lefts, members)| {
-                    let span = cycle * share(*lefts) / total;
+                    let span = (cycle * share(*lefts) / total).max(MIN_GREEN + YELLOW + ALL_RED);
                     let connections = members
                         .iter()
                         .filter(|&&m| units[m].2 == n)
@@ -300,5 +306,10 @@ pub(crate) fn conflict(g: &RoadGraph, a: ConnId, b: ConnId) -> bool {
         let e = 0.5f64.min(l / 4.0);
         geom::cut(&p, e, l - e)
     };
-    ca.to == cb.to || geom::first_crossing(&inner(ca), &inner(cb)).is_some()
+    let (pa, pb) = (inner(ca), inner(cb));
+    // Paths that pass closer than a car's width touch even where they do not cross.
+    let near = geom::resample(&pa, 0.5)
+        .into_iter()
+        .any(|p| geom::project(&pb, p).1 < CLEAR);
+    ca.to == cb.to || near || geom::first_crossing(&pa, &pb).is_some()
 }

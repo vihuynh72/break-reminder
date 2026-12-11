@@ -7,13 +7,16 @@
 use std::collections::BTreeMap;
 
 use glam::DVec2;
-use pitstop_map::graph::RoadGraph;
+use pitstop_map::graph::{Control, RoadGraph};
 
 use super::geom;
 use crate::sources::Dem;
 
 /// The least height of a deck above a road it crosses.
 const CLEARANCE: f64 = 5.0;
+/// How far along an approach road a deck end looks for the top of the
+/// ground, and how far the road eases up to the deck.
+const APPROACH: f64 = 30.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct BridgeStats {
@@ -60,30 +63,31 @@ pub fn grade(
     for (&n, list) in &at {
         let node = &graph.nodes[n as usize];
         // Where roads off the bridge meet the chain, the deck starts at their
-        // height there, so it joins them without a step.
-        let (mut sum, mut count) = (0.0, 0.0);
+        // height there, so it joins them without a step; but no lower than
+        // the top of the embankment or cut they lead along, as a mapped
+        // bridge may end on its slope.
+        let ground = geom::height(dem, DVec2::new(node.pos.x, node.pos.z));
+        let (mut sum, mut count, mut top) = (0.0, 0.0, ground);
         for &r in &node.segments {
             let (r, segment) = (r as usize, &graph.segments[r as usize]);
             if segment.bridge || heights[r].is_empty() {
                 continue;
             }
-            for (end, y) in [
-                (segment.from, heights[r][0]),
-                (segment.to, heights[r][heights[r].len() - 1]),
+            for (end, y, at_to) in [
+                (segment.from, heights[r][0], false),
+                (segment.to, heights[r][heights[r].len() - 1], true),
             ] {
                 if end == n {
                     (sum, count) = (sum + y, count + 1.0);
+                    top = top.max(highest(dem, &centers[r], at_to));
                 }
             }
         }
         vertex.insert(n, y.len());
-        y.push(if count > 0.0 {
-            sum / count
-        } else {
-            geom::height(dem, DVec2::new(node.pos.x, node.pos.z))
-        });
-        // Held where another road meets the chain or it ends.
-        held.push(list.len() < 2 || count > 0.0);
+        y.push(if count > 0.0 { sum / count } else { ground }.max(top));
+        // Held where another road meets the chain or it ends, but not where
+        // the map edge cuts it: the deck goes on past there.
+        held.push(list.len() < 2 && node.control != Control::Closure || count > 0.0);
     }
     // Along each bridge segment: meters from `from` and the point there.
     let mut along: Vec<Vec<(f64, usize)>> = Vec::new();
@@ -141,6 +145,18 @@ pub fn grade(
 
     for (&n, &v) in &vertex {
         graph.nodes[n as usize].pos.y = y[v];
+        // Roads off the bridge rise to meet the deck end.
+        for &r in &graph.nodes[n as usize].segments {
+            let (r, segment) = (r as usize, &graph.segments[r as usize]);
+            if segment.bridge || heights[r].len() < 2 {
+                continue;
+            }
+            for (end, at_to) in [(segment.from, false), (segment.to, true)] {
+                if end == n {
+                    lift(&centers[r], &mut heights[r], at_to, y[v]);
+                }
+            }
+        }
     }
     for (&s, list) in bridges.iter().zip(&along) {
         let mut u = starts[s];
@@ -155,6 +171,41 @@ pub fn grade(
         }
     }
     stats
+}
+
+/// The highest ground along `line` within `APPROACH` meters of its start,
+/// or of its end when `at_end`.
+fn highest(dem: &Dem, line: &[DVec2], at_end: bool) -> f64 {
+    let line: Vec<DVec2> = if at_end {
+        line.iter().rev().copied().collect()
+    } else {
+        line.to_vec()
+    };
+    let reach = APPROACH.min(geom::length(&line));
+    (0..=(reach / 2.0) as usize)
+        .map(|i| geom::height(dem, geom::at(&line, i as f64 * 2.0).0))
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Raises the heights `h` along `line` to `to` at its start, or at its end
+/// when `at_end`, easing back to where they were over `APPROACH` meters or
+/// the whole line, whichever is shorter.
+fn lift(line: &[DVec2], h: &mut [f64], at_end: bool, to: f64) {
+    let k = if at_end { h.len() - 1 } else { 0 };
+    let up = to - h[k];
+    if up <= 0.0 {
+        return;
+    }
+    let mut s = vec![0.0];
+    for w in line.windows(2) {
+        s.push(s[s.len() - 1] + w[0].distance(w[1]));
+    }
+    let len = s[s.len() - 1];
+    let ease = APPROACH.min(len).max(1e-9);
+    for (y, &s) in h.iter_mut().zip(&s) {
+        let from_end = if at_end { len - s } else { s };
+        *y += up * (1.0 - from_end / ease).max(0.0);
+    }
 }
 
 /// Settles every free point at the weighted mean of its neighbours,
