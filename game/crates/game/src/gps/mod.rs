@@ -2,7 +2,7 @@
 //! corner such as "1st and Santa Clara", a building, a park or a
 //! neighborhood, or pick a suggestion, and the quickest route there shows
 //! on the mini-map, with the next turn above it and a beam of light over the
-//! place. Leaving the route plans a new one; Backspace ends it.
+//! place. Leaving the route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
@@ -62,6 +62,7 @@ impl Plugin for GpsPlugin {
         app.insert_resource(RoadWays(ways))
             .insert_resource(Loading(Mutex::new(loaded)))
             .init_resource::<Nav>()
+            .init_resource::<NextTurn>()
             .init_resource::<SearchBox>()
             .add_systems(
                 Startup,
@@ -91,6 +92,11 @@ impl Plugin for GpsPlugin {
 /// The ways of the road graph, for routes.
 #[derive(Resource)]
 pub struct RoadWays(pub Ways);
+
+/// Meters to the middle of the intersection of the turn the panel shows,
+/// while it shows one, so the mini-map can leave out the same cross street.
+#[derive(Resource, Default, PartialEq)]
+pub struct NextTurn(pub Option<f64>);
 
 #[derive(Resource)]
 struct Loading(Mutex<mpsc::Receiver<Places>>);
@@ -146,6 +152,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The next manoeuvre not yet passed: at worst, the arrival.
+    pub fn next(&self) -> &Maneuver {
+        let next = self.steps.iter().find(|m| m.at > self.done - 3.0);
+        next.or(self.steps.last())
+            .expect("a route ends in an arrival")
+    }
+
     /// Meters and seconds still to go.
     pub fn left(&self) -> (f64, f64) {
         let meters = (self.line.length() - self.done).max(0.0);

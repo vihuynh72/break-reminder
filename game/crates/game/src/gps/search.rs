@@ -38,7 +38,7 @@ pub struct SearchBox {
     pub pick: usize,
     /// What the box lists, and the heading of the group each row opens.
     pub rows: Vec<(Choice, Option<&'static str>)>,
-    /// Chosen with Return or Backspace, for `pick` to act on.
+    /// Chosen with Return or Command-Delete, for `pick` to act on.
     chosen: Option<Choice>,
     /// The rows need finding again.
     stale: bool,
@@ -62,6 +62,9 @@ pub(super) fn keys(
     mut search: ResMut<SearchBox>,
 ) {
     let was_open = search.open;
+    // Ending the route takes Command-Delete, as macOS deletes things, so a
+    // stray key while driving never does it.
+    let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
     for event in events.read() {
         if event.state != ButtonState::Pressed {
             continue;
@@ -69,7 +72,9 @@ pub(super) fn keys(
         if !search.open {
             match event.key_code {
                 KeyCode::Slash => search.show(""),
-                KeyCode::Backspace if !event.repeat => search.chosen = Some(Choice::End),
+                KeyCode::Backspace if command && !event.repeat => {
+                    search.chosen = Some(Choice::End);
+                }
                 _ => {}
             }
             continue;
@@ -324,7 +329,7 @@ pub(super) fn spawn(mut commands: Commands) {
                         key_cap(hints, "UP  DOWN", "choose");
                         key_cap(hints, "RETURN", "go");
                         key_cap(hints, "ESC", "close");
-                        key_cap(hints, "DELETE", "end route");
+                        key_cap(hints, "CMD DELETE", "end route");
                     });
             });
         });
@@ -512,4 +517,68 @@ pub(super) fn show(
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::{message::Messages, system::RunSystemOnce};
+
+    /// A world with the keyboard as the search box sees it.
+    fn keyboard() -> World {
+        let mut world = World::new();
+        world.init_resource::<Messages<KeyboardInput>>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<SearchBox>();
+        world
+    }
+
+    /// Presses a key, typing `text`, as the input plugin would, and lets the
+    /// search box read it.
+    fn press(world: &mut World, code: KeyCode, key: Key, text: Option<&str>) {
+        world.resource_mut::<ButtonInput<KeyCode>>().press(code);
+        world.write_message(KeyboardInput {
+            key_code: code,
+            logical_key: key,
+            state: ButtonState::Pressed,
+            text: text.map(Into::into),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        world.run_system_once(keys).unwrap();
+        // Each run reads from the start; the game's one reader reads on.
+        world.resource_mut::<Messages<KeyboardInput>>().clear();
+    }
+
+    fn letter(world: &mut World, code: KeyCode, c: &str) {
+        press(world, code, Key::Character(c.into()), Some(c));
+    }
+
+    #[test]
+    fn typing_never_drives_and_ending_takes_command_delete() {
+        let mut world = keyboard();
+        // A bare Delete while driving ends nothing; Command-Delete does.
+        press(&mut world, KeyCode::Backspace, Key::Backspace, None);
+        assert_eq!(world.resource::<SearchBox>().chosen, None);
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::SuperLeft);
+        press(&mut world, KeyCode::Backspace, Key::Backspace, None);
+        assert_eq!(world.resource::<SearchBox>().chosen, Some(Choice::End));
+
+        // While the box is open, W and A type and reach nothing else.
+        let mut world = keyboard();
+        letter(&mut world, KeyCode::Slash, "/");
+        assert!(world.resource::<SearchBox>().open);
+        letter(&mut world, KeyCode::KeyW, "w");
+        letter(&mut world, KeyCode::KeyA, "a");
+        let keys = world.resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::KeyW) && !keys.pressed(KeyCode::KeyA));
+        assert_eq!(world.resource::<SearchBox>().text, "wa");
+        // Escape closes the box, and nothing else sees it.
+        press(&mut world, KeyCode::Escape, Key::Escape, None);
+        assert!(!world.resource::<SearchBox>().open);
+        let keys = world.resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.just_pressed(KeyCode::Escape));
+    }
 }
