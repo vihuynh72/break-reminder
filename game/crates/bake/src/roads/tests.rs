@@ -746,7 +746,8 @@ fn lanes_stay_in_line_where_their_count_changes() {
 /// Builds the real downtown graph from the cache and reports on it. Set
 /// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
 /// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
-/// to a pack folder to write the graph into.
+/// to a pack folder to write the graph into. Set `PITSTOP_READ` to a pack
+/// folder to report on its graph instead, as one baked before.
 #[test]
 #[ignore]
 fn real_downtown() {
@@ -764,7 +765,10 @@ fn real_downtown() {
     .map(String::from);
     let raw = crate::load(&crate::Args::parse(args.into_iter()).unwrap()).unwrap();
     let start = std::time::Instant::now();
-    let g = build_graph(&raw);
+    let g = match std::env::var("PITSTOP_READ") {
+        Ok(dir) => (*Pack::open(dir).unwrap().graph()).clone(),
+        Err(_) => build_graph(&raw),
+    };
     let took = start.elapsed();
     report(&raw, &g, took);
     if let (Ok(dir), Ok(windows)) = (

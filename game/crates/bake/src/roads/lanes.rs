@@ -324,8 +324,9 @@ impl Trees {
         }
         sides.map(|mut v| {
             v.sort_by(f64::total_cmp);
-            let median = *v.get(v.len() / 2)?;
-            (v.len() >= 2 && median > ISLAND).then_some(median - CLEAR)
+            // The nearer of two rows on a side, but not one odd tree.
+            let near = *v.get(v.len() / 4)?;
+            (v.len() >= 2 && near > ISLAND).then_some(near - CLEAR)
         })
     }
 }
