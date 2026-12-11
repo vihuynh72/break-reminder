@@ -68,14 +68,15 @@ def arm(p0, p1, w, h, material, name="arm"):
 def build(M):
     """(mirror quads by node name, housings for the body, housing for the interior)"""
     quads, outside, inside = {}, [], []
-    for side, sx, x, z in (("left", -1, 0.965, 0.932), ("right", 1, 1.0, 0.935)):
+    for side, sx, x, z in (("left", -1, 0.965, 0.932), ("right", 1, 1.02, 0.935)):
         # Placed by ray casts from the eye: the right one sits further out to clear the
-        # A-pillar trim and the dash top, about 50 degrees right of straight ahead.
+        # A-pillar trim and the dash top, about 50 degrees right of straight ahead. The
+        # arm runs low, under the glass as the driver sees it.
         c = Vector((sx * x, 0.43, z))
         n, u, v = aim(c, (sx * 0.10, -1, -0.02))
         quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.18, 0.10, M["mirror"])
         outside.append(pod("mirror_pod", c, n, u, v, 0.18, 0.10, 0.09, M["paint"]))
-        outside.append(arm((sx * 0.75, 0.50, 0.89), (sx * (x - 0.035), 0.475, z - 0.027), 0.07, 0.026, M["trim"]))
+        outside.append(arm((sx * 0.75, 0.50, 0.865), (sx * (x - 0.035), 0.475, z - 0.045), 0.07, 0.026, M["trim"]))
     # High and forward under the glass, so it hangs above the road ahead, not over it.
     c = Vector((0.0, -0.03, 1.14))
     n, u, v = aim(c, (0, -1, -0.02))
