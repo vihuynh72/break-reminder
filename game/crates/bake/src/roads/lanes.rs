@@ -1,0 +1,310 @@
+//! How many lanes a road has and how wide they are: from the tags, else from
+//! the city's curb-to-curb width, else from the road class.
+
+use std::collections::HashMap;
+
+use glam::DVec2;
+use pitstop_map::graph::{LaneKind, RoadClass};
+
+use super::geom;
+use super::ways::Way;
+use crate::sources::Street;
+
+pub const LANE: f32 = 3.3;
+pub const MOTORWAY_LANE: f32 = 3.6;
+pub const PARKING: f32 = 2.4;
+
+/// One strip across the road.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slot {
+    /// `None` for space no lane uses, such as a shared turn lane.
+    pub kind: Option<LaneKind>,
+    pub width: f32,
+    pub forward: bool,
+}
+
+/// The road across, from the left curb to the right curb looking forward.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout(pub Vec<Slot>);
+
+impl Layout {
+    pub fn width(&self) -> f32 {
+        self.0.iter().map(|s| s.width).sum()
+    }
+}
+
+fn lane_width(class: RoadClass) -> f32 {
+    if class == RoadClass::Motorway {
+        MOTORWAY_LANE
+    } else {
+        LANE
+    }
+}
+
+/// Drive lanes forward and back from the tags, if they say.
+pub fn tagged(way: &Way) -> Option<(usize, usize, usize)> {
+    let num = |k: &str| way.tag(k).and_then(|v| v.trim().parse::<usize>().ok());
+    let both = num("lanes:both_ways").unwrap_or(0);
+    let (f, b) = (num("lanes:forward"), num("lanes:backward"));
+    let (f, b) = if way.reversed { (b, f) } else { (f, b) };
+    if way.oneway {
+        return num("lanes").or(f).map(|n| (n.max(1), 0, 0));
+    }
+    match (f, b, num("lanes")) {
+        (Some(f), Some(b), _) => Some((f.max(1), b.max(1), both)),
+        (Some(f), None, Some(n)) if n > f + both => Some((f, n - f - both, both)),
+        (None, Some(b), Some(n)) if n > b + both => Some((n - b - both, b, both)),
+        (_, _, Some(n)) => {
+            let n = n.saturating_sub(both).max(2);
+            Some((n - n / 2, n / 2, both))
+        }
+        _ => None,
+    }
+}
+
+/// Meters of curb-to-curb width per lane and meters not used by lanes, by
+/// class and one-way, fitted to the tagged roads downtown. The widths
+/// overlap a lot between lane counts, so this matches the tags on only
+/// about half of them; tags win wherever they exist.
+fn fit(class: RoadClass, oneway: bool) -> (f32, f32) {
+    match (class, oneway) {
+        (RoadClass::Motorway, _) => (3.6, 6.0),
+        (RoadClass::Arterial, true) => (5.0, 1.0),
+        (RoadClass::Arterial, false) => (3.3, 8.5),
+        (RoadClass::Collector, true) => (6.5, 0.5),
+        (RoadClass::Collector, false) => (3.5, 10.0),
+        (RoadClass::Ramp, _) => (6.0, 10.0),
+        (RoadClass::Residential | RoadClass::Service, true) => (5.2, 8.5),
+        (RoadClass::Residential | RoadClass::Service, false) => (6.0, 3.0),
+    }
+}
+
+/// Drive lanes forward and back for a curb-to-curb `width`, parking lanes
+/// (per side on two-way roads), and whether a shared turn lane runs down the
+/// middle, which an odd count on a two-way road means.
+pub fn from_width(width: f32, class: RoadClass, oneway: bool) -> (usize, usize, usize, bool) {
+    let (step, unused) = fit(class, oneway);
+    let min = if oneway { 1 } else { 2 };
+    let max = if oneway {
+        max_per_dir(class)
+    } else {
+        2 * max_per_dir(class) + 1
+    };
+    let n = (((width - unused) / step).round().max(0.0) as usize).clamp(min, max);
+    let lane = lane_width(class);
+    let parks = !matches!(class, RoadClass::Motorway | RoadClass::Ramp);
+    let room = width - n as f32 * lane;
+    if oneway {
+        let parking = if parks {
+            ((room / PARKING) as usize).min(2)
+        } else {
+            0
+        };
+        (n, 0, parking, false)
+    } else {
+        let parking = usize::from(parks && room >= 2.0 * PARKING);
+        (n / 2, n / 2, parking, n % 2 == 1)
+    }
+}
+
+fn max_per_dir(class: RoadClass) -> usize {
+    match class {
+        RoadClass::Motorway => 6,
+        RoadClass::Arterial => 4,
+        RoadClass::Collector | RoadClass::Ramp => 2,
+        RoadClass::Residential | RoadClass::Service => 1,
+    }
+}
+
+/// Drive lanes forward and back when nothing else says.
+pub fn defaults(class: RoadClass, oneway: bool) -> (usize, usize) {
+    let n = match class {
+        RoadClass::Motorway => 3,
+        RoadClass::Arterial => 2,
+        _ => 1,
+    };
+    if oneway {
+        (n, 0)
+    } else {
+        (n, n)
+    }
+}
+
+/// The lanes of an edge of `way`, given the curb-to-curb width the city
+/// gives for it, if any.
+pub fn layout(way: &Way, city_width: Option<f32>) -> Layout {
+    let w = lane_width(way.class);
+    let parks = !matches!(way.class, RoadClass::Motorway | RoadClass::Ramp);
+    let (f, b, middle, parking) = match (tagged(way), city_width) {
+        (Some((f, b, both)), cw) => {
+            let left = cw.unwrap_or(0.0) - (f + b + both) as f32 * w;
+            let parking = if parks {
+                ((left / PARKING) as usize).min(2)
+            } else {
+                0
+            };
+            (f, b, both, parking)
+        }
+        (None, Some(cw)) => {
+            let (f, b, p, middle) = from_width(cw, way.class, way.oneway);
+            (
+                f,
+                b,
+                usize::from(middle),
+                if way.oneway { p } else { p * 2 },
+            )
+        }
+        (None, None) => {
+            let (f, b) = defaults(way.class, way.oneway);
+            (f, b, 0, 0)
+        }
+    };
+    let slot = |kind, width, forward| Slot {
+        kind,
+        width,
+        forward,
+    };
+    let (drive, park) = (Some(LaneKind::Drive), Some(LaneKind::Parking));
+    // Parking takes the right-hand curb first, then the left one.
+    let mut slots = Vec::new();
+    if parking == 2 {
+        slots.push(slot(park, PARKING, way.oneway));
+    }
+    slots.extend((0..b).map(|_| slot(drive, w, false)));
+    if middle > 0 {
+        slots.push(slot(None, middle as f32 * w, true));
+    }
+    slots.extend((0..f).map(|_| slot(drive, w, true)));
+    if parking >= 1 {
+        slots.push(slot(park, PARKING, true));
+    }
+    Layout(slots)
+}
+
+/// City street segments by grid cell, for matching them to edges.
+pub struct CityIndex<'a> {
+    streets: &'a [Street],
+    cells: HashMap<(i32, i32), Vec<usize>>,
+}
+
+const CELL: f64 = 50.0;
+
+fn cell(p: DVec2) -> (i32, i32) {
+    ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
+}
+
+impl<'a> CityIndex<'a> {
+    pub fn new(streets: &'a [Street]) -> Self {
+        let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, s) in streets.iter().enumerate() {
+            for path in &s.paths {
+                for p in geom::resample(path, CELL / 2.0) {
+                    let list = cells.entry(cell(p)).or_default();
+                    if list.last() != Some(&i) {
+                        list.push(i);
+                    }
+                }
+            }
+        }
+        CityIndex { streets, cells }
+    }
+
+    /// The curb-to-curb width the city gives for a road along `points`.
+    pub fn width(&self, points: &[DVec2], name: &str, oneway: bool) -> Option<f32> {
+        let (street, dist) = self.find(points, name)?;
+        // A one-way road well off the city's centerline is one half of a
+        // divided road, and the city's width covers both halves.
+        let w = street.width? as f32;
+        Some(if oneway && dist > 4.0 { w / 2.0 } else { w })
+    }
+
+    /// The city segment that runs along `points` near their middle: parallel,
+    /// within 15 m, and named alike when both have a name; and how far off it is.
+    pub fn find(&self, points: &[DVec2], name: &str) -> Option<(&'a Street, f64)> {
+        let (mid, dir) = geom::at(points, geom::length(points) / 2.0);
+        let (cx, cy) = cell(mid);
+        let name = normalize(name);
+        let mut best: Option<(f64, &Street)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for &i in self.cells.get(&(cx + dx, cy + dy)).into_iter().flatten() {
+                    let s = &self.streets[i];
+                    for path in &s.paths {
+                        let (along, dist) = geom::project(path, mid);
+                        let (_, d) = geom::at(path, along);
+                        if dist > 15.0 || d.dot(dir).abs() < 0.9 {
+                            continue;
+                        }
+                        let named = !name.is_empty() && !s.name.is_empty();
+                        if named && normalize(&s.name) != name {
+                            continue;
+                        }
+                        if best.is_none_or(|b| dist < b.0) {
+                            best = Some((dist, s));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.1, b.0))
+    }
+}
+
+/// Street names in one spelling: "South 1st Street" and "S 1st St" agree.
+pub fn normalize(name: &str) -> String {
+    name.to_lowercase()
+        .split_whitespace()
+        .map(|w| match w.trim_matches('.') {
+            "north" => "n",
+            "south" => "s",
+            "east" => "e",
+            "west" => "w",
+            "street" => "st",
+            "avenue" => "ave",
+            "boulevard" => "blvd",
+            "road" => "rd",
+            "drive" => "dr",
+            "lane" => "ln",
+            "court" => "ct",
+            "place" => "pl",
+            "parkway" => "pkwy",
+            "expressway" => "expy",
+            "highway" => "hwy",
+            "circle" => "cir",
+            "terrace" => "ter",
+            "square" => "sq",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_compare_across_spellings() {
+        assert_eq!(normalize("South 1st Street"), normalize("S 1st St"));
+        assert_ne!(normalize("North 1st Street"), normalize("S 1st St"));
+    }
+
+    #[test]
+    fn width_gives_lanes_and_parking() {
+        // A 40 ft residential street: one lane each way and parking both sides.
+        assert_eq!(
+            from_width(12.2, RoadClass::Residential, false),
+            (1, 1, 1, false)
+        );
+        // A 68 ft arterial: two lanes each way and parking both sides.
+        assert_eq!(
+            from_width(20.7, RoadClass::Arterial, false),
+            (2, 2, 1, false)
+        );
+        // A 60 ft arterial: one lane each way and a shared turn lane.
+        assert_eq!(
+            from_width(18.3, RoadClass::Arterial, false),
+            (1, 1, 1, true)
+        );
+    }
+}
