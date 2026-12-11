@@ -74,6 +74,7 @@ mod city_hall;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
 mod park_avenue_towers;
+mod performing_arts;
 mod tower_hall;
 
 use super::{corner, Geometry, Part};
@@ -98,6 +99,7 @@ const LANDMARKS: &[Landmark] = &[
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
     bank_of_italy::BANK_OF_ITALY,
+    performing_arts::PERFORMING_ARTS,
 ];
 
 pub struct Landmark {
