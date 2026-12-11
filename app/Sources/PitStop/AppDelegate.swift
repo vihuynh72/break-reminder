@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let game {
             game.show(
                 mode: .break, breakSeconds: Int(settings.breakLength), graceSeconds: Int(settings.grace),
-                settings: settings.forGame)
+                settings: settings.forGame())
         } else {
             showFallback()
         }

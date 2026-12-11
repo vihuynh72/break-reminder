@@ -39,13 +39,38 @@ final class GameProtocolTests: XCTestCase {
             settings.tractionControl = false
             settings.steerAssist = false
             settings.autoClutch = false
-            let line = try ToGame.settings(settings.forGame).line()
+            let line = try ToGame.settings(settings.forGame(chip: "Apple M3")).line()
             for part in [
                 #""traffic":"\#(traffic.rawValue)""#, #""volume":0.5"#, #""abs":false"#,
                 #""traction_control":false"#, #""steer_assist":false"#, #""auto_clutch":false"#,
                 #""quality":"medium""#,
             ] {
                 XCTAssertTrue(line.contains(part), "\(part) missing from \(line)")
+            }
+        }
+    }
+
+    func testAutomaticGraphicsFollowsTheChip() {
+        let expected: [String: Quality] = [
+            "Apple M1": .low, "Apple M2": .low, "Apple M1 Pro": .medium, "Apple M2 Max": .medium,
+            "Apple M3": .medium, "Apple M4 Pro": .medium, "Apple M5": .medium, "": .medium,
+            "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz": .medium,
+        ]
+        for (chip, quality) in expected {
+            XCTAssertEqual(Quality.automatic(chip: chip), quality, chip)
+        }
+    }
+
+    func testChosenGraphicsKeepTheirMeaningAndTheMessageNeverSaysAutomatic() throws {
+        for (choice, quality) in [(GraphicsChoice.low, Quality.low), (.medium, .medium), (.high, .high)] {
+            XCTAssertEqual(choice.resolved(chip: "Apple M1"), quality)
+        }
+        for choice in GraphicsChoice.allCases {
+            for chip in ["Apple M1", "Apple M3", ""] {
+                var settings = Settings()
+                settings.quality = choice
+                let line = try ToGame.settings(settings.forGame(chip: chip)).line()
+                XCTAssertFalse(line.contains("automatic"), line)
             }
         }
     }
