@@ -28,6 +28,10 @@ pub(crate) struct Net {
     /// Connections from the same lane, with how far along them a car's rear
     /// must be before it is clear of this one.
     pub siblings: Vec<Vec<(ConnId, f64)>>,
+    /// Lanes whose waiting cars each connection's path passes too close to
+    /// (see `signals::Brushes`), and the same by lane.
+    pub brushes: Vec<Vec<(LaneId, f64)>>,
+    pub brushed_by: Vec<Vec<(ConnId, f64)>>,
 }
 
 impl Net {
@@ -49,7 +53,13 @@ impl Net {
             .iter()
             .map(|c| (TURN_ACCEL / curvature(&c.path).max(1e-6)).sqrt())
             .collect();
-        let (conflicts, siblings) = crate::signals::conflicts(&g);
+        let (conflicts, siblings, brushes) = crate::signals::conflicts(&g);
+        let mut brushed_by = vec![Vec::new(); g.lanes.len()];
+        for (k, near) in brushes.iter().enumerate() {
+            for &(lane, depth) in near {
+                brushed_by[lane as usize].push((k as ConnId, depth));
+            }
+        }
         let mut node_in = vec![Vec::new(); g.nodes.len()];
         for (id, lane) in g.lanes.iter().enumerate() {
             let seg = &g.segments[lane.segment as usize];
@@ -70,6 +80,8 @@ impl Net {
             doomed,
             conflicts,
             siblings,
+            brushes,
+            brushed_by,
         }
     }
 
@@ -128,6 +140,7 @@ impl Net {
     /// it or has priority over it.
     pub fn busy(&self, c: ConnId) -> bool {
         !self.conflicts[c as usize].is_empty()
+            || !self.brushes[c as usize].is_empty()
             || !self.g.connections[c as usize].yields_to.is_empty()
     }
 

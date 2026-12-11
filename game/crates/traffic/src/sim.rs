@@ -168,6 +168,20 @@ impl TrafficSim {
         for (i, v) in self.vehicles.iter().enumerate() {
             let (key, idx) = (self.net.key(v.d.edge), i as u32);
             self.index.push(Entry { key, s: v.d.s, idx });
+            // The rear may still be on the edges just driven.
+            let mut beyond = v.d.s;
+            for &past in v.d.trail.iter().map_while(|e| e.as_ref()) {
+                if beyond >= f64::from(v.length) {
+                    break;
+                }
+                let s = self.net.len(past) + beyond;
+                self.index.push(Entry {
+                    key: self.net.key(past),
+                    s,
+                    idx: idx | GHOST,
+                });
+                beyond = s;
+            }
             // A car moving over still blocks its old lane until it is clear of it.
             if let (Some(old), Edge::Lane(now)) = (v.d.from_lane, v.d.edge) {
                 let ratio = self.net.len(Edge::Lane(old)) / self.net.len(Edge::Lane(now));
@@ -262,8 +276,14 @@ impl TrafficSim {
             let car = self.car(e);
             nearer(&mut best, e.s - f64::from(car.length) - d.s, car.speed);
         }
-        if let Edge::Conn(c) = d.edge {
-            self.blockers(c, -d.s, d.s, &mut best);
+        // Just through a connection, cars that took one beside it still count.
+        match (d.edge, d.trail[0]) {
+            (Edge::Conn(c), _) => self.blockers(c, -d.s, d.s, &mut best),
+            (Edge::Lane(_), Some(Edge::Conn(c))) => {
+                let along = self.net.len(Edge::Conn(c)) + d.s;
+                self.blockers(c, -along, along, &mut best);
+            }
+            _ => {}
         }
         // While still straddling its old lane, the car ahead there counts too.
         if let (Some(old), Edge::Lane(now)) = (d.from_lane, d.edge) {
@@ -291,10 +311,16 @@ impl TrafficSim {
         while dist < gap && dist < far {
             let next = match edge {
                 Edge::Conn(c) => Edge::Lane(self.net.to(c)),
-                Edge::Lane(_) => {
+                Edge::Lane(l) => {
+                    // Stay clear of a crossing path that passes close to the line.
+                    let me = &self.vehicles[i].d;
+                    let used =
+                        |&&(k, _): &&(ConnId, f64)| self.holders[k as usize] > 0 && !me.holds(k);
+                    let near = self.net.brushed_by[l as usize].iter().filter(used);
+                    let keep = near.map(|&(_, depth)| depth).fold(0.0, f64::max);
                     let c = self.vehicles[i].d.route.get(k).copied();
-                    if !c.is_some_and(|c| self.line(i, c, k, dist, t)) {
-                        (gap, speed, wall) = (dist, 0.0, true);
+                    if !c.is_some_and(|c| self.line(i, c, k, dist, keep, t)) {
+                        (gap, speed, wall) = ((dist - keep).max(0.0), 0.0, true);
                         break;
                     }
                     let c = c.unwrap_or_default();
@@ -326,14 +352,19 @@ impl TrafficSim {
         }
     }
 
-    /// Cars on connections from the same lane as `c` whose rears still block
-    /// it, `base` meters on from the start of `c`, with fronts beyond `past`.
+    /// Cars that took a connection from the same lane as `c`, on it or just
+    /// past it, whose rears still block `c`: `base` meters on from the start
+    /// of `c`, with fronts beyond `past`.
     fn blockers(&self, c: ConnId, base: f64, past: f64, best: &mut (f64, f64)) {
         for &(sib, shared) in &self.net.siblings[c as usize] {
-            if let Some(e) = self.range(Edge::Conn(sib)).last() {
+            let len = self.net.len(Edge::Conn(sib));
+            let after = Edge::Lane(self.net.to(sib));
+            let on = self.range(Edge::Conn(sib)).last().map(|e| (e.s, e));
+            let beyond = self.range(after).last().map(|e| (len + e.s, e));
+            for (front, e) in on.into_iter().chain(beyond) {
                 let car = self.car(e);
-                let rear = e.s - f64::from(car.length);
-                if rear < shared && e.s > past {
+                let rear = front - f64::from(car.length);
+                if rear < shared && front > past {
                     nearer(best, base + rear, car.speed);
                 }
             }
@@ -415,7 +446,10 @@ impl TrafficSim {
             let over = d.s - net.len(d.edge);
             let next = match d.edge {
                 Edge::Lane(_) => match d.route.pop_front() {
-                    Some(c) => Edge::Conn(c),
+                    Some(c) => {
+                        d.stopped_at = None;
+                        Edge::Conn(c)
+                    }
                     None => {
                         d.s = net.len(d.edge);
                         break;
