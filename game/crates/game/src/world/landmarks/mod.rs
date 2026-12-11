@@ -70,6 +70,7 @@
 
 mod arena;
 mod bank_of_italy;
+mod cathedral_basilica;
 mod city_hall;
 mod diridon_station;
 mod king_library;
@@ -108,6 +109,7 @@ const LANDMARKS: &[Landmark] = &[
     diridon_station::DIRIDON_STATION,
     plaza_hotel::PLAZA_HOTEL,
     king_library::KING_LIBRARY,
+    cathedral_basilica::CATHEDRAL,
 ];
 
 pub struct Landmark {
