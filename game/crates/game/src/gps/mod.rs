@@ -1,14 +1,30 @@
-//! Navigation: places to drive to, routes there and guidance along them.
+//! Navigation. `/` opens a search box over the game: type a street, a
+//! corner such as "1st and Santa Clara", a building, a park or a
+//! neighborhood, or pick a suggestion, and the quickest route there shows
+//! on the mini-map, with the next turn above it and a beam of light over the
+//! place. Leaving the route plans a new one; Backspace ends it.
+//!
+//! `--goto <query>` sets out for the best match at the start, and
+//! `--search <query>` opens the box with that typed, for picture runs.
 
 mod guide;
 pub mod places;
 
+use crate::car::{Lanes, Player};
+use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
-use bevy::math::{DVec2, DVec3};
+use crate::world::{Roads, WorldSource};
+use crate::Args;
+use bevy::{
+    light::NotShadowCaster,
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use guide::Maneuver;
-use pitstop_map::{graph::RoadGraph, index::LaneIndex};
-use places::Target;
+use pitstop_map::{graph::RoadGraph, index::LaneIndex, tile::tile_of};
+use places::{Places, Target};
 use std::collections::HashSet;
+use std::sync::{mpsc, Arc, Mutex};
 
 /// Off the route this far, m, for this long, s, plans a new one.
 const OFF_ROUTE: f64 = 12.0;
@@ -17,6 +33,69 @@ const OFF_FOR: f64 = 0.6;
 const RETRY: f64 = 2.0;
 /// This close to the end of the route counts as there, m.
 const ARRIVE: f64 = 20.0;
+/// Destinations remembered for the suggestions.
+const RECENT: usize = 3;
+
+/// The route's blue, on the map and the turn panel, and the destination's
+/// red, on the map and in the world.
+pub const ROUTE: Color = Color::srgb(0.16, 0.5, 1.0);
+pub const GOAL: Color = Color::srgb(1.0, 0.32, 0.36);
+
+pub struct GpsPlugin(pub Arc<dyn WorldSource>);
+
+impl Plugin for GpsPlugin {
+    fn build(&self, app: &mut App) {
+        let source = self.0.clone();
+        let (done, loaded) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("place index".into())
+            .spawn(move || {
+                let _ = done.send(load(&*source));
+            })
+            .expect("the place index thread starts");
+        let ways = Ways::new(&app.world().resource::<Roads>().0);
+        app.insert_resource(RoadWays(ways))
+            .insert_resource(Loading(Mutex::new(loaded)))
+            .init_resource::<Nav>()
+            .add_systems(Startup, beam_setup)
+            .add_systems(Update, (receive, navigate, beam).chain());
+    }
+}
+
+/// The ways of the road graph, for routes.
+#[derive(Resource)]
+pub struct RoadWays(pub Ways);
+
+#[derive(Resource)]
+struct Loading(Mutex<mpsc::Receiver<Places>>);
+
+/// The place index of everything a source holds: every tile within the
+/// road graph's bounds is read once for its names.
+pub fn load(source: &dyn WorldSource) -> Places {
+    let graph = source.graph();
+    let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    for node in &graph.nodes {
+        let p = DVec2::new(node.pos.x, node.pos.z);
+        (lo, hi) = (lo.min(p), hi.max(p));
+    }
+    let (a, b) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
+    let tiles = (a.0..=b.0)
+        .flat_map(|tx| (a.1..=b.1).map(move |tz| (tx, tz)))
+        .filter_map(|(tx, tz)| source.tile(tx, tz));
+    Places::build(&graph, &source.neighborhoods(), tiles)
+}
+
+#[derive(Resource, Default)]
+pub struct Nav {
+    pub places: Option<Arc<Places>>,
+    pub trip: Option<Trip>,
+    /// Places picked in this run, latest first.
+    pub recent: Vec<usize>,
+    /// The place arrived at, the side it lies on, and when, for the message.
+    pub arrived: Option<(String, &'static str, f64)>,
+    /// Counts new routes, for what draws them.
+    pub version: u32,
+}
 
 pub struct Trip {
     pub name: String,
@@ -139,6 +218,41 @@ impl Trip {
     }
 }
 
+/// Sets out for a place: plans the route and remembers the place.
+pub fn choose(
+    nav: &mut Nav,
+    k: usize,
+    graph: &RoadGraph,
+    ways: &Ways,
+    lanes: &LaneIndex,
+    player: &Player,
+    now: f64,
+) {
+    let Some(places) = nav.places.clone() else {
+        return;
+    };
+    let place = &places.list[k];
+    let mut trip = Trip::new(graph, ways, &place.name, &place.target, now);
+    trip.replan(graph, ways, lanes, (player.now.pos, player.yaw()), now);
+    match &trip.plan {
+        Some(plan) => info!(
+            "route to {} ({}): {:.0} m, {:.0} s, {} turns",
+            trip.name,
+            place.kind.label(),
+            plan.line.length(),
+            plan.route.time,
+            plan.steps.len() - 1
+        ),
+        None => warn!("no route to {}", trip.name),
+    }
+    nav.recent.retain(|&r| r != k);
+    nav.recent.insert(0, k);
+    nav.recent.truncate(RECENT);
+    nav.trip = Some(trip);
+    nav.arrived = None;
+    nav.version += 1;
+}
+
 /// Where routes to a target may end, as ways and meters along them, and the
 /// ground point the target stands for.
 fn goals(graph: &RoadGraph, ways: &Ways, target: &Target) -> (Vec<(WayId, f64)>, DVec3) {
@@ -208,6 +322,140 @@ fn closest(path: &[DVec3], p: DVec2) -> (f64, f64, f64) {
         s += len;
     }
     best
+}
+
+/// Takes the place index once it is built, then acts on `--goto`.
+#[allow(clippy::too_many_arguments)]
+fn receive(
+    loading: Res<Loading>,
+    args: Res<Args>,
+    time: Res<Time<Real>>,
+    player: Res<Player>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    mut nav: ResMut<Nav>,
+) {
+    if nav.places.is_some() {
+        return;
+    }
+    let Ok(places) = loading.0.lock().unwrap().try_recv() else {
+        return;
+    };
+    info!("{} places to search", places.list.len());
+    nav.places = Some(Arc::new(places));
+    let from = DVec2::new(player.now.pos.x, player.now.pos.z);
+    if let Some(query) = &args.goto {
+        let found = nav.places.as_ref().unwrap().search(query, from, 1);
+        match found.first() {
+            Some(&k) => choose(
+                &mut nav,
+                k,
+                &roads.0,
+                &ways.0,
+                &lanes.0,
+                &player,
+                time.elapsed_secs_f64(),
+            ),
+            None => warn!("--goto found nothing for {query:?}"),
+        }
+    }
+}
+
+/// Follows the car along the route: plans again when it leaves it, and
+/// ends the trip on arrival.
+fn navigate(
+    time: Res<Time<Real>>,
+    player: Res<Player>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    mut nav: ResMut<Nav>,
+) {
+    let now = time.elapsed_secs_f64();
+    let nav = &mut *nav;
+    let Some(trip) = &mut nav.trip else {
+        return;
+    };
+    let way = lanes
+        .0
+        .nearest(player.now.pos, player.yaw())
+        .and_then(|(lane, _)| ways.0.of_lane[lane as usize]);
+    match trip.follow(player.now.pos, player.now.vel, way, now) {
+        Follow::On => {}
+        Follow::Lost => {
+            let at = (player.now.pos, player.yaw());
+            trip.replan(&roads.0, &ways.0, &lanes.0, at, now);
+            nav.version += 1;
+        }
+        Follow::Arrived => {
+            let side = trip
+                .plan
+                .as_ref()
+                .and_then(|p| p.steps.last())
+                .map_or("", |m| m.side);
+            nav.arrived = Some((trip.name.clone(), side, now));
+            nav.trip = None;
+            nav.version += 1;
+        }
+    }
+}
+
+/// The beam of light over the destination.
+#[derive(Component)]
+struct Beam;
+
+/// The beam's height and the radii of its glow and core, m.
+const BEAM: (f32, f32, f32) = (320.0, 3.0, 0.9);
+
+fn beam_setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let (height, glow, core) = BEAM;
+    // The map pin's red, which neither the sky nor the walls share.
+    let mut light = |color: Color| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            // Seen from a few blocks off, through the haze.
+            fog_enabled: false,
+            ..default()
+        })
+    };
+    let (outer, inner) = (
+        light(GOAL.with_alpha(0.3)),
+        light(Color::srgba(1.0, 0.72, 0.72, 0.85)),
+    );
+    commands
+        .spawn((
+            Beam,
+            WorldPos::default(),
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .with_children(|beam| {
+            for (radius, material) in [(glow, outer), (core, inner)] {
+                beam.spawn((
+                    Mesh3d(meshes.add(Cylinder::new(radius, height).mesh().resolution(16))),
+                    MeshMaterial3d(material),
+                    Transform::from_xyz(0.0, height / 2.0, 0.0),
+                    NotShadowCaster,
+                ));
+            }
+        });
+}
+
+fn beam(nav: Res<Nav>, beam: Single<(&mut WorldPos, &mut Visibility), With<Beam>>) {
+    let (mut pos, mut shown) = beam.into_inner();
+    match &nav.trip {
+        Some(trip) => {
+            pos.set_if_neq(WorldPos(trip.point));
+            shown.set_if_neq(Visibility::Inherited);
+        }
+        None => {
+            shown.set_if_neq(Visibility::Hidden);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -281,5 +529,74 @@ mod tests {
         // Driven to the end, it arrives.
         trip.replan(&graph, &ways, &lanes, (start, -FRAC_PI_2), 12.0);
         assert_eq!(drive(&mut trip, 0.0, 10.0, &mut t), Follow::Arrived);
+    }
+
+    /// Prints routes on the real map from where a new car starts: each
+    /// manoeuvre in words, and a place for the car a little before each turn
+    /// as `x,y,z,yaw` for picture runs.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn downtown_routes() {
+        let dir = std::env::var("PITSTOP_PACK").map_or_else(
+            |_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../data/packs/downtown")
+            },
+            std::path::PathBuf::from,
+        );
+        let pack = pitstop_map::pack::Pack::open(dir).unwrap();
+        let graph = pack.graph();
+        let places = load(&pack);
+        let (ways, lanes) = (Ways::new(&graph), LaneIndex::new(&graph));
+        let (lane, _) = lanes.nearest(DVec3::ZERO, 0.0).unwrap();
+        let (start, dir) = route::at(&graph.lanes[lane as usize].path, 0.0);
+        let from = DVec2::new(start.x, start.z);
+        for query in [
+            "sap center",
+            "city hall",
+            "st james park",
+            "japantown",
+            "1st and julian",
+        ] {
+            let k = places.search(query, from, 1)[0];
+            let place = &places.list[k];
+            let mut trip = Trip::new(&graph, &ways, &place.name, &place.target, 0.0);
+            trip.replan(&graph, &ways, &lanes, (start, route::yaw_of(dir)), 0.0);
+            let plan = trip.plan.as_ref().expect("a route");
+            eprintln!(
+                "{} ({}): {:.0} m, {}",
+                place.name,
+                place.kind.label(),
+                plan.line.length(),
+                guide::minutes(plan.route.time)
+            );
+            for m in &plan.steps {
+                // Before a turn, or as good as there.
+                let short = if m.act == guide::Move::Arrive {
+                    8.0
+                } else {
+                    90.0
+                };
+                let before = (m.at - short).max(0.0);
+                let (p, q) = (plan.line.at(before), plan.line.at(before + 2.0));
+                eprintln!(
+                    "  at {:>5.0} m: {:<45} lanes {:?}  car {:.1},{:.1},{:.1},{:.4}",
+                    m.at,
+                    guide::instruction(m, &place.name),
+                    m.lanes,
+                    p.x,
+                    p.y + 0.5,
+                    p.z,
+                    route::yaw_of(q - p)
+                );
+            }
+            // Follow it to the end: it never gets lost on its own line.
+            let mut t = 0.0;
+            assert_eq!(
+                drive(&mut trip, 0.0, 5.0, &mut t),
+                Follow::Arrived,
+                "{query}"
+            );
+        }
     }
 }

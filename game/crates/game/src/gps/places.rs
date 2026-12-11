@@ -838,4 +838,71 @@ pub(super) mod tests {
         assert_eq!(places.famous(DVec2::new(1_500.0, 0.0), 5).len(), 3);
         assert!(places.famous(DVec2::new(5_000.0, 0.0), 5).is_empty());
     }
+
+    /// Prints what the real downtown pack holds and how real queries match.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn downtown_queries() {
+        let dir = std::env::var("PITSTOP_PACK").map_or_else(
+            |_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../data/packs/downtown")
+            },
+            std::path::PathBuf::from,
+        );
+        let pack = pitstop_map::pack::Pack::open(dir).unwrap();
+        let places = super::super::load(&pack);
+        let count = |k: Kind| places.list.iter().filter(|p| p.kind == k).count();
+        for kind in [
+            Kind::Street,
+            Kind::Intersection,
+            Kind::Building,
+            Kind::Park,
+            Kind::Plaza,
+            Kind::Water,
+            Kind::Parking,
+            Kind::Neighborhood,
+        ] {
+            eprintln!("{:>5} {}", count(kind), kind.label());
+        }
+        let from = DVec2::ZERO;
+        let show = |ks: Vec<usize>| -> Vec<String> {
+            ks.into_iter()
+                .map(|k| {
+                    let p = &places.list[k];
+                    format!(
+                        "{} ({}, {:.0} m)",
+                        p.name,
+                        p.kind.label(),
+                        p.nearest(from).1
+                    )
+                })
+                .collect()
+        };
+        eprintln!("famous: {:#?}", show(places.famous(from, 12)));
+        eprintln!("nearby: {:?}", show(places.nearby(from, 5)));
+        let expect = [
+            ("santa clara", "Santa Clara St"),
+            ("1st and santa clara", "Santa Clara St"),
+            ("first & san fernando", "San Fernando St"),
+            ("st james park", "Saint James Park"),
+            ("city hall", "City Hall"),
+            ("japantown", "Japantown"),
+            ("japantwon", "Japantown"),
+            ("cesar chavez", "Chavez"),
+            ("the alameda", "The Alameda"),
+            ("north first street", "N 1st St"),
+            ("sna pedro", "San Pedro"),
+            ("guadalupe", "Guadalupe"),
+        ];
+        let mut misses = Vec::new();
+        for (query, want) in expect {
+            let found = show(places.search(query, from, 5));
+            eprintln!("{query:>22}: {found:?}");
+            if !found.first().is_some_and(|f| f.contains(want)) {
+                misses.push(query);
+            }
+        }
+        assert!(misses.is_empty(), "{misses:?}");
+    }
 }
