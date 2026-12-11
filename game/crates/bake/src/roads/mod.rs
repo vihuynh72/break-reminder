@@ -11,6 +11,7 @@ mod controls;
 mod geom;
 mod intersections;
 mod lanes;
+mod timing;
 mod topology;
 mod ways;
 

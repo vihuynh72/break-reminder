@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{Control, LaneKind, RoadGraph};
+use pitstop_map::graph::{Control, LaneKind, RoadGraph, Turn};
 
 use super::geom;
 
@@ -306,6 +306,30 @@ pub fn crossing_node_pairs(g: &RoadGraph) -> usize {
         }
     }
     pairs.len()
+}
+
+/// Signal phases whose yellow is shorter than a car at its road's limit
+/// needs to stop, whose all red is shorter than it needs to clear a path
+/// straight across, or whose green is under 8 s, as (signal, phase).
+pub fn unsafe_timing(g: &RoadGraph) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (s, signal) in g.signals.iter().enumerate() {
+        for (k, phase) in signal.phases.iter().enumerate() {
+            let ok = phase.connections.iter().all(|&c| {
+                let conn = &g.connections[c as usize];
+                let lane = &g.lanes[conn.from as usize];
+                let v = g.segments[lane.segment as usize].speed_limit;
+                let across = (conn.length + 6.0) / v;
+                phase.yellow >= (1.0 + v / 6.1).max(3.0) - 1e-3
+                    && phase.all_red >= 1.0
+                    && (conn.turn != Turn::Straight || phase.all_red >= across.min(3.0) - 1e-3)
+            });
+            if !ok || phase.green < 8.0 {
+                out.push((s, k));
+            }
+        }
+    }
+    out
 }
 
 /// Pairs of connections at one signal that are green together and conflict.

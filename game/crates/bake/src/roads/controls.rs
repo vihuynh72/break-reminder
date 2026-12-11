@@ -3,24 +3,22 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::DVec2;
-use pitstop_map::graph::{
-    ConnId, Control, NodeId, Phase, RoadClass, RoadGraph, SegId, Signal, Turn,
-};
+use pitstop_map::graph::{ConnId, Control, LaneId, NodeId, RoadGraph, SegId, Turn};
 
 use super::connections::{approaches, Approach};
-use super::{geom, ways, Context};
+use super::{geom, timing, ways, Context};
 use crate::sources::Osm;
 
 /// A sign or signal on a road this close to a node applies to that node.
 const REACH: f64 = 40.0;
 /// Signals closer than this share one timing, like the halves of a divided road.
 const GROUP: f64 = 60.0;
-const YELLOW: f32 = 4.0;
 /// Paths of connections closer than this touch: about a car's width.
 const CLEAR: f64 = 2.3;
-/// No phase is greener for less, however many a merged junction has.
-const MIN_GREEN: f32 = 7.0;
-const ALL_RED: f32 = 2.0;
+
+/// Movements that get green together: on the main axis, left turns alone,
+/// at which node, which connections, and from which approach.
+type Unit = (bool, bool, NodeId, Vec<ConnId>, usize);
 
 /// The nodes and approaches an OpenStreetMap node with a sign applies to:
 /// the node itself, or the end of the road it stands on that traffic reaches.
@@ -174,62 +172,69 @@ fn signals(graph: &mut RoadGraph, ctx: &Context, by_node: &[Vec<ConnId>], mut no
     let mut groups: Vec<Vec<NodeId>> = groups.into_values().collect();
     groups.sort();
 
+    let mut plans = Vec::new();
     for members in groups {
         let apps: Vec<(NodeId, Approach)> = members
             .iter()
             .flat_map(|&n| approaches(graph, ctx, n).into_iter().map(move |a| (n, a)))
             .filter(|(_, a)| !a.lanes_in.is_empty())
             .collect();
-        let class = |a: &Approach| graph.segments[a.seg as usize].class;
-        let minor = apps
-            .iter()
-            .all(|(_, a)| matches!(class(a), RoadClass::Residential | RoadClass::Collector));
+        let seg = |a: &Approach| &graph.segments[a.seg as usize];
         // The main axis follows the biggest road.
         let main = apps
             .iter()
-            .max_by_key(|(_, a)| (ways::rank(class(a)), a.lanes_in.len()))
+            .max_by_key(|(_, a)| (ways::rank(seg(a).class), a.lanes_in.len()))
             .map(|(_, a)| a.dir_in)
             .unwrap_or(DVec2::X);
         let on_main = |a: &Approach| a.dir_in.dot(main).abs() >= std::f64::consts::FRAC_1_SQRT_2;
-        let wide = |axis: bool| {
-            apps.iter()
-                .any(|(_, a)| on_main(a) == axis && a.lanes_in.len() >= 2)
+        let left = |c: &ConnId| {
+            matches!(
+                graph.connections[*c as usize].turn,
+                Turn::Left | Turn::UTurn
+            )
         };
-        let protected = wide(true) && wide(false);
-        let cycle = if minor { 60.0 } else { 90.0 };
-
-        // Units that get green together: each approach, or with protected
-        // lefts each approach's lefts and the rest apart.
-        let mut units: Vec<(bool, bool, NodeId, Vec<ConnId>)> = Vec::new();
-        for (n, a) in &apps {
-            let from_here: Vec<ConnId> = by_node[*n as usize]
+        let from = |n: NodeId, a: &Approach| -> Vec<ConnId> {
+            by_node[n as usize]
                 .iter()
                 .copied()
                 .filter(|&c| a.lanes_in.contains(&graph.connections[c as usize].from))
-                .collect();
-            let left = |c: &ConnId| {
-                matches!(
-                    graph.connections[*c as usize].turn,
-                    Turn::Left | Turn::UTurn
-                )
-            };
-            // A one-lane approach turns left with the rest, or a car waiting
-            // to turn would hold up those behind it through their green.
-            if protected && a.lanes_in.len() > 1 {
-                units.push((
-                    on_main(a),
-                    true,
-                    *n,
-                    from_here.iter().copied().filter(left).collect(),
-                ));
-                units.push((
-                    on_main(a),
-                    false,
-                    *n,
-                    from_here.iter().copied().filter(|c| !left(c)).collect(),
-                ));
+                .collect()
+        };
+        let outgoing = |l: &LaneId| &graph.lanes[*l as usize].outgoing;
+        // Lanes that only turn left, and lanes going straight on.
+        let turning = |a: &Approach| {
+            let only = |l: &&LaneId| !outgoing(l).is_empty() && outgoing(l).iter().all(left);
+            a.lanes_in.iter().filter(only).count()
+        };
+        let through = |a: &Approach| {
+            let straight = |c: &ConnId| graph.connections[*c as usize].turn == Turn::Straight;
+            let any = |l: &&LaneId| outgoing(l).iter().any(straight);
+            a.lanes_in.iter().filter(any).count()
+        };
+        // A left turn gets its own phase only from its own lanes, and where
+        // gaps in the oncoming traffic are scarce: two turn lanes, three
+        // oncoming lanes, or oncoming traffic at 45 mph.
+        let protect = |n: NodeId, a: &Approach| {
+            let turn = turning(a);
+            apps.iter()
+                .filter(|(m, b)| *m == n && b.dir_in.dot(a.dir_in) < -0.7 && through(b) > 0)
+                .any(|(_, b)| {
+                    turn >= 2
+                        || turn == 1 && (through(b) >= 3 || seg(b).speed_limit >= timing::FAST)
+                })
+        };
+
+        // Units that get green together: each approach, or with protected
+        // lefts each approach's lefts and the rest apart.
+        let mut units: Vec<Unit> = Vec::new();
+        for (i, (n, a)) in apps.iter().enumerate() {
+            let all = from(*n, a);
+            if protect(*n, a) {
+                let (lefts, rest) = all.into_iter().partition(left);
+                units.push((on_main(a), true, *n, lefts, i));
+                units.push((on_main(a), false, *n, rest, i));
             } else {
-                units.push((on_main(a), false, *n, from_here));
+                units.push((on_main(a), false, *n, all, i));
             }
         }
         units.retain(|u| !u.3.is_empty());
@@ -255,37 +260,72 @@ fn signals(graph: &mut RoadGraph, ctx: &Context, by_node: &[Vec<ConnId>], mut no
                 None => phases.push((u.0, u.1, vec![i])),
             }
         }
-        let share = |lefts: bool| if lefts { 1.0 } else { 2.0 };
-        let total: f32 = phases.iter().map(|p| share(p.1)).sum();
-        let centre = members.iter().map(|&n| pos(n)).sum::<DVec2>() / members.len() as f64;
-        let offset = (((centre.x * 12.9898 + centre.y * 78.233).sin() * 43758.5453).rem_euclid(1.0)
-            * cycle as f64) as f32;
-        for &n in &members {
-            let phases = phases
+        // What each phase needs: yellow for its fastest approach, all red
+        // to clear its paths straight across (any path where none goes
+        // straight), and green for the queue in its longest lane to clear.
+        let mut drafts = Vec::new();
+        for (_, _, ids) in &phases {
+            let conns: Vec<ConnId> = ids.iter().flat_map(|&m| units[m].3.clone()).collect();
+            let at = |c: &ConnId| &graph.connections[*c as usize];
+            let lane = |c: &ConnId| &graph.lanes[at(c).from as usize];
+            let speed = |c: &ConnId| graph.segments[lane(c).segment as usize].speed_limit;
+            let yellow = conns.iter().map(|c| timing::yellow(speed(c)));
+            let straight = conns.iter().any(|c| at(c).turn == Turn::Straight);
+            let all_red = conns
                 .iter()
-                .map(|(_, lefts, members)| {
-                    let span = (cycle * share(*lefts) / total).max(MIN_GREEN + YELLOW + ALL_RED);
-                    let connections = members
-                        .iter()
-                        .filter(|&&m| units[m].2 == n)
-                        .flat_map(|&m| units[m].3.iter().copied())
-                        .collect();
-                    Phase {
-                        green: span - YELLOW - ALL_RED,
-                        yellow: YELLOW,
-                        all_red: ALL_RED,
-                        connections,
-                    }
-                })
-                .collect();
-            graph.signals.push(Signal {
-                node: n,
-                phases,
-                offset,
+                .filter(|c| !straight || at(c).turn == Turn::Straight)
+                .map(|c| timing::all_red(at(c).length, speed(c)));
+            let (yellow, all_red) = (yellow.fold(0.0, f32::max), all_red.fold(0.0, f32::max));
+            let storage = conns.iter().map(|c| lane(c).length).fold(0.0, f32::max);
+            let min_green = timing::queue_clears(storage);
+            // Traffic going straight on loads a lane as its road does; a
+            // lane that only turns carries a share of that.
+            let load = ids
+                .iter()
+                .map(
+                    |&m| match units[m].3.iter().any(|c| at(c).turn == Turn::Straight) {
+                        true => timing::load(seg(&apps[units[m].4].1).class),
+                        false => timing::TURN_LOAD,
+                    },
+                )
+                .fold(0.0, f32::max);
+            drafts.push(timing::Draft {
+                connections: conns,
+                yellow,
+                all_red,
+                min_green,
+                load,
             });
-            graph.nodes[n as usize].control = Control::Signal((graph.signals.len() - 1) as u32);
         }
+        // The crosswalk beside an axis stays lit through its phases going
+        // straight on, one after another; the first adds what they lack.
+        for axis in [true, false] {
+            let ours: Vec<usize> = (0..phases.len())
+                .filter(|&k| phases[k].0 == axis && !phases[k].1)
+                .collect();
+            let Some((&last, before)) = ours.split_last() else {
+                continue;
+            };
+            let crossing = apps
+                .iter()
+                .filter(|(_, b)| on_main(b) != axis)
+                .map(|(_, b)| seg(b).width)
+                .fold(0.0, f32::max);
+            let lit = drafts[last].min_green
+                + before
+                    .iter()
+                    .map(|&k| drafts[k].min_green + drafts[k].yellow + drafts[k].all_red)
+                    .sum::<f32>();
+            drafts[ours[0]].min_green += (timing::walk(crossing) - lit).max(0.0);
+        }
+        let centre = members.iter().map(|&n| pos(n)).sum::<DVec2>() / members.len() as f64;
+        plans.push(timing::Plan {
+            members,
+            phases: drafts,
+            centre,
+        });
     }
+    timing::time(graph, plans);
 }
 
 /// Two connections at one node cross or end in the same lane, and neither

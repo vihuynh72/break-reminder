@@ -480,20 +480,71 @@ fn signal_phases_never_conflict() {
     let g = build_graph(&town());
     assert_eq!(g.signals.len(), 1);
 
-    // Both avenues have four lanes, so lefts get their own phases.
-    assert_eq!(g.signals[0].phases.len(), 4);
-    assert_eq!(g.signals[0].cycle(), 90.0);
+    // No lane on either avenue only turns left, so lefts go with the rest
+    // and give way: one phase for each avenue.
+    let signal = &g.signals[0];
+    assert_eq!(signal.phases.len(), 2);
+    assert!(
+        (60.0..=80.0).contains(&signal.cycle()),
+        "{}",
+        signal.cycle()
+    );
     assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::unsafe_timing(&g), vec![]);
 }
 
 #[test]
 fn every_signal_phase_has_time_to_go() {
-    // The divided avenue's junction has more phases than one cycle fits.
+    // The divided avenue's junction has more phases than two.
     let g = build_graph(&split_junctions());
     let phases = g.signals.iter().flat_map(|s| &s.phases);
-    assert!(phases.clone().count() > 0 && phases.clone().all(|p| p.green >= 7.0));
+    assert!(phases.clone().count() > 2);
     // Paths at one node closer than a car's width are never green together.
     assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::unsafe_timing(&g), vec![]);
+}
+
+/// Two six-lane avenues crossing at a signal; each way has `marks` for its
+/// three lanes.
+fn wide_crossing(marks: &str) -> Raw {
+    let avenue = [
+        ("highway", "primary"),
+        ("lanes", "6"),
+        ("turn:lanes:forward", marks),
+        ("turn:lanes:backward", marks),
+    ];
+    map(
+        &[
+            (&avenue, &[(1, -240.0, 0.0), (2, 0.0, 0.0), (3, 240.0, 0.0)]),
+            (&avenue, &[(4, 0.0, -240.0), (2, 0.0, 0.0), (5, 0.0, 240.0)]),
+        ],
+        &[(2, &[("highway", "traffic_signals")])],
+    )
+}
+
+#[test]
+fn left_turns_get_a_phase_only_where_the_lanes_call_for_one() {
+    let lefts_alone = |g: &RoadGraph| {
+        let left = |c: &u32| g.connections[*c as usize].turn == Turn::Left;
+        let phases = &g.signals[0].phases;
+        phases
+            .iter()
+            .filter(|p| p.connections.iter().all(left))
+            .count()
+    };
+    // One turn lane across two lanes straight on: the left waits for a gap
+    // in the same phase as the rest.
+    let g = build_graph(&wide_crossing("left|through|through"));
+    assert_eq!(g.signals[0].phases.len(), 2);
+    assert_eq!(lefts_alone(&g), 0);
+    // Two turn lanes: phases for the lefts alone, long enough for a queue
+    // of four to clear.
+    let g = build_graph(&wide_crossing("left|left|through"));
+    assert!(lefts_alone(&g) >= 2);
+    let phases = &g.signals[0].phases;
+    assert!(phases.iter().all(|p| p.green >= 10.8), "{phases:?}");
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::unsafe_timing(&g), vec![]);
 }
 
 #[test]
@@ -758,14 +809,8 @@ fn lanes_stay_in_line_where_their_count_changes() {
     }
 }
 
-/// Builds the real downtown graph from the cache and reports on it. Set
-/// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
-/// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
-/// to a pack folder to write the graph into. Set `PITSTOP_READ` to a pack
-/// folder to report on its graph instead, as one baked before.
-#[test]
-#[ignore]
-fn real_downtown() {
+/// The real downtown sources from the cache in `PITSTOP_CACHE`.
+fn real() -> Raw {
     let cache = std::env::var("PITSTOP_CACHE")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data/cache").into());
     let args = [
@@ -778,7 +823,29 @@ fn real_downtown() {
         &cache,
     ]
     .map(String::from);
-    let raw = crate::load(&crate::Args::parse(args.into_iter()).unwrap()).unwrap();
+    crate::load(&crate::Args::parse(args.into_iter()).unwrap()).unwrap()
+}
+
+/// On the whole real graph no conflicting movements are green together and
+/// every phase's yellow, all red and green are long enough. Needs the cache.
+#[test]
+#[ignore]
+fn real_signals_are_safe() {
+    let g = build_graph(&real());
+    assert!(g.signals.len() > 100);
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::unsafe_timing(&g), vec![]);
+}
+
+/// Builds the real downtown graph from the cache and reports on it. Set
+/// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
+/// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
+/// to a pack folder to write the graph into. Set `PITSTOP_READ` to a pack
+/// folder to report on its graph instead, as one baked before.
+#[test]
+#[ignore]
+fn real_downtown() {
+    let raw = real();
     let start = std::time::Instant::now();
     let g = match std::env::var("PITSTOP_READ") {
         Ok(dir) => (*Pack::open(dir).unwrap().graph()).clone(),
@@ -841,6 +908,10 @@ fn report(raw: &Raw, g: &RoadGraph, took: std::time::Duration) {
         check::oneway_back_lanes(g)
     );
     println!("conflicting pairs green together: {}", conflicts.len());
+    println!(
+        "signal phases with too short a yellow, all red or green: {}",
+        check::unsafe_timing(g).len()
+    );
     println!(
         "connections with a stop: {}",
         g.connections.iter().filter(|c| c.stop).count()
