@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use pitstop_map::tile::{Building, HeightGrid};
+use pitstop_map::tile::{Building, BuildingKind, HeightGrid};
 use std::collections::{HashMap, HashSet};
 
 /// Walls start this far below the lowest ground under the outline.
@@ -70,16 +70,32 @@ impl Kind {
     }
 }
 
-/// What a building is used for, from its footprint `area`, its `height`,
-/// how much of its rotated bounding box it fills, and whether most
-/// buildings around it are houses.
-// shortcut: guessed from size until the map carries the city's land-use
-// class per building; then take that class first and keep this as the fallback.
-fn kind(area: f64, height: f64, rectangular: f64, homes_around: bool, hash: u32) -> Kind {
+/// What a building is used for: the map's kind where it knows one and the
+/// size agrees, else a guess from its footprint `area`, its `height` and
+/// whether most buildings around it are houses.
+fn kind(map: BuildingKind, area: f64, height: f64, homes_around: bool, hash: u32) -> Kind {
     let chance = |p: f64, bits: u32| f64::from((hash >> bits) & 255) < p * 256.0;
+    let tall = |kind| if height > 40.0 { Kind::Tower } else { kind };
     if area < 30.0 || height < 2.5 {
-        Kind::Shed
-    } else if height > 40.0 {
+        return Kind::Shed;
+    }
+    match map {
+        BuildingKind::House if area < 400.0 && height < 12.0 => return Kind::House,
+        // Too big for a house, on residential land.
+        BuildingKind::House => return kind(BuildingKind::Unknown, area, height, true, hash),
+        BuildingKind::Apartments => return tall(Kind::Apartment),
+        BuildingKind::Retail if height < 12.0 => return Kind::Shop,
+        BuildingKind::Retail => return tall(Kind::Mixed),
+        BuildingKind::Office => return tall(Kind::Office),
+        BuildingKind::Tower => return Kind::Tower,
+        BuildingKind::Industrial => return Kind::Warehouse,
+        BuildingKind::ParkingGarage => return Kind::Garage,
+        // Schools, churches and halls: stucco and punched windows when low.
+        BuildingKind::Civic if height < 12.0 => return Kind::Apartment,
+        BuildingKind::Civic => return tall(Kind::Office),
+        BuildingKind::Unknown | BuildingKind::Other => {}
+    }
+    if height > 40.0 {
         Kind::Tower
     } else if height < 12.0 {
         if homes_around && area < 400.0 {
@@ -91,8 +107,6 @@ fn kind(area: f64, height: f64, rectangular: f64, homes_around: bool, hash: u32)
         } else {
             Kind::Shop
         }
-    } else if area > 1_500.0 && height < 26.0 && rectangular > 0.85 && chance(0.3, 8) {
-        Kind::Garage
     } else if homes_around {
         Kind::Apartment
     } else if height > 22.0 || chance(0.4, 16) {
@@ -169,7 +183,7 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
         let frame = Frame::of(outline);
         let hash = hash(middle);
         let rectangular = area / frame.area().max(1e-9);
-        let kind = kind(area, height, rectangular, homes[k], hash);
+        let kind = kind(building.kind, area, height, homes[k], hash);
 
         // The base is the ground at the middle; on a slope the walls reach
         // further down, to the lowest corner.
@@ -620,11 +634,26 @@ mod tests {
 
     #[test]
     fn kinds_follow_size_and_neighbours() {
-        assert_eq!(kind(150.0, 6.0, 0.9, true, 0), Kind::House);
-        assert_eq!(kind(150.0, 6.0, 0.9, false, 0), Kind::Shop);
-        assert_eq!(kind(5_000.0, 9.0, 0.9, false, 0), Kind::Warehouse);
-        assert_eq!(kind(2_000.0, 90.0, 0.9, false, 0), Kind::Tower);
-        assert_eq!(kind(12.0, 3.0, 0.9, true, 0), Kind::Shed);
+        let guess = |area, height, homes| kind(BuildingKind::Unknown, area, height, homes, 0);
+        assert_eq!(guess(150.0, 6.0, true), Kind::House);
+        assert_eq!(guess(150.0, 6.0, false), Kind::Shop);
+        assert_eq!(guess(5_000.0, 9.0, false), Kind::Warehouse);
+        assert_eq!(guess(2_000.0, 90.0, false), Kind::Tower);
+        assert_eq!(guess(12.0, 3.0, true), Kind::Shed);
+        // The map's kind comes first, but a big "house" is flats.
+        assert_eq!(kind(BuildingKind::Retail, 150.0, 6.0, true, 0), Kind::Shop);
+        assert_eq!(
+            kind(BuildingKind::ParkingGarage, 3_000.0, 18.0, false, 0),
+            Kind::Garage
+        );
+        assert_eq!(
+            kind(BuildingKind::House, 900.0, 9.0, false, 0),
+            Kind::Apartment
+        );
+        assert_eq!(
+            kind(BuildingKind::Apartments, 900.0, 60.0, false, 0),
+            Kind::Tower
+        );
         let street = [
             (0.0, 0.0),
             (20.0, 0.0),
