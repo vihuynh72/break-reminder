@@ -12,32 +12,81 @@ pub const FAR_STEP: usize = 4;
 /// strays at most 4.4 m from the near one.
 const SKIRT: f64 = 6.0;
 
-/// Adds the ground of the tile at `corner` from every `step`th sample, or
-/// from every one when `step` does not divide the grid.
-pub fn build(geometry: &mut Geometry, grid: &HeightGrid, corner: DVec3, step: usize) {
-    let n = usize::from(grid.n);
-    let step = if (n - 1) % step == 0 { step } else { 1 };
-    // Vertices per side, and the meters between them.
-    let m = (n - 1) / step + 1;
-    let cell = f64::from(grid.cell) * step as f64;
-    let height = |i: usize, j: usize| f64::from(grid.heights[(j * n + i) * step]);
-    let point =
-        |i: usize, j: usize| corner + DVec3::new(i as f64 * cell, height(i, j), j as f64 * cell);
-    // The slope across the neighbouring vertices; one-sided at the edges, so
-    // the two tiles of a seam agree on a plane.
-    let normal = |i: usize, j: usize| {
-        let (w, e) = (i.saturating_sub(1), (i + 1).min(m - 1));
-        let (n, s) = (j.saturating_sub(1), (j + 1).min(m - 1));
-        let dx = (height(e, j) - height(w, j)) / ((e - w) as f64 * cell);
-        let dz = (height(i, s) - height(i, n)) / ((s - n) as f64 * cell);
-        Vec3::new(-dx as f32, 1.0, -dz as f32).normalize()
-    };
-    let first = geometry.vertex_count();
-    for j in 0..m {
-        for i in 0..m {
-            geometry.vertex(point(i, j), normal(i, j), Vec2::ZERO, Color::WHITE);
+/// One drawing of a tile's ground: `m` by `m` vertices `cell` meters apart.
+struct Grid<'a> {
+    heights: &'a HeightGrid,
+    corner: DVec3,
+    step: usize,
+    m: usize,
+    cell: f64,
+}
+
+impl<'a> Grid<'a> {
+    /// From every `step`th sample, or from every one when `step` does not
+    /// divide the grid.
+    fn new(heights: &'a HeightGrid, corner: DVec3, step: usize) -> Self {
+        let n = usize::from(heights.n);
+        let step = if (n - 1) % step == 0 { step } else { 1 };
+        Self {
+            heights,
+            corner,
+            step,
+            m: (n - 1) / step + 1,
+            cell: f64::from(heights.cell) * step as f64,
         }
     }
+
+    fn height(&self, i: usize, j: usize) -> f64 {
+        let n = usize::from(self.heights.n);
+        f64::from(self.heights.heights[(j * n + i) * self.step])
+    }
+
+    fn point(&self, i: usize, j: usize) -> DVec3 {
+        self.corner
+            + DVec3::new(
+                i as f64 * self.cell,
+                self.height(i, j),
+                j as f64 * self.cell,
+            )
+    }
+
+    /// The slope across the neighbouring vertices; one-sided at the edges,
+    /// so the two tiles of a seam agree on a plane.
+    fn normal(&self, i: usize, j: usize) -> Vec3 {
+        let m = self.m;
+        let (w, e) = (i.saturating_sub(1), (i + 1).min(m - 1));
+        let (n, s) = (j.saturating_sub(1), (j + 1).min(m - 1));
+        let dx = (self.height(e, j) - self.height(w, j)) / ((e - w) as f64 * self.cell);
+        let dz = (self.height(i, s) - self.height(i, n)) / ((s - n) as f64 * self.cell);
+        Vec3::new(-dx as f32, 1.0, -dz as f32).normalize()
+    }
+
+    /// The vertices in mesh order: the grid row by row, then the skirt's
+    /// hem around the edge counter-clockwise seen from above, so it faces
+    /// out. Each as the grid vertex it lies at or hangs from, and whether
+    /// it is on the hem.
+    fn vertices(&self) -> impl Iterator<Item = ((usize, usize), bool)> {
+        let (m, last) = (self.m, self.m - 1);
+        let grid = (0..m * m).map(move |k| ((k % m, k / m), false));
+        let ring = (0..last)
+            .map(|j| (0, j))
+            .chain((0..last).map(move |i| (i, last)))
+            .chain((1..=last).rev().map(move |j| (last, j)))
+            .chain((1..=last).rev().map(|i| (i, 0)));
+        grid.chain(ring.map(|v| (v, true)))
+    }
+}
+
+/// Adds the ground of the tile at `corner` from every `step`th sample, or
+/// from every one when `step` does not divide the grid.
+pub fn build(geometry: &mut Geometry, heights: &HeightGrid, corner: DVec3, step: usize) {
+    let grid = Grid::new(heights, corner, step);
+    let first = geometry.vertex_count();
+    for ((i, j), hem) in grid.vertices() {
+        let p = grid.point(i, j) - DVec3::Y * if hem { SKIRT } else { 0.0 };
+        geometry.vertex(p, grid.normal(i, j), Vec2::ZERO, Color::WHITE);
+    }
+    let m = grid.m;
     let at = |(i, j): (usize, usize)| first + (j * m + i) as u32;
     for j in 0..m - 1 {
         for i in 0..m - 1 {
@@ -49,19 +98,8 @@ pub fn build(geometry: &mut Geometry, grid: &HeightGrid, corner: DVec3, step: us
             ]);
         }
     }
-    // Around the edge counter-clockwise seen from above, so the skirt faces out.
-    let last = m - 1;
-    let ring: Vec<(usize, usize)> = (0..last)
-        .map(|j| (0, j))
-        .chain((0..last).map(|i| (i, last)))
-        .chain((1..=last).rev().map(|j| (last, j)))
-        .chain((1..=last).rev().map(|i| (i, 0)))
-        .collect();
-    let hem = geometry.vertex_count();
-    for &(i, j) in &ring {
-        let p = point(i, j) - DVec3::Y * SKIRT;
-        geometry.vertex(p, normal(i, j), Vec2::ZERO, Color::WHITE);
-    }
+    let hem = first + (m * m) as u32;
+    let ring: Vec<(usize, usize)> = grid.vertices().skip(m * m).map(|(v, _)| v).collect();
     for k in 0..ring.len() {
         let next = (k + 1) % ring.len();
         geometry.quad([
@@ -71,6 +109,20 @@ pub fn build(geometry: &mut Geometry, grid: &HeightGrid, corner: DVec3, step: us
             at(ring[k]),
         ]);
     }
+}
+
+/// The vertex colors of the ground `build` makes with the same arguments,
+/// each from the point it lies at or hangs from.
+pub fn colors(
+    heights: &HeightGrid,
+    corner: DVec3,
+    step: usize,
+    color: impl Fn(DVec3) -> Color,
+) -> Vec<[f32; 4]> {
+    let grid = Grid::new(heights, corner, step);
+    grid.vertices()
+        .map(|((i, j), _)| color(grid.point(i, j)).to_linear().to_f32_array())
+        .collect()
 }
 
 #[cfg(test)]
@@ -126,6 +178,21 @@ mod tests {
                 near.positions[..289].contains(p),
                 "{p:?} is off the near edge"
             );
+        }
+    }
+
+    #[test]
+    fn colors_follow_the_vertices() {
+        for step in [1, FAR_STEP] {
+            let g = ground(step);
+            // Red to the east, so each color says where its vertex is.
+            let colors = colors(&grid(), DVec3::ZERO, step, |p| {
+                Color::linear_rgb(p.x as f32 / 64.0, 0.0, 0.0)
+            });
+            assert_eq!(colors.len(), g.positions.len());
+            for (c, p) in colors.iter().zip(&g.positions) {
+                assert!((c[0] - p[0] / 64.0).abs() < 1e-6);
+            }
         }
     }
 }
