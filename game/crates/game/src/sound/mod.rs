@@ -2,6 +2,7 @@
 
 mod dsp;
 mod engine;
+mod synth;
 
 use bevy::prelude::*;
 
