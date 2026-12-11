@@ -363,6 +363,37 @@ fn drives() {
     };
     let steady: Vec<Step> = (0..240).map(held).collect();
 
+    // Cruising north at 15 m/s: a car overtakes in the lane to the right at
+    // 25 m/s, then one comes the other way in the lane to the left.
+    let mut voices = [None; traffic::VOICES];
+    let passing: Vec<Step> = (0..600)
+        .map(|i| {
+            let t = i as f64 * STEP;
+            let me = DVec3::new(0.0, 0.0, -15.0 * t);
+            let north = DVec3::new(0.0, 0.0, -1.0);
+            let cars = [
+                (1, DVec3::new(3.5, 0.0, 40.0 - 25.0 * t), north * 25.0),
+                (2, DVec3::new(-3.5, 0.0, -240.0 + 15.0 * t), -north * 15.0),
+            ];
+            let ear = me + DVec3::new(-0.37, 1.1, 0.0);
+            let heard = traffic::hear(ear, DVec3::X, north * 15.0, cars.into_iter(), &mut voices);
+            Step {
+                frame: Frame {
+                    rpm: 2200.0,
+                    throttle: 0.25,
+                    boost: 0.05,
+                    speed: 15.0,
+                    grounded: 1.0,
+                    traffic: heard,
+                    gain: 1.0,
+                    ..Frame::default()
+                },
+                cues: Vec::new(),
+                gear: 4,
+            }
+        })
+        .collect();
+
     // Straight at a curb at 5, 20 and 50 mph: west into the T junction whose
     // walk starts at x = -188, braking once the front wheels are on it.
     const MPH: f64 = 0.44704;
@@ -382,7 +413,7 @@ fn drives() {
     let (wood, steel) = (city(&[post], &[]), city(&[], &[post]));
     let (tree, pole) = (hit(&wood, 60.0), hit(&steel, 40.0));
 
-    let runs: [(&str, &[Step]); 11] = [
+    let runs: [(&str, &[Step]); 12] = [
         ("gears", &gears),
         ("lift", &lift),
         ("corner", &corner),
@@ -394,6 +425,7 @@ fn drives() {
         ("curb50", &curbs[2]),
         ("tree60", &tree),
         ("pole40", &pole),
+        ("passing", &passing),
     ];
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);

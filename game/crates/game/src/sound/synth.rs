@@ -5,6 +5,7 @@
 use super::dsp::*;
 use super::engine::{Drive, Engine};
 use super::knock::{Knock, Struck};
+use super::traffic::{Passer, Wash, VOICES};
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
 
 /// The engine speed is carried forward along its last rate of change for
@@ -35,6 +36,8 @@ pub struct Frame {
     /// Where the engine bay and the tailpipes are, from -1 at the left ear
     /// to 1 at the right.
     pub pan: [f32; 2],
+    /// The other cars heard going by.
+    pub traffic: [Passer; VOICES],
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
 }
@@ -100,7 +103,10 @@ pub struct Synth {
     tires: Tires,
     horns: Horns,
     knocks: [Knock; KNOCKS],
+    washes: [Wash; VOICES],
     bay: Svf,
+    /// From the seat, other cars come in through the side windows.
+    window: [Svf; 2],
     body: [Svf; 2],
     cabin: [Svf; 2],
 }
@@ -133,7 +139,9 @@ impl Synth {
             tires: Tires::new(),
             horns: Horns::new(),
             knocks: Default::default(),
+            washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
             bay: Svf::new(2800.0, 0.7),
+            window: [Svf::new(2500.0, 0.6); 2],
             body: [Svf::new(1000.0, 0.6); 2],
             cabin: [Svf::new(70.0, 1.0); 2],
         }
@@ -253,9 +261,16 @@ impl Synth {
             add(bus, seat * knocked, knock.at);
             add(&mut chase, gain * knocked, knock.at);
         }
+        let mut window = [0.0; 2];
+        for (wash, car) in self.washes.iter_mut().zip(&f.traffic) {
+            let heard = wash.next(car);
+            add(&mut window, heard * (0.35 + 0.45 * car.pan.abs()), wash.at);
+            add(&mut chase, heard, wash.at);
+        }
         let mut mix = [0.0; 2];
         for ear in 0..2 {
-            let seat = self.body[ear].low(out[ear]) + inside[ear];
+            let seat =
+                self.body[ear].low(out[ear]) + self.window[ear].low(window[ear]) + inside[ear];
             let seat = self.cabin[ear].peak(seat, 1.8);
             let chase = chase[ear];
             mix[ear] = soft((seat + (chase - seat) * self.view) * self.gain);
@@ -266,6 +281,9 @@ impl Synth {
     fn retune(&mut self, d: &Drive) {
         self.engine.retune(d);
         self.tires.retune(self.squeal);
+        for (wash, car) in self.washes.iter_mut().zip(&self.frame.traffic) {
+            wash.retune(car);
+        }
         for i in 0..2 {
             ease(
                 &mut self.pan[i],
