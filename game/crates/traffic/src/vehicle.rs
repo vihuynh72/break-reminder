@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Sedan,
+    Hatchback,
     Suv,
     Pickup,
     Van,
@@ -19,6 +20,7 @@ impl Kind {
     pub fn size(self) -> (f32, f32) {
         match self {
             Kind::Sedan => (4.7, 1.8),
+            Kind::Hatchback => (4.3, 1.78),
             Kind::Suv => (4.9, 1.95),
             Kind::Pickup => (5.6, 2.0),
             Kind::Van => (5.2, 2.0),
@@ -42,6 +44,8 @@ pub struct Vehicle {
     pub pos: DVec3,
     /// 0 faces north (−Z); positive turns left.
     pub yaw: f64,
+    /// How far the nose points up the slope, radians.
+    pub pitch: f64,
     /// Meters per second.
     pub speed: f64,
     pub kind: Kind,

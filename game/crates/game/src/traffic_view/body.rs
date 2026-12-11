@@ -1,7 +1,7 @@
 //! Generic car bodies built in code, one set of meshes per body style: a
-//! lofted lower body and cabin, wheels, lamps and plates, and no badges.
-//! Meshes are in the car's frame: x right, y up from the ground, z back,
-//! with the middle of the box at z = 0.
+//! lofted lower body and cabin, lamps and plates, and no badges, plus wheels
+//! drawn on their own so they can turn. Body meshes are in the car's frame:
+//! x right, y up from the ground, z back, with the middle of the box at z = 0.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -17,8 +17,6 @@ pub enum Part {
     Paint,
     Glass,
     Trim,
-    Tire,
-    Rim,
     Plate,
     Head,
     Tail,
@@ -26,12 +24,10 @@ pub enum Part {
     Right,
 }
 
-pub const PARTS: [Part; 10] = [
+pub const PARTS: [Part; 8] = [
     Part::Paint,
     Part::Glass,
     Part::Trim,
-    Part::Tire,
-    Part::Rim,
     Part::Plate,
     Part::Head,
     Part::Tail,
@@ -57,11 +53,10 @@ pub const STYLES: [Style; 5] = [
 ];
 
 impl Style {
-    /// The style drawn for a car: a third of the sedan boxes are hatchbacks.
-    pub fn of(kind: Kind, id: u32) -> Self {
+    pub fn of(kind: Kind) -> Self {
         match kind {
-            Kind::Sedan if mix(id) % 3 == 0 => Style::Hatchback,
             Kind::Sedan => Style::Sedan,
+            Kind::Hatchback => Style::Hatchback,
             Kind::Suv => Style::Suv,
             Kind::Pickup => Style::Pickup,
             Kind::Van => Style::Van,
@@ -128,18 +123,18 @@ const SEDAN: Shape = Shape {
 };
 
 const HATCHBACK: Shape = Shape {
-    kind: Kind::Sedan,
+    kind: Kind::Hatchback,
     wheel: 0.31,
-    axles: [0.9, 3.75],
+    axles: [0.82, 3.42],
     clearance: 0.19,
     deck: &[
-        0.0, 0.64, 0.15, 0.74, 0.7, 0.83, 1.45, 0.91, 4.45, 0.98, 4.62, 0.96, 4.7, 0.9,
+        0.0, 0.64, 0.14, 0.74, 0.64, 0.83, 1.33, 0.91, 4.07, 0.98, 4.23, 0.96, 4.3, 0.9,
     ],
     roof: &[
-        1.45, 0.0, 2.2, 1.42, 2.4, 1.47, 3.85, 1.46, 4.05, 1.4, 4.6, 0.0,
+        1.33, 0.0, 2.01, 1.42, 2.2, 1.47, 3.52, 1.46, 3.7, 1.4, 4.2, 0.0,
     ],
     roof_width: 0.75,
-    pillars: &[2.95],
+    pillars: &[2.7],
     glass_end: 9.0,
     bed: None,
     tail: [0.04, 0.8, 0.28, 0.14],
@@ -216,6 +211,9 @@ struct Builder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
+    /// Per-vertex colors, set from `tint`, for meshes drawn in one material.
+    colors: Option<Vec<[f32; 4]>>,
+    tint: [f32; 4],
 }
 
 impl Builder {
@@ -233,6 +231,9 @@ impl Builder {
         for p in pts {
             self.positions.push(p.to_array());
             self.normals.push(normal.to_array());
+            if let Some(colors) = &mut self.colors {
+                colors.push(self.tint);
+            }
         }
         for k in 1..pts.len() as u32 - 1 {
             let (b, c) = if flip { (k + 1, k) } else { (k, k + 1) };
@@ -270,13 +271,17 @@ impl Builder {
 
     fn into_mesh(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
-            Mesh::new(
+            let mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-            .with_inserted_indices(Indices::U32(self.indices))
+            .with_inserted_indices(Indices::U32(self.indices));
+            match self.colors {
+                Some(colors) => mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors),
+                None => mesh,
+            }
         })
     }
 }
@@ -399,15 +404,8 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         }
     }
 
-    for (k, &a) in shape.axles.iter().enumerate() {
-        let tread = if k == 0 && shape.kind == Kind::Sedan {
-            0.21
-        } else {
-            0.24
-        };
+    for &a in &shape.axles {
         for side in [-1.0, 1.0] {
-            let x = side * (half(a) - 0.03 - tread / 2.0);
-            wheel(&mut parts, at(x, r, a), r, tread, side);
             // A dark well behind the wheel, so the arch never shows daylight.
             let x = side * (half(a) - 0.32);
             let well = [
@@ -489,23 +487,66 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         .collect()
 }
 
-/// A wheel turned across the car: tread and outer sidewall in rubber, a
-/// dished disc with a dark hub. `side` is -1 on the left and 1 on the right.
-fn wheel(parts: &mut [Builder], c: Vec3, r: f32, tread: f32, side: f32) {
-    const N: u32 = 16;
-    let (outer, inner) = (c.x + side * tread / 2.0, c.x - side * tread / 2.0);
+/// Where a wheel sits on its body, in the car's frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Wheel {
+    pub at: Vec3,
+    pub radius: f32,
+    /// -1 on the left, 1 on the right.
+    pub side: f32,
+}
+
+/// Tire width, m.
+const TREAD: f32 = 0.23;
+
+/// The four wheels of a body style, front left, front right, rear left and
+/// rear right, and the distance between its axles.
+pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
+    let shape = style.shape();
+    let (length, width) = shape.kind.size();
+    let r = shape.wheel;
+    let wheel = |k: usize, side: f32| Wheel {
+        // Tucked just inside the body's side.
+        at: Vec3::new(
+            side * (0.96 * width / 2.0 - 0.03 - TREAD / 2.0),
+            r,
+            shape.axles[k] - length / 2.0,
+        ),
+        radius: r,
+        side,
+    };
+    let base = shape.axles[1] - shape.axles[0];
+    (
+        [wheel(0, -1.0), wheel(0, 1.0), wheel(1, -1.0), wheel(1, 1.0)],
+        base,
+    )
+}
+
+/// A wheel centred on its hub with its axle along x: tread and outer
+/// sidewall in rubber, a dished disc with darker spokes and hub, colored by
+/// vertex for one shared material. `side` is -1 on the left and 1 on the right.
+pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
+    const N: u32 = 15;
+    let (outer, inner) = (side * TREAD / 2.0, -side * TREAD / 2.0);
     let ring = |x: f32, rad: f32, j: u32| {
         let a = j as f32 * TAU / N as f32;
-        Vec3::new(x, c.y + rad * a.cos(), c.z + rad * a.sin())
+        Vec3::new(x, rad * a.cos(), rad * a.sin())
     };
     let (rim, hub) = (0.64 * r, 0.22 * r);
     let face = outer - side * 0.015;
-    let dish = Vec3::new(outer - side * 0.05, c.y, c.z);
+    let dish = Vec3::new(outer - side * 0.05, 0.0, 0.0);
+    let mut b = Builder {
+        colors: Some(Vec::new()),
+        ..default()
+    };
+    let rubber = [0.02, 0.02, 0.02, 1.0];
+    let silver = [0.55, 0.56, 0.58, 1.0];
+    let dark = [0.1, 0.1, 0.11, 1.0];
     for j in 0..N {
         let mid = (j as f32 + 0.5) * TAU / N as f32;
         let radial = Vec3::new(0.0, mid.cos(), mid.sin());
-        let tire = &mut parts[Part::Tire as usize];
-        tire.face(
+        b.tint = rubber;
+        b.face(
             &[
                 ring(outer, r, j),
                 ring(outer, r, j + 1),
@@ -514,7 +555,7 @@ fn wheel(parts: &mut [Builder], c: Vec3, r: f32, tread: f32, side: f32) {
             ],
             radial,
         );
-        tire.face(
+        b.face(
             &[
                 ring(outer, r, j),
                 ring(outer, rim, j),
@@ -523,7 +564,9 @@ fn wheel(parts: &mut [Builder], c: Vec3, r: f32, tread: f32, side: f32) {
             ],
             Vec3::X * side,
         );
-        parts[Part::Rim as usize].face(
+        // Dark gaps between five spokes, so the turning shows.
+        b.tint = if j % 3 == 0 { dark } else { silver };
+        b.face(
             &[
                 ring(face, rim, j),
                 ring(face, hub, j),
@@ -532,11 +575,13 @@ fn wheel(parts: &mut [Builder], c: Vec3, r: f32, tread: f32, side: f32) {
             ],
             Vec3::X * side + radial * 0.3,
         );
-        parts[Part::Trim as usize].face(
+        b.tint = dark;
+        b.face(
             &[dish, ring(face, hub, j), ring(face, hub, j + 1)],
             Vec3::X * side,
         );
     }
+    b.into_mesh().expect("a wheel has faces")
 }
 
 #[cfg(test)]
@@ -578,11 +623,36 @@ mod tests {
     }
 
     #[test]
-    fn hatchbacks_are_some_sedans() {
-        let hatch = (0..300)
-            .filter(|&id| Style::of(Kind::Sedan, id) == Style::Hatchback)
-            .count();
-        assert!((60..140).contains(&hatch), "{hatch}");
-        assert!((0..300).all(|id| Style::of(Kind::Van, id) == Style::Van));
+    fn wheels_sit_in_their_arches() {
+        for style in STYLES {
+            let (length, width) = style.shape().kind.size();
+            let (wheels, base) = wheels(style);
+            assert!(
+                base > 0.5 * length && base < 0.7 * length,
+                "{style:?} {base}"
+            );
+            for w in wheels {
+                assert!((w.at.y - w.radius).abs() < 1e-6);
+                assert!(w.at.x.abs() + TREAD / 2.0 < width / 2.0, "{style:?} {w:?}");
+                assert!(w.at.z.abs() + w.radius < length / 2.0, "{style:?} {w:?}");
+            }
+            // The steering pair comes first.
+            let z = wheels.map(|w| w.at.z);
+            assert!(
+                z[0] < 0.0 && z[1] < 0.0 && z[2] > 0.0 && z[3] > 0.0,
+                "{style:?}"
+            );
+        }
+        // The rim faces out on each side's wheel.
+        for side in [-1.0, 1.0] {
+            let mesh = wheel_mesh(0.3, side);
+            let Some(VertexAttributeValues::Float32x3(ps)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("no positions");
+            };
+            let outermost = ps.iter().map(|p| p[0] * side).fold(f32::MIN, f32::max);
+            assert!((outermost - TREAD / 2.0).abs() < 1e-5);
+        }
     }
 }

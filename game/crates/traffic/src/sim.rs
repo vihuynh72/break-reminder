@@ -151,6 +151,7 @@ impl TrafficSim {
             id,
             pos: DVec3::ZERO,
             yaw: 0.0,
+            pitch: 0.0,
             speed,
             kind,
             length,
