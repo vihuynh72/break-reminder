@@ -2,6 +2,7 @@
 //! a worker thread builds their meshes.
 
 pub mod demo;
+pub mod sky;
 mod streaming;
 mod terrain;
 
@@ -29,7 +30,7 @@ pub struct WorldPlugin(pub Arc<dyn WorldSource>);
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(streaming::Streaming::new(self.0.clone()))
-            .add_systems(Startup, Palette::setup)
+            .add_systems(Startup, (Palette::setup, sky::setup))
             .add_systems(Update, streaming::stream);
     }
 }

@@ -55,6 +55,7 @@ fn spawn(mut commands: Commands, args: Res<Args>, mut images: ResMut<Assets<Imag
         look,
         WorldPos(DVec3::new(x, y, z)),
         OriginFocus,
+        crate::world::sky::view(),
     ));
     if args.screenshot.is_some() {
         let image = images.add(Image::new_target_texture(
