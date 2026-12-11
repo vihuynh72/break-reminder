@@ -4,5 +4,7 @@
 //! only from git, cannot use the city's curb widths, and its intersection
 //! shapes overlapped at downtown's complex junctions.
 
+mod geom;
+mod intersections;
 mod topology;
 mod ways;
