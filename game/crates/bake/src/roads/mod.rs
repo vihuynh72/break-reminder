@@ -4,11 +4,15 @@
 //! only from git, cannot use the city's curb widths, and its intersection
 //! shapes overlapped at downtown's complex junctions.
 
+mod connections;
 mod geom;
 mod intersections;
 mod lanes;
 mod topology;
 mod ways;
+
+#[cfg(test)]
+mod svg;
 
 use std::collections::HashMap;
 
@@ -207,6 +211,7 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
         }
     }
 
+    connections::connect(&mut graph, &ctx, &raw.osm);
     graph
 }
 
