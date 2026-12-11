@@ -105,8 +105,7 @@ pub fn maneuvers(
         out.push(Maneuver {
             act: if on { Move::Straight } else { act },
             onto,
-            // Halfway through the intersection, where a driver counts to.
-            at: (line.legs[k - 1].1 + line.legs[k].0) / 2.0,
+            at: middle(graph, line, c, line.legs[k - 1].1, line.legs[k].0),
             lanes: lanes(graph, ways, prev.way, leg.way, act),
             side: "",
         });
@@ -126,6 +125,15 @@ pub fn maneuvers(
         side: side.unwrap_or(""),
     });
     out
+}
+
+/// Meters along the line, between `from` and `to`, where it passes nearest
+/// the middle of the intersection of connection `c`: where a driver counts
+/// to, and where the mini-map counts to its cross street.
+fn middle(graph: &RoadGraph, line: &Line, c: ConnId, from: f64, to: f64) -> f64 {
+    let node = graph.nodes[graph.connections[c as usize].node as usize].pos;
+    line.locate(node, from, to)
+        .map_or((from + to) / 2.0, |(s, _)| s)
 }
 
 /// The lanes of `from`, left to right at its end: what each does, and
@@ -239,8 +247,8 @@ mod tests {
         let steps = guide(&graph, (4, 5), 10.0, (6, 2));
         let said: Vec<String> = steps.iter().map(|m| instruction(m, "the museum")).collect();
         assert_eq!(said, ["Turn left onto S 3rd St", "Arrive at the museum"]);
-        // The turn is halfway across the intersection after the second way:
-        // 94 + 16 + 104 + 8 m on.
+        // The turn counts to the middle of the intersection after the second
+        // way: about 94 + 16 + 104 + 8 m on.
         assert!((steps[0].at - 222.0).abs() < 2.0, "{}", steps[0].at);
         assert!(steps[0].lanes.is_empty());
 
