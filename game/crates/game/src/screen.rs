@@ -1,7 +1,7 @@
 //! Where the picture goes. The world is drawn into an image with as many
 //! pixels as the quality level affords, then stretched over the window under
-//! the overlays, which are drawn at the window's full resolution and so stay
-//! sharp. With `--screenshot` or `--bench` the whole picture goes into an
+//! the overlays, which are laid out in points and drawn at the window's full
+//! resolution, so they keep their size on any screen and stay sharp. With `--screenshot` or `--bench` the whole picture goes into an
 //! image the window's size instead, which macOS draws even while another
 //! app has focus.
 
@@ -21,6 +21,11 @@ pub struct Offscreen(pub Handle<Image>);
 /// The image the world is drawn into, and its size in pixels.
 #[derive(Resource)]
 pub struct Drawn(pub UVec2, Handle<Image>);
+
+/// The overlays are laid out in points for a window this tall and shrink
+/// with shorter ones, which show the cockpit as large: on a 1512 by 982 point
+/// screen the mini-map then just clears the wheel's rim.
+const LAYOUT_HEIGHT: f32 = 1200.0;
 
 /// Pixels drawn per point of the window: Low as many as a screen without
 /// Retina has, High every pixel a Retina screen has.
@@ -82,7 +87,8 @@ pub fn setup(
     commands.insert_resource(Drawn(UVec2::ONE, world));
 }
 
-/// Keeps the world's image the size the window and the quality level call for.
+/// Keeps the world's image the size the window and the quality level call
+/// for, and the overlays the size of the screen's points.
 pub fn fit(
     args: Res<Args>,
     graphics: Res<Graphics>,
@@ -90,12 +96,20 @@ pub fn fit(
     window: Single<&Window, With<PrimaryWindow>>,
     mut drawn: ResMut<Drawn>,
     mut images: ResMut<Assets<Image>>,
+    mut ui: ResMut<UiScale>,
 ) {
     let full = match offscreen {
         Some(_) => UVec2::from(args.size),
         None => window.physical_size(),
     };
-    let share = (density(graphics.0) / window.resolution.base_scale_factor()).min(1.0);
+    // The window counts in pixels, so the overlays scale by the screen's
+    // pixels per point.
+    let scale = args.scale.unwrap_or(window.resolution.base_scale_factor());
+    let fits = (full.y as f32 / scale / LAYOUT_HEIGHT).min(1.0);
+    if ui.0 != scale * fits {
+        ui.0 = scale * fits;
+    }
+    let share = (density(graphics.0) / scale).min(1.0);
     let size = (full.as_vec2() * share).round().as_uvec2().max(UVec2::ONE);
     if drawn.0 != size {
         drawn.0 = size;

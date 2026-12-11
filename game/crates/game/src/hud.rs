@@ -36,7 +36,7 @@ struct Revs;
 pub struct Fade;
 
 const MESSAGE: &str = "Break's over. Find a spot to park.";
-/// The rev bar: its width and height, px, and the colors below and near
+/// The rev bar: its width and height, points, and the colors below and near
 /// the redline.
 const REV_BAR: (f32, f32) = (150.0, 5.0);
 const AMBER: Color = Color::srgb(1.0, 0.82, 0.3);

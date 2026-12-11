@@ -20,7 +20,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::{
-        render_resource::TextureFormat,
+        render_resource::{Extent3d, TextureFormat},
         view::{DebandDither, Msaa, Tonemapping},
     },
 };
@@ -32,14 +32,15 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::sync::{mpsc, Arc, Mutex};
 
-/// The frame on screen, in UI pixels, and its gap from the screen's corner.
+/// The frame on screen, in points, and its gap from the screen's corner.
 pub const WIDTH: f32 = 340.0;
 pub const HEIGHT: f32 = 300.0;
 pub const MARGIN: f32 = 24.0;
 /// The strips along the top and bottom of the frame that carry street names.
 pub const TOP_STRIP: f32 = 32.0;
 pub const BOTTOM_STRIP: f32 = 44.0;
-/// The image is drawn at twice the frame's size, so edges stay smooth.
+/// The image has twice as many pixels as the frame on screen, so edges stay
+/// smooth.
 const SHARPNESS: f32 = 2.0;
 /// The car sits this share of the height up from the bottom of the map.
 const CAR_AT: f32 = 0.36;
@@ -52,7 +53,7 @@ const FAST: f32 = 31.0;
 const ZOOM_EASE: f32 = 1.2;
 /// Signals show while the map spans less than this, m.
 const SIGNALS_UNDER: f32 = 420.0;
-/// The car arrow is this tall on screen, UI pixels.
+/// The car arrow is this tall on screen, points.
 const ARROW: f32 = 15.0;
 /// Tiles whose nearest point is this close to the car get their buildings,
 /// ground cover and rails drawn; beyond the second distance they are
@@ -76,7 +77,7 @@ const Z_ARROW: f32 = 8.0;
 const Z_BRIDGE: f32 = 1.0;
 
 /// The route's width on screen and its dark edge each side, and the
-/// destination pin's radius, UI pixels.
+/// destination pin's radius, points.
 const ROUTE_WIDTH: f32 = 9.0;
 const ROUTE_EDGE: f32 = 1.5;
 const PIN: f32 = 8.0;
@@ -163,7 +164,29 @@ impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(MapTiles::new())
             .add_systems(Startup, (spawn, roads))
-            .add_systems(Update, ((follow, route).chain(), load_tiles));
+            .add_systems(Update, ((follow, route).chain(), load_tiles, sharpen));
+    }
+}
+
+/// Keeps the map's image at [`SHARPNESS`] pixels to each of the frame's
+/// pixels on the screen, whose points the overlays are laid out in.
+fn sharpen(
+    ui: Res<UiScale>,
+    camera: Single<&RenderTarget, With<MapCamera>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let RenderTarget::Image(target) = *camera else {
+        return;
+    };
+    if !ui.is_changed() {
+        return;
+    }
+    if let Some(mut image) = images.get_mut(&target.handle) {
+        image.resize(Extent3d {
+            width: (WIDTH * SHARPNESS * ui.0).round() as u32,
+            height: (HEIGHT * SHARPNESS * ui.0).round() as u32,
+            depth_or_array_layers: 1,
+        });
     }
 }
 
@@ -324,7 +347,7 @@ pub fn spawn(
         });
 }
 
-/// The edge pin's size, UI pixels.
+/// The edge pin's size, points.
 const EDGE_PIN: f32 = 18.0;
 
 /// Builds the road shapes, one mesh per tile so the map camera skips those
@@ -489,7 +512,7 @@ fn route(
         t.translation = goal.extend(t.translation.z);
         t.scale = Vec3::splat(scale * PIN * meters_per_pixel);
     }
-    // Where the destination is on screen from the car, px: x right, y down.
+    // Where the destination is on screen from the car, points: x right, y down.
     let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
     let yaw = route::yaw_of(rot * DVec3::NEG_Z) as f32;
     let v = Vec2::from_angle(-yaw).rotate(goal - flat(pos)) / meters_per_pixel;
@@ -512,7 +535,7 @@ fn zoom(speed: f32) -> f32 {
     NEAR_VIEW + (FAR_VIEW - NEAR_VIEW) * t * t * (3.0 - 2.0 * t)
 }
 
-/// Where a marker `size` pixels across goes so it sits on the edge of the
+/// Where a marker `size` points across goes so it sits on the edge of the
 /// map between the strips, in direction `dir` from the car on screen (x
 /// right, y down), as left and top inside the frame. North lies at
 /// `(sin yaw, -cos yaw)`: yaw 0 faces north and positive yaw turns left.

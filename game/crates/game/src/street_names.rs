@@ -366,10 +366,10 @@ pub fn distance(meters: f64) -> String {
     }
 }
 
-/// Font sizes of the street and of its neighborhood beside or under it, px.
+/// Font sizes of the street and of its neighborhood beside or under it, points.
 const STREET_SIZE: f32 = 18.0;
 const NEIGHBORHOOD_SIZE: f32 = 15.0;
-/// Room for them beside the heading, px, and the most the typeface's
+/// Room for them beside the heading, points, and the most the typeface's
 /// letters take on average, in font sizes.
 const NAMES_ROOM: f32 = 270.0;
 const LETTER: f32 = 0.44;

@@ -16,10 +16,12 @@ use bevy::{
 };
 use std::collections::HashMap;
 
-/// The arrow's box and the arrow in it, and a lane's arrow, px.
+/// The arrow's box and the arrow in it, and a lane's arrow, points.
 const BOX: f32 = 84.0;
 const ARROW: u32 = 64;
 const LANE: u32 = 28;
+/// Arrows are drawn with this many pixels to a point, a Retina screen's.
+const DENSITY: u32 = 2;
 /// Seconds the arrival shows.
 const ARRIVED_FOR: f64 = 8.0;
 
@@ -72,8 +74,8 @@ pub(super) fn spawn(
             .collect()
     };
     let arrows = Arrows {
-        large: drawn(ARROW),
-        small: drawn(LANE),
+        large: drawn(ARROW * DENSITY),
+        small: drawn(LANE * DENSITY),
     };
     let px = Val::Px;
     let text = |field: Field, size: f32, bold: bool, color: Color| {

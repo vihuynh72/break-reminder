@@ -10,8 +10,9 @@
 //! left and up). `--autodrive` lets the car drive itself. `--shot-after
 //! <seconds>` takes the screenshot that long after `ready` instead of 4 s.
 //! `--quality low|medium|high` draws at that cost until the app says otherwise.
-//! `--size <width>x<height>` sizes the window, or the picture drawn off
-//! screen, in pixels; 1920x1080 by default. `--bench <seconds>` drives itself
+//! `--size <width>x<height>[@<scale>]` sizes the window, or the picture drawn
+//! off screen, in pixels; 1920x1080 by default. Off screen, the scale is
+//! the pixels per point of the screen it stands for, by default this Mac's. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
 //! `--goto <query>` and `--search <query>`: see `gps`.
 
@@ -59,6 +60,7 @@ pub struct Args {
     pub shot_after: Option<f64>,
     pub quality: pitstop_core::ipc::Quality,
     pub size: [u32; 2],
+    pub scale: Option<f32>,
     pub bench: Option<f64>,
     pub goto: Option<String>,
     pub search: Option<String>,
@@ -103,14 +105,22 @@ impl Args {
                         .map_err(|_| "--quality needs low, medium or high")?;
                 }
                 "--size" => {
-                    let size = args.next().unwrap_or_default();
+                    let arg = args.next().unwrap_or_default();
+                    let (size, scale) = arg
+                        .split_once('@')
+                        .map_or((&*arg, None), |(a, b)| (a, Some(b)));
                     let numbers: Vec<u32> =
                         size.split('x').filter_map(|n| n.parse().ok()).collect();
+                    let bad = "--size needs <width>x<height>[@<scale>]";
                     parsed.size = numbers
                         .try_into()
                         .ok()
                         .filter(|s: &[u32; 2]| s.iter().all(|&n| n > 0))
-                        .ok_or("--size needs <width>x<height>")?;
+                        .ok_or(bad)?;
+                    parsed.scale = match scale {
+                        None => None,
+                        Some(s) => Some(s.parse().ok().filter(|&s: &f32| s > 0.0).ok_or(bad)?),
+                    };
                 }
                 "--bench" => {
                     let seconds = args.next().and_then(|s| s.parse().ok());
@@ -283,6 +293,10 @@ mod tests {
         assert_eq!((parsed.bench, parsed.size), (Some(20.0), [3024, 1964]));
         assert_eq!(args("").unwrap().size, [1920, 1080]);
         assert!(args("--size 3024").is_err() && args("--size 0x10").is_err());
+        let parsed = args("--size 1920x1080@1").unwrap();
+        assert_eq!((parsed.size, parsed.scale), ([1920, 1080], Some(1.0)));
+        assert_eq!(args("--size 3024x1964").unwrap().scale, None);
+        assert!(args("--size 1920x1080@").is_err() && args("--size 1920x1080@0").is_err());
         assert!(args("--bench").is_err());
         let parsed = args("--goto japantown --search park --size 3024x1964").unwrap();
         assert_eq!(parsed.goto.as_deref(), Some("japantown"));
