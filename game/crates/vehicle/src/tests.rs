@@ -88,3 +88,120 @@ fn skidpad() {
     let g = peak / G;
     assert!((0.90..=1.00).contains(&g), "peak lateral {g} g");
 }
+
+/// Distance and heading change from `speed` to rest under full brake.
+fn stop(assists: &Assists, speed: f64, steer: f64) -> (f64, f64) {
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    car.roll(speed, 3);
+    let (start, dir) = (car.telemetry().pos, forward(&car.telemetry()));
+    let brake = Controls {
+        brake: 1.0,
+        clutch: 1.0,
+        steer,
+        ..Default::default()
+    };
+    for _ in 0..1200 {
+        car.step(DT, &brake, assists, &GROUND);
+        if car.telemetry().speed < 0.05 {
+            break;
+        }
+    }
+    let t = car.telemetry();
+    let turned = dir.cross(forward(&t)).y.asin();
+    ((t.pos - start).dot(dir), turned)
+}
+
+#[test]
+fn brakes_60_to_0() {
+    let (distance, _) = stop(&Assists::default(), 60.0 * 0.44704, 0.0);
+    assert!((33.0..=38.0).contains(&distance), "{distance} m");
+}
+
+#[test]
+fn abs_keeps_steering() {
+    let (_, with) = stop(&Assists::default(), 30.0, 0.5);
+    let (_, without) = stop(
+        &Assists {
+            abs: false,
+            ..Assists::default()
+        },
+        30.0,
+        0.5,
+    );
+    assert!(with > 0.3, "turned {with} rad with ABS");
+    assert!(with > 2.0 * without.abs(), "with {with}, without {without}");
+}
+
+#[test]
+fn auto_clutch_never_stalls() {
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    car.roll(25.0, 5);
+    let brake = Controls {
+        brake: 0.6,
+        ..Default::default()
+    };
+    for _ in 0..600 {
+        car.step(DT, &brake, &Assists::default(), &GROUND);
+        assert!(
+            !car.telemetry().stalled,
+            "stalled at {} m/s",
+            car.telemetry().speed
+        );
+    }
+    let t = car.telemetry();
+    assert!(
+        t.speed < 0.05 && t.gear == 5,
+        "{} m/s in {}",
+        t.speed,
+        t.gear
+    );
+    assert!((t.rpm - 750.0).abs() < 30.0, "{} rpm", t.rpm);
+}
+
+#[test]
+fn missed_shift_with_manual_clutch() {
+    let manual = Assists {
+        auto_clutch: false,
+        ..Assists::default()
+    };
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    car.roll(15.0, 2);
+    let up = Controls {
+        throttle: 0.3,
+        shift_up: true,
+        ..Default::default()
+    };
+    car.step(DT, &up, &manual, &GROUND);
+    for _ in 0..30 {
+        car.step(
+            DT,
+            &Controls {
+                throttle: 0.3,
+                ..Default::default()
+            },
+            &manual,
+            &GROUND,
+        );
+    }
+    assert_eq!(car.telemetry().gear, 2, "shifted without the clutch");
+
+    let up = Controls {
+        clutch: 1.0,
+        shift_up: true,
+        ..Default::default()
+    };
+    car.step(DT, &up, &manual, &GROUND);
+    assert!(car.telemetry().shift_progress > 0.0);
+    for _ in 0..30 {
+        car.step(
+            DT,
+            &Controls {
+                clutch: 1.0,
+                ..Default::default()
+            },
+            &manual,
+            &GROUND,
+        );
+    }
+    assert_eq!(car.telemetry().gear, 3);
+}
