@@ -41,7 +41,7 @@ impl TrafficSim {
         };
         let vel = moving + DVec3::new(impulse.x, 0.0, impulse.z) / MASS;
         v.d.bumped = Some((vel, WAIT));
-        v.d.from_lane = None;
+        (v.d.from_lane, v.d.claim) = (None, None);
         v.speed = vel.length();
         v.braking = true;
     }

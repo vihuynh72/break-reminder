@@ -29,6 +29,8 @@ pub(crate) struct Sight {
     wall: bool,
 }
 
+const NO_CLAIM: (f64, u32) = (f64::INFINITY, u32::MAX);
+
 /// Marks an index entry that stands for a car still leaving its old lane.
 const GHOST: u32 = 1 << 31;
 
@@ -64,6 +66,9 @@ pub struct TrafficSim {
     pub(crate) committed: Vec<f64>,
     /// Lanes with a nonzero `committed`.
     pub(crate) touched: Vec<LaneId>,
+    /// The oldest claim on each connection, as when and by which car.
+    pub(crate) claimed: Vec<(f64, u32)>,
+    claims: Vec<ConnId>,
     pub(crate) spawn: Spawner,
     steps: u64,
 }
@@ -82,6 +87,8 @@ impl TrafficSim {
             holders: vec![0; graph.connections.len()],
             committed: vec![0.0; graph.lanes.len()],
             touched: Vec::new(),
+            claimed: vec![NO_CLAIM; graph.connections.len()],
+            claims: Vec::new(),
             spawn: Spawner::default(),
             steps: 0,
         }
@@ -131,6 +138,7 @@ impl TrafficSim {
             route,
             held: Vec::with_capacity(2),
             stopped_at: None,
+            claim: None,
             acc: 0.0,
             room: 0.0,
             honked: f64::NEG_INFINITY,
@@ -203,6 +211,19 @@ impl TrafficSim {
         for (k, e) in self.index.iter().enumerate() {
             if e.idx & GHOST == 0 {
                 self.slot[e.car()] = k;
+            }
+        }
+        for &c in &self.claims {
+            self.claimed[c as usize] = NO_CLAIM;
+        }
+        self.claims.clear();
+        for v in &self.vehicles {
+            if let Some((c, since)) = v.d.claim {
+                let oldest = &mut self.claimed[c as usize];
+                if (since, v.id) < *oldest {
+                    *oldest = (since, v.id);
+                }
+                self.claims.push(c);
             }
         }
         for &l in &self.touched {
@@ -318,12 +339,14 @@ impl TrafficSim {
                         |&&(k, _): &&(ConnId, f64)| self.holders[k as usize] > 0 && !me.holds(k);
                     let near = self.net.brushed_by[l as usize].iter().filter(used);
                     let keep = near.map(|&(_, depth)| depth).fold(0.0, f64::max);
-                    let c = self.vehicles[i].d.route.get(k).copied();
-                    if !c.is_some_and(|c| self.line(i, c, k, dist, keep, t)) {
+                    let Some(c) = self.vehicles[i].d.route.get(k).copied() else {
+                        (gap, speed, wall) = (dist - keep, 0.0, true);
+                        break;
+                    };
+                    if !self.line(i, c, k, dist, keep, t) {
                         (gap, speed, wall) = ((dist - keep).max(0.0), 0.0, true);
                         break;
                     }
-                    let c = c.unwrap_or_default();
                     k += 1;
                     cap = cap.min(slow_for(self.net.v_turn[c as usize], dist));
                     Edge::Conn(c)
@@ -447,7 +470,7 @@ impl TrafficSim {
             let next = match d.edge {
                 Edge::Lane(_) => match d.route.pop_front() {
                     Some(c) => {
-                        d.stopped_at = None;
+                        (d.stopped_at, d.claim) = (None, None);
                         Edge::Conn(c)
                     }
                     None => {
