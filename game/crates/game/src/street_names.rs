@@ -6,6 +6,7 @@
 //! on posts at the corners, each naming a street.
 
 use crate::car::{Lanes, Player};
+use crate::hud::{tabular, BOLD};
 use crate::minimap::{Frame, BOTTOM_STRIP, HEIGHT, MARGIN, TOP_STRIP};
 use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
@@ -243,7 +244,7 @@ struct Banner(Option<f64>);
 struct CrossStrip;
 
 /// The two strips on the mini-map: the cross street ahead along the top,
-/// and the heading and street along the bottom.
+/// and the heading, street and neighborhood along the bottom.
 fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
     let px = Val::Px;
     let shade = BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.86));
@@ -259,11 +260,16 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
         column_gap: px(8.0),
         ..default()
     };
-    let text = |label: Label, size: f32, color: Color| {
+    let text = |label: Label, size: f32, color: Color, bold: bool| {
         (
             label,
             Text::new(""),
-            TextFont::from_font_size(size),
+            TextFont {
+                font: if bold { BOLD } else { default() }.into(),
+                font_size: size.into(),
+                font_features: tabular(),
+                ..default()
+            },
             TextColor(color),
             TextLayout::no_wrap(),
         )
@@ -285,9 +291,9 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
                             TextFont::from_font_size(12.0),
                             TextColor(grey),
                         ));
-                        row.spawn(text(Label::Cross, 17.0, Color::WHITE));
+                        row.spawn(text(Label::Cross, 17.0, Color::WHITE, true));
                     });
-                strip.spawn(text(Label::Distance, 15.0, grey));
+                strip.spawn(text(Label::Distance, 15.0, grey, false));
             });
         frame
             .spawn((
@@ -309,22 +315,30 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
                         },
                         BackgroundColor(Color::srgb(1.0, 0.82, 0.3)),
                     ))
-                    .with_child(text(Label::Heading, 16.0, Color::srgb(0.08, 0.08, 0.09)));
+                    .with_child(text(
+                        Label::Heading,
+                        16.0,
+                        Color::srgb(0.08, 0.08, 0.09),
+                        true,
+                    ));
                 strip
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    })
-                    .with_children(|names| {
-                        names.spawn(text(Label::Street, 18.0, Color::WHITE));
-                        names.spawn(text(Label::Neighborhood, 13.0, grey));
-                    });
+                    .spawn(text(Label::Street, STREET_SIZE, Color::WHITE, true))
+                    .with_child((
+                        Label::Neighborhood,
+                        TextSpan::default(),
+                        TextFont::from_font_size(NEIGHBORHOOD_SIZE),
+                        TextColor(grey),
+                    ));
             });
     });
     commands.spawn((
         Banner::default(),
         Text::new(""),
-        TextFont::from_font_size(30.0),
+        TextFont {
+            font: BOLD.into(),
+            font_size: 30.0.into(),
+            ..default()
+        },
         TextColor(Color::NONE),
         TextShadow {
             offset: Vec2::splat(2.0),
@@ -350,10 +364,38 @@ pub fn distance(meters: f64) -> String {
     }
 }
 
+/// Font sizes of the street and of its neighborhood beside or under it, px.
+const STREET_SIZE: f32 = 18.0;
+const NEIGHBORHOOD_SIZE: f32 = 15.0;
+/// Room for them beside the heading, px, and the most the typeface's
+/// letters take on average, in font sizes.
+const NAMES_ROOM: f32 = 270.0;
+const LETTER: f32 = 0.44;
+
+/// What follows the street name: the neighborhood on the same line when
+/// both fit, else on the line under it.
+fn after_street(street: &str, neighborhood: &str) -> String {
+    if neighborhood.is_empty() {
+        return String::new();
+    }
+    let joined = format!(" · {neighborhood}");
+    let width = LETTER
+        * (street.chars().count() as f32 * STREET_SIZE
+            + joined.chars().count() as f32 * NEIGHBORHOOD_SIZE);
+    if street.is_empty() {
+        neighborhood.to_string()
+    } else if width <= NAMES_ROOM {
+        joined
+    } else {
+        format!("\n{neighborhood}")
+    }
+}
+
 fn show(
     whereabouts: Res<Whereabouts>,
     time: Res<Time<Real>>,
     mut labels: Query<(&Label, &mut Text), Without<Banner>>,
+    mut neighborhood: Single<&mut TextSpan, With<Label>>,
     mut strip: Single<&mut Visibility, With<CrossStrip>>,
     mut banner: Single<(&mut Banner, &mut Text)>,
     mut was_in: Local<String>,
@@ -375,7 +417,6 @@ fn show(
         let wanted = match (label, &w.cross) {
             (Label::Heading, _) => w.heading.to_string(),
             (Label::Street, _) => w.street.clone(),
-            (Label::Neighborhood, _) => w.neighborhood.clone(),
             (Label::Cross, Some((name, _))) => name.clone(),
             (Label::Distance, Some((_, meters))) => distance(*meters),
             _ => String::new(),
@@ -383,6 +424,10 @@ fn show(
         if text.0 != wanted {
             text.0 = wanted;
         }
+    }
+    let after = after_street(&w.street, &w.neighborhood);
+    if neighborhood.0 != after {
+        neighborhood.0 = after;
     }
     strip.set_if_neq(if w.cross.is_some() {
         Visibility::Inherited
@@ -1222,6 +1267,19 @@ mod tests {
         assert_eq!(at(5.0).as_deref(), Some("Japantown"));
         assert_eq!(at(25.0), None);
         assert_eq!(at(15.0), None);
+    }
+
+    #[test]
+    fn neighborhood_shares_the_line_when_it_fits() {
+        assert_eq!(after_street("S 14th St", "Naglee"), " · Naglee");
+        assert_eq!(
+            after_street("W Santa Clara St", "Downtown and SOFA"),
+            " · Downtown and SOFA"
+        );
+        let long = "Mount Alban and Sunshadow and Olinder Industrial";
+        assert_eq!(after_street("S 14th St", long), format!("\n{long}"));
+        assert_eq!(after_street("", "Naglee"), "Naglee");
+        assert_eq!(after_street("S 14th St", ""), "");
     }
 
     #[test]

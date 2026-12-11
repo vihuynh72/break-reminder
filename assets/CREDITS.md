@@ -6,3 +6,12 @@
   `cars/coupe90/` (`blender -b -P assets/cars/coupe90/build.py`). Original
   design; no outside models, textures or logos were used. Licensed under the
   repository's MIT license (see `LICENSE`).
+
+## Fonts
+
+- `fonts/BarlowSemiCondensed-Medium.ttf` and
+  `fonts/BarlowSemiCondensed-SemiBold.ttf`: Barlow Semi Condensed by
+  Jeremy Tribby and the Barlow Project Authors,
+  <https://github.com/jpt/barlow>, from the Google Fonts repository
+  (<https://github.com/google/fonts/tree/main/ofl/barlowsemicondensed>).
+  Licensed under the SIL Open Font License 1.1 (see `fonts/OFL.txt`).
