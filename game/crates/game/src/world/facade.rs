@@ -85,15 +85,28 @@ pub enum Surface {
     /// A rooftop unit.
     Unit,
     /// One color as it looks, sRGB `0xRRGGBB`, with a roughness and a
-    /// metalness from 0 to 1, for shapes made by hand; with `slats`, cut
-    /// into horizontal blades with dark glass between, uv.y in meters up.
-    /// The kind and hash are not used.
+    /// metalness from 0 to 1, for shapes made by hand, laid on in a
+    /// `pattern`. The kind and hash are not used.
     Paint {
         rgb: u32,
         rough: f32,
         metal: f32,
-        slats: bool,
+        pattern: Pattern,
     },
+}
+
+/// How a painted surface is worked. The numbers are the shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Flat = 5,
+    /// Horizontal blades with dark glass between; uv.y in meters up.
+    Slats = 6,
+    /// Clay tile in barrel courses; uv in meters along the eaves and up
+    /// the slope, as on pitched roofs.
+    Tile = 7,
+    /// Stucco or render, mottled and grained; uv.x in 3 m bays, uv.y in
+    /// meters up, as walls have them.
+    Stucco = 8,
 }
 
 /// The vertex color that tells the shader about a surface of a building of
@@ -110,14 +123,13 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
             rgb,
             rough,
             metal,
-            slats,
+            pattern,
         } => {
             // Six bits a channel: small enough a number to survive
             // interpolation across a triangle.
             let six = |shift: u32| (rgb >> shift & 255) >> 2;
             let packed = six(16) << 12 | six(8) << 6 | six(0);
-            let surface = if slats { -6.0 } else { -5.0 };
-            (packed as f32, surface, rough, metal)
+            (packed as f32, -(pattern as i32 as f32), rough, metal)
         }
     };
     // Linear, so the mesh keeps the numbers as they are.
@@ -147,7 +159,7 @@ mod tests {
             rgb: 0xFF8040,
             rough: 0.5,
             metal: 0.25,
-            slats: true,
+            pattern: Pattern::Slats,
         };
         let c = tag(0, 0, paint).to_linear().to_f32_array();
         assert_eq!(c, [(63 * 4096 + 32 * 64 + 16) as f32, -6.0, 0.5, 0.25]);

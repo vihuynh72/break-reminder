@@ -200,7 +200,7 @@ fn roof(kit: &mut Kit) {
                 rgb,
                 rough,
                 metal,
-                slats: false,
+                pattern: crate::world::facade::Pattern::Flat,
             },
         )
     };
