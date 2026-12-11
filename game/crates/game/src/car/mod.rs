@@ -69,7 +69,6 @@ impl Plugin for CarPlugin {
                     cockpit::animate,
                     cockpit::view,
                     lights::glow,
-                    mirrors::take_turns,
                 ),
             )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
