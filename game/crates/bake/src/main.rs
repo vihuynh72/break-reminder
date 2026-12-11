@@ -27,7 +27,7 @@ fn run() -> Result<(), String> {
         raw.dem.cols, raw.dem.rows, raw.dem.spacing
     );
 
-    let tiles = write_pack(&raw, &args)?;
+    let (graph, tiles) = write_pack(&raw, &args)?;
     let count =
         |items: fn(&pitstop_map::tile::Tile) -> usize| tiles.iter().map(items).sum::<usize>();
     let (low, high) = tiles
@@ -36,6 +36,14 @@ fn run() -> Result<(), String> {
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &h| {
             (lo.min(h), hi.max(h))
         });
+    println!(
+        "pack roads: {} nodes, {} segments, {} lanes, {} connections, {} signals",
+        graph.nodes.len(),
+        graph.segments.len(),
+        graph.lanes.len(),
+        graph.connections.len(),
+        graph.signals.len()
+    );
     println!("pack tiles: {}", tiles.len());
     println!("pack buildings: {}", count(|t| t.buildings.len()));
     println!("pack trees: {}", count(|t| t.trees.len()));

@@ -1,0 +1,446 @@
+//! The road rules on a hand-made town, and a run on the real cache.
+
+use std::collections::{BTreeMap, HashMap};
+
+use glam::DVec2;
+use pitstop_map::graph::{Control, LaneKind, RoadGraph, Turn};
+
+use super::{build_graph, check, lanes, ways};
+use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
+use crate::Raw;
+
+/// Lanes the city's widths give, against the `lanes` tag, on each edge of a
+/// tagged way the city also has. A tagged odd count on a two-way road
+/// includes the shared turn lane.
+pub fn lane_match(raw: &Raw) -> (usize, usize) {
+    let city = lanes::CityIndex::new(&raw.streets);
+    let selected = ways::select(&raw.osm);
+    let dem = &raw.dem;
+    let lo = dem.origin - DVec2::splat(dem.spacing / 2.0);
+    let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
+    let (mut hit, mut total) = (0, 0);
+    for e in super::topology::edges(&raw.osm, &selected, lo, hi) {
+        let way = &selected[e.way];
+        let (Some(_), Some((f, b, both))) = (way.tag("lanes"), lanes::tagged(way)) else {
+            continue;
+        };
+        let Some(width) = city.width(&e.points, &ways::name(way.tags()), way.oneway) else {
+            continue;
+        };
+        let (wf, wb, _, middle) = lanes::from_width(width, way.class, way.oneway);
+        total += 1;
+        hit += usize::from(wf + wb + usize::from(middle) == f + b + both);
+    }
+    (hit, total)
+}
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// A town of 500 m by 500 m: two four-lane avenues crossing at a signal at the
+/// origin, a three-lane one-way street, a residential street with stop signs
+/// where it meets the avenue, and an all-way stop. Roads run past the map edge.
+fn town() -> Raw {
+    let mut nodes = HashMap::new();
+    let mut node = |id: i64, x: f64, z: f64, t: &[(&str, &str)]| {
+        nodes.insert(
+            id,
+            OsmNode {
+                pos: DVec2::new(x, z),
+                tags: tags(t),
+            },
+        );
+        id
+    };
+    // Avenue A runs west to east along z = 0, avenue B north to south along x = 0.
+    let a = vec![
+        node(1, -300.0, 0.0, &[]),
+        node(2, -150.0, 0.0, &[]),
+        node(3, 0.0, 0.0, &[("highway", "traffic_signals")]),
+        node(4, 150.0, 0.0, &[]),
+        node(5, 300.0, 0.0, &[]),
+    ];
+    let b = vec![
+        node(10, 0.0, -300.0, &[]),
+        node(11, 0.0, -150.0, &[]),
+        3,
+        node(12, 0.0, 300.0, &[]),
+    ];
+    // Residential C along z = -150, with stop signs facing the avenue.
+    let c = vec![
+        node(20, -300.0, -150.0, &[]),
+        node(21, -150.0, -150.0, &[]),
+        node(
+            22,
+            -20.0,
+            -150.0,
+            &[("highway", "stop"), ("direction", "forward")],
+        ),
+        11,
+        node(
+            23,
+            20.0,
+            -150.0,
+            &[("highway", "stop"), ("direction", "backward")],
+        ),
+        node(24, 150.0, -150.0, &[("highway", "stop"), ("stop", "all")]),
+        node(25, 300.0, -150.0, &[]),
+    ];
+    // One-way D southbound along x = -150; residential E between C and A along x = 150.
+    let d = vec![
+        node(30, -150.0, -300.0, &[]),
+        21,
+        2,
+        node(31, -150.0, 300.0, &[]),
+    ];
+    let e = vec![24, 4];
+    let way = |id: i64, nodes: Vec<i64>, t: &[(&str, &str)]| OsmWay {
+        id,
+        nodes,
+        tags: tags(t),
+    };
+    let ways = vec![
+        way(
+            100,
+            a,
+            &[
+                ("highway", "primary"),
+                ("lanes", "4"),
+                ("name", "Test Avenue"),
+            ],
+        ),
+        way(
+            101,
+            b,
+            &[
+                ("highway", "primary"),
+                ("lanes", "4"),
+                ("name", "Sample Boulevard"),
+            ],
+        ),
+        way(
+            102,
+            c,
+            &[("highway", "residential"), ("name", "Quiet Street")],
+        ),
+        way(
+            103,
+            d,
+            &[
+                ("highway", "secondary"),
+                ("lanes", "3"),
+                ("oneway", "yes"),
+                ("name", "One Way"),
+            ],
+        ),
+        way(
+            104,
+            e,
+            &[("highway", "residential"), ("name", "Short Street")],
+        ),
+    ];
+    let member = |kind: &str, id: i64, role: &str| Member {
+        kind: kind.into(),
+        id,
+        role: role.into(),
+    };
+    let restrictions = vec![OsmRelation {
+        id: 200,
+        members: vec![
+            member("way", 100, "from"),
+            member("node", 3, "via"),
+            member("way", 101, "to"),
+        ],
+        tags: tags(&[("type", "restriction"), ("restriction", "no_right_turn")]),
+    }];
+    let street = |id: i64, name: &str, from: DVec2, to: DVec2, width_ft: f64| Street {
+        id,
+        name: name.into(),
+        speed_limit: Some(30.0 * 0.44704),
+        width: Some(width_ft * 0.3048),
+        paths: vec![vec![from, to]],
+    };
+    let streets = vec![
+        street(
+            1,
+            "Test Ave",
+            DVec2::new(-300.0, 0.0),
+            DVec2::new(300.0, 0.0),
+            68.0,
+        ),
+        street(
+            2,
+            "Sample Blvd",
+            DVec2::new(0.0, -300.0),
+            DVec2::new(0.0, 300.0),
+            68.0,
+        ),
+        street(
+            3,
+            "Quiet St",
+            DVec2::new(-300.0, -150.0),
+            DVec2::new(300.0, -150.0),
+            40.0,
+        ),
+        street(
+            4,
+            "One Way",
+            DVec2::new(-150.0, -300.0),
+            DVec2::new(-150.0, 300.0),
+            50.0,
+        ),
+    ];
+    let dem = Dem {
+        origin: DVec2::splat(-249.0),
+        spacing: 2.0,
+        cols: 250,
+        rows: 250,
+        heights: vec![20.0; 250 * 250],
+    };
+    Raw {
+        osm: Osm {
+            nodes,
+            ways,
+            restrictions,
+        },
+        streets,
+        signals: vec![],
+        lights: vec![],
+        trees: vec![],
+        buildings: vec![],
+        dem,
+    }
+}
+
+#[test]
+fn every_lane_leads_somewhere() {
+    let g = build_graph(&town());
+    assert_eq!(check::stuck_lanes(&g), 0);
+    // The map edge closes roads, and two-way roads turn around there.
+    let closures: Vec<usize> = (0..g.nodes.len())
+        .filter(|&n| g.nodes[n].control == Control::Closure)
+        .collect();
+    assert_eq!(closures.len(), 8);
+    assert!(g
+        .connections
+        .iter()
+        .any(|c| c.turn == Turn::UTurn && closures.contains(&(c.node as usize))));
+}
+
+#[test]
+fn lanes_lie_on_terrain() {
+    use pitstop_core::{geo::to_latlon, ground::Ground};
+    use pitstop_map::{ground::MapGround, pack::Pack};
+
+    // The town on ground rising 1 m per 100 m east and 0.5 m per 100 m south.
+    let mut raw = town();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let p = dem.origin + DVec2::new((k % dem.cols) as f64, (k / dem.cols) as f64) * dem.spacing;
+        *h = (20.0 + 0.01 * p.x + 0.005 * p.y) as f32;
+    }
+    let ((n, w), (s, e)) = (
+        to_latlon(DVec2::splat(-250.0)),
+        to_latlon(DVec2::splat(250.0)),
+    );
+    let out = std::env::temp_dir().join(format!("pitstop-bake-lanes-{}", std::process::id()));
+    let args = crate::Args {
+        area: "downtown".into(),
+        out: out.clone(),
+        bbox: crate::Bbox { s, w, n, e },
+        cache: std::path::PathBuf::new(),
+        offline: true,
+    };
+    crate::write_pack(&raw, &args).unwrap();
+
+    let pack = Pack::open(&out).unwrap();
+    let graph = pack.graph();
+    let mut ground = MapGround::new(graph.clone());
+    for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+        ground.add_tile(&pack.tile(tx, tz).unwrap());
+    }
+    let points: Vec<_> = graph
+        .lanes
+        .iter()
+        .flat_map(|l| l.path.iter().step_by(3))
+        .collect();
+    assert!(points.len() > 100);
+    for p in points {
+        let terrain = ground.contact(p.x, p.z, p.y).unwrap().height;
+        assert!(
+            (p.y - terrain).abs() < 0.3,
+            "lane at {p} is {} m off",
+            p.y - terrain
+        );
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn graph_is_one_component() {
+    assert!(check::reachable_share(&build_graph(&town())) >= 0.98);
+}
+
+#[test]
+fn lane_counts_match_tags() {
+    let (hit, total) = lane_match(&town());
+    assert!(
+        total >= 3 && hit as f64 >= 0.8 * total as f64,
+        "{hit} of {total}"
+    );
+}
+
+#[test]
+fn one_ways_have_no_back_lanes() {
+    let g = build_graph(&town());
+    assert_eq!(check::oneway_back_lanes(&g), 0);
+    let d = g.segments.iter().find(|s| s.way_id == 103).unwrap();
+    let drive = d
+        .lanes_fwd
+        .iter()
+        .filter(|&&l| g.lanes[l as usize].kind == LaneKind::Drive)
+        .count();
+    assert_eq!(drive, 3);
+}
+
+#[test]
+fn signal_phases_never_conflict() {
+    let g = build_graph(&town());
+    assert_eq!(g.signals.len(), 1);
+
+    // Both avenues have four lanes, so lefts get their own phases.
+    assert_eq!(g.signals[0].phases.len(), 4);
+    assert_eq!(g.signals[0].cycle(), 90.0);
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+}
+
+#[test]
+fn turn_restrictions_and_stops_hold() {
+    let g = build_graph(&town());
+    let signal = g.signals[0].node;
+    let way_of = |lane: u32| g.segments[g.lanes[lane as usize].segment as usize].way_id;
+    assert!(!g.connections.iter().any(|c| c.node == signal
+        && way_of(c.from) == 100
+        && way_of(c.to) == 101
+        && c.turn == Turn::Right));
+    let pos = |n: usize| DVec2::new(g.nodes[n].pos.x, g.nodes[n].pos.z);
+    let at = |x: f64, z: f64| {
+        (0..g.nodes.len())
+            .find(|&n| pos(n).distance(DVec2::new(x, z)) < 1.0)
+            .unwrap()
+    };
+    // Quiet Street stops for the avenue; the avenue does not stop.
+    let minor = at(0.0, -150.0);
+    assert_eq!(g.nodes[minor].control, Control::Stop);
+    for c in g.connections.iter().filter(|c| c.node as usize == minor) {
+        assert_eq!(c.stop, way_of(c.from) == 102, "{c:?}");
+    }
+    let all_way = at(150.0, -150.0);
+    assert_eq!(g.nodes[all_way].control, Control::AllWayStop);
+    assert!(g
+        .connections
+        .iter()
+        .filter(|c| c.node as usize == all_way)
+        .all(|c| c.stop));
+}
+
+/// Builds the real downtown graph from the cache and reports on it. Set
+/// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
+/// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
+/// to a pack folder to write the graph into.
+#[test]
+#[ignore]
+fn real_downtown() {
+    let cache = std::env::var("PITSTOP_CACHE")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data/cache").into());
+    let args = [
+        "--area",
+        "downtown",
+        "--out",
+        "unused",
+        "--offline",
+        "--cache",
+        &cache,
+    ]
+    .map(String::from);
+    let raw = crate::load(&crate::Args::parse(args.into_iter()).unwrap()).unwrap();
+    let start = std::time::Instant::now();
+    let g = build_graph(&raw);
+    let took = start.elapsed();
+    report(&raw, &g, took);
+    if let (Ok(dir), Ok(windows)) = (
+        std::env::var("PITSTOP_SVG"),
+        std::env::var("PITSTOP_WINDOWS"),
+    ) {
+        for w in windows.split(';').filter(|w| !w.is_empty()) {
+            let (name, nums) = w.split_once(':').unwrap();
+            let v: Vec<f64> = nums.split(',').map(|n| n.parse().unwrap()).collect();
+            let svg = super::svg::render(&g, DVec2::new(v[0], v[1]), v[2]);
+            std::fs::write(format!("{dir}/{name}.svg"), svg).unwrap();
+        }
+    }
+    if let Ok(dir) = std::env::var("PITSTOP_PACK") {
+        pitstop_map::pack::write_graph(std::path::Path::new(&dir), &g).unwrap();
+    }
+}
+
+fn report(raw: &Raw, g: &RoadGraph, took: std::time::Duration) {
+    let (hit, total) = lane_match(raw);
+    let conflicts = check::signal_conflicts(g);
+    println!("bake time: {took:.2?}");
+    println!(
+        "nodes {}, segments {}, lanes {} ({} drive), connections {}, signals {}",
+        g.nodes.len(),
+        g.segments.len(),
+        g.lanes.len(),
+        g.lanes.iter().filter(|l| l.kind == LaneKind::Drive).count(),
+        g.connections.len(),
+        g.signals.len()
+    );
+    let count = |c: fn(&Control) -> bool| g.nodes.iter().filter(|n| c(&n.control)).count();
+    println!(
+        "controls: closures {}, stops {}, all-way {}",
+        count(|c| *c == Control::Closure),
+        count(|c| *c == Control::Stop),
+        count(|c| *c == Control::AllWayStop)
+    );
+    println!(
+        "reachable from the origin: {:.1}% ({:.1}% counting one-way roads in from the map edge)",
+        100.0 * check::reachable_share(g),
+        100.0 * check::reachable_share_all(g)
+    );
+    println!(
+        "lane counts from width matching tags: {hit} of {total} ({:.1}%)",
+        100.0 * hit as f64 / total.max(1) as f64
+    );
+    println!(
+        "drive lanes with no way on, not at a closure: {}",
+        check::stuck_lanes(g)
+    );
+    println!(
+        "back lanes on one-way roads: {}",
+        check::oneway_back_lanes(g)
+    );
+    println!("conflicting pairs green together: {}", conflicts.len());
+    println!(
+        "connections with a stop: {}",
+        g.connections.iter().filter(|c| c.stop).count()
+    );
+    let ys = g.lanes.iter().flat_map(|l| l.path.iter().map(|p| p.y));
+    let (lo, hi) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    let grade = g
+        .lanes
+        .iter()
+        .flat_map(|l| l.path.windows(2))
+        .filter(|w| DVec2::new(w[1].x - w[0].x, w[1].z - w[0].z).length() > 2.0)
+        .map(|w| (w[1].y - w[0].y).abs() / DVec2::new(w[1].x - w[0].x, w[1].z - w[0].z).length())
+        .fold(0.0, f64::max);
+    println!(
+        "road heights {lo:.1} m to {hi:.1} m, steepest grade {:.1}%",
+        grade * 100.0
+    );
+}
