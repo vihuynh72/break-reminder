@@ -68,6 +68,11 @@ impl Kind {
             Kind::Shed => style(3.0, 3.0, 0.0, 3.0),
         }
     }
+
+    /// The width of one bay of windows, in meters.
+    pub(super) fn bay(self) -> f64 {
+        self.style().bay
+    }
 }
 
 /// What a building is used for: the map's kind where it knows one and the
@@ -312,22 +317,22 @@ fn floors(style: &Style, height: f64) -> (f64, f64) {
 }
 
 /// How a building's walls are drawn.
-struct Wall {
+pub(super) struct Wall {
     /// Height where the walls start, below ground.
-    bottom: f64,
+    pub(super) bottom: f64,
     /// Height of the ground floor's floor.
-    base: f64,
+    pub(super) base: f64,
     /// Width of one bay of windows.
-    bay: f64,
-    color: Color,
+    pub(super) bay: f64,
+    pub(super) color: Color,
     /// For walls too short for a window.
-    plain: Color,
+    pub(super) plain: Color,
 }
 
 /// Adds the walls of a counter-clockwise outline up to `top`. Walls that
 /// meet at gentle turns form one facade whose bays fit it exactly; `breaks`
 /// gives where along a wall its top changes slope.
-fn walls(
+pub(super) fn walls(
     geometry: &mut Geometry,
     outline: &[DVec2],
     wall: &Wall,
@@ -438,7 +443,7 @@ fn simplify(outline: &[DVec2], by: f64) -> Vec<DVec2> {
 
 /// The footprint without repeated corners, counter-clockwise seen from
 /// above so the walls face out.
-fn clean(footprint: &[DVec2]) -> Vec<DVec2> {
+pub(super) fn clean(footprint: &[DVec2]) -> Vec<DVec2> {
     let mut outline: Vec<DVec2> = Vec::with_capacity(footprint.len());
     for &p in footprint {
         if outline.last().is_none_or(|q| q.distance(p) > 0.05) {

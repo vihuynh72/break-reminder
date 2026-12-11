@@ -29,6 +29,8 @@ const ROOF: i32 = 1;
 const DECK: i32 = 2;
 const PLAIN: i32 = 3;
 const UNIT: i32 = 4;
+const PAINT: i32 = 5;
+const SLATS: i32 = 6;
 
 // Each facade's bays start at a multiple of this (buildings.rs).
 const FACADE: u32 = 100u;
@@ -488,6 +490,23 @@ fn unit(id: u32, uv: vec2<f32>, du: f32, dv: f32) -> Look {
     return Look(color * louvre, 0.5, 0.4, 0.5);
 }
 
+// One color, packed six bits a channel (facade.rs), with the roughness and
+// metalness given; metal reflects more, as glass and polished metal do.
+fn paint(packed: f32, rough: f32, metal: f32) -> Look {
+    let p = u32(round(packed));
+    let c = vec3(f32(p >> 12u), f32((p >> 6u) & 63u), f32(p & 63u)) / 63.0;
+    return Look(srgb(c), rough, metal, mix(0.5, 1.0, metal));
+}
+
+// Horizontal blades every 0.4 m, v meters up, with dark glass between;
+// far off, their average.
+fn slats(blade: Look, v: f32, dv: f32) -> Look {
+    let glass = Look(blade.color * 0.3, 0.08, 0.8, 0.9);
+    let gap = span(fract(v / 0.4), 0.62, 0.96, max(dv / 0.8, 1e-4));
+    let near = 1.0 - smoothstep(0.05, 0.2, dv);
+    return blend(blade, glass, mix(0.3, gap, near));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -503,6 +522,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = deck(id, in.uv, du, dv);
     } else if surface == UNIT {
         look = unit(id, in.uv, du, dv);
+    } else if surface == PAINT {
+        look = paint(in.color.r, in.color.b, in.color.a);
+    } else if surface == SLATS {
+        look = slats(paint(in.color.r, in.color.b, in.color.a), in.uv.y, dv);
     } else if surface == PLAIN {
         let kind = id / 256u;
         look = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);

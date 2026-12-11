@@ -84,21 +84,44 @@ pub enum Surface {
     Plain,
     /// A rooftop unit.
     Unit,
+    /// One color as it looks, sRGB `0xRRGGBB`, with a roughness and a
+    /// metalness from 0 to 1, for shapes made by hand; with `slats`, cut
+    /// into horizontal blades with dark glass between, uv.y in meters up.
+    /// The kind and hash are not used.
+    Paint {
+        rgb: u32,
+        rough: f32,
+        metal: f32,
+        slats: bool,
+    },
 }
 
 /// The vertex color that tells the shader about a surface of a building of
 /// `kind` (numbered as in the shader) with an 8-bit `hash`.
 pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
     let id = (kind * 256 + (hash & 255)) as f32;
-    let (g, b, a) = match surface {
-        Surface::Wall { floor, ground, top } => (floor, ground, top),
-        Surface::Roof => (-1.0, 0.0, 0.0),
-        Surface::Deck => (-2.0, 0.0, 0.0),
-        Surface::Plain => (-3.0, 0.0, 0.0),
-        Surface::Unit => (-4.0, 0.0, 0.0),
+    let (r, g, b, a) = match surface {
+        Surface::Wall { floor, ground, top } => (id, floor, ground, top),
+        Surface::Roof => (id, -1.0, 0.0, 0.0),
+        Surface::Deck => (id, -2.0, 0.0, 0.0),
+        Surface::Plain => (id, -3.0, 0.0, 0.0),
+        Surface::Unit => (id, -4.0, 0.0, 0.0),
+        Surface::Paint {
+            rgb,
+            rough,
+            metal,
+            slats,
+        } => {
+            // Six bits a channel: small enough a number to survive
+            // interpolation across a triangle.
+            let six = |shift: u32| (rgb >> shift & 255) >> 2;
+            let packed = six(16) << 12 | six(8) << 6 | six(0);
+            let surface = if slats { -6.0 } else { -5.0 };
+            (packed as f32, surface, rough, metal)
+        }
     };
     // Linear, so the mesh keeps the numbers as they are.
-    Color::LinearRgba(LinearRgba::new(id, g, b, a))
+    Color::LinearRgba(LinearRgba::new(r, g, b, a))
 }
 
 #[cfg(test)]
@@ -120,5 +143,13 @@ mod tests {
         .to_f32_array();
         assert_eq!(c, [5.0 * 256.0 + 44.0, 3.5, 4.5, 40.0]);
         assert_eq!(tag(0, 1, Surface::Unit).to_linear().green, -4.0);
+        let paint = Surface::Paint {
+            rgb: 0xFF8040,
+            rough: 0.5,
+            metal: 0.25,
+            slats: true,
+        };
+        let c = tag(0, 0, paint).to_linear().to_f32_array();
+        assert_eq!(c, [(63 * 4096 + 32 * 64 + 16) as f32, -6.0, 0.5, 0.25]);
     }
 }
