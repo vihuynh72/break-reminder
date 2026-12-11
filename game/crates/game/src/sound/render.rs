@@ -445,8 +445,16 @@ fn drives() {
 #[test]
 #[ignore = "measures time; run by hand"]
 fn cost() {
-    // Everything sounding at once: flat out on boost, sliding, horn on.
+    // Everything sounding at once: flat out on boost, sliding, horn on,
+    // four cars going by and a pole ringing.
     let mut synth = Synth::new(6800.0);
+    let car = traffic::Passer {
+        gain: 0.3,
+        pan: 0.5,
+        speed: 15.0,
+        closing: 5.0,
+        distance: 10.0,
+    };
     synth.set(Frame {
         rpm: 5000.0,
         throttle: 1.0,
@@ -455,8 +463,14 @@ fn cost() {
         squeal: 0.8,
         grounded: 1.0,
         horn: true,
+        traffic: [car; traffic::VOICES],
         gain: 1.0,
         ..Frame::default()
+    });
+    synth.cue(Cue::Hit {
+        what: Struck::Pole,
+        strength: 1.0,
+        pan: 0.0,
     });
     let seconds = 60.0;
     let started = Instant::now();
