@@ -47,7 +47,7 @@ def wing(M):
         nrm = t.cross(Vector((0, 1, 0))).normalized()
         # Struts are slimmer than the blade.
         top = max(0.0, min(1.0, (p.z - 1.05) / 0.12))
-        c = chord * (0.7 + 0.3 * top)
+        c = chord * (0.6 + 0.4 * top)
         for s, h in foil:
             verts.append(tuple(p + d * (s - 0.35) * c + nrm * h * c))
     m = len(foil)
@@ -86,14 +86,14 @@ def shut_lines(ref, M):
     """Panel gaps for the doors, hood and hatch, cut as thin strips of the body surface."""
     X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
     right = [
-        slab((0.8, 0.40, 0.235), (0.8, 0.40, 0.888), X),          # door front
+        slab((0.8, 0.56, 0.235), (0.8, 0.56, 0.885), X),          # door front
         slab((0.8, -0.955, 0.235), (0.8, -0.955, 0.93), X),       # door rear
-        slab((0.8, -0.955, 0.235), (0.8, 0.40, 0.235), X),        # door bottom
-        slab((0.665, 0.47, 0.8), (0.665, 1.97, 0.8), Z),          # hood side
+        slab((0.8, -0.955, 0.235), (0.8, 0.56, 0.235), X),        # door bottom
+        slab((0.665, 0.65, 0.8), (0.665, 1.97, 0.8), Z),          # hood side
         slab((0.70, -1.72, 0.975), (0.70, -2.25, 0.975), Z, 0.05),  # hatch side
     ]
     across = [
-        slab((-0.665, 0.47, 0.9), (0.665, 0.47, 0.9), Z),         # hood rear
+        slab((-0.665, 0.65, 0.9), (0.665, 0.65, 0.9), Z),         # hood rear
         slab((-0.665, 1.97, 0.7), (0.665, 1.97, 0.7), Z),         # hood front
         slab((-0.70, -2.2, 0.885), (0.70, -2.2, 0.885), Y),       # hatch bottom
     ]

@@ -69,14 +69,16 @@ def build(M):
     """(mirror quads by node name, housings for the body, housing for the interior)"""
     quads, outside, inside = {}, [], []
     for side, sx in (("left", -1), ("right", 1)):
-        c = Vector((sx * 0.94, 0.36, 0.962))
-        n, u, v = aim(c, (sx * 0.10, -1, 0))
-        quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.15, 0.088, M["mirror"])
-        outside.append(pod("mirror_pod", c, n, u, v, 0.15, 0.088, 0.085, M["paint"]))
-        outside.append(arm((sx * 0.75, 0.41, 0.91), (sx * 0.885, 0.395, 0.948), 0.085, 0.034, M["paint"]))
+        # Placed by ray casts from the eye: the right one clears the A-pillar trim and the
+        # dash top here, about 50 degrees right of straight ahead.
+        c = Vector((sx * 0.965, 0.43, 0.932))
+        n, u, v = aim(c, (sx * 0.10, -1, 0.03))
+        quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.15, 0.085, M["mirror"])
+        outside.append(pod("mirror_pod", c, n, u, v, 0.15, 0.085, 0.085, M["paint"]))
+        outside.append(arm((sx * 0.75, 0.50, 0.89), (sx * 0.93, 0.475, 0.905), 0.07, 0.026, M["trim"]))
     c = Vector((0.0, -0.12, 1.13))
     n, u, v = aim(c, (0, -1, -0.02))
     quads["mirror_center"] = quad("mirror_center", c + n * 0.001, n, u, v, 0.24, 0.066, M["mirror"])
     inside.append(pod("rear_view_pod", c, n, u, v, 0.24, 0.066, 0.035, M["plastic"], r=0.02))
-    inside.append(arm(c + v * 0.03 - n * 0.02, (0, -0.175, 1.205), 0.02, 0.012, M["plastic"]))
+    inside.append(arm(c + v * 0.03 - n * 0.02, (0, -0.16, 1.23), 0.02, 0.012, M["plastic"]))
     return quads, outside, inside
