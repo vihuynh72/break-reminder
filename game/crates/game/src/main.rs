@@ -215,6 +215,10 @@ fn main() -> AppExit {
     ))
     .add_plugins(bench::BenchPlugin)
     .add_observer(car::mirrors::show_in_mirrors)
+    .add_systems(
+        Update,
+        (car::mirrors::follow_quality, car::mirrors::check_drawn),
+    )
     .add_systems(PostStartup, screen::setup)
     .add_systems(Update, (screen::fit, screenshot))
     .run()

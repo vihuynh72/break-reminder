@@ -1,9 +1,11 @@
-//! Live mirrors. One camera behind the car draws the road behind into an
-//! image, and each mirror's glass shows, mirrored, the part of it the glass
-//! reflects to the driver's eye. Each view costs a set of passes, so the
-//! three mirrors share one, and the quality level sets how sharp and how
-//! far it sees. It draws its own layer, lit by its own copy of the sun with
-//! cheaper shadows (see [`LAYER`]).
+//! Live mirrors. One camera at the driver's eye draws the road behind into
+//! an image, and each mirror's glass shows, mirrored, the part of it the
+//! glass reflects to that eye. Each view costs a set of passes, so the three
+//! mirrors share one, and the quality level sets how sharp and how far it
+//! sees. It draws its own layer, lit by its own copy of the sun with cheaper
+//! shadows (see [`LAYER`]). The player's own car is not on that layer, so the
+//! camera sees out through it; seen from the tail instead, a car stopped
+//! behind came out more than twice as large and filled every mirror.
 
 use super::model::EYE;
 use crate::world::sky::{self, Sun};
@@ -11,13 +13,16 @@ use bevy::{
     anti_alias::smaa::Smaa,
     camera::{visibility::RenderLayers, RenderTarget},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
-    light::CascadeShadowConfigBuilder,
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
     math::Affine2,
     mesh::VertexAttributeValues,
     pbr::ScreenSpaceAmbientOcclusion,
     post_process::bloom::Bloom,
     prelude::*,
-    render::render_resource::TextureFormat,
+    render::{
+        gpu_readback::{ReadbackComplete, ReadbackOnce},
+        render_resource::{Extent3d, TextureFormat, TextureUsages},
+    },
     world_serialization::WorldInstanceReady,
 };
 
@@ -70,13 +75,93 @@ const MIRRORS: [(&str, f32); 3] = [
     ("mirror_left", 2.0),
     ("mirror_right", 3.5),
 ];
-/// The camera in the model's frame: behind the tail at the driver's eye
-/// height, looking back. Its vertical field of view, rad, and width over
-/// height, which just take in what the three mirrors show; the less it
-/// sees, the less it costs.
-const REAR: Vec3 = Vec3::new(0.0, EYE.y, 2.4);
+/// The camera's vertical field of view, rad, and width over height, which
+/// just take in what the three mirrors show; the less it sees, the less it
+/// costs.
 const FOV: f32 = 0.30;
 const ASPECT: f32 = 2.1;
+
+/// The mirrors' camera, and the copy of the sun that lights its layer.
+#[derive(Component)]
+pub struct MirrorView;
+#[derive(Component)]
+pub struct MirrorSun;
+
+/// The image's size in pixels and the sun copy's shadows for a quality level.
+fn image_size(density: f32) -> Extent3d {
+    let height = (FOV.to_degrees() * density).round();
+    Extent3d {
+        width: (height * ASPECT) as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    }
+}
+
+fn shadows(far: f32) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: 1,
+        maximum_distance: far,
+        ..default()
+    }
+    .build()
+}
+
+/// Keeps the mirrors' sharpness and reach with the quality level, which the
+/// app's settings change after the car is built.
+pub fn follow_quality(
+    quality: Res<MirrorQuality>,
+    mut views: Query<(&RenderTarget, &mut Projection), With<MirrorView>>,
+    mut suns: Query<&mut CascadeShadowConfig, With<MirrorSun>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some((density, far)) = settings(*quality).filter(|_| quality.is_changed()) else {
+        return;
+    };
+    for (target, mut projection) in &mut views {
+        if let (RenderTarget::Image(image), Projection::Perspective(p)) = (target, &mut *projection)
+        {
+            p.far = far;
+            if let Some(mut image) = images.get_mut(&image.handle) {
+                image.resize(image_size(density));
+            }
+        }
+    }
+    for mut config in &mut suns {
+        *config = shadows(far);
+    }
+}
+
+/// Once, a second after the world is ready: reads the mirrors' image back
+/// and logs an error if nothing was ever drawn into it, which is all zeros.
+pub fn check_drawn(
+    mut commands: Commands,
+    views: Query<&RenderTarget, With<MirrorView>>,
+    time: Res<Time<Real>>,
+    mut ready_at: Local<Option<f64>>,
+) {
+    if !crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let at = *ready_at.get_or_insert(now);
+    if now - at < 1.0 || now - at > 1.5 {
+        return;
+    }
+    *ready_at = Some(f64::NEG_INFINITY);
+    for target in &views {
+        if let RenderTarget::Image(image) = target {
+            commands
+                .spawn(ReadbackOnce::texture(image.handle.clone()))
+                .observe(|read: On<ReadbackComplete>| {
+                    if read.data.iter().all(|&b| b == 0) {
+                        error!("the mirrors' image is blank: their camera draws nothing");
+                    } else {
+                        info!("the mirrors are drawn");
+                    }
+                });
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn fit(
@@ -94,14 +179,18 @@ pub fn fit(
     let Some((density, far)) = settings(*quality) else {
         return;
     };
-    let height = (FOV.to_degrees() * density).round();
-    let image = images.add(Image::new_target_texture(
-        (height * ASPECT) as u32,
-        height as u32,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
-    let rear = Transform::from_translation(REAR).looking_to(Vec3::Z, Vec3::Y);
+    let size = image_size(density);
+    let mut target =
+        Image::new_target_texture(size.width, size.height, TextureFormat::Rgba8UnormSrgb, None);
+    // So `check_drawn` can read it back.
+    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let image = images.add(target);
+    let rear = Transform::from_translation(EYE).looking_to(Vec3::Z, Vec3::Y);
+    for node in children.iter_descendants(ready.entity) {
+        if glass.contains(node) {
+            commands.entity(node).insert(RenderLayers::layer(0));
+        }
+    }
     for node in children.iter_descendants(ready.entity) {
         let Ok((name, at)) = nodes.get(node) else {
             continue;
@@ -148,16 +237,12 @@ pub fn fit(
     }
     let (sun, light) = *sun;
     commands.spawn((
+        MirrorSun,
         DirectionalLight {
             shadow_maps_enabled: true,
             ..light.clone()
         },
-        CascadeShadowConfigBuilder {
-            num_cascades: 1,
-            maximum_distance: far,
-            ..default()
-        }
-        .build(),
+        shadows(far),
         RenderLayers::layer(LAYER),
         ChildOf(sun),
     ));
@@ -165,6 +250,7 @@ pub fn fit(
     // in a mirror.
     commands
         .spawn((
+            MirrorView,
             Camera3d::default(),
             Camera {
                 order: -1,
@@ -234,6 +320,46 @@ fn extent(mesh: &Mesh) -> Option<(Vec3, Vec3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirrors_follow_a_quality_change_after_they_are_built() {
+        let mut app = App::new();
+        app.insert_resource(MirrorQuality::High)
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, follow_quality);
+        let size = image_size(settings(MirrorQuality::High).unwrap().0);
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                size.width,
+                size.height,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ));
+        let view = app
+            .world_mut()
+            .spawn((
+                MirrorView,
+                RenderTarget::Image(image.clone().into()),
+                Projection::from(PerspectiveProjection::default()),
+            ))
+            .id();
+        let sun = app.world_mut().spawn((MirrorSun, shadows(300.0))).id();
+        app.update();
+        *app.world_mut().resource_mut::<MirrorQuality>() = MirrorQuality::Low;
+        app.update();
+        let (density, far) = settings(MirrorQuality::Low).unwrap();
+        let world = app.world();
+        let drawn = world.resource::<Assets<Image>>().get(&image).unwrap();
+        assert_eq!(drawn.texture_descriptor.size, image_size(density));
+        let Projection::Perspective(p) = world.get::<Projection>(view).unwrap() else {
+            panic!("not perspective");
+        };
+        assert_eq!(p.far, far);
+        let reach = world.get::<CascadeShadowConfig>(sun).unwrap().bounds[0];
+        assert!(reach <= far, "{reach}");
+    }
 
     #[test]
     fn mirrors_see_their_part_of_the_rear_view() {
