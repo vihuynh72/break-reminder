@@ -141,8 +141,9 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     if raw.dem.cols < 2 || raw.dem.rows < 2 {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
-    let tiles = tiles::build(raw, &args.bbox);
     let (graph, bridges) = roads::build(raw);
+    let roads = pitstop_map::ground::MapGround::new(std::sync::Arc::new(graph.clone()));
+    let tiles = tiles::build(raw, &args.bbox, &roads);
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),

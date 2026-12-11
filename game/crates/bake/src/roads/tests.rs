@@ -332,6 +332,63 @@ fn bridge_over_a_street_gives_two_levels() {
     assert_eq!(on_deck.height, deck.height);
 }
 
+/// The sloped town with 0.6 m bumps every 50 m from west to east, too short
+/// for the roads to follow.
+fn bumpy_town() -> Raw {
+    let mut raw = sloped_town();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let x = dem.origin.x + (k % dem.cols) as f64 * dem.spacing;
+        *h += (0.6 * (x / 8.0).sin()) as f32;
+    }
+    raw
+}
+
+#[test]
+fn terrain_under_roads_matches_them() {
+    let (ground, baked) = bake(&bumpy_town(), "under");
+    let n = usize::from(crate::terrain::SAMPLES);
+    let mut under = 0;
+    for tile in &baked.tiles {
+        for (k, &h) in tile.terrain.heights.iter().enumerate() {
+            let x = f64::from(tile.tx) * 512.0 + (k % n) as f64 * crate::terrain::CELL;
+            let z = f64::from(tile.tz) * 512.0 + (k / n) as f64 * crate::terrain::CELL;
+            // The far edge of the outer tiles lies on tiles that are not loaded.
+            let Some(c) = ground.contact(x, z, f64::from(h)) else {
+                continue;
+            };
+            if c.surface == pitstop_core::ground::Surface::Asphalt {
+                under += 1;
+                assert!(
+                    (f64::from(h) - c.height).abs() < 1e-3,
+                    "terrain {h} under road {} at ({x}, {z})",
+                    c.height
+                );
+            }
+        }
+    }
+    assert!(under > 1000, "{under} samples under roads");
+}
+
+#[test]
+fn road_edge_blends_into_terrain() {
+    let (ground, _) = bake(&bumpy_town(), "edge");
+    // Walk south off avenue A, along z = 0, at points of the block from x = 0 to 150.
+    for x in [40.0, 60.0, 75.0, 90.0, 110.0] {
+        let mut last = ground.contact(x, 0.0, 30.0).unwrap().height;
+        for k in 1..=300 {
+            let z = 0.1 * f64::from(k);
+            let h = ground.contact(x, z, last).unwrap().height;
+            assert!(
+                (h - last).abs() <= 0.1 * 0.1 + 1e-4,
+                "{:.3} m step at ({x}, {z})",
+                h - last
+            );
+            last = h;
+        }
+    }
+}
+
 #[test]
 fn graph_is_one_component() {
     assert!(check::reachable_share(&build_graph(&town())) >= 0.98);
