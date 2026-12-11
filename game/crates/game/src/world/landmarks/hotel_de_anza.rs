@@ -138,10 +138,7 @@ fn base(kit: &mut Kit) {
     let arches = (-3..=3)
         .map(|k| 1.2 * f64::from(k))
         .chain([9.6, 11.0, 12.4].into_iter().flat_map(|u| [-u, u]));
-    // shortcut: the heads rise a hair under half the width, as the kit's
-    // round head 0.84 m wide comes out NaN (asin of 1 + 2e-16); rise 0.42
-    // once `arch_curve` clamps it.
-    let opening = arch(0.84, [5.8, 7.48], 0.4199);
+    let opening = arch(0.84, [5.8, 7.48], 0.42);
     for u in arches {
         let [x, z] = at(u, 7.74);
         f.upright(&opening, [x, 0.0, z], FRONT, 0.08, GLASS);

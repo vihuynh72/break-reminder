@@ -10,14 +10,14 @@
 //! 42478846, 1010025969 to 1010025979, 496779544, 347809356, 347809359,
 //! 347809369, 347809371, 347809372, 347809379 and 347809380; © OpenStreetMap
 //! contributors, ODbL), squared to the line of the tracks and kept inside
-//! the map's outline of the depot, which stops the car. Wikipedia's "San
-//! Jose Diridon station" gives the 1935 date, the 40 by 80 ft waiting room 33
-//! ft high between two-storey wings, the 390 ft length and the brick. The
-//! heights of the cornices, arches and roofs and the colors are by eye from
-//! photographs on Wikimedia Commons (category "San Jose Diridon station"),
-//! for shape and color only.
+//! the map's outline of the depot. Wikipedia's "San Jose Diridon station"
+//! gives the 1935 date, the 40 by 80 ft waiting room 33 ft high between
+//! two-storey wings, the 390 ft length and the brick. The heights of the
+//! cornices, arches and roofs and the colors are by eye from photographs on
+//! Wikimedia Commons (category "San Jose Diridon station"), for shape and
+//! color only.
 
-use super::kit::{band, dir, rect, stations, Finish, Kit, Shapes};
+use super::kit::{arch, arch_curve, band, dir, inset, rect, stations, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -55,8 +55,6 @@ const BRICK: Finish = Finish::Windows {
 };
 /// The same brick without windows.
 const BRICK_PLAIN: Finish = Finish::Wall(Kind::Mixed, 6);
-/// The zigzag of brick in the frieze.
-const BRICK_INK: Finish = Finish::Paint(0x8E5841, 0.9, 0.0);
 const TILE: Finish = Finish::Roof(32);
 const DECK: Finish = Finish::Deck(0);
 /// The pale terracotta of the frieze, cornices and arch surrounds.
@@ -93,34 +91,32 @@ fn build(kit: &mut Kit) {
         hall(kit, u, [-6.0, 5.9], [7.3, 9.2], BRICK);
     }
     // One flat-roofed storey behind, on the platform side.
-    let (u, v) = ([-18.2, 23.7], [-17.4, -6.0]);
-    kit.body.extrude(&block(u, v), 0.0, 4.6, BRICK, DECK);
-    let cornice = grown(u, v, 0.25);
+    let back = block([-18.2, 23.7], [-17.4, -6.0]);
+    kit.body.extrude(&back, 0.0, 4.6, BRICK, DECK);
     kit.body
-        .extrude(&cornice, 4.15, 4.58, TERRACOTTA, TERRACOTTA);
-    kit.fine.extrude(&grown(u, v, 0.06), 0.0, 0.5, BASE, BASE);
+        .extrude(&inset(&back, -0.25), 4.15, 4.58, TERRACOTTA, TERRACOTTA);
+    kit.fine.extrude(&inset(&back, -0.06), 0.0, 0.5, BASE, BASE);
+    kit.solid(&back);
     // The baggage wing south along the tracks under one long roof, the
     // baggage room standing taller and a little proud in it, and a low
     // lean-to on its street side.
     hall(kit, [23.7, 95.7], [-17.85, -5.1], [5.0, 6.9], BRICK);
     hall(kit, [40.1, 55.4], [-18.0, -4.85], [5.6, 7.9], BRICK);
-    kit.body.extrude(
-        &block([59.2, 80.7], [-5.2, -3.0]),
-        0.0,
-        3.4,
-        BRICK_PLAIN,
-        DECK,
-    );
+    let lean_to = block([59.2, 80.7], [-5.2, -3.0]);
+    kit.body.extrude(&lean_to, 0.0, 3.4, BRICK_PLAIN, DECK);
+    kit.solid(&lean_to);
     platforms(kit);
 }
 
-/// The waiting room: brick to a pale frieze with a zigzag of brick in it,
-/// a cornice and a low hipped roof of tile, three round arches on the
-/// street, and the entrance canopy under the middle one.
+/// The waiting room: brick to a pale frieze whose foot is cut in a
+/// zigzag, a cornice and a low hipped roof of tile, three round arches on
+/// the street, and the entrance canopy under the middle one.
 fn waiting_room(kit: &mut Kit) {
     let [u0, u1] = HALL_U;
     let [v0, v1] = HALL_V;
     let middle = (u0 + u1) / 2.0;
+    let walls = block(HALL_U, HALL_V);
+    kit.solid(&walls);
     kit.body.hipped(
         at(middle, 0.0),
         [u1 - u0, v1 - v0],
@@ -129,31 +125,22 @@ fn waiting_room(kit: &mut Kit) {
         BRICK_PLAIN,
         TILE,
     );
-    kit.body.extrude(
-        &grown(HALL_U, HALL_V, 0.05),
-        FRIEZE,
-        CORNICE,
-        TERRACOTTA,
-        TERRACOTTA,
-    );
-    kit.body.extrude(
-        &grown(HALL_U, HALL_V, 0.45),
-        CORNICE,
-        EAVE - 0.02,
-        TERRACOTTA,
-        TERRACOTTA,
-    );
+    let frieze = inset(&walls, -0.05);
+    kit.body
+        .extrude(&frieze, FRIEZE, CORNICE, TERRACOTTA, TERRACOTTA);
+    let cornice = inset(&walls, -0.45);
+    kit.body
+        .extrude(&cornice, CORNICE, EAVE - 0.02, TERRACOTTA, TERRACOTTA);
     kit.fine
-        .extrude(&grown(HALL_U, HALL_V, 0.06), 0.0, 0.5, BASE, BASE);
+        .extrude(&inset(&walls, -0.06), 0.0, 0.5, BASE, BASE);
 
     // The zigzag along the foot of the frieze, on every face.
-    let face = v1 + 0.05;
-    let ends = [u0 - 0.05, u1 + 0.05];
-    zigzag(&mut kit.fine, at(middle, face), AXIS - 90.0, u1 - u0);
-    zigzag(&mut kit.fine, at(middle, -face), AXIS + 90.0, u1 - u0);
-    zigzag(&mut kit.fine, at(ends[0], 0.0), AXIS + 180.0, v1 - v0);
-    zigzag(&mut kit.fine, at(ends[1], 0.0), AXIS, v1 - v0);
+    zigzag(&mut kit.fine, at(middle, v1), AXIS - 90.0, u1 - u0);
+    zigzag(&mut kit.fine, at(middle, v0), AXIS + 90.0, u1 - u0);
+    zigzag(&mut kit.fine, at(u0, 0.0), AXIS + 180.0, v1 - v0);
+    zigzag(&mut kit.fine, at(u1, 0.0), AXIS, v1 - v0);
     // The glazed panels either side of the middle of the frieze.
+    let face = v1 + 0.05;
     for u in [middle - 4.1, middle + 4.1] {
         kit.fine.extrude(
             &block([u - 0.4, u + 0.4], [face, face + 0.1]),
@@ -164,23 +151,31 @@ fn waiting_room(kit: &mut Kit) {
         );
     }
 
-    // The arches: amber panes between dark mullions in a pale surround, the
-    // side ones crossed by a dark transom, the middle one over the doors.
+    // The arches: amber panes between dark mullions in a pale surround down
+    // their sides and round their heads, the side ones crossed by a dark
+    // transom, the middle one over the doors.
     for (u, width, sill, panes) in [
         (middle - 8.0, 2.5, 0.6, 4),
         (middle, 3.3, 0.0, 5),
         (middle + 8.0, 2.5, 0.6, 4),
     ] {
-        arch(
-            &mut kit.fine,
-            [u, v1],
-            width + 0.44,
-            [sill - 0.1, ARCH_TOP + 0.22],
+        let r = width / 2.0;
+        let spring = ARCH_TOP - r;
+        let mut surround = vec![[-r - 0.11, sill - 0.1]];
+        surround.extend(arch_curve(width + 0.22, [spring, r + 0.11], 12));
+        surround.push([r + 0.11, sill - 0.1]);
+        let [x, z] = at(u, v1 + 0.03);
+        kit.fine.upright(
+            &band(&surround, 0.22),
+            [x, 0.0, z],
+            AXIS - 90.0,
             0.06,
             TERRACOTTA,
         );
-        arch(&mut kit.body, [u, v1], width, [sill, ARCH_TOP], 0.1, PANES);
-        let r = width / 2.0;
+        let [x, z] = at(u, v1 + 0.05);
+        let opening = arch(width, [sill, spring], r);
+        kit.body
+            .upright(&opening, [x, 0.0, z], AXIS - 90.0, 0.1, PANES);
         for k in 1..panes {
             let x = width * (f64::from(k) / f64::from(panes) - 0.5);
             let head = ARCH_TOP - r + (r * r - x * x).sqrt();
@@ -238,14 +233,17 @@ fn hall(kit: &mut Kit, u: [f64; 2], v: [f64; 2], roof: [f64; 2], walls: Finish) 
     let middle = at((u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0);
     let size = [u[1] - u[0], v[1] - v[0]];
     kit.body.hipped(middle, size, AXIS, roof, walls, TILE);
+    let outline = block(u, v);
     kit.body.extrude(
-        &grown(u, v, 0.3),
+        &inset(&outline, -0.3),
         roof[0] - 0.55,
         roof[0] - 0.02,
         TERRACOTTA,
         TERRACOTTA,
     );
-    kit.fine.extrude(&grown(u, v, 0.06), 0.0, 0.5, BASE, BASE);
+    kit.fine
+        .extrude(&inset(&outline, -0.06), 0.0, 0.5, BASE, BASE);
+    kit.solid(&outline);
 }
 
 /// The platform roofs from track 1 outward, each from the middle of one end
@@ -271,60 +269,29 @@ fn platforms(kit: &mut Kit) {
             .extrude(&band(&line, width), top - 0.25, top, SHEET, SHEET);
         kit.fine
             .extrude(&band(&line, 0.3), top - 0.6, top - 0.25, STEEL, STEEL);
-        for post in stations(&line, 12.0) {
+        let posts = stations(&line, 12.0);
+        for &post in &posts {
             kit.fine
                 .extrude(&rect(post, [0.3, 0.3], AXIS), 0.0, top - 0.6, STEEL, STEEL);
         }
+        kit.posts(&posts, 0.2);
     }
 }
 
-/// A round-headed opening `width` m wide on the face `v` = `at[1]` (the
-/// street side when positive, the tracks' when negative), centred `at[0]`
-/// m along it, from `sill` to `top` m up and standing `out` m proud: upright
-/// slices, each as tall as the arch over its middle.
-fn arch(
-    shapes: &mut Shapes,
-    [u, face]: [f64; 2],
-    width: f64,
-    [sill, top]: [f64; 2],
-    out: f64,
-    finish: Finish,
-) {
-    // shortcut: a stair of slices stands in for the curve, as the kit has no
-    // shape in an upright plane; a curved panel belongs in the kit.
-    const SLICES: usize = 16;
-    let r = width / 2.0;
-    let w = width / SLICES as f64;
-    for k in 0..SLICES {
-        let x = -r + (k as f64 + 0.5) * w;
-        let head = top - r + (r * r - x * x).sqrt();
-        let front = face + out * face.signum();
-        shapes.extrude(
-            &block([u + x - w / 2.0, u + x + w / 2.0], [face, front]),
-            sill,
-            head,
-            finish,
-            finish,
-        );
-    }
-}
-
-/// A row of brick chevrons `length` m long across the foot of the frieze,
-/// on the face through `middle` that looks toward `facing`.
+/// The foot of the frieze cut into pale teeth that hang over the brick,
+/// `length` m along the wall through `middle` that looks toward `facing`.
 fn zigzag(shapes: &mut Shapes, [x, z]: [f64; 2], facing: f64, length: f64) {
-    // Each V is 0.89 letter heights wide with its neighbours' gaps.
-    let count = (length / 0.49).round();
-    let letter = length / (count * 0.89);
-    let chevrons = "V".repeat(count as usize);
-    // A sign of no height draws its letters alone, centred on its foot.
-    shapes.sign(
-        [x, FRIEZE + 0.3, z],
-        facing,
-        [length, 0.0, 0.0],
-        &chevrons,
-        letter,
-        [BRICK_INK, BRICK_INK],
-    );
+    const DEPTH: f64 = 0.5;
+    let teeth = (length / 0.8).round().max(1.0) as usize;
+    let half = length / 2.0;
+    let mut outline = vec![[-half, FRIEZE], [half, FRIEZE]];
+    outline.extend((1..2 * teeth).rev().map(|k| {
+        let u = -half + length * k as f64 / (2 * teeth) as f64;
+        [u, FRIEZE - if k % 2 == 1 { DEPTH } else { 0.0 }]
+    }));
+    let out = dir(facing) * 0.03;
+    let at = [x + out.x, 0.0, z + out.y];
+    shapes.upright(&outline, at, facing, 0.06, TERRACOTTA);
 }
 
 /// A point `u` m down the tracks from the middle of the waiting room and
@@ -339,9 +306,4 @@ fn at(u: f64, v: f64) -> [f64; 2] {
 fn block(u: [f64; 2], v: [f64; 2]) -> Vec<[f64; 2]> {
     let middle = at((u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0);
     rect(middle, [(u[1] - u[0]).abs(), (v[1] - v[0]).abs()], AXIS)
-}
-
-/// The outline of a block grown `by` m on every side.
-fn grown(u: [f64; 2], v: [f64; 2], by: f64) -> Vec<[f64; 2]> {
-    block([u[0] - by, u[1] + by], [v[0] - by, v[1] + by])
 }

@@ -25,7 +25,7 @@
 //! seventh level. The rest is by eye from photographs on Wikimedia
 //! Commons, for shape and color only. The signs are left as blank panels.
 
-use super::kit::{band, dir, rect, stations, Finish, Kit, Shapes};
+use super::kit::{band, bearing, dir, inset, rect, stations, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -169,6 +169,7 @@ fn towers(kit: &mut Kit) {
 /// The lobbies under the map's outline, the podium's garage floors in
 /// steps from 8 to 20 m, and the drum on Park Avenue.
 fn podium(kit: &mut Kit) {
+    kit.solid(&BASE);
     let b = &mut kit.body;
     b.extrude(&BASE, 0.0, LOBBY_TOP, LOBBY, ROOF);
     for (outline, top) in [
@@ -186,7 +187,8 @@ fn podium(kit: &mut Kit) {
     b.cylinder([-36.0, 45.0], 13.0, LOBBY_TOP, 11.6, PLAIN, ROOF);
     // Red piers along the lobby on Park Avenue.
     let park = [[65.1, 5.8], [29.9, 25.9], [16.8, 30.3], [-22.4, 34.6]];
-    piers(&mut kit.fine, &park, 5.0, 0.0, [0.9, 5.8, 0.35], RED);
+    let red = piers(&mut kit.fine, &park, 5.0, 0.0, [0.9, 5.8, 0.35], RED);
+    kit.posts(&red, 0.3);
 }
 
 /// The west tower: 18 floors to 76 m, green glass at its south corner and
@@ -290,22 +292,19 @@ fn almaden(kit: &mut Kit) {
     let plant = ALMADEN.plan(&[[6.0, 12.0], [24.0, 12.0], [24.0, 24.0], [6.0, 24.0]]);
     b.extrude(&plant, 72.0, 74.4, PLAIN, ROOF);
 
-    // The lights: round, as two crossed panels each, on the prow's face.
+    // The round lights on the prow's face, which mark the tower from afar.
     let (a, z) = (ALMADEN.at([27.8, 0.0]), ALMADEN.at([53.2, 16.0]));
     let facing = bearing(a, z) - 90.0;
     for k in 0..4 {
         let t = 0.18 + 0.213 * f64::from(k);
         let p = DVec2::from(a).lerp(DVec2::from(z), t) + dir(facing) * 0.2;
-        for (size, depth) in [([3.8, 2.4], 0.3), ([2.4, 3.8], 0.34)] {
-            let y = 74.3 - size[1] / 2.0;
-            let size = [size[0], size[1], depth];
-            kit.fine
-                .sign([p.x, y, p.y], facing, size, "", 0.0, [LIGHTS; 2]);
-        }
+        kit.signature
+            .disc([p.x, 74.3, p.y], facing, 1.9, 0.3, LIGHTS);
     }
 }
 
-/// A tower of `plan` with windows to `windows` m, a top floor of louvres
+/// A tower of `plan`, which runs with the tower on its right as the
+/// frames' plans do, with windows to `windows` m, a top floor of louvres
 /// set back between precast piers from `louvres` m, and the cornice to
 /// `top`.
 fn crown(kit: &mut Kit, plan: &[[f64; 2]], windows: f64, louvres: f64, top: f64, walls: Finish) {
@@ -315,10 +314,7 @@ fn crown(kit: &mut Kit, plan: &[[f64; 2]], windows: f64, louvres: f64, top: f64,
     b.extrude(plan, LOBBY_TOP, windows, walls, ROOF);
     b.extrude(&recess, windows, louvres, LOUVRES, ROOF);
     b.extrude(plan, louvres, top, PLAIN, ROOF);
-    // Walked with the tower on the right, all the way round.
-    if turn(&recess) < 0.0 {
-        recess.reverse();
-    }
+    // Closed, for piers all the way round.
     recess.push(recess[0]);
     let size = [0.8, louvres - windows, DEPTH];
     piers(&mut kit.fine, &recess, 3.0, windows, size, PLAIN);
@@ -330,6 +326,7 @@ fn crown(kit: &mut Kit, plan: &[[f64; 2]], windows: f64, louvres: f64, top: f64,
 /// the footbridge over West San Fernando Street to the podium across it.
 fn north_tower(kit: &mut Kit) {
     const LEVEL_7: f64 = 19.6;
+    kit.solid(&SITE);
     let b = &mut kit.body;
     b.extrude(&SITE, 0.0, LEVEL_7, PODIUM, ROOF);
     // The site's south face is 120 m long and its west face leans: in the
@@ -362,76 +359,46 @@ fn north_tower(kit: &mut Kit) {
     }
     let (start, end) = (DVec2::from(WALK[0]), DVec2::from(WALK[1]));
     let along = (end - start).normalize();
+    let mut columns = Vec::new();
     for (s, half) in [(32.0, 2.5), (58.0, 2.0)] {
         for side in [-1.0, 1.0] {
-            let p = start + along * s + along.perp() * half * side;
+            let p = (start + along * s + along.perp() * half * side).to_array();
             f.extrude(
-                &rect(p.to_array(), [0.8, 0.8], bearing(WALK[0], WALK[1])),
+                &rect(p, [0.8, 0.8], bearing(WALK[0], WALK[1])),
                 0.0,
                 truss,
                 STEEL,
                 STEEL,
             );
+            columns.push(p);
         }
     }
+    kit.posts(&columns, 0.4);
 }
 
 /// Panels `size` = [width, height, depth] m from `from` m up, about
 /// `spacing` m apart along an open `path` with the building on its right,
-/// their backs on its walls: piers, fins.
+/// their backs on its walls: piers, fins. Gives their middles.
 fn piers(
     f: &mut Shapes,
     path: &[[f64; 2]],
     spacing: f64,
     from: f64,
-    size: [f64; 3],
+    [width, height, depth]: [f64; 3],
     finish: Finish,
-) {
+) -> Vec<[f64; 2]> {
+    let mut middles = Vec::new();
     for (k, w) in path.windows(2).enumerate() {
         let facing = bearing(w[0], w[1]) - 90.0;
-        let out = dir(facing) * (size[2] / 2.0);
+        let out = dir(facing) * (depth / 2.0);
         for p in stations(w, spacing).into_iter().skip(usize::from(k > 0)) {
-            let at = [p[0] + out.x, from, p[1] + out.y];
-            f.sign(at, facing, size, "", 0.0, [finish; 2]);
+            let middle = [p[0] + out.x, p[1] + out.y];
+            let outline = rect(middle, [width, depth], facing + 90.0);
+            f.extrude(&outline, from, from + height, finish, finish);
+            middles.push(middle);
         }
     }
-}
-
-/// The compass bearing from `a` to `b`, in degrees.
-fn bearing(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (b[0] - a[0]).atan2(a[1] - b[1]).to_degrees()
-}
-
-/// Positive when an outline runs with its inside on the right, as east
-/// along a north face.
-fn turn(outline: &[[f64; 2]]) -> f64 {
-    let n = outline.len();
-    (0..n)
-        .map(|k| DVec2::from(outline[k]).perp_dot(DVec2::from(outline[(k + 1) % n])))
-        .sum()
-}
-
-/// A convex outline moved `by` m in at every edge, or out where `by` is
-/// negative.
-fn inset(outline: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
-    let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
-    let n = p.len();
-    let right = turn(outline) > 0.0;
-    let inward = |k: usize| {
-        let d = (p[(k + 1) % n] - p[k]).normalize();
-        if right {
-            d.perp()
-        } else {
-            -d.perp()
-        }
-    };
-    (0..n)
-        .map(|k| {
-            let (a, b) = (inward((k + n - 1) % n), inward(k));
-            let mitre = (a + b).normalize();
-            (p[k] + mitre * by / mitre.dot(a)).to_array()
-        })
-        .collect()
+    middles
 }
 
 // Outlines in meters from the landmark's point.
@@ -562,22 +529,3 @@ const BRIDGE: [[f64; 2]; 5] = [
 ];
 /// Way 1506416885, the walk along the footbridge.
 const WALK: [[f64; 2]; 2] = [[91.5, -2.7], [144.6, 51.6]];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inset_moves_every_edge_in_by_the_same_amount() {
-        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
-        for outline in [square.to_vec(), square.iter().rev().copied().collect()] {
-            for p in inset(&outline, 1.0) {
-                assert!(p
-                    .iter()
-                    .all(|&c| (c - 1.0).abs() < 1e-9 || (c - 3.0).abs() < 1e-9));
-            }
-        }
-        assert!((bearing([0.0, 0.0], [1.0, 0.0]) - 90.0).abs() < 1e-9);
-        assert!(bearing([0.0, 0.0], [0.0, -1.0]).abs() < 1e-9);
-    }
-}
