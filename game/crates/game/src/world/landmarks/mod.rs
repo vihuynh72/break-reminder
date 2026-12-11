@@ -69,6 +69,7 @@
 //!   camera before and after, back to back, more than once.
 
 mod arena;
+mod bank_of_italy;
 mod city_hall;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
@@ -96,6 +97,7 @@ const LANDMARKS: &[Landmark] = &[
     arena::ARENA,
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
+    bank_of_italy::BANK_OF_ITALY,
 ];
 
 pub struct Landmark {
