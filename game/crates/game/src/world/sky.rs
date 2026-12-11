@@ -49,6 +49,10 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Graphics(pub Quality);
 
+/// The sun. The mirrors have their own copy (see `mirrors::LAYER`).
+#[derive(Component)]
+pub struct Sun;
+
 /// How the exposure follows the scene, made once.
 #[derive(Resource)]
 pub struct Metering(AutoExposure);
@@ -78,6 +82,7 @@ pub fn setup(
         NotShadowCaster,
     ));
     commands.spawn((
+        Sun,
         DirectionalLight {
             // Unfiltered sunlight: the atmosphere dims and warms it.
             illuminance: lux::RAW_SUNLIGHT,
@@ -211,13 +216,33 @@ pub fn keep_sky_light(
             commands.insert_resource(KeptSky(light.clone()));
             commands
                 .entity(camera)
-                .remove::<(AtmosphereEnvironmentMapLight, Forming)>();
+                .remove::<(AtmosphereEnvironmentMapLight, Forming)>()
+                .insert(kept_sky_tables());
         }
     }
     if let Some(kept) = kept {
         for camera in &bare {
             commands.entity(camera).insert(kept.0.clone());
         }
+    }
+}
+
+/// The sky's lookup tables once its light is kept: a quarter of the usual
+/// sizes and samples. The light from the sky needs the full tables while it
+/// forms, but the sky and haze drawn each frame look the same from these,
+/// which take a third of the time to work out each frame.
+pub fn kept_sky_tables() -> AtmosphereSettings {
+    AtmosphereSettings {
+        transmittance_lut_size: UVec2::new(128, 64),
+        transmittance_lut_samples: 20,
+        multiscattering_lut_size: UVec2::new(16, 16),
+        multiscattering_lut_dirs: 32,
+        multiscattering_lut_samples: 10,
+        sky_view_lut_size: UVec2::new(200, 100),
+        sky_view_lut_samples: 8,
+        aerial_view_lut_size: UVec3::new(16, 16, 16),
+        aerial_view_lut_samples: 5,
+        ..default()
     }
 }
 
@@ -241,7 +266,7 @@ pub fn apply(
     metering: Res<Metering>,
     main: Query<Entity, (With<AtmosphereSettings>, With<OriginFocus>)>,
     added: Query<(Entity, Has<OriginFocus>), Added<AtmosphereSettings>>,
-    sun: Single<Entity, With<DirectionalLight>>,
+    sun: Single<Entity, With<Sun>>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     mut mirrors: ResMut<MirrorQuality>,
 ) {

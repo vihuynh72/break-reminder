@@ -195,6 +195,7 @@ fn main() -> AppExit {
         minimap::MinimapPlugin,
         street_names::StreetNamesPlugin,
     ))
+    .add_observer(car::mirrors::show_in_mirrors)
     .add_systems(PostStartup, screen::setup)
     .add_systems(Update, (screen::fit, screenshot, bench::measure))
     .run()

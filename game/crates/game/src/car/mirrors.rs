@@ -1,15 +1,17 @@
 //! Live mirrors. One camera behind the car draws the road behind into an
 //! image, and each mirror's glass shows, mirrored, the part of it the glass
-//! reflects to the driver's eye. A view costs nearly as much as the main
-//! view, shadows and all, so the three mirrors share one, and the quality
-//! level sets how sharp and how far it sees.
+//! reflects to the driver's eye. Each view costs a set of passes, so the
+//! three mirrors share one, and the quality level sets how sharp and how
+//! far it sees. It draws its own layer, lit by its own copy of the sun with
+//! cheaper shadows (see [`LAYER`]).
 
 use super::model::EYE;
-use crate::world::sky;
+use crate::world::sky::{self, Sun};
 use bevy::{
     anti_alias::smaa::Smaa,
-    camera::RenderTarget,
+    camera::{visibility::RenderLayers, RenderTarget},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    light::CascadeShadowConfigBuilder,
     math::Affine2,
     mesh::VertexAttributeValues,
     pbr::ScreenSpaceAmbientOcclusion,
@@ -18,6 +20,26 @@ use bevy::{
     render::render_resource::TextureFormat,
     world_serialization::WorldInstanceReady,
 };
+
+/// The layer the mirrors' camera draws. Every mesh is on it as well as on
+/// the default layer, but the main view's sun is not: the engine draws a
+/// sun's full set of shadow cascades for each view it lights, so the mirrors'
+/// shadows cost as much as the main view's. A copy of the sun on this layer
+/// lights the mirrors and casts shadows in one cascade, as far as they see.
+pub const LAYER: usize = 2;
+
+/// Puts each new mesh on the mirrors' layer too, unless it has its own layers.
+pub fn show_in_mirrors(
+    add: On<Add<Mesh3d>>,
+    layered: Query<(), With<RenderLayers>>,
+    mut commands: Commands,
+) {
+    if !layered.contains(add.entity) {
+        commands
+            .entity(add.entity)
+            .try_insert(RenderLayers::from_layers(&[0, LAYER]));
+    }
+}
 
 /// How much the mirrors may cost. Off leaves the glass a plain mirror finish.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +88,7 @@ pub fn fit(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     quality: Res<MirrorQuality>,
+    sun: Single<(Entity, &DirectionalLight), With<Sun>>,
     mut commands: Commands,
 ) {
     let Some((density, far)) = settings(*quality) else {
@@ -123,6 +146,21 @@ pub fn fit(
                 ..default()
             })));
     }
+    let (sun, light) = *sun;
+    commands.spawn((
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..light.clone()
+        },
+        CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            maximum_distance: far,
+            ..default()
+        }
+        .build(),
+        RenderLayers::layer(LAYER),
+        ChildOf(sun),
+    ));
     // The main view's light and haze, without the effects too fine to see
     // in a mirror.
     commands
@@ -141,6 +179,7 @@ pub fn fit(
                 ..default()
             }),
             sky::view(),
+            RenderLayers::layer(LAYER),
             rear,
             ChildOf(ready.entity),
         ))
@@ -150,7 +189,9 @@ pub fn fit(
             ScreenSpaceAmbientOcclusion,
             DepthPrepass,
             NormalPrepass,
-        )>();
+        )>()
+        // They borrow the main view's kept light from the sky.
+        .insert(sky::kept_sky_tables());
 }
 
 /// The part of the rear camera's image, as texture coordinates from its top
