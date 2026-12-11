@@ -358,6 +358,8 @@ mod tests {
         brake_after: f64,
     ) -> Vec<Sample> {
         let mut player = Player::new(world.settle(from), route::yaw_of(dir));
+        // From `from` as given, even off a lane.
+        player.arrived = true;
         player.assists.auto_shift = true;
         player.step(DT, Controls::default(), world, lanes, graph);
         let cg = player.now.pos + player.now.rot * DVec3::Y * player.spec.cg_height;
@@ -784,5 +786,104 @@ mod tests {
                 keep(&format!("downtown_{kind}_{mph}mph_{offset}m"), &run);
             }
         }
+    }
+
+    /// On the map pack at `PITSTOP_PACK`, drives at 15 mph from a street
+    /// square at each landmark's front, and over ground a landmark's map
+    /// outline used to cover, and checks that each run stops at the first
+    /// wall or post on its line, or drives on where there is none; logs the
+    /// runs to `PITSTOP_RUNS` when that is set.
+    #[test]
+    #[ignore]
+    fn landmark_fronts() {
+        use crate::world::landmarks;
+        use pitstop_map::pack::Pack;
+        let pack = Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        // Name, start [x, z] and bearing.
+        let drives = [
+            ("city_hall_tower_north", [391.0, -401.0], 182.3_f64),
+            ("cathedral_steps", [-84.8, 128.4], 58.9),
+            ("museum_of_art", [-57.4, 171.3], 59.4),
+            ("bank_of_italy", [-28.8, -82.6], 59.3),
+            ("tower_hall_porch", [558.8, -4.2], 58.6),
+            ("arena_hall", [-911.1, 323.3], 311.7),
+            ("hotel_de_anza", [-440.1, 102.4], 329.0),
+            // Under the marquee, where the map's outline stopped the car.
+            ("hotel_de_anza_marquee", [-430.6, 96.7], 329.0),
+            ("park_avenue_towers", [-284.7, 494.5], 330.3),
+            ("park_avenue_north", [-463.8, 394.1], 329.2),
+            // Into the podium, which the map's outline left open.
+            ("park_avenue_north_podium", [-438.0, 378.7], 329.2),
+            ("diridon_station", [-1067.5, 555.4], 266.4),
+        ];
+        let mut stopped = true;
+        for (name, [x, z], bearing) in drives {
+            let mut world = WorldGround::new(graph.clone());
+            let (mut outlines, mut posts) = (Vec::new(), Vec::new());
+            let (cx, cz) = tile_of(x, z);
+            for tx in cx - 1..=cx + 1 {
+                for tile in (cz - 1..=cz + 1).filter_map(|tz| pack.tile(tx, tz)) {
+                    world.add(&tile);
+                    let (o, p) = landmarks::solids(&tile);
+                    outlines.extend(o);
+                    posts.extend(p);
+                }
+            }
+            let start = DVec2::new(x, z);
+            let b = bearing.to_radians();
+            let ahead = DVec2::new(b.sin(), -b.cos());
+            // How far along the line the first wall or post stands.
+            let edges = outlines
+                .iter()
+                .flat_map(|f| (0..f.len()).map(|i| (f[i], f[(i + 1) % f.len()])));
+            let walls = edges.filter_map(|(a, c)| {
+                let d = c - a;
+                let den = ahead.perp_dot(d);
+                let t = (a - start).perp_dot(d) / den;
+                let u = (a - start).perp_dot(ahead) / den;
+                (den.abs() > 1e-9 && t > 0.0 && (0.0..=1.0).contains(&u)).then_some(t)
+            });
+            let columns = posts.iter().filter_map(|&(at, r): &(DVec2, f64)| {
+                let along = (at - start).dot(ahead);
+                let off = (at - start).perp_dot(ahead).abs();
+                (along > 0.0 && off < r + 0.9).then_some(along - r)
+            });
+            let wall = walls.chain(columns).fold(f64::INFINITY, f64::min);
+            // The first thing of any kind, a tree or a pole too, within the
+            // car's half width of its line.
+            let any = (1..400)
+                .map(|k| f64::from(k) * 0.25)
+                .find(|&t| {
+                    let p = start + ahead * t;
+                    !world.walls_near(p.x, p.y, 0.9).is_empty()
+                        || !world.posts_near(p.x, p.y, 0.9).is_empty()
+                })
+                .unwrap_or(f64::INFINITY);
+            let from = world.settle(DVec3::new(x, 40.0, z));
+            let city = (graph.clone(), LaneIndex::new(&graph), world);
+            let dir = DVec3::new(ahead.x, 0.0, ahead.y);
+            let run = drive_line(&city, from, dir, 15.0 * MPH, 2, 10.0, 1e9);
+            log(&format!("landmark_{name}"), &run);
+            let end = run.last().unwrap();
+            let went = (end.pos - from).dot(dir);
+            // Its middle stops some 2 m short of what its nose hits, the
+            // landmark's own wall; anything else within the car's half width
+            // of the line is logged for a look.
+            let ok = if wall < went + 6.0 {
+                (wall - went - 2.2).abs() < 1.5
+            } else {
+                went > 40.0
+            };
+            stopped &= ok;
+            eprintln!(
+                "{name}: went {went:.1} m, {:.1} mph at the end; the landmark's first wall \
+                 at {wall:.1} m, anything at {:.1} m: {}",
+                end.speed / MPH,
+                any + 0.9,
+                if ok { "as expected" } else { "WRONG" }
+            );
+        }
+        assert!(stopped);
     }
 }
