@@ -1,4 +1,4 @@
-"""Cabin trim: roof lining and pillars, door cards, floor, cargo bay and seats.
+"""Cabin trim: roof lining and pillars, door cards, floor, cargo bay, front seats and 2+2 rear seats.
 
 The body is single-sided, so from inside it is invisible; every view out of
 the cabin must end on one of these surfaces or on glass.
@@ -150,7 +150,29 @@ def seat(x0, M):
     return parts
 
 
+def rear_seat(x0, M):
+    """One of the two small rear seats on the cargo floor, its back under the hatch glass."""
+    cushion = []
+    for i, y in enumerate((-1.13, -1.15, -1.24, -1.33, -1.42, -1.44)):
+        k = 0.92 if i in (0, 5) else 1.0
+        cushion.append([(x0 + a * k, y, 0.68 + b * k) for a, b in bolstered(0.46, -0.04, 0.07, 0.02)])
+    parts = [loft("rear_cushion", cushion, [M["cloth"]], caps=True, sharp_angle=60)]
+    b0, top = Vector((x0, -1.43, 0.70)), Vector((x0, -1.60, 0.94))
+    axis = (top - b0).normalized()
+    fwd = Vector((0, axis.z, -axis.y))
+    back = []
+    for i in range(6):
+        s = i / 5
+        k = 0.94 if i in (0, 5) else 1.0
+        p = b0 + (top - b0) * s
+        back.append([p + Vector((a * k, 0, 0)) + fwd * (b * k)
+                     for a, b in bolstered(0.46 - 0.04 * s, -0.05, 0.07, 0.02)])
+    parts.append(loft("rear_back", back, [M["cloth"]], caps=True, sharp_angle=60))
+    return parts
+
+
 def build(ref, M):
     side = side_trim(M)
     side += [mirror_x(o, o.name + "_l") for o in side]
-    return [lining(ref, M)] + side + floor(M) + cargo(M) + seat(EYE.x, M) + seat(-EYE.x, M)
+    seats = seat(EYE.x, M) + seat(-EYE.x, M) + rear_seat(0.28, M) + rear_seat(-0.28, M)
+    return [lining(ref, M)] + side + floor(M) + cargo(M) + seats

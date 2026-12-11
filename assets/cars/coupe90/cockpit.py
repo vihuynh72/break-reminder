@@ -113,8 +113,15 @@ def steering_wheel(M):
 
 
 def column(M):
+    """Column shroud with the turn-signal stalk on the left and the wiper stalk on the right."""
     a = Vector((0, math.cos(COLUMN), -math.sin(COLUMN)))
-    return [arm(WHEEL_C + a * 0.06, WHEEL_C + a * 0.36, 0.075, 0.085, M["plastic"], "column")]
+    parts = [arm(WHEEL_C + a * 0.06, WHEEL_C + a * 0.36, 0.075, 0.085, M["plastic"], "column")]
+    for sx in (-1, 1):
+        root = WHEEL_C + a * 0.10 + Vector((sx * 0.03, 0, -0.01))
+        tip = root + Vector((sx * 0.15, -0.03, -0.04))
+        parts.append(arm(root, tip, 0.013, 0.013, M["satin"], "stalk"))
+        parts.append(arm(tip - (tip - root).normalized() * 0.04, tip, 0.019, 0.019, M["plastic"], "stalk_tip"))
+    return parts
 
 
 def gear_lever(M):
