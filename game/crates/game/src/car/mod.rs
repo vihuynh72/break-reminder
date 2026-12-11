@@ -1,9 +1,10 @@
 //! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
 //! building walls, and put back on a lane when it leaves the map. Its model
-//! follows the simulation, with a working cockpit and lamps.
+//! follows the simulation, with a working cockpit, lamps and mirrors.
 
 mod cockpit;
 mod lights;
+mod mirrors;
 mod model;
 
 pub use cockpit::CockpitView;
@@ -68,6 +69,7 @@ impl Plugin for CarPlugin {
                     cockpit::animate,
                     cockpit::view,
                     lights::glow,
+                    mirrors::take_turns,
                 ),
             )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
