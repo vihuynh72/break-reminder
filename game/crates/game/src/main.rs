@@ -15,6 +15,7 @@ mod autodrive;
 mod camera;
 mod car;
 mod clock;
+mod gps;
 mod ground;
 mod hud;
 mod input;
