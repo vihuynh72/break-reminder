@@ -7,7 +7,7 @@ import bmesh
 from mathutils import Vector
 
 import body
-from common import EYE, apply_modifiers, copy_object, loft, mirror_x, prism, rounded_rect
+from common import EYE, apply_modifiers, copy_object, loft, mirror_x, prism, rounded_rect, shade
 
 
 def lining(ref, M):
@@ -41,6 +41,8 @@ def lining(ref, M):
             f.material_index = 2
     bm.to_mesh(L.data)
     bm.free()
+    # Smooth across the pillars, so they read as rounded trim rather than facets.
+    shade(L, 60)
     return L
 
 
