@@ -1,6 +1,7 @@
 //! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
-//! building walls, and put back on a lane when it leaves the map. Its model
-//! follows the simulation, with a working cockpit, lamps and mirrors.
+//! building walls and off trees and poles, and put back on a lane when it
+//! leaves the map. Its model follows the simulation, with a working
+//! cockpit, lamps and mirrors.
 
 mod cockpit;
 mod lights;
@@ -28,7 +29,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// Seconds with no wheel on the ground before the car goes back on a lane.
 const LOST: f64 = 0.5;
-/// Walls this close to the car's middle are checked each step, m.
+/// Walls and posts this close to the car's middle are checked each step, m.
 const REACH: f64 = 6.0;
 /// Half the height of the car's box, m.
 const HALF_HEIGHT: f64 = 0.65;
@@ -176,7 +177,7 @@ impl Player {
         self.place(world.settle(pos), yaw);
     }
 
-    /// One fixed step: drives, pushes the car out of walls, and puts it back
+    /// One fixed step: drives, pushes the car out of walls and posts, and puts it back
     /// on the nearest lane once no wheel has touched ground for `LOST` seconds.
     /// The first step sets the car on the ground first.
     pub fn step(
@@ -195,6 +196,7 @@ impl Player {
         self.car.step(dt, &controls, &self.assists, &world.ground);
         let p = self.car.telemetry().pos;
         collide::resolve_static(&mut self.car, &world.walls_near(p.x, p.z, REACH));
+        collide::resolve_posts(&mut self.car, &world.posts_near(p.x, p.z, REACH));
         self.now = self.car.telemetry();
         self.odometer += self.now.speed * dt;
         let grounded = self.now.wheels.iter().any(|w| w.contact);
@@ -272,6 +274,7 @@ mod tests {
     use bevy::math::DVec2;
     use pitstop_map::{
         fixtures::grid_city,
+        street::LIFT,
         tile::{Building, HeightGrid, Tile},
     };
     use std::f64::consts::{FRAC_PI_2, PI};
@@ -325,13 +328,19 @@ mod tests {
         assert_eq!((t.speed, t.gear), (0.0, 0));
         let (lane, along) = lanes.nearest(t.pos, player.yaw()).unwrap();
         let (on_lane, _) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
-        assert!(t.pos.distance(on_lane) < 1e-6, "{} {on_lane}", t.pos);
+        assert!(
+            t.pos.distance(on_lane + DVec3::Y * LIFT) < 1e-6,
+            "{} {on_lane}",
+            t.pos
+        );
 
         // And stays there.
         for _ in 0..120 {
             player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
         }
-        assert!(player.now.speed < 0.05 && player.now.pos.distance(on_lane) < 0.05);
+        assert!(
+            player.now.speed < 0.05 && player.now.pos.distance(on_lane + DVec3::Y * LIFT) < 0.05
+        );
         assert!(player.now.wheels.iter().all(|w| w.contact));
     }
 
@@ -360,7 +369,10 @@ mod tests {
             assert!(player.now.speed < 0.05, "{}", player.now.vel);
             let (lane, along) = lanes.nearest(player.now.pos, player.yaw()).unwrap();
             let (on_lane, _) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
-            (player.now.pos, player.now.pos.distance(on_lane))
+            (
+                player.now.pos,
+                player.now.pos.distance(on_lane + DVec3::Y * LIFT),
+            )
         };
         // Inside the building and a meter under the ground: on the nearest lane.
         assert!(from_lane(DVec3::new(-120.0, -1.0, -120.0), 0.3).1 < 0.05);
@@ -370,6 +382,6 @@ mod tests {
         let lane = &graph.lanes[graph.segments[0].lanes_fwd[0] as usize];
         let curb = lane.path[0] + DVec3::new(40.0, 0.5, 0.45);
         let (pos, _) = from_lane(curb, -FRAC_PI_2);
-        assert!(pos.distance(curb.with_y(0.0)) < 0.05, "{pos}");
+        assert!(pos.distance(curb.with_y(LIFT)) < 0.05, "{pos}");
     }
 }

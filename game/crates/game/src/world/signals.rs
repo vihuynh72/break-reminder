@@ -14,7 +14,7 @@ const LAMP_SPACING: f32 = 0.38;
 /// A head over the arriving lanes, on a pole at the far right corner.
 pub struct Head {
     /// The foot of the pole, relative to the tile corner.
-    base: Vec3,
+    pub base: Vec3,
     /// From the head toward the drivers it faces.
     toward: Vec3,
     /// Length of the mast arm, out to the left of the pole as drivers see it.

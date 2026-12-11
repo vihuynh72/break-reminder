@@ -263,8 +263,6 @@ impl Props {
 
 /// Where trees and poles stand in world meters on the ground plane, with
 /// their trunk radius, for posts the car can hit.
-// Read once the car collides with them.
-#[allow(dead_code)]
 pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let trees = tile
