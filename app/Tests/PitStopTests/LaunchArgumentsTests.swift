@@ -1,4 +1,5 @@
 @testable import PitStop
+import PitStopCore
 import XCTest
 
 final class LaunchArgumentsTests: XCTestCase {
@@ -16,6 +17,19 @@ final class LaunchArgumentsTests: XCTestCase {
         XCTAssertEqual(AppDelegate.promptAnswer(["PITSTOP_PROMPT_ANSWER": "skip"]), .skip)
         XCTAssertNil(AppDelegate.promptAnswer(["PITSTOP_PROMPT_ANSWER": "later"]))
         XCTAssertNil(AppDelegate.promptAnswer([:]))
+    }
+
+    func testPresenceIsReadEverySecondOnlyNearABreak() {
+        let lead: TimeInterval = 120
+        XCTAssertEqual(AppDelegate.secondsPerTick(.working(remaining: 50 * 60), dimLead: lead), 5)
+        XCTAssertEqual(AppDelegate.secondsPerTick(.paused(until: nil), dimLead: lead), 5)
+        XCTAssertEqual(AppDelegate.secondsPerTick(.outsideHours, dimLead: lead), 5)
+        // From 15 seconds before the dimming, and through it, the prompt and the break.
+        XCTAssertEqual(AppDelegate.secondsPerTick(.working(remaining: lead + 15), dimLead: lead), 1)
+        for phase in [Phase.dimming(progress: 0.5), .waiting, .prompting(snoozesLeft: 2), .onBreak] {
+            XCTAssertEqual(AppDelegate.secondsPerTick(phase, dimLead: lead), 1, "\(phase)")
+        }
+        XCTAssertEqual(AppDelegate.secondsPerTick(nil, dimLead: lead), 1)
     }
 
     func testOverridesMakeAShortQuietBreak() {

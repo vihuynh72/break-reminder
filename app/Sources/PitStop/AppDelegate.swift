@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
     private var timer: Timer?
+    private var ticks = 0
     private var phase: Phase?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -93,7 +94,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
+        ticks += 1
+        guard ticks % Self.secondsPerTick(phase, dimLead: scheduler.settings.dimLead) == 0 else { return }
         render(scheduler.tick(SchedulerInput(sample: presence.sample(), now: Date())))
+    }
+
+    /// Presence is read every second near a break, and every 5 seconds while it is far off,
+    /// paused or outside working hours: asking other processes about calls and videos is
+    /// most of what the app costs, and the scheduler counts the time in between.
+    nonisolated static func secondsPerTick(_ phase: Phase?, dimLead: TimeInterval) -> Int {
+        switch phase {
+        case let .working(remaining) where remaining > dimLead + 15: 5
+        case .paused, .outsideHours: 5
+        default: 1
+        }
     }
 
     private func act(_ action: UserAction) {
@@ -142,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let end = Date() + settings.breakLength
         breakEnd = end
         breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
-        if settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
+        if settings.display != .window { blackouts.show(until: breakEnd, game: breakScreen?.id) }
         // The click on Start lets the app become active, and only the active app can let the
         // game take over (`yieldToGame`).
         before = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
@@ -168,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The rest of the break without the game. The break ends with it.
     private func showFallback() {
         guard breakEnd > Date() else { return act(.breakEnded) }
-        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
+        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, game: breakScreen?.id) }
         fallback.show(until: breakEnd, on: breakScreen?.frame ?? NSScreen.main?.frame ?? .zero) { [unowned self] in
             act(.breakEnded)
         }

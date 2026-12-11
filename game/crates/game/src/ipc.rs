@@ -1,11 +1,13 @@
 //! Messages from the app arrive as JSON lines on standard input; replies go
-//! to standard output, which carries nothing else.
+//! to standard output, which carries nothing else. Out of sight and loaded,
+//! the game stands still: no frame runs until the app writes, so nothing
+//! moves or is drawn while it waits for the break.
 
 use crate::Args;
 use bevy::{
     prelude::*,
     render::{render_resource::PipelineCache, Render, RenderApp, RenderSystems},
-    winit::WinitSettings,
+    winit::{EventLoopProxy, EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
 };
 use pitstop_core::ipc::{FromGame, ToGame};
 use std::io::{BufRead, Write};
@@ -29,10 +31,15 @@ pub struct IpcPlugin;
 impl Plugin for IpcPlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || read_stdin(tx));
+        let wake = app
+            .world()
+            .get_resource::<EventLoopProxyWrapper>()
+            .map(|proxy| EventLoopProxy::clone(proxy));
+        std::thread::spawn(move || read_stdin(tx, wake));
         app.insert_resource(Inbox(Mutex::new(rx)))
             .add_message::<Received>()
             .add_systems(PreUpdate, receive)
+            .add_systems(Update, rest_when_loaded)
             .add_systems(Last, exit_on_request);
         app.sub_app_mut(RenderApp)
             .add_systems(Render, report_ready.in_set(RenderSystems::Cleanup));
@@ -47,7 +54,15 @@ pub fn send(message: &FromGame) {
     let _ = writeln!(out, "{line}").and_then(|()| out.flush());
 }
 
-fn read_stdin(tx: mpsc::Sender<ToGame>) {
+fn read_stdin(tx: mpsc::Sender<ToGame>, wake: Option<EventLoopProxy<WinitUserEvent>>) {
+    let send = |message| {
+        let sent = tx.send(message).is_ok();
+        // A resting game runs no frame until it is woken.
+        if let Some(wake) = &wake {
+            let _ = wake.send_event(WinitUserEvent::WakeUp);
+        }
+        sent
+    };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -55,7 +70,7 @@ fn read_stdin(tx: mpsc::Sender<ToGame>) {
         }
         match serde_json::from_str(&line) {
             Ok(message) => {
-                if tx.send(message).is_err() {
+                if !send(message) {
                     return;
                 }
             }
@@ -63,7 +78,7 @@ fn read_stdin(tx: mpsc::Sender<ToGame>) {
         }
     }
     // The app closed our input: it has quit or crashed.
-    let _ = tx.send(ToGame::Quit);
+    send(ToGame::Quit);
     // Nobody is left to stop a game whose frames stall, and its window
     // would stay over the screen.
     std::thread::sleep(std::time::Duration::from_secs(5));
@@ -103,6 +118,27 @@ fn receive(
             ToGame::Settings(_) => {}
         }
     }
+}
+
+/// Once a hidden game is ready, it runs a frame only when woken, by a
+/// message from the app or by its window. `show` puts it back to `game`.
+fn rest_when_loaded(
+    args: Res<Args>,
+    windows: Query<&Window>,
+    mut winit: ResMut<WinitSettings>,
+    mut rested: Local<bool>,
+) {
+    let shown = windows.iter().any(|w| w.visible);
+    if *rested || !args.hidden || shown || !READY.load(Relaxed) {
+        return;
+    }
+    *rested = true;
+    // An hour stands for never: the app writes long before.
+    let rest = UpdateMode::reactive_low_power(std::time::Duration::from_secs(3600));
+    *winit = WinitSettings {
+        focused_mode: rest,
+        unfocused_mode: rest,
+    };
 }
 
 /// Exits the process as soon as anything asks to. Bevy's own teardown can
