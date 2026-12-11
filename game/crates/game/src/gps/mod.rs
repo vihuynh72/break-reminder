@@ -8,6 +8,7 @@
 //! `--search <query>` opens the box with that typed, for picture runs.
 
 mod guide;
+mod panel;
 pub mod places;
 mod search;
 
@@ -62,7 +63,14 @@ impl Plugin for GpsPlugin {
             .insert_resource(Loading(Mutex::new(loaded)))
             .init_resource::<Nav>()
             .init_resource::<SearchBox>()
-            .add_systems(Startup, (search::spawn, beam_setup))
+            .add_systems(
+                Startup,
+                (
+                    search::spawn,
+                    panel::spawn.after(crate::minimap::spawn),
+                    beam_setup,
+                ),
+            )
             .add_systems(PreUpdate, search::keys.after(InputSystems))
             .add_systems(
                 Update,
@@ -72,6 +80,7 @@ impl Plugin for GpsPlugin {
                     navigate,
                     search::refresh,
                     search::show,
+                    panel::show,
                     beam,
                 )
                     .chain(),
