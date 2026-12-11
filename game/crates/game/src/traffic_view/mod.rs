@@ -1,7 +1,8 @@
 //! Draws the traffic simulation's vehicles in the world. The simulation steps
 //! in the fixed 60 Hz schedule around the player's car, which shoves the
-//! cars it hits; the cars are drawn between its last two steps, with brake
-//! lamps, turn signals and head lamp flashes.
+//! cars it hits; the cars are drawn between its last two steps, pitched with
+//! the road, with wheels that roll and steer, brake lamps, turn signals and
+//! head lamp flashes. Horns and hits go to the sound as cues.
 
 mod body;
 
@@ -10,13 +11,14 @@ use crate::clock::WorldClock;
 use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
+use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
 use bevy::{
     light::NotShadowCaster,
     math::{DVec2, DVec3},
     prelude::*,
 };
-use body::{mix, Part, Style, STYLES};
+use body::{mix, Part, Style, Wheel, STYLES};
 use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
 use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
@@ -27,12 +29,15 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 /// The hour traffic runs at, to match the mid-afternoon sun.
-// shortcut: a fixed hour; follow the world's time of day once it has one.
+// shortcut: a fixed hour; the world clock counts seconds from the start and
+// has no time of day yet. Read it from there once it has one.
 const HOUR: f32 = 14.0;
 /// Seconds of traffic run before the first frame, so queues have formed.
 const WARM_UP: f64 = 15.0;
 /// How long a head lamp flash lasts: two blinks, s.
 const FLASH: f64 = 0.7;
+/// The sharpest the front wheels are drawn turned, radians.
+const LOCK: f64 = 0.6;
 
 pub struct TrafficViewPlugin;
 
@@ -41,25 +46,15 @@ impl Plugin for TrafficViewPlugin {
         let graph = app.world().resource::<Roads>().0.clone();
         app.insert_resource(Traffic::new(graph, TrafficLevel::default()))
             .init_resource::<Drawn>()
-            .add_message::<TrafficEvent>()
             .add_systems(Startup, Looks::setup)
             .add_systems(FixedPostUpdate, step)
             .add_systems(Update, (settings, place, lamps));
     }
 }
 
-/// A honk, flash or hard stop by a traffic car, and where the car was, for
-/// sound to play.
-#[derive(Message, Clone, Copy, Debug, PartialEq)]
-pub struct TrafficEvent {
-    pub event: Event,
-    pub pos: DVec3,
-}
-
 #[derive(Resource)]
 pub struct Traffic {
     pub sim: TrafficSim,
-    pub level: TrafficLevel,
     warm: bool,
     /// Time spent stepping since the last report.
     took: std::time::Duration,
@@ -77,7 +72,6 @@ impl Traffic {
         };
         Self {
             sim: TrafficSim::new(graph, cfg),
-            level,
             warm: false,
             took: Default::default(),
         }
@@ -91,22 +85,53 @@ struct Drawn {
     stamp: u64,
 }
 
-/// A drawn car: its pose before and after the last step, as (position,
-/// yaw), and what its lamps show.
+/// Where a car is, which way it faces and how far its nose points up.
+type Pose = (DVec3, f64, f64);
+
+/// A drawn car: its pose before and after the last step, what its lamps
+/// show, and how its wheels turn.
 #[derive(Component)]
 struct Car {
     id: u32,
-    before: (DVec3, f64),
-    now: (DVec3, f64),
+    before: Pose,
+    now: Pose,
     braking: bool,
     signal: Blinker,
     /// World time until which the head lamps flash.
     flash: f64,
+    /// World time the player last struck it, to sound each hit once.
+    struck: f64,
     /// Head, tail, left and right lamps.
     lamps: [Entity; 4],
+    /// Front left, front right, rear left and rear right.
+    wheels: [Entity; 4],
+    radius: f32,
+    /// Between the axles, m.
+    base: f32,
+    /// Meters rolled, and how far the front wheels are turned, radians.
+    rolled: f64,
+    steer: f64,
+    /// Where and which way it was last drawn.
+    drawn: Option<(DVec3, f64)>,
 }
 
 impl Car {
+    /// Rolls the wheels on to where the car is drawn now, and turns the
+    /// front ones to follow the curve it is driving, `dt` seconds on.
+    fn roll_to(&mut self, pos: DVec3, yaw: f64, dt: f64) {
+        if let Some((was, was_yaw)) = self.drawn {
+            let fwd = DVec3::new(-yaw.sin(), 0.0, -yaw.cos());
+            let ds = (pos - was).with_y(0.0).dot(fwd);
+            self.rolled += ds;
+            if ds.abs() > 1e-3 {
+                let turn = (yaw - was_yaw + PI).rem_euclid(TAU) - PI;
+                let wanted = (f64::from(self.base) * turn / ds).atan().clamp(-LOCK, LOCK);
+                self.steer += (wanted - self.steer) * (1.0 - (-8.0 * dt).exp());
+            }
+        }
+        self.drawn = Some((pos, yaw));
+    }
+
     /// Which of the head, tail, left and right lamps are lit at world time `t`.
     fn lit(&self, t: f64) -> [bool; 4] {
         // About 90 blinks a minute, each car on its own beat.
@@ -127,13 +152,16 @@ impl Car {
 struct Looks {
     /// Each style's meshes, by part.
     meshes: Vec<Vec<(Part, Handle<Mesh>)>>,
+    /// Each style's left and right wheel, where its wheels sit, and the
+    /// distance between its axles.
+    wheels: Vec<([Handle<Mesh>; 2], [Wheel; 4], f32)>,
     /// Paints with how common each is, out of their sum.
     paints: Vec<(u32, Handle<StandardMaterial>)>,
     white: Handle<StandardMaterial>,
     glass: Handle<StandardMaterial>,
     trim: Handle<StandardMaterial>,
-    tire: Handle<StandardMaterial>,
-    rim: Handle<StandardMaterial>,
+    /// Rubber and metal, colored by vertex.
+    wheel: Handle<StandardMaterial>,
     plate: Handle<StandardMaterial>,
     /// Head, tail and signal lamps, unlit and lit.
     head: [Handle<StandardMaterial>; 2],
@@ -209,12 +237,20 @@ impl Looks {
                         .collect()
                 })
                 .collect(),
+            wheels: STYLES
+                .iter()
+                .map(|&style| {
+                    let (wheels, base) = body::wheels(style);
+                    let r = wheels[0].radius;
+                    let mut side = |s| meshes.add(body::wheel_mesh(r, s));
+                    ([side(-1.0), side(1.0)], wheels, base)
+                })
+                .collect(),
             paints: paints.into_iter().collect(),
             white,
             glass,
             trim: mat(&mut materials, [0.03, 0.03, 0.03], 0.0, 0.6),
-            tire: mat(&mut materials, [0.025, 0.025, 0.025], 0.0, 0.9),
-            rim: mat(&mut materials, [0.6, 0.6, 0.62], 0.9, 0.3),
+            wheel: mat(&mut materials, [1.0, 1.0, 1.0], 0.3, 0.5),
             plate: mat(&mut materials, [0.85, 0.85, 0.8], 0.0, 0.5),
             head,
             tail,
@@ -241,11 +277,11 @@ impl Looks {
     }
 
     fn spawn(&self, commands: &mut Commands, v: &Vehicle) -> Entity {
-        let style = Style::of(v.kind, v.id);
+        let style = Style::of(v.kind);
         let root = commands
             .spawn((
                 WorldPos(v.pos),
-                Transform::from_rotation(Quat::from_rotation_y(v.yaw as f32)),
+                Transform::from_rotation(rotation(v.yaw, v.pitch)),
                 Visibility::default(),
             ))
             .id();
@@ -255,8 +291,6 @@ impl Looks {
                 Part::Paint => self.paint(style, v.id),
                 Part::Glass => self.glass.clone(),
                 Part::Trim => self.trim.clone(),
-                Part::Tire => self.tire.clone(),
-                Part::Rim => self.rim.clone(),
                 Part::Plate => self.plate.clone(),
                 Part::Head => self.head[0].clone(),
                 Part::Tail => self.tail[0].clone(),
@@ -278,7 +312,20 @@ impl Looks {
                 lamps[k] = entity.id();
             }
         }
-        let pose = (v.pos, v.yaw);
+        let (meshes, places, base) = &self.wheels[style as usize];
+        let wheels = places.map(|w| {
+            let mesh = meshes[usize::from(w.side > 0.0)].clone();
+            commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(self.wheel.clone()),
+                    Transform::from_translation(w.at),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ))
+                .id()
+        });
+        let pose = (v.pos, v.yaw, v.pitch);
         commands.entity(root).insert(Car {
             id: v.id,
             before: pose,
@@ -286,7 +333,14 @@ impl Looks {
             braking: v.braking,
             signal: v.signal,
             flash: f64::NEG_INFINITY,
+            struck: f64::NEG_INFINITY,
             lamps,
+            wheels,
+            radius: places[0].radius,
+            base: *base,
+            rolled: 0.0,
+            steer: 0.0,
+            drawn: None,
         });
         root
     }
@@ -296,6 +350,7 @@ impl Looks {
 fn mass(kind: Kind) -> f64 {
     match kind {
         Kind::Sedan => 1450.0,
+        Kind::Hatchback => 1250.0,
         Kind::Suv => 2000.0,
         Kind::Pickup => 2300.0,
         Kind::Van => 2200.0,
@@ -333,23 +388,12 @@ fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
     hits
 }
 
-/// Starts the traffic again at the level the app's settings ask for.
-fn settings(
-    mut commands: Commands,
-    mut received: MessageReader<Received>,
-    roads: Res<Roads>,
-    mut traffic: ResMut<Traffic>,
-    mut drawn: ResMut<Drawn>,
-) {
+/// Takes the traffic level the app's settings ask for. Cars come and go to
+/// match it out of the player's sight.
+fn settings(mut received: MessageReader<Received>, mut traffic: ResMut<Traffic>) {
     for Received(message) in received.read() {
-        let ToGame::Settings(s) = message else {
-            continue;
-        };
-        if s.traffic != traffic.level {
-            *traffic = Traffic::new(roads.0.clone(), s.traffic);
-            for (_, (entity, _)) in drawn.cars.drain() {
-                commands.entity(entity).despawn();
-            }
+        if let ToGame::Settings(s) = message {
+            traffic.sim.set_level(s.traffic);
         }
     }
 }
@@ -367,7 +411,7 @@ fn step(
     mut traffic: ResMut<Traffic>,
     mut drawn: ResMut<Drawn>,
     mut cars: Query<&mut Car>,
-    mut said: MessageWriter<TrafficEvent>,
+    mut cues: MessageWriter<SoundCue>,
 ) {
     // Traffic fills in around the car once the ground there has loaded.
     if !WORLD_LOADED.load(Relaxed) {
@@ -376,6 +420,16 @@ fn step(
     let (dt, t) = (time.delta_secs_f64(), clock.0);
     for (id, impulse) in contact(&mut player, traffic.sim.vehicles()) {
         traffic.sim.bump(id, impulse);
+        let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
+        if let Some(mut car) = car.filter(|c| t - c.struck > 0.5) {
+            car.struck = t;
+            cues.write(SoundCue {
+                at: player.now.pos,
+                kind: CueKind::Hit,
+                // A hard knock at walking pace is about 3,000 N·s.
+                strength: (impulse.length() / 10_000.0).clamp(0.1, 1.0) as f32,
+            });
+        }
     }
     state.0 = player.observe(&switches);
     let me = state.0;
@@ -411,19 +465,31 @@ fn step(
         entry.1 = stamp;
         if let Ok(mut car) = cars.get_mut(entry.0) {
             car.before = car.now;
-            car.now = (v.pos, v.yaw);
+            car.now = (v.pos, v.yaw, v.pitch);
             (car.braking, car.signal) = (v.braking, v.signal);
         }
     }
     for event in events {
-        let (Event::Honk(id) | Event::Flash(id) | Event::HardBrake(id)) = event;
-        let Some(v) = traffic.sim.vehicles().iter().find(|v| v.id == id) else {
-            continue;
-        };
-        said.write(TrafficEvent { event, pos: v.pos });
-        let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
-        if let (Event::Flash(_), Some(mut car)) = (event, car) {
-            car.flash = t + FLASH;
+        match event {
+            Event::Honk(id) => {
+                let Some(v) = traffic.sim.vehicles().iter().find(|v| v.id == id) else {
+                    continue;
+                };
+                // Some drivers tap the horn, some lean on it.
+                let seconds = 0.3 + 0.2 * (mix(id) % 4) as f32;
+                cues.write(SoundCue {
+                    at: v.pos,
+                    kind: CueKind::Horn { seconds },
+                    strength: 0.8,
+                });
+            }
+            Event::Flash(id) => {
+                let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
+                if let Some(mut car) = car {
+                    car.flash = t + FLASH;
+                }
+            }
+            Event::HardBrake(_) => {}
         }
     }
     // The simulation removes cars only out of the player's sight.
@@ -435,14 +501,33 @@ fn step(
     });
 }
 
-/// Places each car between the last two steps.
-fn place(time: Res<Time<Fixed>>, mut cars: Query<(&Car, &mut WorldPos, &mut Transform)>) {
-    let a = time.overstep_fraction_f64();
-    for (car, mut at, mut transform) in &mut cars {
-        let ((p0, y0), (p1, y1)) = (car.before, car.now);
+/// The rotation of a car facing `yaw` with its nose `pitch` up.
+fn rotation(yaw: f64, pitch: f64) -> Quat {
+    Quat::from_rotation_y(yaw as f32) * Quat::from_rotation_x(pitch as f32)
+}
+
+/// Places each car between the last two steps and turns its wheels.
+fn place(
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    mut cars: Query<(&mut Car, &mut WorldPos, &mut Transform)>,
+    mut wheels: Query<&mut Transform, Without<Car>>,
+) {
+    let a = fixed.overstep_fraction_f64();
+    for (mut car, mut at, mut transform) in &mut cars {
+        let ((p0, y0, t0), (p1, y1, t1)) = (car.before, car.now);
         let turn = (y1 - y0 + PI).rem_euclid(TAU) - PI;
-        at.0 = p0.lerp(p1, a);
-        transform.rotation = Quat::from_rotation_y((y0 + turn * a) as f32);
+        let (pos, yaw) = (p0.lerp(p1, a), y0 + turn * a);
+        at.0 = pos;
+        transform.rotation = rotation(yaw, t0 + (t1 - t0) * a);
+        car.roll_to(pos, yaw, time.delta_secs_f64());
+        let spin = Quat::from_rotation_x((-car.rolled / f64::from(car.radius)) as f32);
+        let steer = Quat::from_rotation_y(car.steer as f32);
+        for (k, &wheel) in car.wheels.iter().enumerate() {
+            if let Ok(mut w) = wheels.get_mut(wheel) {
+                w.rotation = if k < 2 { steer * spin } else { spin };
+            }
+        }
     }
 }
 
@@ -472,18 +557,48 @@ fn lamps(
 mod tests {
     use super::*;
 
-    #[test]
-    fn lamps_blink_brake_and_flash() {
-        let at = (DVec3::ZERO, 0.0);
-        let mut car = Car {
+    fn car() -> Car {
+        let at = (DVec3::ZERO, 0.0, 0.0);
+        Car {
             id: 3,
             before: at,
             now: at,
             braking: true,
             signal: Blinker::Left,
             flash: f64::NEG_INFINITY,
+            struck: f64::NEG_INFINITY,
             lamps: [Entity::PLACEHOLDER; 4],
-        };
+            wheels: [Entity::PLACEHOLDER; 4],
+            radius: 0.32,
+            base: 2.8,
+            rolled: 0.0,
+            steer: 0.0,
+            drawn: None,
+        }
+    }
+
+    #[test]
+    fn wheels_roll_with_the_distance_and_steer_into_the_curve() {
+        // Ten meters straight north at 60 frames a second, then round a left
+        // curve of 10 m radius.
+        let mut c = car();
+        for k in 0..=60 {
+            c.roll_to(DVec3::new(0.0, 0.0, -f64::from(k) / 6.0), 0.0, 1.0 / 60.0);
+        }
+        assert!((c.rolled - 10.0).abs() < 1e-9 && c.steer.abs() < 1e-9);
+        for k in 1..=120 {
+            let a = f64::from(k) / 120.0;
+            let pos = DVec3::new(-10.0 + 10.0 * a.cos(), 0.0, -10.0 - 10.0 * a.sin());
+            c.roll_to(pos, a, 1.0 / 60.0);
+        }
+        let wanted = (2.8_f64 / 10.0).atan();
+        assert!((c.steer - wanted).abs() < 0.02, "{} not {wanted}", c.steer);
+        assert!((c.rolled - 20.0).abs() < 0.05, "{}", c.rolled);
+    }
+
+    #[test]
+    fn lamps_blink_brake_and_flash() {
+        let mut car = car();
         // Over ten seconds the left signal is on half the time, at 1.5 Hz.
         let samples: Vec<[bool; 4]> = (0..6000).map(|k| car.lit(f64::from(k) / 600.0)).collect();
         let on = samples.iter().filter(|s| s[2]).count();

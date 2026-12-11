@@ -59,6 +59,13 @@ pub(crate) struct Spawner {
 }
 
 impl TrafficSim {
+    /// Changes how busy the roads are. Cars are added and removed to match
+    /// only where the player cannot see them.
+    pub fn set_level(&mut self, level: TrafficLevel) {
+        self.cfg.level = level;
+        self.spawn.built = None;
+    }
+
     /// Removes cars that are too far or too many and adds cars where there are too few.
     pub(crate) fn maintain(&mut self, player: &PlayerObs, hour: f32) {
         if self.spawn.manual {
@@ -139,7 +146,8 @@ impl TrafficSim {
         let k = self.spawn.lanes.partition_point(|&(_, c)| c < r);
         let lane = self.spawn.lanes[k.min(self.spawn.lanes.len() - 1)].0;
         let kind = match self.rng.u32(0..100) {
-            0..50 => Kind::Sedan,
+            0..35 => Kind::Sedan,
+            35..50 => Kind::Hatchback,
             50..80 => Kind::Suv,
             80..92 => Kind::Pickup,
             _ => Kind::Van,
