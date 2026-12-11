@@ -1,5 +1,6 @@
 //! Keyboard maneuvers: steering, throttle and brake are only ever fully on
-//! or fully off, as keys are.
+//! or fully off, as keys are. Print every figure with
+//! `cargo test -p pitstop-vehicle -- --ignored report --nocapture`.
 
 use crate::tests::{DT, G, GROUND};
 use crate::{coupe90, Assists, Car, Controls};
@@ -536,6 +537,33 @@ fn brake_response() -> f64 {
         ..Default::default()
     });
     reach(&run, 0.5 * G, |s| -s.longitudinal)
+}
+
+#[test]
+#[ignore]
+fn report() {
+    for (mph, gear) in [(15.0, 2), (30.0, 3), (60.0, 4)] {
+        eprintln!("step steer at {mph} mph: {:?}", step_steer(mph, gear));
+    }
+    for (mph, gear, most) in [(30.0, 3, 0.35), (60.0, 4, 0.2)] {
+        let (angle, g) = usable_lock(mph, gear, most);
+        eprintln!("usable lock at {mph} mph: {angle:.4} rad, {g:.2} g");
+    }
+    for (mph, gear) in [(15.0, 2), (30.0, 3), (60.0, 4)] {
+        eprintln!("release at {mph} mph: {:?}", release(mph, gear));
+    }
+    for (mph, gear) in [(30.0, 3), (50.0, 3), (70.0, 4)] {
+        eprintln!("lane change at {mph} mph: {:?}", lane_change(mph, gear));
+    }
+    eprintln!("city corner: {:?}", city_corner());
+    eprintln!("full lock at 60 mph: {:?}", full_lock(60.0, 4));
+    eprintln!("lift at 40 mph: {:?}", mid_corner(40.0, false));
+    eprintln!("brake at 40 mph: {:?}", mid_corner(40.0, true));
+    eprintln!("launch in first: {:?}", launch(Rig::in_first()));
+    let neutral = Rig::new(Car::new(coupe90(), DVec3::ZERO, 0.0));
+    eprintln!("launch in neutral: {:?}", launch(neutral));
+    eprintln!("brake to 0.5 g at 30 mph: {:.3} s", brake_response());
+    eprintln!("handbrake turn: {:?}", handbrake_turn());
 }
 
 #[test]

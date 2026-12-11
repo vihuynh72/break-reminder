@@ -1,5 +1,38 @@
-//! Keyboard steering that eases in, slower at speed, to a lock that narrows
-//! with speed to what the front tires can use, and pedals that ease in.
+//! The keyboard driving layer: what makes a simulated car pleasant to drive
+//! with keys that are only ever fully on or fully off. Each helper switches
+//! off on its own in [`Assists`](crate::Assists).
+//!
+//! Handling note: what arcade racing games and open-source driving games do
+//! with digital keys, and what this layer takes from them.
+//! - Steering eases in over a set time rather than jumping, about 0.15 s to
+//!   the lock in town, as an open-source kart racer's "time to full steer"
+//!   of 0.2 s; slower at highway speed, as an open-source truck simulator
+//!   couples its keyboard steering rate to speed.
+//! - Letting go brings the wheels back faster than they went out, as a
+//!   soft-body simulator's keyboard filter returns at 2.2 against 1.6 out.
+//! - The lock narrows with speed to the angle that turns the car at the
+//!   front tires' grip plus a share of their peak slip angle, so a held key
+//!   corners at the limit instead of scrubbing the fronts: the speed-based
+//!   steering reduction of open-world driving games, and the
+//!   "understeer reduction" helpers and steering mods of soft-body simulators
+//!   that aim the front tires at their peak slip angle.
+//! - When the tail slides past the rear tires' peak, the wheels turn toward
+//!   the direction of travel by themselves, and a key pressed against the
+//!   slide steers past it: the automatic counter-steer of open-world driving
+//!   games, and a countersteer limit of "slide angle plus a few degrees".
+//! - A stability helper damps yaw once the nose turns faster than the grip
+//!   can turn the path, which is when the slide must grow: it brakes the
+//!   outside front wheel and eases the throttle and the other brakes, as the
+//!   "normal steering" stack of arcade racers keeps a car from spinning and
+//!   open-world driving games hide stability helpers in their handling data.
+//!   It and the counter-steer stand down while the handbrake is held.
+//! - The throttle and brake keys ramp their pedals over less than a tenth of
+//!   a second, as keyboard pedal smoothers do, and the throttle lifts more
+//!   gently than it presses so a lift mid-corner does not snap the tail.
+//! - With the automatic clutch, the throttle in neutral at a standstill
+//!   selects first and the clutch bites soon after the key goes down, and
+//!   the handbrake opens the clutch so the rear wheels lock for a handbrake
+//!   turn, as arcade games make the throttle and handbrake keys just work.
 
 use crate::spec::{CarSpec, GRAVITY};
 use crate::Controls;
