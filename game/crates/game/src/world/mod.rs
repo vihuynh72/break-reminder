@@ -10,7 +10,7 @@ mod props;
 mod roads;
 mod roofs;
 mod shape;
-mod signals;
+pub mod signals;
 pub mod sky;
 mod streaming;
 mod terrain;
@@ -84,6 +84,8 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(streaming::Streaming::new(self.0.clone()))
             .insert_resource(Roads(self.0.graph()))
+            .insert_resource(Neighborhoods(self.0.neighborhoods()))
+            .init_resource::<Tiles>()
             .add_plugins(facade::FacadePlugin)
             .add_systems(Startup, (Palette::setup, sky::setup))
             .add_systems(Update, (streaming::stream, signals::light));
@@ -93,6 +95,14 @@ impl Plugin for WorldPlugin {
 /// The road graph being drawn.
 #[derive(Resource)]
 pub struct Roads(pub Arc<RoadGraph>);
+
+/// The map's neighborhoods.
+#[derive(Resource)]
+pub struct Neighborhoods(pub Arc<Vec<Neighborhood>>);
+
+/// The map tiles drawn now, as the map has them.
+#[derive(Resource, Default)]
+pub struct Tiles(pub HashMap<TileId, Arc<Tile>>);
 
 /// The materials of each part of a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,10 +184,10 @@ impl Palette {
                 ..default()
             })
         };
+        // Ground, road and paint colors come from the vertices.
         commands.insert_resource(Palette {
-            terrain: matte(Color::srgb(0.55, 0.54, 0.5)),
-            road: matte(Color::srgb(0.17, 0.17, 0.18)),
-            // Paint colors come from the vertices.
+            terrain: matte(Color::WHITE),
+            road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
             building,
             cylinder: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(10)),
@@ -249,13 +259,7 @@ pub fn corner((tx, tz): TileId) -> DVec3 {
 const MIDDLE: DVec3 = DVec3::new(TILE_SIZE / 2.0, 0.0, TILE_SIZE / 2.0);
 
 /// Builds one tile's meshes. Runs on the worker thread.
-fn build(
-    source: &dyn WorldSource,
-    graph: &RoadGraph,
-    index: &TileIndex,
-    id: TileId,
-) -> Option<BuiltTile> {
-    let tile = source.tile(id.0, id.1)?;
+fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> BuiltTile {
     let corner = corner(id);
     let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
     let mut meshes = Vec::new();
@@ -267,7 +271,7 @@ fn build(
     let middle = corner + MIDDLE;
     for (part, step) in [(Part::Terrain, 1), (Part::FarTerrain, terrain::FAR_STEP)] {
         let mut ground = Geometry::new(middle);
-        terrain::build(&mut ground, &tile.terrain, corner, step);
+        terrain::build(&mut ground, tile, corner, step);
         add(part, ground);
     }
     let mut road = Geometry::new(middle);
@@ -279,11 +283,11 @@ fn build(
     let mut walls = Geometry::new(middle);
     buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
-    Some(BuiltTile {
+    BuiltTile {
         meshes,
-        props: props::Props::new(&tile, corner),
+        props: props::Props::new(tile, corner),
         signals: signals::heads(graph, nodes, corner),
-    })
+    }
 }
 
 /// Spawns a built tile under one root entity placed at its corner.

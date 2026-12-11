@@ -2,9 +2,10 @@
 //! near tiles and from every fourth for far ones. A skirt hangs from the
 //! edges of both, so where a near tile meets a far one no crack opens.
 
+use super::landcover::Cover;
 use super::Geometry;
 use bevy::{math::DVec3, prelude::*};
-use pitstop_map::tile::HeightGrid;
+use pitstop_map::tile::{HeightGrid, Tile};
 
 /// Samples from one vertex to the next in the far mesh.
 pub const FAR_STEP: usize = 4;
@@ -77,14 +78,29 @@ impl<'a> Grid<'a> {
     }
 }
 
-/// Adds the ground of the tile at `corner` from every `step`th sample, or
-/// from every one when `step` does not divide the grid.
-pub fn build(geometry: &mut Geometry, heights: &HeightGrid, corner: DVec3, step: usize) {
+/// Adds the ground of the tile at `corner`, painted with its cover, from
+/// every `step`th sample, or from every one when `step` does not divide the
+/// grid.
+pub fn build(geometry: &mut Geometry, tile: &Tile, corner: DVec3, step: usize) {
+    let cover = Cover::new(tile, corner);
+    paint(geometry, &tile.terrain, corner, step, |p| cover.color(p));
+}
+
+/// The ground from `heights`, each vertex colored as the point it lies at
+/// or hangs from.
+fn paint(
+    geometry: &mut Geometry,
+    heights: &HeightGrid,
+    corner: DVec3,
+    step: usize,
+    color: impl Fn(DVec3) -> Color,
+) {
     let grid = Grid::new(heights, corner, step);
     let first = geometry.vertex_count();
     for ((i, j), hem) in grid.vertices() {
-        let p = grid.point(i, j) - DVec3::Y * if hem { SKIRT } else { 0.0 };
-        geometry.vertex(p, grid.normal(i, j), Vec2::ZERO, Color::WHITE);
+        let at = grid.point(i, j);
+        let p = at - DVec3::Y * if hem { SKIRT } else { 0.0 };
+        geometry.vertex(p, grid.normal(i, j), Vec2::ZERO, color(at));
     }
     let m = grid.m;
     let at = |(i, j): (usize, usize)| first + (j * m + i) as u32;
@@ -111,20 +127,6 @@ pub fn build(geometry: &mut Geometry, heights: &HeightGrid, corner: DVec3, step:
     }
 }
 
-/// The vertex colors of the ground `build` makes with the same arguments,
-/// each from the point it lies at or hangs from.
-pub fn colors(
-    heights: &HeightGrid,
-    corner: DVec3,
-    step: usize,
-    color: impl Fn(DVec3) -> Color,
-) -> Vec<[f32; 4]> {
-    let grid = Grid::new(heights, corner, step);
-    grid.vertices()
-        .map(|((i, j), _)| color(grid.point(i, j)).to_linear().to_f32_array())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,7 +144,10 @@ mod tests {
 
     fn ground(step: usize) -> Geometry {
         let mut geometry = Geometry::new(DVec3::ZERO);
-        build(&mut geometry, &grid(), DVec3::ZERO, step);
+        // Red to the east, so each color says where its vertex is.
+        paint(&mut geometry, &grid(), DVec3::ZERO, step, |p| {
+            Color::linear_rgb(p.x as f32 / 64.0, 0.0, 0.0)
+        });
         geometry
     }
 
@@ -185,12 +190,7 @@ mod tests {
     fn colors_follow_the_vertices() {
         for step in [1, FAR_STEP] {
             let g = ground(step);
-            // Red to the east, so each color says where its vertex is.
-            let colors = colors(&grid(), DVec3::ZERO, step, |p| {
-                Color::linear_rgb(p.x as f32 / 64.0, 0.0, 0.0)
-            });
-            assert_eq!(colors.len(), g.positions.len());
-            for (c, p) in colors.iter().zip(&g.positions) {
+            for (c, p) in g.colors.iter().zip(&g.positions) {
                 assert!((c[0] - p[0] / 64.0).abs() < 1e-6);
             }
         }

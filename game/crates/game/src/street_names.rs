@@ -6,10 +6,10 @@
 //! on posts at the corners, each naming a street.
 
 use crate::car::{Lanes, Player};
-use crate::minimap::{Frame, Neighborhoods, BOTTOM_STRIP, HEIGHT, MARGIN, TOP_STRIP};
+use crate::minimap::{Frame, BOTTOM_STRIP, HEIGHT, MARGIN, TOP_STRIP};
 use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
-use crate::world::{Roads, TileId};
+use crate::world::{Neighborhoods, Roads, TileId};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
@@ -193,11 +193,9 @@ fn locate(
     now.heading = compass(yaw);
     // Neighborhoods are large: looking again every few meters is plenty.
     let at = DVec2::new(pos.x, pos.z);
-    if let Some(list) = neighborhoods.0.get() {
-        if looked.is_none_or(|p| p.distance(at) > NEIGHBORHOOD_STEP) {
-            *looked = Some(at);
-            now.neighborhood = neighborhood(list, at).unwrap_or_default();
-        }
+    if looked.is_none_or(|p| p.distance(at) > NEIGHBORHOOD_STEP) {
+        *looked = Some(at);
+        now.neighborhood = neighborhood(&neighborhoods.0, at).unwrap_or_default();
     }
     let graph = &roads.0;
     if let Some((lane, along)) = on_lane(graph, &lanes.0, pos, yaw) {
@@ -418,6 +416,7 @@ mod signs {
     //! in code, and per tile one mesh of every sign, blade and post in it.
 
     use super::*;
+    use crate::world::signals::{mast, Mast};
 
     /// Cap height of the lettering on mast arms and on blades, m.
     const MAST_CAP: f32 = 0.42;
@@ -558,41 +557,25 @@ mod signs {
     }
 
     /// One sign per signalized approach, on the mast arm between the pole
-    /// and the signal head, naming the street crossing ahead. The arm's
-    /// place follows `world::signals`.
+    /// and the signal head, naming the street crossing ahead.
     fn mast_signs(graph: &RoadGraph, id: NodeId, corner: DVec3) -> Vec<Sign> {
         let node = &graph.nodes[id as usize];
         let mut signs = Vec::new();
         for &s in &node.segments {
-            let segment = &graph.segments[s as usize];
-            let (arriving, end) = if segment.to == id {
-                (
-                    &segment.lanes_fwd,
-                    segment.centerline[segment.centerline.len() - 1],
-                )
-            } else {
-                (&segment.lanes_back, segment.centerline[0])
-            };
-            let Some(&lane) = arriving.first() else {
+            let Some(Mast {
+                pole,
+                ahead,
+                right,
+                reach,
+                ..
+            }) = mast(graph, id, s)
+            else {
                 continue;
             };
-            let lane = &graph.lanes[lane as usize];
-            if lane.outgoing.is_empty() {
-                continue;
-            }
-            let (last, before) = (
-                lane.path[lane.path.len() - 1],
-                lane.path[lane.path.len() - 2],
-            );
-            let ahead = (last - before).with_y(0.0).normalize();
             let Some(name) = cross_at(graph, id, s, ahead) else {
                 continue;
             };
-            let right = DVec3::new(-ahead.z, 0.0, ahead.x);
-            let across = 2.0 * (node.pos - end).dot(ahead);
-            let pole = (end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0))
-                .with_y(node.pos.y);
-            let reach = (pole - (last + ahead * across)).dot(right) as f32;
+            let reach = reach as f32;
             // Clear of the pole and of the signal head at the arm's end.
             let (from, to) = (0.45, reach - 0.4);
             if to - from < 1.5 {
