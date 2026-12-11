@@ -265,7 +265,7 @@ fn build(
     markings::build(&mut paint, graph, segments);
     add(Part::Marking, paint);
     let mut walls = Geometry::new(middle);
-    buildings::build(&mut walls, &tile.buildings);
+    buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
     Some(BuiltTile {
         meshes,
