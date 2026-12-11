@@ -299,57 +299,64 @@ impl Synth {
     }
 }
 
-/// Rubber squealing as it slides: two wavering, unrelated tones from the
-/// tread stuck and slipping, in a band of rough noise.
+/// Rubber squealing as it slides: noise ringing three of the tire's own
+/// modes, unrelated in pitch, which climb with the slip and wander as the
+/// tread sticks and lets go, over a broad scrub on a heavy slide.
 struct Tires {
-    phases: [f32; 2],
     hz: f32,
     level: f32,
-    wander: [Wander; 3],
-    shake: Wander,
+    scrub_level: f32,
+    modes: [Svf; 3],
+    scrub: Svf,
+    drift: [Wander; 2],
+    chatter: Wander,
     noise: Noise,
-    band: Svf,
 }
+
+/// The modes' pitches against the lowest, and how much each sings.
+const MODES: [(f32, f32, f32); 3] = [(1.0, 30.0, 1.0), (1.52, 25.0, 0.55), (2.27, 20.0, 0.3)];
 
 impl Tires {
     fn new() -> Self {
         Self {
-            phases: [0.0; 2],
             hz: 800.0,
             level: 0.0,
-            wander: [
-                Wander::new(41, 6.0, DT),
-                Wander::new(43, 9.0, DT),
-                Wander::new(45, 31.0, DT),
+            scrub_level: 0.0,
+            modes: MODES.map(|(ratio, q, _)| Svf::new(800.0 * ratio, q)),
+            scrub: Svf::new(900.0, 0.7),
+            drift: [
+                Wander::new(41, 3.0, BLOCK_DT),
+                Wander::new(43, 12.0, BLOCK_DT),
             ],
-            shake: Wander::new(47, 13.0, DT),
+            chatter: Wander::new(47, 17.0, DT),
             noise: Noise::new(53),
-            band: Svf::new(800.0, 3.0),
         }
     }
 
     fn retune(&mut self, squeal: f32) {
         let squeal = squeal.max(0.0);
-        self.hz = 650.0 + 400.0 * squeal.min(1.3);
-        self.band.tune(self.hz * 1.1, 3.0);
-        self.level = squeal * squeal.sqrt() * 0.45;
+        let drift = 1.0 + 0.06 * self.drift[0].next() + 0.015 * self.drift[1].next();
+        self.hz = (600.0 + 450.0 * squeal.min(1.3)) * drift;
+        for (mode, (ratio, q, _)) in self.modes.iter_mut().zip(MODES) {
+            mode.tune(self.hz * ratio, q);
+        }
+        self.level = squeal * squeal.sqrt() * 5.0;
+        self.scrub_level = 0.15 * (squeal - 0.6).max(0.0);
     }
 
     fn next(&mut self, squeal: f32) -> f32 {
         if squeal < 1e-4 {
             return 0.0;
         }
-        let fast = 0.015 * self.wander[2].next();
-        let mut tone = 0.0;
-        for (i, ratio) in [1.0, 1.47].into_iter().enumerate() {
-            let wobble = 0.07 * self.wander[i].next() + fast;
-            let phase = &mut self.phases[i];
-            *phase = (*phase + self.hz * ratio * (1.0 + wobble) * DT).fract();
-            tone += soft(2.0 * (TAU * *phase).sin()) / (1.0 + i as f32);
-        }
-        let rough = 2.5 * self.band.band(self.noise.next());
-        let shake = 0.6 + 0.4 * self.shake.next();
-        (0.5 * tone + 0.5 * rough) * shake * self.level
+        let n = self.noise.next();
+        let sing: f32 = self
+            .modes
+            .iter_mut()
+            .zip(MODES)
+            .map(|(mode, (_, _, gain))| gain * mode.band(n))
+            .sum();
+        let chatter = 0.65 + 0.35 * self.chatter.next();
+        (sing * self.level + self.scrub.band(n) * self.scrub_level) * chatter
     }
 }
 
