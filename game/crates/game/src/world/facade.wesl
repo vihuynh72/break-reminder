@@ -68,7 +68,7 @@ fn rnd2(a: u32, b: u32) -> f32 {
 // A number in [0, 1) for the unit cell holding p.
 fn cell(p: vec2<f32>, seed: u32) -> f32 {
     let i = vec2<i32>(floor(p));
-    return rnd(pcg(bitcast<u32>(i.x) ^ seed) ^ (bitcast<u32>(i.y) * 2654435761u));
+    return rnd((bitcast<u32>(i.x) * 73856093u) ^ (bitcast<u32>(i.y) * 19349663u) ^ seed);
 }
 
 // Smooth value noise in [0, 1].
@@ -175,7 +175,10 @@ fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Look {
     let paint = rnd(id * 5u + 2u);
     let fine = 1.0 - smoothstep(0.015, 0.05, dv);
     let blotch = noise(p * 0.6, id) - 0.5;
-    let grain = (noise(p * 6.0, id + 7u) - 0.5) * fine;
+    var grain = 0.0;
+    if fine > 0.0 {
+        grain = (noise(p * 6.0, id + 7u) - 0.5) * fine;
+    }
     if kind == HOUSE || kind == SHED || (kind == APARTMENT && pick > 0.7) {
         var color = house_paint(paint);
         if kind == APARTMENT {
@@ -433,7 +436,7 @@ fn wall(id: u32, uv: vec2<f32>, du: f32, dv: f32, floor_h: f32, ground_h: f32, t
 fn roof(id: u32, uv: vec2<f32>, du: f32, dv: f32) -> Look {
     let r = rnd(id * 29u + 3u);
     let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
-    if r < 0.22 {
+    if r < 0.15 {
         let color = srgb(vec3(0.62, 0.40, 0.30)) * (0.8 + 0.3 * rnd(id * 31u));
         let barrel = 0.5 + 0.5 * sin(uv.x * 6.2832 / 0.25);
         let course = smoothstep(0.85, 1.0, fract(uv.y / 0.35));
