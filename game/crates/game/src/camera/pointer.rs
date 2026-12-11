@@ -8,7 +8,10 @@ use crate::ipc::READY;
 use crate::session::{Phase, Session};
 use crate::Args;
 use bevy::{
-    input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel},
+    input::{
+        mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
+    },
     math::DVec2,
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
@@ -18,6 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 /// Look per point the pointer moves, and per point two fingers scroll, rad.
 pub const MOUSE: f64 = 0.0025;
 pub const SCROLL: f64 = 0.004;
+/// A scroll that starts this soon after the fingers lift is the trackpad
+/// coasting on by itself, s.
+const COAST: f64 = 0.1;
 /// Frames of movement dropped after taking the pointer, while macOS settles
 /// it in the middle of the window.
 const SETTLE: u8 = 2;
@@ -32,6 +38,7 @@ pub struct Pointer {
     settle: u8,
     /// Escape let go of the pointer; a click takes it back.
     let_go: bool,
+    fingers: Fingers,
     /// How far the pointer turned the look this frame, rad: x left, y up.
     pub turn: DVec2,
 }
@@ -45,6 +52,7 @@ pub fn take(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
+    time: Res<Time<Real>>,
     mut pointer: ResMut<Pointer>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
@@ -79,10 +87,11 @@ pub fn take(
 
     // Scrolls arrive in pixels; the trackpad scrolls in points.
     let points = f64::from(window.resolution.base_scale_factor());
+    let now = time.elapsed_secs_f64();
     let mut moved = motion.delta.as_dvec2() * MOUSE;
     for w in wheel.read() {
         // A mouse wheel's clicks step in lines, and do not look round.
-        if w.unit == MouseScrollUnit::Pixel {
+        if w.unit == MouseScrollUnit::Pixel && pointer.fingers.own(w.phase, now) {
             moved += DVec2::new(f64::from(w.x), f64::from(w.y)) / points * SCROLL;
         }
     }
@@ -128,4 +137,70 @@ extern "C" {
     /// What `CursorGrabMode::Locked` turns off on macOS: whether moving
     /// the mouse moves the pointer.
     fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+}
+
+/// Where the fingers are in a trackpad scroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Fingers {
+    #[default]
+    Off,
+    On,
+    /// Lifted at this time, s.
+    Lifted(f64),
+    /// The trackpad coasts on after the fingers lifted.
+    Coasting,
+}
+
+impl Fingers {
+    /// Whether a scroll step in `phase` at `now` s comes from the fingers,
+    /// rather than the trackpad coasting on after they lifted, which would
+    /// keep the view drifting.
+    fn own(&mut self, phase: TouchPhase, now: f64) -> bool {
+        let (next, own) = match (phase, *self) {
+            (TouchPhase::Started, Fingers::Lifted(at)) if now - at < COAST => {
+                (Fingers::Coasting, false)
+            }
+            (TouchPhase::Started, _) => (Fingers::On, true),
+            (TouchPhase::Moved, Fingers::Coasting) => (Fingers::Coasting, false),
+            (TouchPhase::Moved, state) => (state, true),
+            (TouchPhase::Ended | TouchPhase::Canceled, Fingers::Coasting) => (Fingers::Off, false),
+            (TouchPhase::Ended | TouchPhase::Canceled, _) => (Fingers::Lifted(now), true),
+        };
+        *self = next;
+        own
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TouchPhase::{Ended, Moved, Started};
+
+    #[test]
+    fn trackpad_coasting_is_ignored() {
+        let mut f = Fingers::default();
+        let steps = |f: &mut Fingers, from: f64, phases: &[TouchPhase]| -> Vec<bool> {
+            let at = |k: usize| from + k as f64 * 0.016;
+            phases
+                .iter()
+                .enumerate()
+                .map(|(k, &p)| f.own(p, at(k)))
+                .collect()
+        };
+        // Fingers down, a swipe, up; the trackpad coasts on.
+        assert!(steps(&mut f, 0.0, &[Started, Moved, Moved, Ended])
+            .iter()
+            .all(|&o| o));
+        let coast = steps(&mut f, 0.064, &[Started, Moved, Moved, Moved, Ended]);
+        assert!(coast.iter().all(|&o| !o), "{coast:?}");
+        // A new swipe a while later counts, and so does one that stops the coasting.
+        assert!(steps(&mut f, 1.0, &[Started, Moved, Ended])
+            .iter()
+            .all(|&o| o));
+        steps(&mut f, 1.04, &[Started, Moved]);
+        assert!(steps(&mut f, 1.2, &[Ended, Started, Moved]) == [false, true, true]);
+        // Devices that send no phases always count.
+        let mut f = Fingers::default();
+        assert!(steps(&mut f, 0.0, &[Moved, Moved]).iter().all(|&o| o));
+    }
 }
