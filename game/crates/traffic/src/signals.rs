@@ -8,8 +8,53 @@ use crate::vehicle::{Edge, Hold};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{ConnId, Connection, Control, LaneId, LaneKind, Light, RoadGraph};
 
-/// How far back from its line a waiting car may reach, for the longest car.
+/// What other cars leave a car about to take a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    Free,
+    /// A car on a crossing path, or one waiting longer for such a path.
+    Crossed,
+    /// A car with right of way, or one waiting too close to the path.
+    Yield,
+}
+
+/// Room a car needs to wait between two lines, clear of the first
+/// intersection: its length, the gap kept when stopped, and a margin.
+pub(crate) fn room_for(length: f32) -> f64 {
+    f64::from(length) + S0 + 1.0
+}
+
+/// Room to wait before a stop line for the longest car.
 const STAND: f64 = 8.6;
+
+/// For each connection, whether there is no room to wait before its line
+/// without blocking the busy connection before it, as on the median of a
+/// divided road. `busy` marks connections others must take turns with.
+pub(crate) fn inner(g: &RoadGraph, busy: &[bool], into: &[Vec<ConnId>]) -> Vec<bool> {
+    // How much of `lane` and the quiet lanes before it a car can wait on.
+    fn stand(g: &RoadGraph, busy: &[bool], into: &[Vec<ConnId>], lane: LaneId, depth: u32) -> f64 {
+        let len = f64::from(g.lanes[lane as usize].length);
+        let before = &into[lane as usize];
+        if before.is_empty() {
+            // Where the map begins there is room enough.
+            return STAND;
+        }
+        if len >= STAND || depth > 8 {
+            return len;
+        }
+        let back = before.iter().map(|&k| {
+            let c = &g.connections[k as usize];
+            if busy[k as usize] {
+                0.0
+            } else {
+                f64::from(c.length) + stand(g, busy, into, c.from, depth + 1)
+            }
+        });
+        len + back.fold(f64::INFINITY, f64::min)
+    }
+    let quiet = |c: &Connection| stand(g, busy, into, c.from, 0) < STAND;
+    g.connections.iter().map(quiet).collect()
+}
 
 /// The widest car's width plus a margin: paths closer than this conflict.
 const WIDTHS: f64 = 2.3;
@@ -297,18 +342,44 @@ impl TrafficSim {
         t: f64,
     ) -> bool {
         // `keep` meters before the line, a crossing path in use passes close.
-        let stop = self.net.g.connections[c as usize].stop;
         let v = &mut self.vehicles[i];
         let at_line = dist - keep < S0 + 1.5 && v.speed < v.d.me.stop_speed;
-        if stop && at_line && v.d.stopped_at.is_none_or(|(s, _)| s != c) {
+        if at_line && v.d.stopped_at.is_none_or(|(s, _)| s != c) {
             v.d.stopped_at = Some((c, t));
         }
-        let (held, speed) = (v.d.holds(c), v.speed);
+        let (held, speed, stopped) = (v.d.holds(c), v.speed, at_line && v.speed < 0.5);
         let busy = self.net.busy(c);
-        let open = keep == 0.0
-            && self.passable(i, c, dist, t)
-            && (!busy || self.exit_clear(i, c, k, dist, t));
-        if !open {
+        // The busy connections after `c` the car cannot stop short of.
+        let (mut chain, mut n) = ([(0, 0.0); 8], 0);
+        let mut also = |next, at| {
+            if n < chain.len() {
+                chain[n] = (next, at);
+                n += 1;
+            }
+        };
+        let allowed = self.allowed(i, c, dist, t);
+        let clear = allowed && (!busy || self.clear_beyond(i, c, k, dist, t, &mut also));
+        let way = match (held || !busy, clear) {
+            (true, _) => Way::Free,
+            (false, true) => self.free(i, c, t),
+            (false, false) => Way::Yield,
+        };
+        let way = if keep > 0.0 && way == Way::Free {
+            Way::Crossed
+        } else {
+            way
+        };
+        let free = way == Way::Free;
+        // Waiting at its line, free to go but for others crossing, a car
+        // claims its turn so that no new car on a crossing path cuts in.
+        let since = self.vehicles[i]
+            .d
+            .claim
+            .filter(|&(x, _)| x == c)
+            .map_or(t, |(_, s)| s);
+        let claim = stopped && clear && way == Way::Crossed;
+        self.vehicles[i].d.claim = claim.then_some((c, since));
+        if !(clear && free) {
             if held {
                 self.unreserve(i, c);
             }
@@ -316,17 +387,35 @@ impl TrafficSim {
         }
         if busy && !held && dist <= speed * speed / 5.0 + 4.0 {
             self.reserve(i, c, dist);
+            for &(next, at) in &chain[..n] {
+                if !self.vehicles[i].d.holds(next) {
+                    self.reserve(i, next, at);
+                }
+            }
         }
         true
     }
 
     /// Whether the line before `c`, `dist` meters ahead of car `i`, lets it
     /// through as far as lights, stop signs and other drivers go.
-    fn passable(&self, i: usize, c: ConnId, dist: f64, t: f64) -> bool {
+    pub(crate) fn passable(&self, i: usize, c: ConnId, dist: f64, t: f64) -> bool {
+        let held = self.vehicles[i].d.holds(c);
+        let free = || self.free(i, c, t) == Way::Free;
+        self.allowed(i, c, dist, t) && (held || !self.net.busy(c) || free())
+    }
+
+    /// Whether lights, stop signs and closures let car `i` past the line
+    /// before `c`, `dist` meters ahead.
+    pub(crate) fn allowed(&self, i: usize, c: ConnId, dist: f64, t: f64) -> bool {
         let v = &self.vehicles[i];
         let g = &self.net.g;
         let conn = &g.connections[c as usize];
+        // A line with no room to wait before it is part of the crossing
+        // before it, whose own line holds the car.
+        let inner = self.net.inner[c as usize];
         let control = match g.nodes[conn.node as usize].control {
+            Control::Closure => false,
+            _ if inner => true,
             Control::Signal(id) => {
                 let signal = &g.signals[id as usize];
                 match signal.light(c, t) {
@@ -341,36 +430,77 @@ impl TrafficSim {
                     Light::Red => false,
                 }
             }
-            Control::Closure => false,
             _ => true,
         };
-        let stopped = !conn.stop || v.d.stopped_at.is_some_and(|(s, _)| s == c);
-        // No car may wait too close to its path either.
+        control && (inner || !conn.stop || v.d.stopped_at.is_some_and(|(s, _)| s == c))
+    }
+
+    /// Whether other cars leave `c` free for car `i`: none with right of way
+    /// about to come, none waiting too close to its path, and none on a
+    /// crossing path or waiting longer for one.
+    pub(crate) fn free(&self, i: usize, c: ConnId, t: f64) -> Way {
+        let v = &self.vehicles[i];
+        let g = &self.net.g;
+        let conn = &g.connections[c as usize];
         let waiting = |&(l, depth): &(LaneId, f64)| {
             let first = self.range(Edge::Lane(l)).first();
             first.is_some_and(|e| e.s > self.net.len(Edge::Lane(l)) - depth)
         };
-        let free = || {
-            let conflicts = &self.net.conflicts[c as usize];
-            conflicts.iter().all(|&k| self.holders[k as usize] == 0)
-                && !self.net.brushes[c as usize].iter().any(waiting)
-                && self.may_go(i, c, t)
+        let since =
+            v.d.claim
+                .filter(|&(x, _)| x == c)
+                .map_or(f64::INFINITY, |(_, s)| s);
+        let mine = (since, v.id);
+        let open = |&k: &ConnId| self.holders[k as usize] == 0 && self.claimed[k as usize] >= mine;
+        // Nor may it cut in front of a car waiting its turn close to its path.
+        let lanes = &self.net.g.lanes;
+        let claims = |&(l, _): &(LaneId, f64)| {
+            lanes[l as usize]
+                .outgoing
+                .iter()
+                .any(|&o| self.claimed[o as usize] < mine)
         };
-        control && stopped && (v.d.holds(c) || !self.net.busy(c) || free())
+        // Inside a signalled crossing the first light protects the turn.
+        let inner = self.net.inner[c as usize];
+        let protected = inner && matches!(g.nodes[conn.node as usize].control, Control::Signal(_));
+        let near = self.net.brushes[c as usize].iter().any(waiting);
+        if near || !(protected || self.may_go(i, c, t)) {
+            Way::Yield
+        } else if self.net.conflicts[c as usize].iter().all(open)
+            && !self.net.brushes[c as usize].iter().any(claims)
+        {
+            Way::Free
+        } else {
+            Way::Crossed
+        }
     }
 
-    /// Whether car `i` has room beyond `c`, the `k`th connection on its route
-    /// and `start` meters ahead, so it never stops inside an intersection: no
-    /// car and no closed line within a car's length after it. A moving car
-    /// counts as far on as it would be once stopped.
-    fn exit_clear(&self, i: usize, c: ConnId, k: usize, start: f64, t: f64) -> bool {
+    /// Whether car `i` has room to stop after `c`, the `k`th connection on
+    /// its route and `start` meters ahead, so it never waits inside an
+    /// intersection: a car's length clear of cars before the next closed
+    /// line. Busy lines it cannot stop short of must let it through too, and
+    /// are passed to `also` with their distance. A moving car counts as far
+    /// on as it would be once stopped.
+    pub(crate) fn clear_beyond(
+        &self,
+        i: usize,
+        c: ConnId,
+        k: usize,
+        start: f64,
+        t: f64,
+        also: &mut dyn FnMut(ConnId, f64),
+    ) -> bool {
         let v = &self.vehicles[i];
+        let own = room_for(v.length);
         let to = self.net.to(c);
-        let own = f64::from(v.length) + S0;
         let mine = if v.d.holds(c) { own } else { 0.0 };
-        let need = own + self.committed[to as usize] - mine;
-        let end = start + self.net.len(Edge::Conn(c));
-        let (mut edge, mut room, mut j) = (Edge::Lane(to), 0.0, k + 1);
+        let mut need = own + self.committed[to as usize] - mine;
+        let (mut edge, mut room, mut at, mut j) = (
+            Edge::Lane(to),
+            0.0,
+            start + self.net.len(Edge::Conn(c)),
+            k + 1,
+        );
         loop {
             if let Some(e) = self.range(edge).last() {
                 let car = self.car(e);
@@ -378,20 +508,36 @@ impl TrafficSim {
                 return room + e.s - f64::from(car.length) + stops_in >= need;
             }
             room += self.net.len(edge);
+            at += self.net.len(edge);
             if room >= need {
                 return true;
             }
-            edge = match edge {
-                Edge::Lane(l) => match v.d.route.get(j) {
-                    Some(&next) if self.passable(i, next, end + room, t) => {
-                        j += 1;
-                        Edge::Conn(next)
-                    }
-                    Some(_) => return false,
-                    None => return !self.net.g.lanes[l as usize].outgoing.is_empty(),
-                },
-                Edge::Conn(next) => Edge::Lane(self.net.to(next)),
+            let l = match edge {
+                Edge::Conn(c2) => {
+                    edge = Edge::Lane(self.net.to(c2));
+                    continue;
+                }
+                Edge::Lane(l) => l,
             };
+            let Some(&next) = self.vehicles[i].d.route.get(j) else {
+                return !self.net.g.lanes[l as usize].outgoing.is_empty();
+            };
+            j += 1;
+            if !self.passable(i, next, at, t) {
+                return false;
+            }
+            edge = Edge::Conn(next);
+            if self.net.busy(next) {
+                // It cannot stop in this one either: go on past it.
+                let stuck = self.range(edge).iter().any(|e| self.car(e).speed < 1.0);
+                if stuck {
+                    return false;
+                }
+                also(next, at);
+                (room, need) = (0.0, own);
+                at += self.net.len(edge);
+                edge = Edge::Lane(self.net.to(next));
+            }
         }
     }
 
@@ -410,13 +556,31 @@ impl TrafficSim {
         self.touched.push(to);
     }
 
-    /// Gives up a reservation of a car still before the connection.
+    /// Gives up the reservation of `c`, which the car has not reached, and of
+    /// every connection after it.
     fn unreserve(&mut self, i: usize, c: ConnId) {
-        let v = &mut self.vehicles[i];
-        v.d.held.retain(|h| h.conn != c);
-        self.holders[c as usize] -= 1;
-        let to = self.net.to(c);
-        self.committed[to as usize] -= f64::from(v.length) + S0;
+        let Self {
+            vehicles,
+            net,
+            holders,
+            committed,
+            ..
+        } = self;
+        let v = &mut vehicles[i];
+        let from =
+            v.d.held
+                .iter()
+                .find(|h| h.conn == c)
+                .map_or(f64::INFINITY, |h| h.enter);
+        let length = f64::from(v.length);
+        v.d.held.retain(|h| {
+            let drop = h.enter >= from;
+            if drop {
+                holders[h.conn as usize] -= 1;
+                committed[net.to(h.conn) as usize] -= length + S0;
+            }
+            !drop
+        });
     }
 }
 

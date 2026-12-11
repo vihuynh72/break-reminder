@@ -1,7 +1,7 @@
 //! Who goes first: arrival order among cars at stop signs, and gaps in
 //! traffic that has priority.
 
-use crate::idm::S0;
+use crate::signals::room_for;
 use crate::sim::TrafficSim;
 use crate::vehicle::{Edge, Vehicle};
 use pitstop_map::graph::{ConnId, Control, LaneId, Light};
@@ -17,7 +17,13 @@ impl TrafficSim {
         let g = &self.net.g;
         let conn = &g.connections[c as usize];
         let control = g.nodes[conn.node as usize].control;
-        let accept = self.vehicles[i].d.me.gap_accept;
+        // The longer a driver waits, the shorter the gap it will take.
+        let d = &self.vehicles[i].d;
+        let waited = d
+            .stopped_at
+            .filter(|&(k, _)| k == c)
+            .map_or(0.0, |(_, since)| t - since);
+        let accept = (d.me.gap_accept - waited / 15.0).max(2.0);
         // Traffic that must stop itself waits its turn instead.
         let gap =
             |&p: &ConnId| g.connections[p as usize].stop || self.gap_in(p, control, t, accept);
@@ -29,7 +35,7 @@ impl TrafficSim {
 
     /// Among cars stopped at a node, one that stopped earlier and is free to
     /// go goes first when its path crosses this one.
-    fn first_to_stop(&self, i: usize, c: ConnId) -> bool {
+    pub(crate) fn first_to_stop(&self, i: usize, c: ConnId) -> bool {
         let me = &self.vehicles[i];
         let Some((_, mine)) = me.d.stopped_at else {
             return false;
@@ -40,27 +46,40 @@ impl TrafficSim {
                 return true;
             };
             let other = self.car(e);
-            let Some((k, theirs)) = other.d.stopped_at else {
+            // Only cars at stop signs take turns.
+            let Some((k, theirs)) = other
+                .d
+                .stopped_at
+                .filter(|&(k, _)| self.net.g.connections[k as usize].stop)
+            else {
                 return true;
             };
             let earlier = (theirs, other.id) < (mine, me.id);
-            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(k)
+            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(e.car())
         })
     }
 
-    /// Whether the lane after `c` starts with a stopped car, so a car taking
-    /// `c` cannot go any time soon.
-    fn jammed(&self, c: ConnId) -> bool {
-        let to = Edge::Lane(self.net.to(c));
-        self.range(to).last().is_some_and(|e| {
-            let car = self.car(e);
-            e.s - f64::from(car.length) < S0 + 6.0 && car.speed < 1.0
-        })
+    /// Whether a stopped car blocks the way just past the line car `i` is
+    /// waiting at, so it cannot go any time soon.
+    fn jammed(&self, i: usize) -> bool {
+        let v = &self.vehicles[i];
+        let mut room = 0.0;
+        for e in self.net.upcoming(&v.d).skip(1) {
+            if let Some(x) = self.range(e).last() {
+                let car = self.car(x);
+                return car.speed < 1.0 && room + x.s - f64::from(car.length) < room_for(v.length);
+            }
+            room += self.net.len(e);
+            if room >= room_for(v.length) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether no car will come through priority connection `p` within
     /// `accept` seconds.
-    fn gap_in(&self, p: ConnId, control: Control, t: f64, accept: f64) -> bool {
+    pub(crate) fn gap_in(&self, p: ConnId, control: Control, t: f64, accept: f64) -> bool {
         if self.holders[p as usize] > 0 {
             return false;
         }
@@ -72,7 +91,9 @@ impl TrafficSim {
         self.none_coming(p, from, 0.0, 0, &|dist, car| {
             let eta = dist / car.speed.max(2.0);
             let red = signal.is_some_and(|s| s.light(p, t + eta) == Light::Red);
-            red || eta > accept
+            // Away from signals, a car standing still is not about to come.
+            let standing = signal.is_none() && car.speed < 0.5;
+            red || standing || eta > accept
         })
     }
 

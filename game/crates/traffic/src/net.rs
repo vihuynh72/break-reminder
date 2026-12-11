@@ -23,6 +23,9 @@ pub(crate) struct Net {
     /// Lanes from which every way on ends in a dead end, such as a one-way
     /// road leaving the map.
     pub doomed: Vec<bool>,
+    /// Connections whose line has no room to wait before it (see
+    /// `signals::inner`).
+    pub inner: Vec<bool>,
     /// Connections at the same node whose cars could touch.
     pub conflicts: Vec<Vec<ConnId>>,
     /// Connections from the same lane, with how far along them a car's rear
@@ -71,6 +74,14 @@ impl Net {
             into[c.to as usize].push(id as ConnId);
         }
         let doomed = doomed(&g, &into);
+        let busy: Vec<bool> = (0..g.connections.len())
+            .map(|c| {
+                !conflicts[c].is_empty()
+                    || !brushes[c].is_empty()
+                    || !g.connections[c].yields_to.is_empty()
+            })
+            .collect();
+        let inner = crate::signals::inner(&g, &busy, &into);
         Self {
             g,
             cum,
@@ -78,6 +89,7 @@ impl Net {
             node_in,
             into,
             doomed,
+            inner,
             conflicts,
             siblings,
             brushes,

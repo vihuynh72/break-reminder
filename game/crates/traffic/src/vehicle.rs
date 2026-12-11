@@ -84,8 +84,10 @@ pub(crate) struct Driver {
     pub route: VecDeque<ConnId>,
     /// The connections this car has reserved through intersections.
     pub held: Vec<Hold>,
-    /// The connection the car came to a full stop for, and when.
+    /// The connection the car came to a stop at the line of, and when.
     pub stopped_at: Option<(ConnId, f64)>,
+    /// The connection the car is waiting its turn for, and since when.
+    pub claim: Option<(ConnId, f64)>,
     pub acc: f64,
     /// How far the car may move this step without reaching what is ahead.
     pub room: f64,
