@@ -1,16 +1,19 @@
 //! A minimal driver, on with `--autodrive` and toggled with P: it steers
 //! toward a point ahead on its lane, holds the speed limit, slows for bends,
-//! and shifts at moderate revs, through the same controls as the keyboard.
-//! It ignores signals and other cars. Later it becomes the ride-along.
+//! keeps its distance behind traffic, stops for red lights, and shifts at
+//! moderate revs, through the same controls as the keyboard. It does not
+//! yield at stop signs or to crossing traffic it has not reached. Later it
+//! becomes the ride-along.
 
 use crate::car::Player;
 use crate::route;
 use bevy::{math::DVec3, prelude::*};
 use pitstop_map::{
-    graph::{LaneId, RoadGraph},
+    graph::{ConnId, Control, LaneId, Light, RoadGraph},
     index::LaneIndex,
 };
-use pitstop_vehicle::{gearbox::Gearbox, input, Controls};
+use pitstop_traffic::Vehicle;
+use pitstop_vehicle::{gearbox::Gearbox, input, CarSpec, Controls};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
@@ -24,6 +27,15 @@ const BRAKING: f64 = 2.5;
 /// Revs to shift up at with a light foot, and to shift down below, rpm.
 const UP_RPM: f64 = 1900.0;
 const DOWN_RPM: f64 = 1100.0;
+/// Room left behind a car stopped ahead, and before a closed line, m.
+const STANDING: f64 = 3.0;
+const SHORT_OF_LINE: f64 = 1.0;
+/// Seconds of gap kept behind a moving car.
+const HEADWAY: f64 = 1.5;
+/// Anything nearer the path than this to either side is in the way, m.
+const IN_LANE: f64 = 1.6;
+/// How far ahead the driver looks for cars and lines, m.
+const LOOK: f64 = 100.0;
 
 #[derive(Resource, Default)]
 pub struct Autodrive {
@@ -35,14 +47,63 @@ pub struct Autodrive {
     dead_end: bool,
     /// Junctions with a choice planned, to vary the turns taken.
     turns: usize,
+    /// Signal lines on the path, by the connection they open.
+    lines: VecDeque<(DVec3, ConnId)>,
+    /// What to stop behind, as seen at the last traffic step: a point, its
+    /// velocity, and how far behind that point to stop.
+    blocks: Vec<(DVec3, DVec3, f64)>,
     /// Whether the last step asked for a shift.
     shifted: bool,
     steps: u64,
 }
 
+/// The middle of the rear axle, which the driver steers along its path.
+fn rear(player: &Player) -> DVec3 {
+    let t = &player.now;
+    t.pos + t.rot * DVec3::new(0.0, 0.0, player.spec.rear.z)
+}
+
+/// From the rear axle forward to the front bumper, m.
+fn nose(spec: &CarSpec) -> f64 {
+    spec.rear.z - (spec.box_offset - spec.half_extents.y)
+}
+
 impl Autodrive {
     pub fn new(on: bool) -> Self {
         Self { on, ..default() }
+    }
+
+    /// Notes the traffic cars and the closed signal lines ahead, for the
+    /// next step to keep clear of. `t` is world time, which signals run on.
+    pub fn see(&mut self, player: &Player, cars: &[Vehicle], graph: &RoadGraph, t: f64) {
+        self.blocks.clear();
+        if !self.on || self.path.len() < 2 {
+            return;
+        }
+        let rear = rear(player);
+        for v in cars.iter().filter(|v| v.pos.distance(rear) < LOOK) {
+            let vel = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed;
+            let back = f64::from(v.length) / 2.0 + STANDING;
+            self.blocks.push((v.pos, vel, back));
+        }
+        let (speed, nose) = (player.now.vel.length(), nose(&player.spec));
+        let lines = std::mem::take(&mut self.lines);
+        for (at, c) in lines {
+            // Passed with the rear axle.
+            let Some((dist, _)) = self.along(rear, at) else {
+                continue;
+            };
+            self.lines.push_back((at, c));
+            let conn = &graph.connections[c as usize];
+            let Control::Signal(s) = graph.nodes[conn.node as usize].control else {
+                continue;
+            };
+            // Too close to stop, it carries on through.
+            let closed = graph.signals[s as usize].light(c, t) != Light::Green;
+            if closed && dist - nose > speed * speed / (4.0 * BRAKING) {
+                self.blocks.push((at, DVec3::ZERO, SHORT_OF_LINE));
+            }
+        }
     }
 
     /// The controls for this step.
@@ -53,7 +114,7 @@ impl Autodrive {
             .normalize_or(DVec3::NEG_Z);
         let speed = t.vel.dot(fwd);
         // Pure pursuit steers the rear axle along the path.
-        let rear = t.pos + t.rot * DVec3::new(0.0, 0.0, spec.rear.z);
+        let rear = rear(player);
         self.plan(rear, player.yaw(), graph, lanes);
         if self.path.len() < 2 {
             return Controls {
@@ -76,7 +137,7 @@ impl Autodrive {
         };
         let steer = (wheel / lock).clamp(-1.0, 1.0);
 
-        let target = self.safe_speed(on_path);
+        let target = self.safe_speed(on_path, nose(spec));
         let error = target - speed;
         let throttle = if target < 0.5 {
             0.0
@@ -139,6 +200,7 @@ impl Autodrive {
         let lost = self.path.len() < 2 || self.ahead(at, 0.0).0.distance(at) > LOST;
         if lost {
             self.path.clear();
+            self.lines.clear();
             let Some((lane, along)) = lanes.nearest(at, yaw) else {
                 return;
             };
@@ -162,6 +224,14 @@ impl Autodrive {
             // stay varied where the map splits a road without one.
             if route::next(graph, self.lane, 1) != Some(conn) {
                 self.turns += 1;
+            }
+            if matches!(graph.nodes[conn.node as usize].control, Control::Signal(_)) {
+                let outgoing = &graph.lanes[self.lane as usize].outgoing;
+                let id = outgoing
+                    .iter()
+                    .copied()
+                    .find(|&c| std::ptr::eq(&graph.connections[c as usize], conn));
+                self.lines.extend(id.map(|c| (conn.path[0], c)));
             }
             let lane = conn.to;
             let points = conn.path.iter().chain(&graph.lanes[lane as usize].path);
@@ -201,11 +271,42 @@ impl Autodrive {
         (start, p)
     }
 
+    /// How far along the path from `from` it first passes within `IN_LANE`
+    /// of `p`, looking `LOOK` meters ahead, and which way it runs there.
+    fn along(&self, from: DVec3, p: DVec3) -> Option<(f64, DVec3)> {
+        let flat = |v: DVec3| v.with_y(0.0);
+        let (mut a, mut s) = (self.ahead(from, 0.0).0, 0.0);
+        for &(b, _) in self.path.iter().skip(1) {
+            let ab = flat(b - a);
+            let len = ab.length();
+            if len > 1e-6 {
+                let k = (flat(p - a).dot(ab) / (len * len)).clamp(0.0, 1.0);
+                if flat(p - a).distance(ab * k) < IN_LANE {
+                    return Some((s + k * len, ab / len));
+                }
+            }
+            s += len;
+            if s > LOOK {
+                break;
+            }
+            a = b;
+        }
+        None
+    }
+
     /// The speed to drive at now: the limit, less what lets the car slow in
-    /// time for each bend ahead and for the end of a dead end.
-    fn safe_speed(&self, from: DVec3) -> f64 {
+    /// time for each bend ahead, for the end of a dead end, and to stop
+    /// behind what is in the way, its bumper `nose` meters ahead of `from`.
+    fn safe_speed(&self, from: DVec3, nose: f64) -> f64 {
         let p = &self.path;
         let mut target = p[1].1;
+        for &(at, vel, back) in &self.blocks {
+            if let Some((dist, dir)) = self.along(from, at) {
+                let ahead = vel.dot(dir).max(0.0);
+                let room = dist - back - nose - HEADWAY * ahead;
+                target = target.min((ahead * ahead + 2.0 * BRAKING * room).max(0.0).sqrt());
+            }
+        }
         let mut dist = from.distance(p[1].0);
         for k in 1..p.len() - 1 {
             let (u, v) = (
@@ -234,4 +335,33 @@ fn limit(graph: &RoadGraph, lane: LaneId) -> f64 {
 
 pub fn toggle(keys: Res<ButtonInput<KeyCode>>, mut auto: ResMut<Autodrive>) {
     auto.on ^= keys.just_pressed(KeyCode::KeyP);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slows_to_keep_its_distance_and_stops_behind_what_stands() {
+        // Straight north at 13 m/s, the bumper 4 m ahead of the rear axle.
+        let mut auto = Autodrive::new(true);
+        for k in 0..20 {
+            auto.push(DVec3::new(0.0, 0.0, -10.0 * f64::from(k)), 13.0);
+        }
+        let speed = |auto: &Autodrive| auto.safe_speed(DVec3::ZERO, 4.0);
+        // A car standing in the next lane is no matter.
+        auto.blocks = vec![(DVec3::new(3.3, 0.0, -20.0), DVec3::ZERO, 5.0)];
+        assert_eq!(speed(&auto), 13.0);
+        // One at 10 m/s 60 m ahead lets it close up; at 20 m it drops back.
+        let north = DVec3::new(0.0, 0.0, -10.0);
+        auto.blocks = vec![(DVec3::new(0.5, 0.0, -60.0), north, 5.0)];
+        assert_eq!(speed(&auto), 13.0);
+        auto.blocks = vec![(DVec3::new(0.5, 0.0, -20.0), north, 5.0)];
+        assert!(speed(&auto) < 10.0);
+        // It stops behind a car standing 9 m ahead, or a closed line 5 m ahead.
+        auto.blocks = vec![(DVec3::new(0.0, 0.0, -9.0), DVec3::ZERO, 5.0)];
+        assert_eq!(speed(&auto), 0.0);
+        auto.blocks = vec![(DVec3::new(0.0, 0.0, -5.0), DVec3::ZERO, SHORT_OF_LINE)];
+        assert_eq!(speed(&auto), 0.0);
+    }
 }
