@@ -35,6 +35,13 @@ pub(crate) struct Net {
     /// (see `signals::Brushes`), and the same by lane.
     pub brushes: Vec<Vec<(LaneId, f64)>>,
     pub brushed_by: Vec<Vec<(ConnId, f64)>>,
+    /// How far before its end a car waits on each lane: clear of every path
+    /// that brushes it and of a lane merging alongside, as far as the lane
+    /// leaves room.
+    pub back: Vec<f64>,
+    /// Lanes whose only ways on are U-turns, such as one side of a dead-end
+    /// street, which drivers do not choose to enter.
+    pub pocket: Vec<bool>,
 }
 
 impl Net {
@@ -82,6 +89,23 @@ impl Net {
             })
             .collect();
         let inner = crate::signals::inner(&g, &busy, &into);
+        let zones = crate::signals::zones(&g, &node_in);
+        let back = (0..g.lanes.len())
+            .map(|l| {
+                let brushed = brushed_by[l].iter().map(|&(_, d)| d).fold(0.0, f64::max);
+                // A short lane must still hold a waiting car.
+                let room = (f64::from(g.lanes[l].length) - crate::signals::STAND).max(0.0);
+                brushed.max(zones[l]).min(room)
+            })
+            .collect();
+        let pocket = g
+            .lanes
+            .iter()
+            .map(|l| {
+                let turns = l.outgoing.iter().map(|&c| g.connections[c as usize].turn);
+                !l.outgoing.is_empty() && turns.into_iter().all(|t| t == Turn::UTurn)
+            })
+            .collect();
         Self {
             g,
             cum,
@@ -94,6 +118,8 @@ impl Net {
             siblings,
             brushes,
             brushed_by,
+            back,
+            pocket,
         }
     }
 
@@ -244,7 +270,7 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             Turn::Left => 0.6,
             Turn::UTurn => 0.1,
         };
-        if net.doomed[conn.to as usize] {
+        if net.doomed[conn.to as usize] || net.pocket[conn.to as usize] {
             w * 0.01
         } else {
             w

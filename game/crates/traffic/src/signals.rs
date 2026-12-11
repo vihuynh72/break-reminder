@@ -3,7 +3,7 @@
 
 use crate::idm::{B_COMF, S0};
 use crate::net::{curvature, flat};
-use crate::sim::TrafficSim;
+use crate::sim::{Entry, TrafficSim};
 use crate::vehicle::{Edge, Hold};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{ConnId, Connection, Control, LaneId, LaneKind, Light, RoadGraph};
@@ -24,8 +24,11 @@ pub(crate) fn room_for(length: f32) -> f64 {
     f64::from(length) + S0 + 1.0
 }
 
+/// Braking a driver will use to stop short of a crossing path, m/s².
+const B_HARD: f64 = 3.0;
+
 /// Room to wait before a stop line for the longest car.
-const STAND: f64 = 8.6;
+pub(crate) const STAND: f64 = 8.6;
 
 /// For each connection, whether there is no room to wait before its line
 /// without blocking the busy connection before it, as on the median of a
@@ -60,6 +63,43 @@ pub(crate) fn inner(g: &RoadGraph, busy: &[bool], into: &[Vec<ConnId>]) -> Vec<b
 const WIDTHS: f64 = 2.3;
 /// The longest car plus a margin.
 const LONGEST: f64 = 6.0;
+/// How far inside its curve a car's middle may sit before two cars
+/// following each other through the turn would touch, m.
+const TIGHT: f64 = 1.0;
+/// How far back from their ends merging lanes are looked at, m.
+const MERGE: f64 = 30.0;
+
+/// For each drive lane, how far back from its end it runs within a car's
+/// width of another lane ending at the same node, as where a road joins
+/// another at a shallow angle: two cars must not be in that stretch at once.
+pub(crate) fn zones(g: &RoadGraph, node_in: &[Vec<LaneId>]) -> Vec<f64> {
+    let mut zone = vec![0.0; g.lanes.len()];
+    let drive = |l: LaneId| g.lanes[l as usize].kind == LaneKind::Drive;
+    for lanes in node_in {
+        for &a in lanes.iter().filter(|&&a| drive(a)) {
+            for &b in lanes.iter().filter(|&&b| b != a && drive(b)) {
+                let other = tail(&g.lanes[b as usize].path, MERGE + WIDTHS);
+                let close = |p: DVec2| other.windows(2).any(|o| pt_seg(p, o[0], o[1]) < WIDTHS);
+                let mut back = 0.0;
+                for w in g.lanes[a as usize].path.windows(2).rev() {
+                    let seg = w[0].distance(w[1]);
+                    let n = (seg / 0.5).ceil().max(1.0);
+                    for k in 0..=n as u32 {
+                        let d = back + seg * f64::from(k) / n;
+                        if d <= MERGE && close(flat(w[1].lerp(w[0], f64::from(k) / n))) {
+                            zone[a as usize] = f64::max(zone[a as usize], d);
+                        }
+                    }
+                    back += seg;
+                    if back > MERGE {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    zone
+}
 
 /// Connections from the same lane as one connection, each with how far along
 /// it a car's rear must be before it is clear of that one.
@@ -116,7 +156,16 @@ pub(crate) fn conflicts(g: &RoadGraph) -> (Vec<Vec<ConnId>>, Vec<Siblings>, Vec<
             .enumerate()
             .map(|(c, s)| (s.as_slice(), WIDTHS + sag[c])),
     );
-    let mut conflicts = vec![Vec::new(); n];
+    // A turn so tight that a car's box cuts well inside it, such as a U-turn
+    // at a dead end, holds one car at a time.
+    let mut conflicts: Vec<Vec<ConnId>> = (0..n)
+        .map(|c| {
+            (sag[c] > TIGHT)
+                .then_some(c as ConnId)
+                .into_iter()
+                .collect()
+        })
+        .collect();
     for a in 0..n {
         for b in grid.near(&shapes[a], WIDTHS + sag[a]) {
             let (ca, cb) = (&g.connections[a], &g.connections[b]);
@@ -344,8 +393,17 @@ impl TrafficSim {
         t: f64,
     ) -> bool {
         // `keep` meters before the line, a crossing path in use passes close.
+        // Cars wait `back` meters before it, clear of every such path and of
+        // a lane merging alongside.
+        let back = self.net.back[self.net.g.connections[c as usize].from as usize];
+        let near = dist - back;
         let v = &mut self.vehicles[i];
-        let at_line = dist - keep < S0 + 1.5 && v.speed < v.d.me.stop_speed;
+        // Holding its way and too close to stop short of the line, as when
+        // the light turns red under its nose, a car keeps going.
+        if v.d.holds(c) && near < v.speed * v.speed / (2.0 * B_HARD) + 0.5 {
+            return true;
+        }
+        let at_line = near < S0 + 1.5 && v.speed < v.d.me.stop_speed;
         if at_line && v.d.stopped_at.is_none_or(|(s, _)| s != c) {
             v.d.stopped_at = Some((c, t));
         }
@@ -359,7 +417,7 @@ impl TrafficSim {
                 n += 1;
             }
         };
-        let allowed = self.allowed(i, c, dist, t);
+        let allowed = self.allowed(i, c, near, t);
         let clear = allowed && (!busy || self.clear_beyond(i, c, k, dist, t, &mut also));
         let way = match (held || !busy, clear) {
             (true, _) => Way::Free,
@@ -387,7 +445,7 @@ impl TrafficSim {
             }
             return false;
         }
-        if busy && !held && dist <= speed * speed / 5.0 + 4.0 {
+        if busy && !held && near <= speed * speed / 5.0 + 4.0 {
             self.reserve(i, c, dist);
             for &(next, at) in &chain[..n] {
                 if !self.vehicles[i].d.holds(next) {
@@ -444,9 +502,11 @@ impl TrafficSim {
         let v = &self.vehicles[i];
         let g = &self.net.g;
         let conn = &g.connections[c as usize];
+        // A car there already, or coming too fast to stop short of it.
         let waiting = |&(l, depth): &(LaneId, f64)| {
             let first = self.range(Edge::Lane(l)).first();
-            first.is_some_and(|e| e.s > self.net.len(Edge::Lane(l)) - depth)
+            let reach = |e: &Entry| e.s + self.car(e).speed.powi(2) / (2.0 * B_HARD);
+            first.is_some_and(|e| reach(e) > self.net.len(Edge::Lane(l)) - depth)
         };
         let since =
             v.d.claim
