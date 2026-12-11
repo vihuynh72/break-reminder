@@ -1,18 +1,19 @@
 //! Street names on screen, on the mini-map's frame: the street the car is
-//! on with the way it faces, and the next cross street ahead. And street
+//! on with the way it faces and its neighborhood, and the next cross street
+//! ahead, with a banner on entering a neighborhood. And street
 //! signs in the world, the way San José has them: a green sign on the
 //! signal mast arm at signalized intersections, and elsewhere green blades
 //! on posts at the corners, each naming a street.
 
 use crate::car::{Lanes, Player};
-use crate::minimap::{Frame, BOTTOM_STRIP, TOP_STRIP};
+use crate::minimap::{Frame, Neighborhoods, BOTTOM_STRIP, HEIGHT, MARGIN, TOP_STRIP};
 use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
 use crate::world::{Roads, TileId};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
-    math::DVec3,
+    math::{DVec2, DVec3},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -20,7 +21,7 @@ use bevy::{
 use pitstop_map::{
     graph::{Control, LaneId, NodeId, RoadClass, RoadGraph, SegId},
     index::LaneIndex,
-    tile::{tile_of, TILE_SIZE},
+    tile::{tile_of, Neighborhood, TILE_SIZE},
 };
 use std::collections::HashMap;
 
@@ -30,16 +31,17 @@ impl Plugin for StreetNamesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Whereabouts>()
             .add_systems(Startup, (strips.after(crate::minimap::spawn), signs::setup))
-            .add_systems(Update, (locate, show).chain())
+            .add_systems(Update, (locate, show, banner).chain())
             .add_systems(Update, signs::stream);
     }
 }
 
 /// Where the car is: the street under it, the next cross street ahead and
-/// how far, and the way it faces.
+/// how far, the way it faces and the neighborhood.
 #[derive(Resource, Default, Clone, PartialEq, Debug)]
 pub struct Whereabouts {
     pub street: String,
+    pub neighborhood: String,
     /// The cross street and meters to it.
     pub cross: Option<(String, f64)>,
     pub heading: &'static str,
@@ -182,11 +184,21 @@ fn locate(
     player: Res<Player>,
     roads: Res<Roads>,
     lanes: Res<Lanes>,
+    neighborhoods: Res<Neighborhoods>,
+    mut looked: Local<Option<DVec2>>,
     mut whereabouts: ResMut<Whereabouts>,
 ) {
     let (pos, yaw) = (player.now.pos, player.yaw());
     let mut now = whereabouts.clone();
     now.heading = compass(yaw);
+    // Neighborhoods are large: looking again every few meters is plenty.
+    let at = DVec2::new(pos.x, pos.z);
+    if let Some(list) = neighborhoods.0.get() {
+        if looked.is_none_or(|p| p.distance(at) > NEIGHBORHOOD_STEP) {
+            *looked = Some(at);
+            now.neighborhood = neighborhood(list, at).unwrap_or_default();
+        }
+    }
     let graph = &roads.0;
     if let Some((lane, along)) = on_lane(graph, &lanes.0, pos, yaw) {
         let segment = &graph.segments[graph.lanes[lane as usize].segment as usize];
@@ -200,13 +212,34 @@ fn locate(
     whereabouts.set_if_neq(now);
 }
 
+/// Meters the car moves before its neighborhood is looked up again.
+const NEIGHBORHOOD_STEP: f64 = 10.0;
+/// Seconds the banner shows on entering a neighborhood, and to fade in and out.
+const BANNER: f64 = 4.0;
+const BANNER_FADE: f64 = 0.5;
+
+/// The name of the neighborhood holding a point on the ground plane. Names
+/// the city gives to more than one place, such as "Commercial", say nothing
+/// about where the car is and count as none.
+pub fn neighborhood(list: &[Neighborhood], p: DVec2) -> Option<String> {
+    let found = list.iter().find(|n| n.contains(p))?;
+    let shared = list.iter().filter(|n| n.name == found.name).count() > 1;
+    (!shared).then(|| found.name.clone())
+}
+
 #[derive(Component)]
 enum Label {
     Heading,
     Street,
+    Neighborhood,
     Cross,
     Distance,
 }
+
+/// The neighborhood's name above the mini-map, shown for a while on entering
+/// it, from the time given.
+#[derive(Component, Default)]
+struct Banner(Option<f64>);
 
 #[derive(Component)]
 struct CrossStrip;
@@ -215,7 +248,7 @@ struct CrossStrip;
 /// and the heading and street along the bottom.
 fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
     let px = Val::Px;
-    let shade = BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.72));
+    let shade = BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.86));
     let strip = |top: bool, height: f32| Node {
         position_type: PositionType::Absolute,
         top: if top { px(0.0) } else { Val::Auto },
@@ -237,7 +270,7 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
             TextLayout::no_wrap(),
         )
     };
-    let grey = Color::srgb(0.7, 0.72, 0.75);
+    let grey = Color::srgb(0.78, 0.8, 0.83);
     commands.entity(*frame).with_children(|frame| {
         frame
             .spawn((CrossStrip, strip(true, TOP_STRIP), shade))
@@ -279,9 +312,34 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
                         BackgroundColor(Color::srgb(1.0, 0.82, 0.3)),
                     ))
                     .with_child(text(Label::Heading, 16.0, Color::srgb(0.08, 0.08, 0.09)));
-                strip.spawn(text(Label::Street, 19.0, Color::WHITE));
+                strip
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    })
+                    .with_children(|names| {
+                        names.spawn(text(Label::Street, 18.0, Color::WHITE));
+                        names.spawn(text(Label::Neighborhood, 13.0, grey));
+                    });
             });
     });
+    commands.spawn((
+        Banner::default(),
+        Text::new(""),
+        TextFont::from_font_size(30.0),
+        TextColor(Color::NONE),
+        TextShadow {
+            offset: Vec2::splat(2.0),
+            color: Color::NONE,
+        },
+        TextLayout::no_wrap(),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(MARGIN),
+            bottom: px(MARGIN + HEIGHT + 10.0),
+            ..default()
+        },
+    ));
 }
 
 /// Meters as a driver in the US reads them: feet up to 1,000, then miles.
@@ -296,17 +354,30 @@ pub fn distance(meters: f64) -> String {
 
 fn show(
     whereabouts: Res<Whereabouts>,
-    mut labels: Query<(&Label, &mut Text)>,
+    time: Res<Time<Real>>,
+    mut labels: Query<(&Label, &mut Text), Without<Banner>>,
     mut strip: Single<&mut Visibility, With<CrossStrip>>,
+    mut banner: Single<(&mut Banner, &mut Text)>,
+    mut was_in: Local<String>,
 ) {
+    let w = &*whereabouts;
+    // Not while the world loads, out of sight.
+    if w.neighborhood != *was_in && crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
+        was_in.clone_from(&w.neighborhood);
+        if !w.neighborhood.is_empty() {
+            let (since, text) = &mut *banner;
+            since.0 = Some(time.elapsed_secs_f64());
+            text.0 = w.neighborhood.clone();
+        }
+    }
     if !whereabouts.is_changed() {
         return;
     }
-    let w = &*whereabouts;
     for (label, mut text) in &mut labels {
         let wanted = match (label, &w.cross) {
             (Label::Heading, _) => w.heading.to_string(),
             (Label::Street, _) => w.street.clone(),
+            (Label::Neighborhood, _) => w.neighborhood.clone(),
             (Label::Cross, Some((name, _))) => name.clone(),
             (Label::Distance, Some((_, meters))) => distance(*meters),
             _ => String::new(),
@@ -320,6 +391,26 @@ fn show(
     } else {
         Visibility::Hidden
     });
+}
+
+/// Fades the banner in, holds it and fades it out.
+fn banner(
+    time: Res<Time<Real>>,
+    mut banner: Single<(&mut Banner, &mut TextColor, &mut TextShadow)>,
+) {
+    let (since, color, shadow) = &mut *banner;
+    let Some(start) = since.0 else {
+        return;
+    };
+    let t = time.elapsed_secs_f64() - start;
+    let alpha = (t / BANNER_FADE)
+        .min((BANNER - t) / BANNER_FADE)
+        .clamp(0.0, 1.0) as f32;
+    color.0 = Color::WHITE.with_alpha(alpha);
+    shadow.color = Color::BLACK.with_alpha(alpha * 0.8);
+    if t > BANNER {
+        since.0 = None;
+    }
 }
 
 mod signs {
@@ -1129,6 +1220,25 @@ mod tests {
             "McKee Rd / E Julian St"
         );
         assert_eq!(abbreviate(""), "");
+    }
+
+    #[test]
+    fn names_the_neighborhood_unless_the_name_is_shared() {
+        let square = |x: f64, name: &str| Neighborhood {
+            name: name.into(),
+            rings: vec![[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+                .map(|(dx, z)| DVec2::new(x + dx, z))
+                .to_vec()],
+        };
+        let list = [
+            square(0.0, "Japantown"),
+            square(20.0, "Commercial"),
+            square(40.0, "Commercial"),
+        ];
+        let at = |x: f64| neighborhood(&list, DVec2::new(x, 5.0));
+        assert_eq!(at(5.0).as_deref(), Some("Japantown"));
+        assert_eq!(at(25.0), None);
+        assert_eq!(at(15.0), None);
     }
 
     #[test]
