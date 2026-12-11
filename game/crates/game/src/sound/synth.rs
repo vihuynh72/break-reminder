@@ -146,6 +146,11 @@ impl Synth {
 
     pub fn next(&mut self) -> f32 {
         let f = self.frame;
+        // Out of sight and faded out: nothing to work out.
+        if f.gain == 0.0 && self.gain < 1e-6 {
+            self.gain = 0.0;
+            return 0.0;
+        }
         self.since += DT;
         // Frames come too seldom to follow the limiter's own cuts, so it
         // takes over from the redline until the revs or the throttle drop.

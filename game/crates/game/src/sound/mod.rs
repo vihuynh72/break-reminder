@@ -1,6 +1,7 @@
 //! Engine, tire and wind sound, made in code from the car's state each frame
-//! and played as one endless stream. Other parts of the game ask for a horn
-//! or a hit with `SoundCue`.
+//! and played as one endless stream straight to the sound device, with a
+//! short buffer so the throttle is heard within a frame. Other parts of the
+//! game ask for a horn or a hit with `SoundCue`.
 
 mod dsp;
 mod engine;
@@ -15,15 +16,10 @@ use crate::input::Switches;
 use crate::ipc::Received;
 use crate::session::{Phase, Session, FADE};
 use crate::Args;
-use bevy::{
-    audio::{AddAudioSource, ChannelCount, Decodable, Sample, SampleRate, Source},
-    math::DVec3,
-    prelude::*,
-    window::PrimaryWindow,
-};
+use bevy::{math::DVec3, prelude::*, window::PrimaryWindow};
 use pitstop_core::ipc::ToGame;
+use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::Mutex;
 use std::time::Duration;
 use synth::{Cue, Frame, Synth};
 use watch::{frame, Watch};
@@ -38,8 +34,6 @@ pub struct SoundCue {
     pub strength: f32,
 }
 
-// Traffic will send these; nothing does yet.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CueKind {
     Horn { seconds: f32 },
@@ -48,13 +42,14 @@ pub enum CueKind {
 
 /// Cue strength halves this far from the car, m.
 const HALF_DISTANCE: f64 = 12.0;
+/// Samples the device asks for at a time: 5 ms at 48 kHz.
+const DEVICE_BUFFER: u32 = 256;
 
 pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<Stream>()
-            .add_message::<SoundCue>()
+        app.add_message::<SoundCue>()
             .add_systems(Startup, start)
             .add_systems(Update, feed.run_if(resource_exists::<Feed>));
     }
@@ -73,23 +68,34 @@ struct Feed {
     watch: Watch,
 }
 
-fn start(
-    mut commands: Commands,
-    mut streams: ResMut<Assets<Stream>>,
-    args: Res<Args>,
-    player: Res<Player>,
-) {
-    // Runs that only take a picture stay silent.
-    if args.screenshot.is_some() {
+/// Opens the sound device and starts the stream on it. Runs that only take
+/// a picture stay silent.
+fn start(world: &mut World) {
+    if world.resource::<Args>().screenshot.is_some() {
         return;
     }
     let (tx, rx) = sync_channel(64);
-    let stream = Stream {
-        rx: Mutex::new(Some(rx)),
-        redline: player.spec.engine.redline_rpm as f32,
+    let voice = Voice {
+        synth: Synth::new(world.resource::<Player>().spec.engine.redline_rpm as f32),
+        rx,
+        count: 0,
     };
-    commands.spawn((AudioPlayer(streams.add(stream)), PlaybackSettings::ONCE));
-    commands.insert_resource(Feed {
+    let short = DeviceSinkBuilder::from_default_device().and_then(|b| {
+        b.with_buffer_size(BufferSize::Fixed(DEVICE_BUFFER))
+            .open_stream()
+    });
+    let mut device = match short.or_else(|_| DeviceSinkBuilder::open_default_sink()) {
+        Ok(device) => device,
+        Err(err) => {
+            warn!("no sound: {err}");
+            return;
+        }
+    };
+    device.log_on_drop(false);
+    device.mixer().add(voice);
+    // The device plays for as long as it is held.
+    world.insert_non_send(device);
+    world.insert_resource(Feed {
         tx,
         volume: 1.0,
         watch: Watch::default(),
@@ -143,28 +149,10 @@ fn feed(
     }
 }
 
-/// The synthesizer as an audio source the engine can play.
-#[derive(Asset, TypePath)]
-struct Stream {
-    rx: Mutex<Option<Receiver<Packet>>>,
-    redline: f32,
-}
-
-impl Decodable for Stream {
-    type Decoder = Voice;
-
-    fn decoder(&self) -> Voice {
-        Voice {
-            synth: Synth::new(self.redline),
-            rx: self.rx.lock().unwrap().take(),
-            count: 0,
-        }
-    }
-}
-
+/// The synthesizer as a source for the device, fed from the game.
 struct Voice {
     synth: Synth,
-    rx: Option<Receiver<Packet>>,
+    rx: Receiver<Packet>,
     count: u32,
 }
 
@@ -173,7 +161,7 @@ impl Iterator for Voice {
 
     fn next(&mut self) -> Option<Sample> {
         if self.count.is_multiple_of(dsp::BLOCK) {
-            for message in self.rx.iter().flat_map(|rx| rx.try_iter()) {
+            for message in self.rx.try_iter() {
                 match message {
                     Packet::Frame(f) => self.synth.set(f),
                     Packet::Cue(c) => self.synth.cue(c),

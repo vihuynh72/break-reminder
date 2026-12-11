@@ -13,7 +13,7 @@ const STEP: f64 = 1.0 / 60.0;
 const PER_STEP: usize = dsp::RATE as usize / 60;
 /// The audio device asks for this many samples at once, so the synthesizer
 /// sees only the newest frame when each burst starts, as measured in the game.
-const BURST: usize = 2048;
+const BURST: usize = super::DEVICE_BUFFER as usize;
 
 /// One step of a recorded drive: what the synthesizer is told.
 struct Step {
