@@ -1,9 +1,11 @@
 //! The ground under the wheels. On a road or in an intersection it is the
 //! road surface; just past the road edge it blends into the terrain of the
 //! loaded tiles. Bridge decks are levels of their own above that ground.
+//! Paved, it is the street as drawn: the pavement, and walks behind curbs.
 
 use crate::graph::RoadGraph;
 use crate::index::{flat, Grid};
+use crate::street::{Paving, LIFT};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
 use glam::{DVec2, DVec3};
 use pitstop_core::ground::{Contact, Ground, Surface};
@@ -29,6 +31,8 @@ pub struct MapGround {
     arms: Vec<Arm>,
     /// Nodes with an outline, by its box widened by `REACH`.
     junction_grid: Grid,
+    /// The walks, on ground that is paved.
+    paving: Option<Paving>,
 }
 
 /// One straight piece of a segment's centerline. The road is level across.
@@ -87,7 +91,19 @@ struct Near {
 }
 
 impl MapGround {
-    /// Ground with no tiles loaded yet, so no height anywhere.
+    /// The street as it is drawn and driven on, with no tiles loaded yet:
+    /// the pavement `LIFT` above the road's base, and the walks of
+    /// [`crate::street`] behind their curbs, felt through a wheel.
+    pub fn paved(graph: Arc<RoadGraph>) -> MapGround {
+        let paving = Paving::new(&graph);
+        MapGround {
+            paving: Some(paving),
+            ..MapGround::new(graph)
+        }
+    }
+
+    /// The road's base, which the terrain is fitted to, with no tiles
+    /// loaded yet, so no height anywhere.
     pub fn new(graph: Arc<RoadGraph>) -> MapGround {
         let mut pieces = Vec::new();
         for segment in &graph.segments {
@@ -164,16 +180,32 @@ impl MapGround {
             arms,
             graph,
             terrain: HashMap::new(),
+            paving: None,
+        }
+    }
+
+    /// Height of the drawn road above its base.
+    fn lift(&self) -> f64 {
+        if self.paving.is_some() {
+            LIFT
+        } else {
+            0.0
         }
     }
 
     pub fn add_tile(&mut self, tile: &Tile) {
         self.terrain
             .insert((tile.tx, tile.tz), tile.terrain.clone());
+        if let Some(paving) = &mut self.paving {
+            paving.add(&self.graph, tile.tx, tile.tz);
+        }
     }
 
     pub fn remove_tile(&mut self, tx: i32, tz: i32) {
         self.terrain.remove(&(tx, tz));
+        if let Some(paving) = &mut self.paving {
+            paving.remove(tx, tz);
+        }
     }
 
     /// The ground-level road or intersection surface at or near `(x, z)`,
@@ -262,9 +294,15 @@ impl MapGround {
     fn ground_height(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
         let terrain = self.terrain(x, z)?;
         Some(match self.near(x, z, near_y, SKIRT) {
-            Some(near) => near.height + (terrain - near.height) * near.outside / SKIRT,
+            Some(near) => self.blend(near, terrain),
             None => terrain,
         })
+    }
+
+    /// Past a road's edge, from the road's surface into the terrain.
+    fn blend(&self, near: Near, terrain: f64) -> f64 {
+        let road = near.height + self.lift();
+        road + (terrain - road) * near.outside / SKIRT
     }
 }
 
@@ -282,9 +320,10 @@ impl Ground for MapGround {
     fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
         let terrain = self.terrain(x, z)?;
         let p = DVec2::new(x, z);
+        let lift = self.lift();
         let mut best = match self.near(x, z, near_y, SKIRT) {
             Some(near) if near.outside <= 0.0 => Contact {
-                height: near.height,
+                height: near.height + lift,
                 normal: match near.road {
                     Road::Piece(i) => self.pieces[i as usize].normal(),
                     Road::Junction(n) => {
@@ -294,7 +333,7 @@ impl Ground for MapGround {
                 surface: Surface::Asphalt,
             },
             Some(near) => {
-                let height = near.height + (terrain - near.height) * near.outside / SKIRT;
+                let height = self.blend(near, terrain);
                 Contact {
                     height,
                     normal: slope_normal(|dx, dz| {
@@ -309,6 +348,9 @@ impl Ground for MapGround {
                 surface: Surface::Grass,
             },
         };
+        if let Some(paving) = &self.paving {
+            best = paving.felt(p, best, SAME_LEVEL);
+        }
         let mut gap = (best.height - near_y).abs();
         for &i in self.roads.at(x, z) {
             let piece = &self.pieces[i as usize];
@@ -316,6 +358,7 @@ impl Ground for MapGround {
                 continue;
             }
             let (height, center) = piece.at(p);
+            let height = height + lift;
             if center <= piece.half && (height - near_y).abs() < gap {
                 gap = (height - near_y).abs();
                 best = Contact {
@@ -331,7 +374,7 @@ impl Ground for MapGround {
             {
                 continue;
             }
-            let height = self.junction_height(n, p);
+            let height = self.junction_height(n, p) + lift;
             if (height - near_y).abs() < gap {
                 gap = (height - near_y).abs();
                 best = Contact {

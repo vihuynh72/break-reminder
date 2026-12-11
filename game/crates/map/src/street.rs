@@ -8,7 +8,10 @@
 use crate::graph::{Control, NodeId, RoadClass, RoadGraph, SegId, Segment};
 use crate::ground::inside;
 use crate::index::{flat, Grid};
+use crate::tile::tile_of;
 use glam::{DVec2, DVec3};
+use pitstop_core::ground::{Contact, Surface};
+use std::collections::HashMap;
 
 /// Height of the pavement above the road's base.
 pub const LIFT: f64 = 0.04;
@@ -504,10 +507,395 @@ fn crossing(o: DVec2, d: DVec2, polygon: &[DVec2], from: f64, to: f64) -> Vec<(f
     stretches
 }
 
+/// The walks felt under the wheels, cut where their cross-sections are,
+/// built for each tile as it loads.
+pub(crate) struct Paving {
+    /// The segments and intersections whose walks may reach into each tile.
+    reach: HashMap<(i32, i32), (Vec<SegId>, Vec<NodeId>)>,
+    tiles: HashMap<(i32, i32), (Vec<Piece>, Grid)>,
+}
+
+/// Farther out from a curb line than a walk reaches, m.
+const BEYOND: f64 = 5.0;
+
+impl Paving {
+    pub(crate) fn new(graph: &RoadGraph) -> Paving {
+        let mut reach: HashMap<(i32, i32), (Vec<SegId>, Vec<NodeId>)> = HashMap::new();
+        let mut file =
+            |lo: DVec2, hi: DVec2, add: &mut dyn FnMut(&mut (Vec<SegId>, Vec<NodeId>))| {
+                let ((x0, z0), (x1, z1)) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
+                for tx in x0..=x1 {
+                    for tz in z0..=z1 {
+                        add(reach.entry((tx, tz)).or_default());
+                    }
+                }
+            };
+        for (id, segment) in graph.segments.iter().enumerate() {
+            let grow = f64::from(segment.width) / 2.0 + BEYOND;
+            let (lo, hi) = segment
+                .centerline
+                .iter()
+                .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &p| {
+                    (lo.min(flat(p)), hi.max(flat(p)))
+                });
+            file(lo - grow, hi + grow, &mut |e| e.0.push(id as SegId));
+        }
+        for (id, node) in graph.nodes.iter().enumerate() {
+            if let Some(&first) = node.outline.first() {
+                let (lo, hi) = node
+                    .outline
+                    .iter()
+                    .fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+                file(lo - BEYOND, hi + BEYOND, &mut |e| e.1.push(id as NodeId));
+            }
+        }
+        Paving {
+            reach,
+            tiles: HashMap::new(),
+        }
+    }
+
+    /// Builds the walks of tile `(tx, tz)`: the pieces whose middle is in it.
+    pub(crate) fn add(&mut self, graph: &RoadGraph, tx: i32, tz: i32) {
+        let Some((segments, nodes)) = self.reach.get(&(tx, tz)) else {
+            return;
+        };
+        let pieces: Vec<Piece> = walks(graph, segments, nodes)
+            .iter()
+            .flat_map(Piece::along)
+            .filter(|p| {
+                let middle = (p.corners[0] + p.corners[2]) / 2.0;
+                tile_of(middle.x, middle.y) == (tx, tz)
+            })
+            .collect();
+        let boxes: Vec<_> = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let (lo, hi) = p
+                    .corners
+                    .iter()
+                    .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &c| {
+                        (lo.min(c), hi.max(c))
+                    });
+                (i as u32, lo - WHEEL, hi + WHEEL)
+            })
+            .collect();
+        self.tiles
+            .insert((tx, tz), (pieces, Grid::new(16.0, &boxes)));
+    }
+
+    pub(crate) fn remove(&mut self, tx: i32, tz: i32) {
+        self.tiles.remove(&(tx, tz));
+    }
+
+    /// `ground`, the surface at `p` on the ground level, or a walk where a
+    /// wheel there rests on one: on top of it, or on its edge when the
+    /// wheel's middle is past the edge but within `WHEEL` of it. Walks more
+    /// than `level` meters off the ground level are on another level.
+    pub(crate) fn felt(&self, p: DVec2, ground: Contact, level: f64) -> Contact {
+        let mut best = ground;
+        // The height of the wheel's middle resting at `p`.
+        let mut rest = ground.height + WHEEL;
+        // A piece reaches less than `BEYOND` plus half a station from its middle.
+        let mut near: Vec<(i32, i32)> = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .map(|(x, z)| tile_of(p.x + x * 2.0 * BEYOND, p.y + z * 2.0 * BEYOND))
+            .to_vec();
+        near.sort_unstable();
+        near.dedup();
+        for (pieces, grid) in near.iter().filter_map(|id| self.tiles.get(id)) {
+            for &i in grid.at(p.x, p.y) {
+                let piece = &pieces[i as usize];
+                let (gap, near, base) = piece.reach(p);
+                if (base - ground.height).abs() > level {
+                    continue;
+                }
+                if base + LIFT > best.height && inside(&piece.apron, p) {
+                    best = Contact {
+                        height: base + LIFT,
+                        normal: piece.normal,
+                        surface: Surface::Asphalt,
+                    };
+                    rest = rest.max(best.height + WHEEL);
+                }
+                if !piece.kept || gap >= WHEEL {
+                    continue;
+                }
+                let top = base + WALK;
+                let on = top + (WHEEL * WHEEL - gap * gap).sqrt();
+                if on <= rest {
+                    continue;
+                }
+                rest = on;
+                best = if gap <= 0.0 {
+                    Contact {
+                        height: top,
+                        normal: piece.normal,
+                        surface: piece.surface(p),
+                    }
+                } else {
+                    let middle = DVec3::new(p.x, on, p.y);
+                    Contact {
+                        height: on - WHEEL,
+                        normal: (middle - DVec3::new(near.x, top, near.y)) / WHEEL,
+                        surface: Surface::Sidewalk,
+                    }
+                };
+            }
+        }
+        best
+    }
+}
+
+/// The walk between two cross-sections of a curb line, a four-sided patch.
+struct Piece {
+    /// The line's points at the two cross-sections, on the road's base.
+    a: DVec3,
+    b: DVec3,
+    /// The walk's corners, round its edge: curb side at a and at b, back at
+    /// b and at a.
+    corners: [DVec2; 4],
+    /// Where the planting strip ends, at a and at b.
+    strip: [DVec2; 2],
+    /// Whether there is a walk here, or only pavement.
+    kept: bool,
+    /// Pavement from the road's edge to a curb set back, or to the back of
+    /// a walk cut here: edge at a and at b, curb at b and at a.
+    apron: [DVec2; 4],
+    normal: DVec3,
+}
+
+impl Piece {
+    /// The pieces of a walk with any width, or pavement before it.
+    fn along(walk: &Walk) -> Vec<Piece> {
+        let out = |k: usize, x: f64| {
+            let (p, r) = walk.stations[k];
+            flat(p + r * walk.side * x)
+        };
+        let at = |k: usize, x: usize| out(k, walk.across[k][x]);
+        (0..walk.stations.len() - 1)
+            .filter(|&k| (k..=k + 1).any(|j| walk.across[j][2] - walk.edge > 1e-6))
+            .map(|k| {
+                let (a, b) = (walk.stations[k].0, walk.stations[k + 1].0);
+                let rise = b - a;
+                let kept = walk.kept(k);
+                let curb = if kept { 0 } else { 2 };
+                Piece {
+                    a,
+                    b,
+                    kept,
+                    corners: [at(k, 0), at(k + 1, 0), at(k + 1, 2), at(k, 2)],
+                    strip: [at(k, 1), at(k + 1, 1)],
+                    apron: [
+                        out(k, walk.edge),
+                        out(k + 1, walk.edge),
+                        at(k + 1, curb),
+                        at(k, curb),
+                    ],
+                    normal: DVec3::new(-rise.z, 0.0, rise.x)
+                        .cross(rise)
+                        .normalize_or(DVec3::Y),
+                }
+            })
+            .collect()
+    }
+
+    /// How far `p` lies outside the walk (0 inside), the nearest point of
+    /// the walk to it, and the road's base height beside it.
+    fn reach(&self, p: DVec2) -> (f64, DVec2, f64) {
+        let d = flat(self.b - self.a);
+        let t = ((p - flat(self.a)).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let base = self.a.y + (self.b.y - self.a.y) * t;
+        if inside(&self.corners, p) {
+            return (0.0, p, base);
+        }
+        let mut best = (f64::INFINITY, p);
+        for k in 0..4 {
+            let (c, e) = (self.corners[k], self.corners[(k + 1) % 4] - self.corners[k]);
+            let q = c + e * ((p - c).dot(e) / e.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            if p.distance(q) < best.0 {
+                best = (p.distance(q), q);
+            }
+        }
+        (best.0, best.1, base)
+    }
+
+    /// Grass between the curb and the end of the planting strip, else paving.
+    fn surface(&self, p: DVec2) -> Surface {
+        let strip = [
+            self.corners[0],
+            self.corners[1],
+            self.strip[1],
+            self.strip[0],
+        ];
+        if inside(&strip, p) {
+            Surface::Grass
+        } else {
+            Surface::Sidewalk
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::grid_city;
+    use crate::fixtures::{grid_city, shaped_city};
+    use crate::ground::MapGround;
+    use crate::tile::{HeightGrid, Tile};
+    use pitstop_core::ground::Ground;
+    use std::sync::Arc;
+
+    /// On the map pack at `PITSTOP_PACK`, how many drive lanes and turns
+    /// touch a walk anywhere, and how long a tile's walks take. Run with
+    /// `cargo test --release -p pitstop-map -- --ignored downtown`.
+    #[test]
+    #[ignore]
+    fn downtown_walks_keep_off_lanes_and_turns() {
+        let pack = crate::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let mut ground = MapGround::paved(graph.clone());
+        let tiles: std::collections::HashSet<_> = graph
+            .nodes
+            .iter()
+            .map(|n| tile_of(n.pos.x, n.pos.z))
+            .collect();
+        let start = std::time::Instant::now();
+        for &(tx, tz) in &tiles {
+            if let Some(tile) = pack.tile(tx, tz) {
+                ground.add_tile(&tile);
+            }
+        }
+        let each = start.elapsed() / tiles.len() as u32;
+        let on_walk = |p: DVec3| {
+            ground
+                .contact(p.x, p.z, p.y + 0.1)
+                .is_some_and(|c| c.surface != Surface::Asphalt && c.height > p.y + LIFT + 0.02)
+        };
+        let crosses = |path: &[DVec3]| {
+            path.windows(2)
+                .any(|w| (0..4).any(|k| on_walk(w[0].lerp(w[1], f64::from(k) / 4.0))))
+        };
+        let lanes: Vec<_> = graph
+            .lanes
+            .iter()
+            .filter(|l| l.kind == crate::graph::LaneKind::Drive)
+            .collect();
+        let bad_lanes = lanes.iter().filter(|l| crosses(&l.path)).count();
+        let bad_turns = graph
+            .connections
+            .iter()
+            .filter(|c| crosses(&c.path))
+            .count();
+        eprintln!(
+            "{bad_lanes} of {} drive lanes and {bad_turns} of {} turns touch a walk; {each:?} a tile",
+            lanes.len(),
+            graph.connections.len()
+        );
+        assert!(bad_lanes * 100 < lanes.len() && bad_turns * 200 < graph.connections.len());
+    }
+
+    /// `graph` paved, on flat ground at height 0 over the four tiles round the origin.
+    fn paved(graph: RoadGraph) -> MapGround {
+        let mut ground = MapGround::paved(Arc::new(graph));
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            ground.add_tile(&Tile {
+                tx,
+                tz,
+                terrain: HeightGrid {
+                    n: 2,
+                    cell: 512.0,
+                    heights: vec![0.0; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
+            });
+        }
+        ground
+    }
+
+    #[test]
+    fn a_wheel_climbs_the_curb_and_rests_on_the_walk() {
+        // The first street runs east along z = -60, 6.6 m wide, with a
+        // 1.2 m planting strip and 1.5 m of paving behind each curb.
+        let ground = paved(grid_city(1));
+        let at = |dz: f64| ground.contact(0.0, -60.0 + dz, 0.1).unwrap();
+        let (edge, out) = (3.3, 6.0);
+        // Road widths are stored in single precision.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+        assert!(near(at(0.0).height, LIFT) && at(0.0).surface == Surface::Asphalt);
+        assert!(near(at(edge - WHEEL - 0.01).height, LIFT));
+        assert!(near(at(edge + 0.5).height, WALK) && at(edge + 0.5).surface == Surface::Grass);
+        assert!(near(at(out - 0.5).height, WALK) && at(out - 0.5).surface == Surface::Sidewalk);
+        assert_eq!(at(0.0).normal, DVec3::Y);
+        assert_eq!(at(edge + 1.0).normal, DVec3::Y);
+
+        // Across the curb the wheel's height rises without a jump, over
+        // the run a ball its size needs to roll onto a step its height,
+        // leaning back from the curb as it climbs.
+        let run = (2.0 * WHEEL * CURB - CURB * CURB).sqrt();
+        let mut last = at(edge - run - 0.01).height;
+        assert!(near(last, LIFT));
+        for k in 0..=1000 {
+            let dz = edge - run - 0.005 + run * f64::from(k) / 1000.0;
+            let c = at(dz);
+            assert!(c.height >= last - 1e-12, "falls at {dz}");
+            assert!(c.height - last < CURB / 20.0, "jumps at {dz}");
+            if dz > edge - run + 0.01 && dz < edge - 0.02 {
+                assert!(
+                    c.normal.z < -0.05 && c.normal.y > 0.5,
+                    "{} at {dz}",
+                    c.normal
+                );
+            }
+            last = c.height;
+        }
+        assert!(near(at(edge).height, WALK));
+
+        // Off the walk's back the wheel rolls down its edge again.
+        let behind = at(out + WHEEL / 2.0).height;
+        assert!(behind < WALK && behind > at(out + WHEEL + 0.01).height);
+    }
+
+    #[test]
+    fn walks_run_round_the_corners_of_intersections() {
+        let graph = shaped_city(2);
+        let ground = paved(graph.clone());
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+        for node in &graph.nodes {
+            let c = |dx: f64, dz: f64| ground.contact(node.pos.x + dx, node.pos.z + dz, 0.1);
+            // The middle of each intersection is road.
+            let middle = c(0.0, 0.0).unwrap();
+            assert!(near(middle.height, LIFT) && middle.surface == Surface::Asphalt);
+            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                // Past each curb corner, on the walk round it.
+                let corner = c(sx * 4.8, sz * 4.8);
+                let Some(corner) = corner else { continue };
+                assert!(
+                    near(corner.height, WALK),
+                    "{} at the corner {sx},{sz} of {}",
+                    corner.height,
+                    node.pos
+                );
+                // Inside the corner, the road where cars turn.
+                let inside = c(sx * 2.8, sz * 2.8).unwrap();
+                assert!(
+                    near(inside.height, LIFT),
+                    "{} at {}",
+                    inside.height,
+                    node.pos
+                );
+            }
+        }
+        // Halfway along each turn the road is flat under the car.
+        for conn in &graph.connections {
+            let p = conn.path[conn.path.len() / 2];
+            let c = ground.contact(p.x, p.z, 0.1).unwrap();
+            assert!(near(c.height, LIFT), "{:?} turn at {p}", conn.turn);
+        }
+    }
 
     #[test]
     fn stations_keep_offsets_square_at_bends() {
