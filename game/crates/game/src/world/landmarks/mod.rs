@@ -1,4 +1,291 @@
-//! Landmarks: the buildings a city is known by, made by hand in code.
+//! Landmarks: the buildings a city is known by, made by hand in code. The
+//! map has one outline and one height per building, so a landmark stands
+//! in for the map's buildings under it and draws its own shape.
+//!
+//! # Adding a landmark
+//!
+//! 1. Copy `city_hall.rs` to a new file and declare its [`Landmark`]: its
+//!    name; `at`, the latitude and longitude its parts are measured from
+//!    (put it on the building, so it falls in the same map tile); what it
+//!    `replaces`; `bounds`, the box its parts stay in; and `build`.
+//! 2. Add `mod <file>;` below and the landmark to [`LANDMARKS`].
+//! 3. Write `build` with the shapes in [`kit`]: meters from `at`, x east, y
+//!    up, z south, bearings in degrees clockwise from north. Put parts
+//!    under a meter or so thick (fins, ribs, columns, lettering) on
+//!    `kit.fine`, which shows only within [`DETAIL`]; the rest on
+//!    `kit.body`. Name the finishes at the top of the file, as City Hall
+//!    does.
+//! 4. Run `cargo test -p pitstop-game landmarks`: it checks that the body
+//!    is closed, the box and a budget of 6,000 triangles.
+//!
+//! # Finding what it replaces
+//!
+//! `Replace::Named` takes the building's name in the pack, which comes from
+//! OpenStreetMap; `Replace::Containing` takes a point inside it, for
+//! buildings without a name. Every map building matched is skipped, both
+//! copies where the county lists an outline twice. A landmark draws only
+//! when its tile holds a building it replaces, so it never doubles up with
+//! the map or stands where the map has nothing.
+//!
+//! The pack merges a building's parts into one outline, but OpenStreetMap
+//! often has the parts with their heights (`building:part`): fetch
+//! `https://api.openstreetmap.org/api/0.6/map?bbox=west,south,east,north`
+//! for a small box round the building, take each part's nodes through
+//! [`pitstop_core::geo::to_local`] less `at`, simplify to half a meter and
+//! cite the ways in the file. The car and the camera stop at the replaced
+//! map outlines, which stay in the tile, so keep the ground floor on them.
+//!
+//! # Checking it
+//!
+//! Build once, then take pictures with the fly camera (from `game/`):
+//!
+//! ```text
+//! PITSTOP_SAVE=<scratch>/save.json target/debug/pitstop-game \
+//!   --pack <repo>/data/packs/downtown --fly --at x,y,z,yaw,pitch \
+//!   --screenshot <scratch>/shot.png < <(sleep 90)
+//! ```
+//!
+//! `x,y,z` are world meters: `at` through `to_local`, and y the ground,
+//! about 25 m downtown. Yaw is degrees left of north (east is -90) and
+//! pitch degrees up. Take one at a driver's height (ground + 1.2 m) from
+//! the nearest street in both directions, one from across the street or
+//! square, one from 150 m up at pitch -40, and one from about 1 km down a
+//! straight street that points at it. The log line before the picture
+//! gives the frame rate. City Hall's, from the street west of it:
+//! `--at 272,25.8,-319.6,-72,3`; from the air: `--at 260,175,-420,-135,-40`.
+//! Then put each picture beside photographs and fix what gives it away.
+//!
+//! # Mistakes made so far
+//!
+//! - Check which side of the street it stands on in the picture from the
+//!   air before detailing a face: City Hall's plaza is south of Santa Clara
+//!   Street, not north.
+//! - A `Windows` finish's `look` is the hash the facade shader picks walls
+//!   by; try a few and look, as for City Hall's white offices (13).
+//! - Paint is six bits a channel, so close colors come out the same.
+//! - A 1 km picture along a street that bends shows only the buildings in
+//!   between.
+//! - Frame rates are noisy while the machine is busy; compare the same
+//!   camera before and after, back to back, more than once.
 
-#[allow(dead_code)] // Shapes and finishes for the landmarks to come.
+mod city_hall;
+#[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
+
+use super::{corner, Geometry, Part};
+use bevy::{camera::visibility::VisibilityRange, log::debug, math::DVec3};
+use kit::Kit;
+use pitstop_core::geo::to_local;
+use pitstop_map::tile::{inside, tile_of, Building, Tile};
+
+/// Small parts show within this many meters of the camera, measured to
+/// their middle, and fade out over the last 60.
+pub const DETAIL: VisibilityRange = VisibilityRange {
+    start_margin: 0.0..0.0,
+    end_margin: 290.0..350.0,
+    use_aabb: true,
+};
+
+/// Every landmark.
+const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL];
+
+pub struct Landmark {
+    pub name: &'static str,
+    /// The latitude and longitude its parts are measured from.
+    pub at: (f64, f64),
+    /// The map buildings it stands in for.
+    pub replaces: &'static [Replace],
+    /// The box its parts stay in, as its lowest and highest corners in
+    /// meters from `at`: [x, y, z], x east, y up, z south.
+    pub bounds: [[f64; 3]; 2],
+    pub build: fn(&mut Kit),
+}
+
+/// A way to pick the map buildings a landmark stands in for.
+pub enum Replace {
+    /// Those whose outline holds this latitude and longitude.
+    #[allow(dead_code)] // For buildings without a name; City Hall has one.
+    Containing(f64, f64),
+    /// Those of this name with a corner within the landmark's bounds.
+    Named(&'static str),
+}
+
+impl Landmark {
+    /// Where `at` is, in world meters (x, z).
+    fn point(&self) -> bevy::math::DVec2 {
+        to_local(self.at.0, self.at.1)
+    }
+
+    fn replaces(&self, building: &Building) -> bool {
+        let [lo, hi] = self.bounds;
+        let near = |p: &bevy::math::DVec2| {
+            let d = *p - self.point();
+            (lo[0]..=hi[0]).contains(&d.x) && (lo[2]..=hi[2]).contains(&d.y)
+        };
+        self.replaces.iter().any(|way| match *way {
+            Replace::Containing(lat, lon) => inside(
+                std::slice::from_ref(&building.footprint),
+                to_local(lat, lon),
+            ),
+            Replace::Named(name) => {
+                building.name.as_deref() == Some(name) && building.footprint.iter().any(near)
+            }
+        })
+    }
+}
+
+/// For each building, whether a landmark stands in for it.
+pub fn replaced(buildings: &[Building]) -> Vec<bool> {
+    buildings
+        .iter()
+        .map(|b| LANDMARKS.iter().any(|l| l.replaces(b)))
+        .collect()
+}
+
+/// Adds the meshes of the landmarks whose point lies in `tile`, relative to
+/// the tile's `middle`.
+pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
+    for landmark in LANDMARKS {
+        let p = landmark.point();
+        if tile_of(p.x, p.y) != (tile.tx, tile.tz)
+            || !tile.buildings.iter().any(|b| landmark.replaces(b))
+        {
+            continue;
+        }
+        let corner = corner((tile.tx, tile.tz));
+        let ground = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
+        let mut kit = Kit::new(DVec3::new(p.x, ground, p.y), middle);
+        (landmark.build)(&mut kit);
+        debug!("{} stands in tile {:?}", landmark.name, (tile.tx, tile.tz));
+        add(Part::Building, kit.body.geometry);
+        add(Part::Detail, kit.fine.geometry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::math::DVec2;
+    use pitstop_map::tile::HeightGrid;
+
+    const HALL: &Landmark = &city_hall::CITY_HALL;
+    /// The most triangles a landmark may take, its small parts included.
+    const BUDGET: usize = 6_000;
+
+    fn building(name: Option<&str>, middle: DVec2, side: f64) -> Building {
+        let h = side / 2.0;
+        Building {
+            footprint: [(-h, -h), (h, -h), (h, h), (-h, h)]
+                .map(|(x, z)| middle + DVec2::new(x, z))
+                .to_vec(),
+            base_y: 25.0,
+            height: 87.0,
+            kind: Default::default(),
+            name: name.map(String::from),
+        }
+    }
+
+    /// City Hall's map outline (twice, as the county lists it), a
+    /// neighbour, a building of the same name across town and one under a
+    /// point another landmark replaces.
+    fn street() -> Vec<Building> {
+        let hall = HALL.point();
+        vec![
+            building(Some(HALL.name), hall, 120.0),
+            building(Some(HALL.name), hall, 120.0),
+            building(None, hall + DVec2::new(100.0, 0.0), 30.0),
+            building(Some(HALL.name), hall + DVec2::new(3_000.0, 0.0), 30.0),
+            building(None, hall + DVec2::new(0.0, 200.0), 20.0),
+        ]
+    }
+
+    fn flat(buildings: Vec<Building>) -> Tile {
+        let p = HALL.point();
+        let (tx, tz) = tile_of(p.x, p.y);
+        Tile {
+            tx,
+            tz,
+            terrain: HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![25.0; 4],
+            },
+            buildings,
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn replaces_its_buildings_and_no_others() {
+        assert_eq!(replaced(&street()), [true, true, false, false, false]);
+        let (lat, lon) = pitstop_core::geo::to_latlon(HALL.point() + DVec2::new(1.0, 199.0));
+        let other = Landmark {
+            replaces: Box::leak(Box::new([Replace::Containing(lat, lon)])),
+            ..city_hall::CITY_HALL
+        };
+        let hits: Vec<bool> = street().iter().map(|b| other.replaces(b)).collect();
+        assert_eq!(hits, [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn the_building_code_skips_replaced_buildings_only() {
+        let tile = flat(street());
+        let draw = |buildings: &[Building]| {
+            let mut g = Geometry::new(DVec3::ZERO);
+            crate::world::buildings::build(&mut g, buildings, &tile.terrain, DVec3::ZERO);
+            g.positions
+        };
+        let kept: Vec<Building> = street()
+            .into_iter()
+            .zip(replaced(&tile.buildings))
+            .filter(|(_, r)| !r)
+            .map(|(b, _)| b)
+            .collect();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(draw(&tile.buildings), draw(&kept));
+    }
+
+    #[test]
+    fn a_landmark_draws_only_where_the_map_has_its_building() {
+        let parts = |tile: &Tile| {
+            let mut parts = Vec::new();
+            build(
+                tile,
+                corner((tile.tx, tile.tz)),
+                &mut |part, g: Geometry| parts.push((part, g.indices.len())),
+            );
+            parts
+        };
+        let drawn = parts(&flat(street()));
+        assert_eq!(drawn.len(), 2);
+        assert_eq!((drawn[0].0, drawn[1].0), (Part::Building, Part::Detail));
+        assert!(drawn.iter().all(|&(_, indices)| indices > 0));
+        assert!(parts(&flat(street()[2..].to_vec())).is_empty());
+    }
+
+    #[test]
+    fn every_landmark_is_closed_and_keeps_to_its_box_and_budget() {
+        for landmark in LANDMARKS {
+            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO);
+            (landmark.build)(&mut kit);
+            // Small parts may be open, as lettering is.
+            kit::tests::closed_and_outward(landmark.name, &kit.body);
+            let [lo, hi] = landmark.bounds;
+            let mut triangles = 0;
+            for shapes in [&kit.body, &kit.fine] {
+                let g = &shapes.geometry;
+                triangles += g.indices.len() / 3;
+                for p in &g.positions {
+                    let fits =
+                        (0..3).all(|i| (lo[i] - 1e-3..=hi[i] + 1e-3).contains(&f64::from(p[i])));
+                    assert!(fits, "{}: {p:?} is outside {lo:?} to {hi:?}", landmark.name);
+                }
+            }
+            println!("{}: {triangles} triangles", landmark.name);
+            assert!(triangles <= BUDGET, "{}: {triangles}", landmark.name);
+        }
+    }
+}

@@ -124,6 +124,8 @@ pub enum Part {
     Road,
     Marking,
     Building,
+    /// A landmark's small parts, drawn only near it.
+    Detail,
 }
 
 /// Tiles whose middle is nearer the camera than this draw their near
@@ -136,6 +138,7 @@ impl Part {
         match self {
             Part::Terrain => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
             Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
+            Part::Detail => Some(landmarks::DETAIL),
             _ => None,
         }
     }
@@ -218,7 +221,7 @@ impl Palette {
             Part::Terrain | Part::FarTerrain => self.terrain.clone(),
             Part::Road => self.road.clone(),
             Part::Marking => self.marking.clone(),
-            Part::Building => self.building.clone(),
+            Part::Building | Part::Detail => self.building.clone(),
         }
     }
 }
@@ -293,6 +296,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     let mut walls = Geometry::new(middle);
     buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
+    landmarks::build(tile, middle, &mut add);
     BuiltTile {
         meshes,
         props: props::Props::new(tile, corner),
