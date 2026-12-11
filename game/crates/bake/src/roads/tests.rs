@@ -478,6 +478,126 @@ fn turn_restrictions_and_stops_hold() {
         .all(|c| c.stop));
 }
 
+type Pairs<'a> = &'a [(&'a str, &'a str)];
+/// A way: its tags, and its points as (node id, x, z).
+type Line<'a> = (Pairs<'a>, &'a [(i64, f64, f64)]);
+
+/// A flat 500 m map of `ways`, each tags and points as (node id, x, z), with
+/// `marks` tagging some nodes. Ways get ids from 1000 up.
+fn map(ways: &[Line], marks: &[(i64, Pairs)]) -> Raw {
+    let mut raw = town();
+    raw.osm.nodes.clear();
+    raw.osm.restrictions.clear();
+    raw.streets.clear();
+    raw.osm.ways = ways
+        .iter()
+        .enumerate()
+        .map(|(i, (t, points))| {
+            for &(id, x, z) in points.iter() {
+                let tags = marks.iter().find(|m| m.0 == id).map_or(&[][..], |m| m.1);
+                raw.osm.nodes.insert(
+                    id,
+                    OsmNode {
+                        pos: DVec2::new(x, z),
+                        tags: self::tags(tags),
+                    },
+                );
+            }
+            OsmWay {
+                id: 1000 + i as i64,
+                nodes: points.iter().map(|p| p.0).collect(),
+                tags: tags(t),
+            }
+        })
+        .collect();
+    raw
+}
+
+/// Nodes within `r` meters of (x, z).
+fn nodes_near(g: &RoadGraph, x: f64, z: f64, r: f64) -> Vec<usize> {
+    (0..g.nodes.len())
+        .filter(|&n| DVec2::new(g.nodes[n].pos.x, g.nodes[n].pos.z).distance(DVec2::new(x, z)) < r)
+        .collect()
+}
+
+/// A divided avenue, its halves 14 m apart, crossed at signals by a street;
+/// side streets meeting a road 12 m apart; and a road whose name changes.
+fn split_junctions() -> Raw {
+    let avenue = [("highway", "primary"), ("oneway", "yes"), ("lanes", "2")];
+    let street = [("highway", "secondary"), ("lanes", "2")];
+    let minor = [("highway", "residential")];
+    let signal = [("highway", "traffic_signals")];
+    map(
+        &[
+            (
+                &avenue,
+                &[(1, 300.0, -7.0), (2, 0.0, -7.0), (3, -300.0, -7.0)],
+            ),
+            (&avenue, &[(4, -300.0, 7.0), (5, 0.0, 7.0), (6, 300.0, 7.0)]),
+            (
+                &street,
+                &[
+                    (7, 0.0, -300.0),
+                    (2, 0.0, -7.0),
+                    (5, 0.0, 7.0),
+                    (8, 0.0, 300.0),
+                ],
+            ),
+            (
+                &[("highway", "residential"), ("name", "Main Street")],
+                &[
+                    (10, -300.0, -150.0),
+                    (11, -100.0, -150.0),
+                    (12, -88.0, -150.0),
+                    (13, 100.0, -150.0),
+                ],
+            ),
+            (
+                &[("highway", "residential"), ("name", "Main Avenue")],
+                &[(13, 100.0, -150.0), (14, 300.0, -150.0)],
+            ),
+            (&minor, &[(15, -100.0, -300.0), (11, -100.0, -150.0)]),
+            (&minor, &[(12, -88.0, -150.0), (16, -88.0, -60.0)]),
+        ],
+        &[(2, &signal), (5, &signal)],
+    )
+}
+
+#[test]
+fn a_junction_mapped_as_several_nodes_is_one() {
+    let g = build_graph(&split_junctions());
+    // The street crosses both halves of the avenue at one node with one signal.
+    let centre = nodes_near(&g, 0.0, 0.0, 20.0);
+    assert_eq!(centre.len(), 1);
+    assert_eq!(g.signals.len(), 1);
+    assert_eq!(g.nodes[centre[0]].control, Control::Signal(0));
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::stuck_lanes(&g), 0);
+    assert_eq!(check::short_drive_lanes(&g, 3.0), 0);
+    // A left off the street goes straight onto the far half: southbound,
+    // which runs the way the street is drawn, onto the eastbound half.
+    let way_of = |lane: u32| g.segments[g.lanes[lane as usize].segment as usize].way_id;
+    let lefts: Vec<_> = g
+        .connections
+        .iter()
+        .filter(|c| c.node as usize == centre[0] && way_of(c.from) == 1002 && c.turn == Turn::Left)
+        .collect();
+    assert_eq!(lefts.len(), 2);
+    for c in lefts {
+        let south = g.lanes[c.from as usize].forward;
+        assert_eq!(way_of(c.to), if south { 1001 } else { 1000 });
+    }
+    // Side streets 12 m apart meet the road at one node, and go on across it.
+    let side = nodes_near(&g, -94.0, -150.0, 20.0);
+    assert_eq!(side.len(), 1);
+    assert!(g.connections.iter().any(|c| c.node as usize == side[0]
+        && way_of(c.from) == 1005
+        && way_of(c.to) == 1006
+        && c.turn == Turn::Straight));
+    // Where only the name changes, the road runs on without a node.
+    assert!(nodes_near(&g, 100.0, -150.0, 2.0).is_empty());
+}
+
 /// Builds the real downtown graph from the cache and reports on it. Set
 /// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
 /// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
