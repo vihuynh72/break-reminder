@@ -197,7 +197,11 @@ fn movements(
         return Vec::new();
     }
     let dead_end = apps.len() == 1;
-    let rule = rules.get(&(a.way, ctx.node_keys[n as usize]));
+    let rule: Vec<&Rule> = ctx.node_keys[n as usize]
+        .iter()
+        .filter_map(|&k| rules.get(&(a.way, k)))
+        .flatten()
+        .collect();
     let every: Vec<(&Approach, Turn)> = apps
         .iter()
         .filter(|b| !b.lanes_out.is_empty())
@@ -208,7 +212,9 @@ fn movements(
         .iter()
         .copied()
         .filter(|&(b, t)| {
-            let Some(rs) = rule else { return true };
+            if rule.is_empty() {
+                return true;
+            }
             // Onto a way with one leg here the way says it all; a way that runs
             // through the node needs the named turn to tell its legs apart.
             let legs = |way: i64| {
@@ -218,10 +224,10 @@ fn movements(
             };
             let hits =
                 |r: &Rule| r.to == b.way && (legs(r.to) <= 1 || r.turn.is_none_or(|k| k == t));
-            if rs.iter().any(|r| r.only) {
-                rs.iter().any(|r| r.only && hits(r))
+            if rule.iter().any(|r| r.only) {
+                rule.iter().any(|r| r.only && hits(r))
             } else {
-                !rs.iter().any(hits)
+                !rule.iter().any(|r| hits(r))
             }
         })
         .collect();
@@ -263,16 +269,25 @@ fn movements(
         })
         .filter(|m: &Vec<Vec<&str>>| m.len() == k);
 
+    let unmarked = |turn: Turn| match turn {
+        _ if k == 1 => vec![0],
+        Turn::Left | Turn::UTurn => vec![0],
+        Turn::Right => vec![k - 1],
+        Turn::Straight => (0..k).collect(),
+    };
+    // At a merged node a turn no mark names may have used a slip road
+    // dropped inside it; the lane on its side takes it.
+    let merged = ctx.node_keys[n as usize].len() > 1;
     let mut pairs = Vec::new();
     for (b, turn) in &moves {
         let cands: Vec<usize> = match &marks {
             Some(m) => (0..k).filter(|&i| allows(&m[i], *turn)).collect(),
-            None if k == 1 => vec![0],
-            None => match turn {
-                Turn::Left | Turn::UTurn => vec![0],
-                Turn::Right => vec![k - 1],
-                Turn::Straight => (0..k).collect(),
-            },
+            None => unmarked(*turn),
+        };
+        let cands = if cands.is_empty() && merged {
+            unmarked(*turn)
+        } else {
+            cands
         };
         let m = b.lanes_out.len();
         let c = cands.len();

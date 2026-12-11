@@ -123,20 +123,17 @@ pub fn rank(class: RoadClass) -> u8 {
     }
 }
 
-/// The tags that must agree for two ways to join into one segment.
+/// The tags that must agree for two ways to join into one segment: those
+/// that set its lanes, speed and grading. Turn marks count only at the ends,
+/// which keep their own ways, and a new name alone makes no junction.
 pub fn same_road(a: &Tags, b: &Tags) -> bool {
-    const KEYS: [&str; 13] = [
+    const KEYS: [&str; 8] = [
         "highway",
-        "name",
-        "ref",
         "oneway",
         "lanes",
         "lanes:forward",
         "lanes:backward",
         "lanes:both_ways",
-        "turn:lanes",
-        "turn:lanes:forward",
-        "turn:lanes:backward",
         "maxspeed",
         "bridge",
     ];

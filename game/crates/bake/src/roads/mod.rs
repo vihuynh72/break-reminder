@@ -5,6 +5,7 @@
 //! shapes overlapped at downtown's complex junctions.
 
 mod bridges;
+mod clusters;
 mod connections;
 mod controls;
 mod geom;
@@ -48,8 +49,9 @@ fn grade_change(class: RoadClass) -> f64 {
 /// What later steps need to know about where the graph came from.
 pub(crate) struct Context<'a> {
     pub ways: HashMap<i64, &'a Way<'a>>,
-    /// The OpenStreetMap node of each graph node, or a clip id at the map edge.
-    pub node_keys: Vec<i64>,
+    /// The OpenStreetMap nodes of each graph node, or a clip id at the map
+    /// edge: one, or the members of a merged node.
+    pub node_keys: Vec<Vec<i64>>,
     pub node_of: HashMap<i64, u32>,
     /// The way at the `from` end and at the `to` end of each segment.
     pub end_ways: Vec<[i64; 2]>,
@@ -72,6 +74,25 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
     let edges = topology::edges(&raw.osm, &ways, lo, hi);
     let city = lanes::CityIndex::new(&raw.streets);
+    let all_layouts: Vec<lanes::Layout> = edges
+        .iter()
+        .map(|e| {
+            let way = &ways[e.way];
+            let width = city.width(&e.points, &ways::name(way.tags()), way.oneway);
+            lanes::layout(way, width)
+        })
+        .collect();
+    let merged = clusters::merge(
+        &edges,
+        &all_layouts
+            .iter()
+            .map(|l| f64::from(l.width()) / 2.0)
+            .collect::<Vec<_>>(),
+        &edges
+            .iter()
+            .map(|e| matches!(ways[e.way].class, RoadClass::Motorway | RoadClass::Ramp))
+            .collect::<Vec<_>>(),
+    );
 
     let mut graph = RoadGraph::default();
     let mut ctx = Context {
@@ -84,12 +105,15 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     };
     let mut lines = Vec::new();
     let mut layouts = Vec::new();
-    for edge in &edges {
+    for &e in &merged.keep {
+        let edge = &edges[e];
         let [from, to] = [
             (edge.from(), edge.points[0]),
             (edge.to(), *edge.points.last().unwrap()),
         ]
         .map(|(key, p)| {
+            let key = merged.alias.get(&key).copied().unwrap_or(key);
+            let p = merged.pos.get(&key).copied().unwrap_or(p);
             *ctx.node_of.entry(key).or_insert_with(|| {
                 graph.nodes.push(Node {
                     pos: DVec3::new(p.x, geom::height(dem, p), p.y),
@@ -101,14 +125,14 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
                     outline: Vec::new(),
                     segments: Vec::new(),
                 });
-                ctx.node_keys.push(key);
+                ctx.node_keys.push(vec![key]);
                 (graph.nodes.len() - 1) as u32
             })
         });
         let way = &ways[edge.way];
         let name = ways::name(way.tags());
         let street = city.find(&edge.points, &name).map(|s| s.0);
-        let layout = lanes::layout(way, city.width(&edge.points, &name, way.oneway));
+        let layout = all_layouts[e].clone();
         let speed = ways::maxspeed(way.tags())
             .or(street.and_then(|s| s.speed_limit).map(|v| v as f32))
             .unwrap_or_else(|| ways::default_speed(way.class));
@@ -140,6 +164,15 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         ctx.lengths.push(geom::length(&edge.points));
         lines.push(geom::resample(&edge.points, STEP));
         layouts.push(layout);
+    }
+    // Signs and turn rules on any member of a merged node, or on the road
+    // dropped inside it, belong to the merged node.
+    for (&key, root) in &merged.alias {
+        if let Some(&n) = ctx.node_of.get(root) {
+            if ctx.node_of.insert(key, n).is_none() {
+                ctx.node_keys[n as usize].push(key);
+            }
+        }
     }
 
     // Cut each road end back to its intersection.

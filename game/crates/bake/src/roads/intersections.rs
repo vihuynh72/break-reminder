@@ -18,57 +18,26 @@ pub const MAX_SHARE: f64 = 0.45;
 /// How much road near the node the corner search looks at.
 const REACH: f64 = 80.0;
 
+/// Where the curbs of two arms next to each other by angle cross: the point,
+/// and how far along each arm it lies.
+type Corner = Option<(DVec2, f64, f64)>;
+
+/// How far each arm must be cut back to clear the curbs beside it, however
+/// long the arm is.
+pub fn reach(arms: &[Arm]) -> Vec<f64> {
+    corners(arms).0
+}
+
 /// For each arm, how far to cut it back, and the outline of the node: the
 /// cut ends of the roads joined through the curb corners between them.
 pub fn shape(arms: &[Arm]) -> (Vec<f64>, Vec<DVec2>) {
     let n = arms.len();
     let lens: Vec<f64> = arms.iter().map(|a| geom::length(a.line)).collect();
-    let cap = |i: usize, t: f64| t.min(lens[i] * MAX_SHARE);
+    let (reach, order, corners) = corners(arms);
+    let trim: Vec<f64> = (0..n).map(|i| reach[i].min(lens[i] * MAX_SHARE)).collect();
     if n == 1 {
-        // A dead end or the edge of the map: leave room for turning around.
-        let t = cap(0, arms[0].half_width + 2.0);
-        return (vec![t], end_outline(&arms[0], t));
+        return (trim.clone(), end_outline(&arms[0], trim[0]));
     }
-    let near: Vec<Vec<DVec2>> = arms
-        .iter()
-        .map(|a| geom::cut(a.line, 0.0, REACH.min(geom::length(a.line))))
-        .collect();
-    let angle = |i: usize| {
-        let (_, d) = geom::at(&near[i], 5.0f64.min(lens[i] / 2.0));
-        d.y.atan2(d.x)
-    };
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
-
-    let mut trim = vec![if n == 2 { 0.5 } else { MARGIN }; n];
-    let mut corners = vec![None; n];
-    for k in 0..n {
-        // The next arm by angle lies to this arm's right.
-        let (a, b) = (order[k], order[(k + 1) % n]);
-        let edge_a = geom::offset(&near[a], arms[a].half_width);
-        let edge_b = geom::offset(&near[b], -arms[b].half_width);
-        if let Some((hit, _, _)) = geom::first_crossing(&edge_a, &edge_b) {
-            let (sa, sb) = (
-                geom::project(&near[a], hit).0,
-                geom::project(&near[b], hit).0,
-            );
-            trim[a] = trim[a].max(sa + MARGIN);
-            trim[b] = trim[b].max(sb + MARGIN);
-            corners[k] = Some((hit, sa, sb));
-        }
-    }
-    // Roads meeting at a slant, like a ramp leaving a freeway, have curbs that
-    // cross far out; stop at about twice the width of the widest other road.
-    let widest = |i: usize| {
-        (0..n)
-            .filter(|&j| j != i)
-            .map(|j| arms[j].half_width)
-            .fold(0.0, f64::max)
-    };
-    let trim: Vec<f64> = (0..n)
-        .map(|i| cap(i, trim[i].min(2.0 * widest(i) + MARGIN)))
-        .collect();
-
     let mut outline = Vec::new();
     for k in 0..n {
         let (i, j) = (order[k], order[(k + 1) % n]);
@@ -84,6 +53,91 @@ pub fn shape(arms: &[Arm]) -> (Vec<f64>, Vec<DVec2>) {
         }
     }
     (trim, outline)
+}
+
+/// The uncapped cuts, the arms in order of angle, and the curb corner
+/// between each arm and the next.
+fn corners(arms: &[Arm]) -> (Vec<f64>, Vec<usize>, Vec<Corner>) {
+    let n = arms.len();
+    let lens: Vec<f64> = arms.iter().map(|a| geom::length(a.line)).collect();
+    if n == 1 {
+        // A dead end or the edge of the map: leave room for turning around.
+        return (vec![arms[0].half_width + 2.0], vec![0], vec![None]);
+    }
+    let near: Vec<Vec<DVec2>> = arms
+        .iter()
+        .map(|a| geom::cut(a.line, 0.0, REACH.min(geom::length(a.line))))
+        .collect();
+    // Arms of a merged node start at its members, apart from each other.
+    let centre = arms.iter().map(|a| a.line[0]).sum::<DVec2>() / n as f64;
+    let spread = arms
+        .iter()
+        .map(|a| a.line[0].distance(centre))
+        .fold(0.0, f64::max);
+    if spread > 0.5 && n == 2 {
+        // Two pieces of one road, merged where a short piece went: no curbs meet.
+        return (vec![0.5; 2], vec![0, 1], vec![None; 2]);
+    }
+    let merged = spread > 0.5;
+    let angle = |i: usize| {
+        let (_, d) = geom::at(&near[i], 5.0f64.min(lens[i] / 2.0));
+        // Around a merged node, arms go by where they leave a circle around it.
+        let d = if merged {
+            let line = geom::resample(&near[i], 1.0);
+            let out = line.iter().find(|p| p.distance(centre) > spread + 5.0);
+            *out.unwrap_or(&line[line.len() - 1]) - centre
+        } else {
+            d
+        };
+        d.y.atan2(d.x)
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+    // There curbs may meet behind where an arm starts, so they run on back.
+    let widest_all = arms.iter().map(|a| a.half_width).fold(0.0, f64::max);
+    let curb = |i: usize, side: f64| {
+        let mut edge = geom::offset(&near[i], side);
+        if merged {
+            let d = (edge[1] - edge[0]).normalize_or_zero();
+            edge.insert(0, edge[0] - d * (1.5 * spread + widest_all));
+        }
+        edge
+    };
+
+    let mut trim = vec![if n == 2 { 0.5 } else { MARGIN }; n];
+    let mut corners = vec![None; n];
+    for k in 0..n {
+        // The next arm by angle lies to this arm's right.
+        let (a, b) = (order[k], order[(k + 1) % n]);
+        let edge_a = curb(a, arms[a].half_width);
+        let edge_b = curb(b, -arms[b].half_width);
+        if let Some((hit, _, _)) = geom::first_crossing(&edge_a, &edge_b) {
+            let (sa, sb) = (
+                geom::project(&near[a], hit).0,
+                geom::project(&near[b], hit).0,
+            );
+            // Curbs side by side, like the halves of a divided road, may
+            // meet behind both starts, in the middle of the node.
+            if merged && sa.max(sb) < 0.5 {
+                continue;
+            }
+            trim[a] = trim[a].max(sa + MARGIN);
+            trim[b] = trim[b].max(sb + MARGIN);
+            corners[k] = Some((hit, sa, sb));
+        }
+    }
+    // Roads meeting at a slant, like a ramp leaving a freeway, have curbs that
+    // cross far out; stop at about twice the width of the widest other road.
+    let widest = |i: usize| {
+        (0..n)
+            .filter(|&j| j != i)
+            .map(|j| arms[j].half_width)
+            .fold(0.0, f64::max)
+    };
+    let trim = (0..n)
+        .map(|i| trim[i].min(2.0 * widest(i) + MARGIN))
+        .collect();
+    (trim, order, corners)
 }
 
 /// The road's end piece, from the node out to `t` meters.
