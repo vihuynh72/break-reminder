@@ -17,8 +17,8 @@ pub const ASPHALT: Color = Color::srgb(0.32, 0.32, 0.33);
 pub const GUTTER_PAN: Color = Color::srgb(0.5, 0.49, 0.46);
 pub const CONCRETE: Color = Color::srgb(0.6, 0.59, 0.56);
 pub const CURB_FACE: Color = Color::srgb(0.68, 0.67, 0.64);
-pub const GRASS: Color = Color::srgb(0.27, 0.36, 0.15);
-const LAWN: Color = Color::srgb(0.25, 0.36, 0.13);
+pub const GRASS: Color = Color::srgb(0.3, 0.36, 0.19);
+const LAWN: Color = Color::srgb(0.29, 0.36, 0.18);
 const DRY: Color = Color::srgb(0.46, 0.43, 0.26);
 const SOIL: Color = Color::srgb(0.4, 0.33, 0.24);
 const PAVED: Color = Color::srgb(0.5, 0.49, 0.46);
@@ -34,8 +34,8 @@ fn cover(kind: AreaKind) -> Color {
     match kind {
         AreaKind::Parking => Color::srgb(0.3, 0.3, 0.31),
         AreaKind::Grass => LAWN,
-        AreaKind::Park => Color::srgb(0.22, 0.37, 0.12),
-        AreaKind::Pitch => Color::srgb(0.27, 0.44, 0.15),
+        AreaKind::Park => Color::srgb(0.27, 0.36, 0.17),
+        AreaKind::Pitch => Color::srgb(0.3, 0.42, 0.19),
         AreaKind::Water => Color::srgb(0.1, 0.17, 0.2),
         AreaKind::Plaza => Color::srgb(0.62, 0.58, 0.52),
     }

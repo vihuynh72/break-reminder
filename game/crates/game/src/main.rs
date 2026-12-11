@@ -9,6 +9,7 @@
 //! driver's view; `--look yaw,pitch` holds the look turned that far (degrees,
 //! left and up). `--autodrive` lets the car drive itself. `--shot-after
 //! <seconds>` takes the screenshot that long after `ready` instead of 4 s.
+//! `--quality low|medium|high` draws at that cost until the app says otherwise.
 
 mod autodrive;
 mod camera;
@@ -49,6 +50,7 @@ pub struct Args {
     pub look: Option<[f64; 2]>,
     pub autodrive: bool,
     pub shot_after: Option<f64>,
+    pub quality: pitstop_core::ipc::Quality,
 }
 
 impl Args {
@@ -80,6 +82,11 @@ impl Args {
                             .try_into()
                             .map_err(|_| "--at needs x,y,z,yaw,pitch")?,
                     );
+                }
+                "--quality" => {
+                    let level = format!("\"{}\"", args.next().unwrap_or_default());
+                    parsed.quality = serde_json::from_str(&level)
+                        .map_err(|_| "--quality needs low, medium or high")?;
                 }
                 "--screenshot" => {
                     parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?);
@@ -222,5 +229,12 @@ mod tests {
         assert!(parsed.driver && !parsed.chase);
         assert_eq!(parsed.look, Some([45.0, -20.5]));
         assert!(args("--look 45").is_err());
+        let quality = |s: &str| args(s).map(|a| a.quality);
+        assert_eq!(quality(""), Ok(pitstop_core::ipc::Quality::High));
+        assert_eq!(
+            quality("--quality low"),
+            Ok(pitstop_core::ipc::Quality::Low)
+        );
+        assert!(quality("--quality ultra").is_err());
     }
 }

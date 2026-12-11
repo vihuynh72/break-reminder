@@ -82,13 +82,22 @@ pub struct WorldPlugin(pub Arc<dyn WorldSource>);
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
+        let quality = app.world().resource::<crate::Args>().quality;
         app.insert_resource(streaming::Streaming::new(self.0.clone()))
             .insert_resource(Roads(self.0.graph()))
             .insert_resource(Neighborhoods(self.0.neighborhoods()))
             .init_resource::<Tiles>()
-            .add_plugins(facade::FacadePlugin)
+            .insert_resource(sky::Graphics(quality))
+            .add_plugins((
+                facade::FacadePlugin,
+                bevy::post_process::auto_exposure::AutoExposurePlugin,
+            ))
             .add_systems(Startup, (Palette::setup, sky::setup))
-            .add_systems(Update, (streaming::stream, signals::light));
+            .add_systems(Update, (streaming::stream, signals::light))
+            .add_systems(
+                Update,
+                (sky::settings, sky::apply, sky::keep_sky_light).chain(),
+            );
     }
 }
 
@@ -194,7 +203,7 @@ impl Palette {
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             bark: matte(Color::srgb(0.3, 0.22, 0.15)),
-            leaves: matte(Color::srgb(0.2, 0.36, 0.14)),
+            leaves: matte(Color::srgb(0.18, 0.29, 0.13)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
             globe: matte(Color::srgb(0.95, 0.93, 0.85)),
             housing: matte(Color::srgb(0.12, 0.12, 0.1)),
