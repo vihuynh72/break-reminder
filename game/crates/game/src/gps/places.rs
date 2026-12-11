@@ -285,6 +285,40 @@ impl Places {
         self.distinct(hits.into_iter().map(|h| h.1), max)
     }
 
+    /// Named places, not streets, between `NEARBY.0` and `NEARBY.1` meters
+    /// from `from`, nearest first.
+    pub fn nearby(&self, from: DVec2, max: usize) -> Vec<usize> {
+        let mut near: Vec<(f64, usize)> = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| matches!(p.kind, Kind::Building | Kind::Park | Kind::Plaza))
+            .map(|(k, p)| (p.nearest(from).1, k))
+            .filter(|(d, _)| (NEARBY.0..NEARBY.1).contains(d))
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.distinct(near.into_iter().map(|n| n.1), max)
+    }
+
+    /// The best-known named places within a short drive of `from`, but not
+    /// round the corner.
+    pub fn famous(&self, from: DVec2, max: usize) -> Vec<usize> {
+        let mut known: Vec<(f32, usize)> = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                matches!(
+                    p.kind,
+                    Kind::Building | Kind::Park | Kind::Plaza | Kind::Neighborhood
+                ) && (FAMOUS.0..FAMOUS.1).contains(&p.nearest(from).1)
+            })
+            .map(|(k, p)| (p.fame, k))
+            .collect();
+        known.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.distinct(known.into_iter().map(|n| n.1), max)
+    }
+
     /// The first `max` places, each name and kind once: a long park cut
     /// into pieces shows once, at its best.
     fn distinct(&self, ks: impl Iterator<Item = usize>, max: usize) -> Vec<usize> {
@@ -303,6 +337,36 @@ impl Places {
         }
         out
     }
+}
+
+/// Suggested nearby places lie this far away, m: far enough to be worth a
+/// drive, near enough for a short one.
+const NEARBY: (f64, f64) = (250.0, 2_000.0);
+/// Well-known places suggested lie this far away, m.
+const FAMOUS: (f64, f64) = (600.0, 3_000.0);
+
+/// Words in the names of places people drive to see, and in the names of
+/// places they do not.
+const SIGHTS: &str = "museum center park garden gardens plz station arena theater theatre \
+    library cathedral basilica market mission stadium zoo airport tech pavilion";
+const DULL: &str = "jail sheriff police justice campus dining parking garage apartments \
+    lofts office offices student building complex commons dog post health emergency village \
+    storage terminal school";
+
+/// How much a name says the place is worth a drive.
+fn appeal(words: &[String]) -> f32 {
+    let has = |list: &str| {
+        words
+            .iter()
+            .any(|w| list.split_whitespace().any(|l| l == w))
+    };
+    let up = if has(SIGHTS) || has("city") && has("hall") {
+        0.3
+    } else {
+        0.0
+    };
+    let down = if has(DULL) { 0.4 } else { 0.0 };
+    up - down
 }
 
 fn freeway(class: RoadClass) -> bool {
@@ -397,7 +461,7 @@ impl Named {
                     Kind::Building => list[k].fame,
                     Kind::Parking => 0.05,
                     _ => 0.2 + ((area.log10() - 2.5) / 3.5).clamp(0.0, 1.0) as f32 * 0.6,
-                };
+                } + appeal(&list[k].words);
             }
         }
     }
@@ -752,5 +816,26 @@ pub(super) mod tests {
         assert_eq!(park.target, Target::Point(DVec2::new(0.0, -60.0)));
         let corner = places.search("1st and santa clara", DVec2::ZERO, 1)[0];
         assert!(matches!(places.list[corner].target, Target::Node(_)));
+    }
+
+    #[test]
+    fn suggests_nearby_and_well_known_places() {
+        let (graph, tiles) = named_city();
+        let places = Places::build(&graph, &[], tiles);
+        let names = |ks: Vec<usize>| -> Vec<&str> {
+            ks.into_iter()
+                .map(|k| places.list[k].name.as_str())
+                .collect()
+        };
+        // South-east of the grid, the plaza is nearest.
+        let from = DVec2::new(180.0, 300.0);
+        assert_eq!(names(places.nearby(from, 1)), ["Plaza de César Chávez"]);
+        // Nothing within 250 m is suggested as nearby.
+        assert!(names(places.nearby(DVec2::new(0.0, 60.0), 3))
+            .iter()
+            .all(|&n| n != "Plaza de César Chávez"));
+        // Well-known places are a short drive off: none from 5 km away.
+        assert_eq!(places.famous(DVec2::new(1_500.0, 0.0), 5).len(), 3);
+        assert!(places.famous(DVec2::new(5_000.0, 0.0), 5).is_empty());
     }
 }
