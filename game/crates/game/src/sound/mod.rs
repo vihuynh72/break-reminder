@@ -5,6 +5,7 @@
 
 mod dsp;
 mod engine;
+mod knock;
 #[cfg(test)]
 mod render;
 mod synth;
@@ -12,13 +13,20 @@ mod watch;
 
 use crate::camera::View;
 use crate::car::Player;
+use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::Received;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
 use crate::Args;
-use bevy::{math::DVec3, prelude::*, window::PrimaryWindow};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+    window::PrimaryWindow,
+};
+use knock::Struck;
 use pitstop_core::ipc::ToGame;
+use pitstop_vehicle::{CarSpec, Telemetry};
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::Duration;
@@ -43,6 +51,10 @@ pub enum CueKind {
 
 /// Cue strength halves this far from the car, m.
 const HALF_DISTANCE: f64 = 12.0;
+/// A post or wall this close to the car's box when it is jolted is what it
+/// hit, looked for this far from its middle, m.
+const TOUCH: f64 = 0.6;
+const REACH: f64 = 6.0;
 /// Samples the device asks for at a time: 5 ms at 48 kHz.
 const DEVICE_BUFFER: u32 = 256;
 
@@ -120,7 +132,7 @@ impl Ear {
 #[allow(clippy::too_many_arguments)]
 fn feed(
     mut feed: ResMut<Feed>,
-    player: Res<Player>,
+    (player, world): (Res<Player>, Res<WorldGround>),
     (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
     (time, fixed): (Res<Time<Real>>, Res<Time<Fixed>>),
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -167,20 +179,90 @@ fn feed(
     let send = |cue| {
         let _ = tx.try_send(Packet::Cue(cue));
     };
-    feed.watch
-        .see(&p.before, &p.now, p.controls.throttle, dt, send);
+    // Traffic tells of its own knocks on the car; one sound serves both.
+    let mut bumped: Option<(f32, f32)> = None;
     for cue in cues.read() {
         let near = (HALF_DISTANCE / (HALF_DISTANCE + cue.at.distance(p.now.pos))) as f32;
         let (strength, pan) = (cue.strength.clamp(0.0, 1.0) * near, ear.pan(cue.at));
-        send(match cue.kind {
-            CueKind::Horn { seconds } => Cue::Horn {
+        match cue.kind {
+            CueKind::Horn { seconds } => send(Cue::Horn {
                 seconds,
                 gain: strength,
                 pan,
-            },
-            CueKind::Hit => Cue::Hit { strength, pan },
+            }),
+            CueKind::Hit => bumped = Some((strength.max(bumped.map_or(0.0, |b| b.0)), pan)),
+        }
+    }
+    let mut events = Vec::new();
+    feed.watch
+        .see(&p.spec, &p.before, &p.now, p.controls.throttle, dt, |cue| {
+            events.push(cue)
+        });
+    for event in events {
+        send(match event {
+            Cue::Hit { strength, pan, .. } => {
+                let what = match bumped.take() {
+                    Some(_) => Struck::Car,
+                    None => struck(&world, &p.spec, &p.now),
+                };
+                Cue::Hit {
+                    what,
+                    strength,
+                    pan,
+                }
+            }
+            other => other,
         });
     }
+    if let Some((strength, pan)) = bumped {
+        send(Cue::Hit {
+            what: Struck::Car,
+            strength,
+            pan,
+        });
+    }
+}
+
+/// What the car hit: the post or wall nearest its box.
+fn struck(world: &WorldGround, spec: &CarSpec, now: &Telemetry) -> Struck {
+    let flat = |v: DVec3| DVec2::new(v.x, v.z);
+    let (fwd, right) = (
+        flat(now.rot * DVec3::NEG_Z).normalize_or_zero(),
+        flat(now.rot * DVec3::X).normalize_or_zero(),
+    );
+    let center = flat(now.pos) - fwd * spec.box_offset;
+    let half = spec.half_extents;
+    // How far a point is outside the car's box, negative inside.
+    let gap = |q: DVec2| {
+        let d = q - center;
+        let (x, z) = (d.dot(right).abs() - half.x, d.dot(fwd).abs() - half.y);
+        DVec2::new(x.max(0.0), z.max(0.0)).length() + x.max(z).min(0.0)
+    };
+    let mut best = (TOUCH, Struck::Unknown);
+    for post in world.posts_near(center.x, center.y, REACH) {
+        let d = gap(post.at) - post.radius;
+        // shortcut: posts carry only their radius, so a sapling counts as a
+        // pole; carry what each post is once trees, poles and signs differ more.
+        let what = if post.radius < 0.08 {
+            Struck::Sign
+        } else if post.radius < 0.14 {
+            Struck::Pole
+        } else {
+            Struck::Tree
+        };
+        if d < best.0 {
+            best = (d, what);
+        }
+    }
+    for wall in world.walls_near(center.x, center.y, REACH) {
+        let along = wall.b - wall.a;
+        let t = ((center - wall.a).dot(along) / along.length_squared().max(1e-9)).clamp(0.0, 1.0);
+        let d = gap(wall.a + along * t);
+        if d < best.0 {
+            best = (d, Struck::Wall);
+        }
+    }
+    best.1
 }
 
 /// The synthesizer as a stereo source for the device, fed from the game:

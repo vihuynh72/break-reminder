@@ -1,0 +1,209 @@
+//! One-off knocks: the gear lever, the clutch taking up, a tire striking a
+//! curb, and hits on walls, trees, poles, signs and other cars, each a low
+//! thump with its own crack and ring.
+
+use super::dsp::*;
+use std::f32::consts::TAU;
+
+/// What a hit struck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Struck {
+    Wall,
+    Tree,
+    /// A lamp or signal pole: a hollow steel tube.
+    Pole,
+    /// A thin sign post with its sign.
+    Sign,
+    Car,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Knock {
+    t: f32,
+    /// A falling low tone: from and to Hz, its decay, s, and level.
+    thump: [f32; 4],
+    phase: f32,
+    /// A burst of noise rung through a band: its level and decay, s.
+    crack: [f32; 2],
+    band: Svf,
+    /// Up to four ringing modes: Hz, decay, s, and level.
+    modes: [[f32; 3]; 4],
+    phases: [f32; 4],
+    /// A sign or leaves rattling on after the hit: level and decay, s.
+    rattle: [f32; 2],
+    /// Left and right gains.
+    pub at: [f32; 2],
+    /// Made inside the car, such as the gear lever, rather than outside.
+    pub inside: bool,
+    /// When it has died away, s; 0 when silent.
+    end: f32,
+}
+
+impl Knock {
+    fn new(thump: [f32; 4], crack: [f32; 2], band: (f32, f32), at: [f32; 2], inside: bool) -> Self {
+        Self {
+            thump,
+            crack,
+            band: Svf::new(band.0, band.1),
+            at,
+            inside,
+            end: 6.0 * thump[2].max(crack[1]),
+            ..Default::default()
+        }
+    }
+
+    fn ring(mut self, modes: [[f32; 3]; 4], rattle: [f32; 2]) -> Self {
+        self.modes = modes;
+        self.rattle = rattle;
+        let longest = modes.iter().map(|m| m[1]).fold(rattle[1], f32::max);
+        self.end = self.end.max(5.0 * longest);
+        self
+    }
+
+    /// The gear lever clicking into its gate.
+    pub fn lever(s: f32, at: [f32; 2]) -> Self {
+        Self::new(
+            [140.0, 90.0, 0.03, 0.10 * s],
+            [0.25 * s, 0.008],
+            (1600.0, 0.9),
+            at,
+            true,
+        )
+    }
+
+    /// The clutch taking up the drive after a shift.
+    pub fn clunk(s: f32, at: [f32; 2]) -> Self {
+        Self::new(
+            [70.0, 48.0, 0.07, 0.22 * s],
+            [0.03 * s, 0.008],
+            (1600.0, 0.9),
+            at,
+            true,
+        )
+    }
+
+    /// A tire striking a curb, `s` from 0 for a gentle roll to 1 for a hard
+    /// strike: a dull thump through the car and a slap of rubber.
+    pub fn curb(s: f32, at: [f32; 2]) -> Self {
+        let pitch = 1.0 + 0.3 * s;
+        Self::new(
+            [95.0 * pitch, 55.0, 0.04 + 0.04 * s, 0.25 * s],
+            [0.35 * s * s, 0.012],
+            (450.0, 1.0),
+            at,
+            true,
+        )
+    }
+
+    /// A hit on `what`, `s` from 0 to 1.
+    pub fn hit(what: Struck, s: f32, at: [f32; 2]) -> Self {
+        let thump = [95.0, 38.0, 0.16 + 0.1 * s, 0.5 * s];
+        match what {
+            Struck::Wall | Struck::Unknown => {
+                Self::new(thump, [0.3 * s, 0.06], (900.0, 0.8), at, false)
+            }
+            // A dull wooden knock, and the crown shaking.
+            Struck::Tree => Self::new(
+                [110.0, 55.0, 0.14, 0.5 * s],
+                [0.25 * s, 0.025],
+                (1500.0, 1.5),
+                at,
+                false,
+            )
+            .ring(
+                [
+                    [220.0, 0.08, 0.2 * s],
+                    [480.0, 0.05, 0.12 * s],
+                    [0.0; 3],
+                    [0.0; 3],
+                ],
+                [0.05 * s, 0.5],
+            ),
+            // A hollow steel tube rings on.
+            Struck::Pole => Self::new(thump, [0.2 * s, 0.02], (2500.0, 1.2), at, false).ring(
+                [
+                    [310.0, 0.9, 0.10 * s],
+                    [860.0, 0.6, 0.08 * s],
+                    [1690.0, 0.4, 0.05 * s],
+                    [2780.0, 0.3, 0.03 * s],
+                ],
+                [0.0; 2],
+            ),
+            // A thin post twangs higher and the sign on it rattles.
+            Struck::Sign => Self::new(
+                [120.0, 70.0, 0.08, 0.4 * s],
+                [0.2 * s, 0.015],
+                (3000.0, 1.2),
+                at,
+                false,
+            )
+            .ring(
+                [
+                    [520.0, 0.3, 0.08 * s],
+                    [1440.0, 0.25, 0.05 * s],
+                    [2900.0, 0.2, 0.03 * s],
+                    [0.0; 3],
+                ],
+                [0.08 * s, 0.25],
+            ),
+            // Body panels drum and plastic crunches.
+            Struck::Car => Self::new(
+                [100.0, 50.0, 0.12, 0.45 * s],
+                [0.3 * s, 0.05],
+                (2200.0, 1.0),
+                at,
+                false,
+            )
+            .ring(
+                [
+                    [190.0, 0.1, 0.15 * s],
+                    [340.0, 0.08, 0.1 * s],
+                    [0.0; 3],
+                    [0.0; 3],
+                ],
+                [0.0; 2],
+            ),
+        }
+    }
+
+    /// How loud it still is, for choosing which voice makes way.
+    pub fn level(&self) -> f32 {
+        if self.end == 0.0 {
+            return 0.0;
+        }
+        self.thump[3] * exp(-self.t / self.thump[2])
+            + self.modes[0][2] * exp(-self.t / self.modes[0][1].max(1e-3))
+    }
+
+    pub fn next(&mut self, noise: &mut Noise) -> f32 {
+        if self.end == 0.0 {
+            return 0.0;
+        }
+        self.t += DT;
+        if self.t > self.end {
+            self.end = 0.0;
+            return 0.0;
+        }
+        let t = self.t;
+        let [from, to, decay, level] = self.thump;
+        let hz = to + (from - to) * exp(-t / 0.04);
+        self.phase = (self.phase + hz * DT).fract();
+        let attack = (t / 0.002).min(1.0);
+        let mut out = (TAU * self.phase).sin() * level * exp(-t / decay) * attack;
+        let n = noise.next();
+        let rattle = self.rattle[0]
+            * exp(-t / self.rattle[1].max(1e-3))
+            * (0.5 + 0.5 * (TAU * 18.0 * t).sin());
+        out += self
+            .band
+            .band(n * (self.crack[0] * exp(-t / self.crack[1]) + rattle));
+        for (mode, phase) in self.modes.iter().zip(&mut self.phases) {
+            if mode[2] > 0.0 {
+                *phase = (*phase + mode[0] * DT).fract();
+                out += (TAU * *phase).sin() * mode[2] * exp(-t / mode[1]) * attack;
+            }
+        }
+        out
+    }
+}
