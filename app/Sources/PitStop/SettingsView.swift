@@ -42,12 +42,27 @@ struct SettingsView: View {
                 }
                 Text("A window").tag(GameDisplay.window)
             }
-            Picker("Graphics", selection: $settings.quality) {
-                Text("Low").tag(Quality.low)
-                Text("Medium").tag(Quality.medium)
-                Text("High").tag(Quality.high)
+            Section("Driving") {
+                Picker("Graphics", selection: $settings.quality) {
+                    Text("Low").tag(Quality.low)
+                    Text("Medium").tag(Quality.medium)
+                    Text("High").tag(Quality.high)
+                }
+                Text("Lower it if driving feels choppy.").font(.caption).foregroundStyle(.secondary)
+                Picker("Traffic", selection: $settings.traffic) {
+                    Text("None").tag(TrafficLevel.none)
+                    Text("Light").tag(TrafficLevel.light)
+                    Text("Real").tag(TrafficLevel.real)
+                    Text("Heavy").tag(TrafficLevel.heavy)
+                }
+                Slider(value: $settings.volume, in: 0...1) { Text("Volume") }
+                Toggle("Anti-lock brakes", isOn: $settings.abs)
+                Toggle("Traction control", isOn: $settings.tractionControl)
+                Toggle("Steering helper", isOn: $settings.steerAssist)
+                Text("Eases the keys in and limits the lock at speed.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Automatic clutch", isOn: $settings.autoClutch)
+                Text("Off means you work the clutch yourself.").font(.caption).foregroundStyle(.secondary)
             }
-            Text("Lower it if driving feels choppy.").font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .frame(width: 460)

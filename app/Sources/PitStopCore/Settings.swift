@@ -17,11 +17,31 @@ public struct Settings: Codable, Equatable, Sendable {
     public var workingHours: WorkingHours?
     public var display = GameDisplay.pointer
     public var quality = Quality.medium
+    public var traffic = TrafficLevel.real
+    /// 0 to 1.
+    public var volume = 1.0
+    public var abs = true
+    public var tractionControl = true
+    public var steerAssist = true
+    public var autoClutch = true
 
     public static let snoozeLength: TimeInterval = 5 * 60
     public static let snoozes = 2
 
     public init() {}
+
+    /// What the game is told before each break.
+    public var forGame: GameSettings {
+        var game = GameSettings()
+        game.traffic = traffic
+        game.volume = volume
+        game.abs = abs
+        game.tractionControl = tractionControl
+        game.steerAssist = steerAssist
+        game.autoClutch = autoClutch
+        game.quality = quality
+        return game
+    }
 }
 
 public struct WorkingHours: Codable, Equatable, Sendable {

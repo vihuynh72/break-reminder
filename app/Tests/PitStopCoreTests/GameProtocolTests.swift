@@ -30,6 +30,26 @@ final class GameProtocolTests: XCTestCase {
         XCTAssertFalse(line.contains("\n"))
     }
 
+    func testStoredSettingsReachTheMessage() throws {
+        for traffic in [TrafficLevel.none, .light, .real, .heavy] {
+            var settings = Settings()
+            settings.traffic = traffic
+            settings.volume = 0.5
+            settings.abs = false
+            settings.tractionControl = false
+            settings.steerAssist = false
+            settings.autoClutch = false
+            let line = try ToGame.settings(settings.forGame).line()
+            for part in [
+                #""traffic":"\#(traffic.rawValue)""#, #""volume":0.5"#, #""abs":false"#,
+                #""traction_control":false"#, #""steer_assist":false"#, #""auto_clutch":false"#,
+                #""quality":"medium""#,
+            ] {
+                XCTAssertTrue(line.contains(part), "\(part) missing from \(line)")
+            }
+        }
+    }
+
     func testEncodesEachQuality() throws {
         for quality in Quality.allCases {
             var settings = GameSettings()
