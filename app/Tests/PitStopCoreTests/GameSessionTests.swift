@@ -108,7 +108,7 @@ final class GameSessionTests: XCTestCase {
 
     func testLocatesExecutable() throws {
         let app = folder.appendingPathComponent("Pit Stop.app")
-        let helper = app.appendingPathComponent("Contents/Helpers/pitstop-game")
+        let helper = app.appendingPathComponent("Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game")
         try FileManager.default.createDirectory(
             at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: helper)

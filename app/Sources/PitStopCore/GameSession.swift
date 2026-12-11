@@ -28,13 +28,13 @@ public final class GameSession {
         signal(SIGPIPE, SIG_IGN)
     }
 
-    /// `PITSTOP_GAME` for development, else `Contents/Helpers/pitstop-game` in the app bundle.
+    /// `PITSTOP_GAME` for development, else the game's own agent app inside the app bundle.
     public static func locate(
         bundleURL: URL = Bundle.main.bundleURL,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
         if let path = environment["PITSTOP_GAME"] { return URL(fileURLWithPath: path) }
-        let helper = bundleURL.appendingPathComponent("Contents/Helpers/pitstop-game")
+        let helper = bundleURL.appendingPathComponent("Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game")
         return FileManager.default.fileExists(atPath: helper.path) ? helper : nil
     }
 

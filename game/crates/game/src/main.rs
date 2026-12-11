@@ -169,8 +169,8 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    // `assets` sits in the app bundle's Contents/Resources, beside the
-    // game's Contents/Helpers, or else in the repo.
+    // `assets` sits in the game's app bundle, in Contents/Resources beside
+    // its Contents/MacOS, or else in the repo.
     let bundled = std::env::current_exe().map(|exe| exe.with_file_name("../Resources/assets"));
     let assets = match bundled {
         Ok(dir) if dir.is_dir() => dir.display().to_string(),
