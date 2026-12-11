@@ -273,17 +273,26 @@ mod tests {
     use super::*;
     use bevy::math::DVec2;
     use pitstop_map::{
-        fixtures::grid_city,
-        street::LIFT,
-        tile::{Building, HeightGrid, Tile},
+        fixtures::shaped_city,
+        graph::RoadClass,
+        street::{LIFT, WALK},
+        tile::{tile_of, Building, HeightGrid, Tile, Tree, TreeKind},
     };
     use std::f64::consts::{FRAC_PI_2, PI};
     use std::sync::Arc;
 
-    /// A small city on flat ground at height 0, nothing beyond, with
-    /// `buildings` in the tile north-west of the origin.
-    fn city(buildings: Vec<Building>) -> (Arc<RoadGraph>, LaneIndex, WorldGround) {
-        let graph = Arc::new(grid_city(3));
+    const MPH: f64 = 0.44704;
+    const DT: f64 = 1.0 / 60.0;
+
+    /// A small city of arterial streets on flat ground at height 0, nothing
+    /// beyond, with `buildings` in the tile north-west of the origin and
+    /// trees 9 m tall at `trees`.
+    fn city(buildings: Vec<Building>, trees: &[DVec3]) -> (Arc<RoadGraph>, LaneIndex, WorldGround) {
+        let mut graph = shaped_city(3);
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Arterial;
+        }
+        let graph = Arc::new(graph);
         let lanes = LaneIndex::new(&graph);
         let mut world = WorldGround::new(graph.clone());
         for (tx, tz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
@@ -300,7 +309,16 @@ mod tests {
                 } else {
                     Vec::new()
                 },
-                trees: Vec::new(),
+                trees: trees
+                    .iter()
+                    .filter(|p| tile_of(p.x, p.z) == (tx, tz))
+                    .map(|&pos| Tree {
+                        pos,
+                        height: 9.0,
+                        crown: 6.0,
+                        kind: TreeKind::Broadleaf,
+                    })
+                    .collect(),
                 lights: Vec::new(),
                 areas: Vec::new(),
                 rails: Vec::new(),
@@ -309,9 +327,201 @@ mod tests {
         (graph, lanes, world)
     }
 
+    /// One step of a logged run: seconds, speed (m/s), height of the center
+    /// of mass (m), pitch nose up and roll right side up (degrees), the
+    /// change of velocity over the step (m/s²) and the wheels on the ground.
+    #[derive(Debug, Clone, Copy)]
+    struct Sample {
+        t: f64,
+        speed: f64,
+        height: f64,
+        pitch: f64,
+        roll: f64,
+        jolt: f64,
+        grounded: usize,
+        pos: DVec3,
+        yaw: f64,
+    }
+
+    /// Sets the car rolling at `speed` from `from` toward `dir`, in `gear`,
+    /// then drives on for `seconds`, holding that line and speed until
+    /// `brake_after` meters along it, then braking. Returns every step.
+    #[allow(clippy::too_many_arguments)]
+    fn drive_line(
+        (graph, lanes, world): &(Arc<RoadGraph>, LaneIndex, WorldGround),
+        from: DVec3,
+        dir: DVec3,
+        speed: f64,
+        gear: i8,
+        seconds: f64,
+        brake_after: f64,
+    ) -> Vec<Sample> {
+        let mut player = Player::new(world.settle(from), route::yaw_of(dir));
+        player.assists.auto_shift = true;
+        player.step(DT, Controls::default(), world, lanes, graph);
+        let cg = player.now.pos + player.now.rot * DVec3::Y * player.spec.cg_height;
+        let mass = player.spec.mass;
+        player.car.apply_impulse(dir * speed * mass, cg);
+        let right = DVec3::new(-dir.z, 0.0, dir.x);
+        let mut run = Vec::new();
+        for i in 0..(seconds / DT) as usize {
+            let t = player.now;
+            let off = (t.pos - from).dot(right);
+            let turned = route::yaw_of(t.rot * DVec3::NEG_Z) - route::yaw_of(dir);
+            let turned = (turned + PI).rem_euclid(2.0 * PI) - PI;
+            let braking = (t.pos - from).dot(dir) > brake_after;
+            let controls = Controls {
+                throttle: if braking {
+                    0.0
+                } else {
+                    (0.3 + 0.5 * (speed - t.speed)).clamp(0.0, 1.0)
+                },
+                brake: if braking { 1.0 } else { 0.0 },
+                steer: (0.3 * off - 1.5 * turned).clamp(-1.0, 1.0),
+                gear: Some(gear),
+                ..Default::default()
+            };
+            player.step(DT, controls, world, lanes, graph);
+            let now = player.now;
+            let fwd = now.rot * DVec3::NEG_Z;
+            let side = now.rot * DVec3::X;
+            run.push(Sample {
+                t: i as f64 * DT,
+                speed: now.speed,
+                height: (now.pos + now.rot * DVec3::Y * player.spec.cg_height).y,
+                pitch: fwd.y.asin().to_degrees(),
+                roll: -side.y.asin().to_degrees(),
+                jolt: (now.vel - t.vel).length() / DT,
+                grounded: now.wheels.iter().filter(|w| w.contact).count(),
+                pos: now.pos,
+                yaw: player.yaw(),
+            });
+        }
+        run
+    }
+
+    /// Writes a run to `<PITSTOP_RUNS>/<name>.csv` when that is set.
+    fn log(name: &str, run: &[Sample]) {
+        let Some(dir) = std::env::var_os("PITSTOP_RUNS") else {
+            return;
+        };
+        let mut csv =
+            String::from("t,speed_mph,cg_height,pitch_deg,roll_deg,jolt,wheels_down,x,z\n");
+        for s in run {
+            csv += &format!(
+                "{:.3},{:.2},{:.3},{:.2},{:.2},{:.1},{},{:.2},{:.2}\n",
+                s.t,
+                s.speed / MPH,
+                s.height,
+                s.pitch,
+                s.roll,
+                s.jolt,
+                s.grounded,
+                s.pos.x,
+                s.pos.z
+            );
+        }
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.csv")), csv).unwrap();
+    }
+
+    #[test]
+    fn climbs_a_curb_with_a_thump_and_is_thrown_by_it_fast() {
+        // West along z = -61.65 into the T where the street from the east
+        // ends at x = -180; the walk round its far side starts at x = -188.
+        let city = city(Vec::new(), &[]);
+        let dir = DVec3::NEG_X;
+        let cg = pitstop_vehicle::coupe90().cg_height;
+        for (mph, gear) in [(5.0, 1), (20.0, 2), (50.0, 3)] {
+            // From the end of the lane, 18 m short of the curb, until the
+            // front wheels are 3 m onto the walk, then braking.
+            let speed = mph * MPH;
+            let from = DVec3::new(-170.0, 0.0, -61.65);
+            let seconds = 18.0 / speed + 3.0;
+            let run = drive_line(&city, from, dir, speed, gear, seconds, 18.0 + 1.8);
+            log(&format!("fixture_curb_{mph}mph"), &run);
+            let top = run.iter().map(|s| s.height).fold(0.0, f64::max);
+            let jolt = run[60..].iter().map(|s| s.jolt).fold(0.0, f64::max);
+            let tilt = run
+                .iter()
+                .map(|s| s.pitch.abs().max(s.roll.abs()))
+                .fold(0.0, f64::max);
+            assert!(top > WALK + cg - 0.05, "{mph} mph: never got up, {top}");
+            assert!(tilt < 25.0, "{mph} mph: tipped {tilt} degrees");
+            if mph < 10.0 {
+                // A thump, too soft to sound as a hit, and no hop; stopped on the walk.
+                let end = run.last().unwrap().height;
+                assert!((end - WALK - cg).abs() < 0.03, "{mph} mph: ends at {end}");
+                assert!(jolt < 30.0, "{mph} mph: jolt {jolt}");
+                assert!(
+                    run.iter().all(|s| s.grounded >= 3),
+                    "{mph} mph: a wheel left the ground"
+                );
+                assert!(top < WALK + cg + 0.1, "{mph} mph: rose to {top}");
+            } else {
+                // Thrown: every wheel off the ground for a moment.
+                assert!(
+                    run.iter().any(|s| s.grounded == 0),
+                    "{mph} mph: never left the ground"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rides_steadily_with_two_wheels_on_the_walk() {
+        // East along the street at z = -180, its south curb at z = -176.7:
+        // the right wheels on the walk, the left ones in the gutter.
+        let city = city(Vec::new(), &[]);
+        let from = DVec3::new(-160.0, 0.0, -176.7 + 0.05);
+        let run = drive_line(&city, from, DVec3::X, 10.0, 2, 8.0, 85.0);
+        log("fixture_two_wheels_up", &run);
+        let steady = &run[120..420];
+        let (lo, hi) = steady.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| {
+            (lo.min(s.roll), hi.max(s.roll))
+        });
+        // Leaning left by the curb's height over the track, and holding it.
+        let lean = (WALK - LIFT).atan2(1.52).to_degrees();
+        assert!(
+            (lo + lean).abs() < 1.5 && hi - lo < 1.0,
+            "roll from {lo} to {hi}"
+        );
+        assert!(steady.iter().all(|s| s.grounded == 4));
+        assert!(steady.iter().all(|s| (s.speed - 10.0).abs() < 1.0));
+    }
+
+    #[test]
+    fn trees_stop_the_car_or_turn_it_aside() {
+        // A tree in the eastbound lane of the street at z = -180.
+        let tree = DVec3::new(-100.0, 0.0, -178.35);
+        let city = city(Vec::new(), &[tree]);
+        for mph in [20.0, 60.0] {
+            for (offset, held) in [(0.0, true), (0.5, true), (1.05, false)] {
+                // A second to settle at speed before the hit.
+                let from = tree + DVec3::new(-5.0 - mph * MPH, 0.0, offset);
+                let run = drive_line(&city, from, DVec3::X, mph * MPH, 3, 3.0, 1e9);
+                log(&format!("fixture_tree_{mph}mph_{offset}m"), &run);
+                // Hits as a jolt the sound hears, without tipping over.
+                let jolt = run.iter().map(|s| s.jolt).fold(0.0, f64::max);
+                assert!(jolt > 100.0, "{mph} mph, {offset} m: jolt {jolt}");
+                assert!(run
+                    .iter()
+                    .all(|s| s.pitch.abs() < 20.0 && s.roll.abs() < 20.0));
+                let slowest = run.iter().map(|s| s.speed).fold(f64::MAX, f64::min);
+                if held {
+                    assert!(
+                        slowest < 3.0,
+                        "{mph} mph, {offset} m: slowed only to {slowest}"
+                    );
+                } else {
+                    assert!(slowest > 0.3 * mph * MPH, "{mph} mph, {offset} m: stopped");
+                }
+            }
+        }
+    }
+
     #[test]
     fn off_map_recovers() {
-        let (graph, lanes, world) = city(Vec::new());
+        let (graph, lanes, world) = city(Vec::new(), &[]);
         // Driven off the east edge of the map: it falls for half a second,
         // then stands at rest on the nearest lane.
         let mut player = Player::new(DVec3::new(600.0, 0.0, 20.0), 0.0);
@@ -354,13 +564,16 @@ mod tests {
             (-66.0, -80.0),
             (-160.0, -80.0),
         ];
-        let (graph, lanes, world) = city(vec![Building {
-            footprint: footprint.map(|(x, z)| DVec2::new(x, z)).to_vec(),
-            base_y: 0.0,
-            height: 20.0,
-            kind: Default::default(),
-            name: None,
-        }]);
+        let (graph, lanes, world) = city(
+            vec![Building {
+                footprint: footprint.map(|(x, z)| DVec2::new(x, z)).to_vec(),
+                base_y: 0.0,
+                height: 20.0,
+                kind: Default::default(),
+                name: None,
+            }],
+            &[],
+        );
         let from_lane = |pos: DVec3, yaw: f64| {
             let mut player = Player::new(pos, yaw);
             for _ in 0..60 {
@@ -383,5 +596,192 @@ mod tests {
         let curb = lane.path[0] + DVec3::new(40.0, 0.5, 0.45);
         let (pos, _) = from_lane(curb, -FRAC_PI_2);
         assert!(pos.distance(curb.with_y(LIFT)) < 0.05, "{pos}");
+    }
+
+    /// On the map pack at `PITSTOP_PACK`, logs to `PITSTOP_RUNS` climbing a
+    /// curb at 5, 20 and 50 mph straight across a T junction, and hitting a
+    /// street tree at 20 and 60 mph square on and off its middle, and a
+    /// signal pole; and leaves a save of where each run ended, for pictures.
+    #[test]
+    #[ignore]
+    fn downtown_runs() {
+        use pitstop_core::save::{self, SaveFile};
+        use pitstop_map::{graph::NodeId, pack::Pack, street::Walks};
+        let pack = Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let out = std::path::PathBuf::from(std::env::var("PITSTOP_RUNS").unwrap());
+        let setup = |at: DVec3| {
+            let mut world = WorldGround::new(graph.clone());
+            let (cx, cz) = tile_of(at.x, at.z);
+            for tile in (cx - 1..=cx + 1)
+                .flat_map(|tx| (cz - 1..=cz + 1).map(move |tz| (tx, tz)))
+                .filter_map(|(tx, tz)| pack.tile(tx, tz))
+            {
+                let start = std::time::Instant::now();
+                world.add(&tile);
+                eprintln!(
+                    "tile ({}, {}) added in {:?}",
+                    tile.tx,
+                    tile.tz,
+                    start.elapsed()
+                );
+            }
+            (graph.clone(), LaneIndex::new(&graph), world)
+        };
+        let keep = |name: &str, run: &[Sample]| {
+            log(name, run);
+            let end = run.last().unwrap();
+            let file = SaveFile {
+                version: 1,
+                car: "coupe90".into(),
+                pos: end.pos.to_array(),
+                yaw: end.yaw,
+                gear: 0,
+                odometer_m: 0.0,
+            };
+            save::store(&out.join(format!("{name}.json")), &file).unwrap();
+            let rise = run.iter().map(|s| s.height).fold(0.0, f64::max) - run[0].height;
+            let jolt = run.iter().skip(60).map(|s| s.jolt).fold(0.0, f64::max);
+            let tilt = run.iter().map(|s| s.pitch.abs().max(s.roll.abs()));
+            let air = run.iter().filter(|s| s.grounded == 0).count() as f64 * DT;
+            eprintln!(
+                "{name}: from {:.1} mph, body up {rise:.2} m, {air:.2} s in the air, \
+                 tilt {:.1} degrees, jolt {jolt:.0} m/s2, ends at {:.1} mph",
+                run[59.min(run.len() - 1)].speed / MPH,
+                tilt.fold(0.0, f64::max),
+                end.speed / MPH
+            );
+        };
+        // Leaving node `id` along segment `s`, its direction.
+        let leaving = |id: NodeId, s: u32| {
+            let segment = &graph.segments[s as usize];
+            let line = &segment.centerline;
+            let (a, b) = if segment.from == id {
+                (line[0], line[1])
+            } else {
+                (line[line.len() - 1], line[line.len() - 2])
+            };
+            (b - a).with_y(0.0).normalize()
+        };
+        let rule = Walks::new(&graph);
+        // A T junction of two-way streets with walks, the stem straight for 40 m.
+        let (node, stem) = (0..graph.nodes.len() as NodeId)
+            .filter(|&id| graph.nodes[id as usize].segments.len() == 3)
+            .find_map(|id| {
+                let arms = &graph.nodes[id as usize].segments;
+                let d: Vec<DVec3> = arms.iter().map(|&s| leaving(id, s)).collect();
+                let walks = arms
+                    .iter()
+                    .all(|&s| rule.of(&graph.segments[s as usize]).is_some());
+                (0..3).find_map(|k| {
+                    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                    let stem = &graph.segments[arms[k] as usize];
+                    let line = &stem.centerline;
+                    let e = if stem.from == id {
+                        line[0]
+                    } else {
+                        line[line.len() - 1]
+                    };
+                    let far = line.iter().any(|p| p.distance(e) > 45.0);
+                    let straight = far
+                        && line
+                            .iter()
+                            .filter(|p| p.distance(e) < 45.0)
+                            .all(|&p| (p - e).with_y(0.0).cross(d[k]).length() < 0.5);
+                    let t = d[i].dot(d[j]) < -0.95 && d[k].dot(d[i]).abs() < 0.2;
+                    (walks && straight && t && !stem.oneway).then_some((id, arms[k]))
+                })
+            })
+            .expect("a T junction");
+        let at = graph.nodes[node as usize].pos;
+        let dir = -leaving(node, stem);
+        let segment = &graph.segments[stem as usize];
+        let lane = if segment.to == node {
+            segment.lanes_fwd[0]
+        } else {
+            segment.lanes_back[0]
+        };
+        let path = &graph.lanes[lane as usize].path;
+        let end = path[path.len() - 1];
+        eprintln!("T junction at {at}, arriving along {dir}");
+        let city = setup(at);
+        for (mph, gear) in [(5.0, 1), (20.0, 2), (50.0, 3)] {
+            let speed: f64 = mph * MPH;
+            let from = end - dir * (8.0 + speed);
+            let seconds = (40.0 / speed).min(8.0) + 2.0;
+            // Braking once 25 m past the end of the lane.
+            let run = drive_line(&city, from, dir, speed, gear, seconds, 33.0 + speed);
+            keep(&format!("downtown_curb_{mph}mph"), &run);
+        }
+
+        // Along the stem toward the junction with the right wheels on the
+        // walk at 10 mph, and parked beside its curb.
+        let right = DVec3::new(-dir.z, 0.0, dir.x);
+        let line = &segment.centerline;
+        let middle = if segment.to == node {
+            line[line.len() - 1]
+        } else {
+            line[0]
+        };
+        let curb = middle - dir * 45.0 + right * f64::from(segment.width) / 2.0;
+        let start = std::time::Instant::now();
+        let run = drive_line(&city, curb + right * 0.05, dir, 10.0 * MPH, 2, 4.0, 1e9);
+        eprintln!(
+            "a step with two wheels on the walk takes {:?}",
+            start.elapsed() / run.len() as u32
+        );
+        keep("downtown_two_wheels_up", &run);
+        let run = drive_line(&city, curb - right * 1.05, dir, 0.0, 1, 1.0, 0.0);
+        keep("downtown_parked_at_curb", &run);
+
+        // A street tree, and a signal pole, with nothing else within 1.5 m
+        // of a line 35 m long up to it along the street, and no wall near.
+        let (cx, cz) = tile_of(at.x, at.z);
+        let trees: Vec<DVec3> = (cx - 1..=cx + 1)
+            .flat_map(|tx| (cz - 1..=cz + 1).map(move |tz| (tx, tz)))
+            .filter_map(|(tx, tz)| pack.tile(tx, tz))
+            .flat_map(|t| t.trees.into_iter().map(|t| t.pos))
+            .collect();
+        let nodes: Vec<NodeId> = (0..graph.nodes.len() as NodeId).collect();
+        let poles: Vec<DVec3> = crate::world::signals::heads(&graph, &nodes, DVec3::ZERO)
+            .into_iter()
+            .map(|h| h.base.as_dvec3())
+            .collect();
+        let world = &city.2;
+        let clear = |from: DVec3, to: DVec3| {
+            (0..=35).all(|k| {
+                let p = from.lerp(to, f64::from(k) / 35.0);
+                let own = usize::from(p.distance(to) < 3.0);
+                world.walls_near(p.x, p.z, 2.6).is_empty()
+                    && world.posts_near(p.x, p.z, 1.5).len() <= own
+            })
+        };
+        for (kind, list, hits) in [
+            (
+                "tree",
+                &trees,
+                &[(20.0, 0.0), (20.0, 0.7), (60.0, 0.0), (60.0, 0.7)][..],
+            ),
+            ("signal_pole", &poles, &[(20.0, 0.0)][..]),
+        ] {
+            let found = list.iter().find_map(|&p| {
+                let (lane, along) = city.1.nearest(p, 0.0)?;
+                let (q, d) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
+                let d = d.with_y(0.0).normalize();
+                let near = q.with_y(0.0).distance(p.with_y(0.0)) < 4.5;
+                (near && tile_of(p.x, p.z) == (cx, cz) && clear(p - d * 35.0, p)).then_some((p, d))
+            });
+            let Some((p, d)) = found else {
+                eprintln!("no {kind} with a clear run up");
+                continue;
+            };
+            eprintln!("{kind} at {p}, driven at along {d}");
+            for &(mph, offset) in hits {
+                let speed: f64 = mph * MPH;
+                let target = p + DVec3::new(-d.z, 0.0, d.x) * offset;
+                let run = drive_line(&city, target - d * (6.0 + speed), d, speed, 3, 3.0, 1e9);
+                keep(&format!("downtown_{kind}_{mph}mph_{offset}m"), &run);
+            }
+        }
     }
 }
