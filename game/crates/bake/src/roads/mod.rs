@@ -5,12 +5,15 @@
 //! shapes overlapped at downtown's complex junctions.
 
 mod connections;
+mod controls;
 mod geom;
 mod intersections;
 mod lanes;
 mod topology;
 mod ways;
 
+#[cfg(test)]
+mod check;
 #[cfg(test)]
 mod svg;
 
@@ -212,6 +215,7 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
     }
 
     connections::connect(&mut graph, &ctx, &raw.osm);
+    controls::assign(&mut graph, &ctx, &raw.osm);
     graph
 }
 
