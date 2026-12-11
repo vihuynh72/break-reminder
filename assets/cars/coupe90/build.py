@@ -1,6 +1,10 @@
 """Rebuild the coupe90 model and export coupe90.glb next to this script.
 
     blender -b -P assets/cars/coupe90/build.py
+
+glTF: meters, y up, the car faces -z, origin on the ground under the middle
+of the wheelbase. driver_eye is an empty at the eye point the mirrors are
+aimed from.
 """
 import os
 import sys
@@ -12,8 +16,11 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
 import body  # noqa: E402
+import cabin  # noqa: E402
+import cockpit  # noqa: E402
 import common  # noqa: E402
 import details  # noqa: E402
+import gauges  # noqa: E402
 import glass_lights  # noqa: E402
 import mirrors  # noqa: E402
 import wheels  # noqa: E402
@@ -29,17 +36,24 @@ def build():
     glass, lamps, lamp_parts = glass_lights.build(shell, ref, M)
     wing, detail_parts = details.build(ref, M)
     quads, mirror_out, mirror_in = mirrors.build(M)
+    dials, needles = gauges.build(M)
+    dash_parts, steering, lever = cockpit.build(M)
+    trim = cabin.build(ref, M)
     common.join("body", [shell] + calipers + lamp_parts + detail_parts + mirror_out)
-    common.join("interior", mirror_in)
+    common.join("interior", mirror_in + dials + dash_parts + trim)
     bpy.data.objects.remove(ref)
+    eye = common.link(bpy.data.objects.new("driver_eye", None))
+    eye.location = common.EYE
 
 
 def export(path=os.path.join(HERE, "coupe90.glb")):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_yup=True,
                               export_apply=True, export_texcoords=True, export_normals=True,
-                              export_materials="EXPORT", export_cameras=False, export_lights=False)
+                              export_materials="EXPORT", export_cameras=False, export_lights=False,
+                              export_extras=True)
     tris = sum(common.tri_count(o) for o in bpy.data.objects if o.type == "MESH")
     print(f"exported {path}: {tris} triangles")
+    print("nodes:", " ".join(sorted(o.name for o in bpy.data.objects)))
 
 
 if __name__ == "__main__":

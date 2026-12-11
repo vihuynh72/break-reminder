@@ -99,6 +99,10 @@ def camera(name, loc, target, angle=None, lens=None, ortho=None, res=(1280, 720)
 
 def main():
     build.build()
+    # Cull back faces like the game does, so inward faces and gaps show as holes.
+    for m in bpy.data.materials:
+        if m.name != "glass":
+            m.use_backface_culling = True
     stage()
     tgt = (0, 0.05, 0.55)
     if "ext" in VIEWS:
@@ -135,11 +139,19 @@ def main():
         camera("wire_cabin", (2.4, 0.6, 2.2), (0, -0.4, 0.95), lens=40)
         bpy.data.objects.remove(w)
     if "cockpit" in VIEWS:
+        # A soft fill under the roof so the dark trim can be judged; the game lights it its own way.
+        fill = bpy.data.lights.new("fill", "AREA")
+        fill.energy, fill.size = 25, 0.8
+        link(bpy.data.objects.new("fill", fill)).location = (0, -0.4, 1.15)
         e = EYE
+        ob = bpy.data.objects
         camera("cockpit_forward", e, e + Vector((0, 1, -0.05)), angle=70)
-        camera("cockpit_left_mirror", e, (-0.98, 0.42, 0.96), angle=30)
-        camera("cockpit_right_mirror", e, (0.98, 0.42, 0.96), angle=30)
-        camera("cockpit_dials", e + Vector((0.05, 0.05, 0.0)), (-0.18, 0.0, 0.78), angle=55)
+        camera("cockpit_left_mirror", e, ob["mirror_left"].location, angle=28)
+        camera("cockpit_right_mirror", e, ob["mirror_right"].location, angle=28)
+        camera("cockpit_dials", e, (-0.20, -0.05, 0.62), angle=60)
+        camera("cockpit_behind", e + Vector((0.3, 0.2, 0.0)), e + Vector((0.3, -1, -0.1)), angle=70)
+        camera("cockpit_dials_zoom", e, ob["needle_tach"].location, angle=16)
+        camera("cockpit_lever_zoom", e, ob["gear_lever"].location + Vector((0, 0, 0.19)), angle=9)
 
 
 main()
