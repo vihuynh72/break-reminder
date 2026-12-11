@@ -10,6 +10,7 @@
 mod camera;
 mod clock;
 mod ground;
+mod input;
 mod ipc;
 mod origin;
 mod world;
