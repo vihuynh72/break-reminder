@@ -129,15 +129,14 @@ pub fn load(args: &Args) -> Result<Raw, String> {
     })
 }
 
-/// Writes the pack for `raw` to `args.out` and returns its tiles. A failure
-/// leaves `args.out` as it was.
-pub fn write_pack(raw: &Raw, args: &Args) -> Result<Vec<Tile>, String> {
+/// Writes the pack for `raw` to `args.out` and returns its road graph and
+/// tiles. A failure leaves `args.out` as it was.
+pub fn write_pack(raw: &Raw, args: &Args) -> Result<(RoadGraph, Vec<Tile>), String> {
     if raw.dem.cols < 2 || raw.dem.rows < 2 {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
     let tiles = tiles::build(raw, &args.bbox);
-    // Roads: this becomes `roads::build_graph(raw)` when the roads module lands.
-    let graph = RoadGraph::default();
+    let graph = roads::build_graph(raw);
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),
@@ -148,7 +147,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Vec<Tile>, String> {
         tiles.iter().try_for_each(|tile| write_tile(dir, tile))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;
-    Ok(tiles)
+    Ok((graph, tiles))
 }
 
 /// Runs `build` on an empty folder beside `out`, then puts that folder in

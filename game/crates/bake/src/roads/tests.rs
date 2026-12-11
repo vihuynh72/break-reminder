@@ -232,6 +232,55 @@ fn every_lane_leads_somewhere() {
 }
 
 #[test]
+fn lanes_lie_on_terrain() {
+    use pitstop_core::{geo::to_latlon, ground::Ground};
+    use pitstop_map::{ground::MapGround, pack::Pack};
+
+    // The town on ground rising 1 m per 100 m east and 0.5 m per 100 m south.
+    let mut raw = town();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let p = dem.origin + DVec2::new((k % dem.cols) as f64, (k / dem.cols) as f64) * dem.spacing;
+        *h = (20.0 + 0.01 * p.x + 0.005 * p.y) as f32;
+    }
+    let ((n, w), (s, e)) = (
+        to_latlon(DVec2::splat(-250.0)),
+        to_latlon(DVec2::splat(250.0)),
+    );
+    let out = std::env::temp_dir().join(format!("pitstop-bake-lanes-{}", std::process::id()));
+    let args = crate::Args {
+        area: "downtown".into(),
+        out: out.clone(),
+        bbox: crate::Bbox { s, w, n, e },
+        cache: std::path::PathBuf::new(),
+        offline: true,
+    };
+    crate::write_pack(&raw, &args).unwrap();
+
+    let pack = Pack::open(&out).unwrap();
+    let graph = pack.graph();
+    let mut ground = MapGround::new(graph.clone());
+    for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+        ground.add_tile(&pack.tile(tx, tz).unwrap());
+    }
+    let points: Vec<_> = graph
+        .lanes
+        .iter()
+        .flat_map(|l| l.path.iter().step_by(3))
+        .collect();
+    assert!(points.len() > 100);
+    for p in points {
+        let terrain = ground.contact(p.x, p.z, p.y).unwrap().height;
+        assert!(
+            (p.y - terrain).abs() < 0.3,
+            "lane at {p} is {} m off",
+            p.y - terrain
+        );
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn graph_is_one_component() {
     assert!(check::reachable_share(&build_graph(&town())) >= 0.98);
 }
