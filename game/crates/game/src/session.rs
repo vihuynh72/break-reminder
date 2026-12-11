@@ -9,7 +9,7 @@ use crate::ipc::{self, Received};
 use crate::origin::WorldPos;
 use crate::world::Roads;
 use crate::{route, save};
-use bevy::{math::DVec3, prelude::*};
+use bevy::{input::InputSystems, math::DVec3, prelude::*};
 use pitstop_core::ipc::{FromGame, Mode, ParkReason, ToGame};
 use pitstop_vehicle::Assists;
 
@@ -81,6 +81,13 @@ impl Session {
         }
     }
 
+    /// Command-Q: any drive ends at once, the car saved where it stands.
+    pub fn quit_now(&mut self) {
+        if !matches!(self.phase, Phase::Over(_)) {
+            self.phase = Phase::Over(ParkReason::Quit);
+        }
+    }
+
     /// Moves on to `now` with the car's ground point at `car`, `parked` when
     /// it is at rest with the handbrake on. `spot` marks where to park.
     pub fn tick(&mut self, now: f64, car: DVec3, parked: bool, spot: impl FnOnce() -> Spot) {
@@ -106,7 +113,32 @@ pub struct SessionPlugin;
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Session>()
+            .add_systems(PreUpdate, command_keys.after(InputSystems))
             .add_systems(Update, (receive, advance).chain());
+    }
+}
+
+/// The time since startup on `Time<Real>`'s own base, read now. The frame
+/// that wakes a resting game still carries the time it went to rest, and a
+/// break timed from that would be over before it began.
+pub fn now(time: &Time<Real>) -> f64 {
+    time.startup().elapsed().as_secs_f64()
+}
+
+/// With Command held the keys do not drive: Command-Q ends the drive, and
+/// any other Command key, such as -H or -M, does nothing. The game has no
+/// menu to take them (see `place`).
+fn command_keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut session: ResMut<Session>) {
+    const COMMAND: [KeyCode; 2] = [KeyCode::SuperLeft, KeyCode::SuperRight];
+    if !keys.any_pressed(COMMAND) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyQ) {
+        session.quit_now();
+    }
+    let held: Vec<KeyCode> = keys.get_pressed().copied().collect();
+    for key in held.into_iter().filter(|k| !COMMAND.contains(k)) {
+        keys.reset(key);
     }
 }
 
@@ -139,13 +171,6 @@ fn receive(
     }
 }
 
-/// The time since startup on `Time<Real>`'s own base, read now. The frame
-/// that wakes a resting game still carries the time it went to rest, and a
-/// break timed from that would be over before it began.
-fn now(time: &Time<Real>) -> f64 {
-    time.startup().elapsed().as_secs_f64()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn advance(
     mut commands: Commands,
@@ -157,11 +182,14 @@ fn advance(
     mut player: ResMut<Player>,
     (world, lanes, roads): (Res<WorldGround>, Res<Lanes>, Res<Roads>),
     mut exit: MessageWriter<AppExit>,
+    mut seen: Local<Option<Phase>>,
 ) {
+    // The phase this saw last, so a drive ended elsewhere since, by Esc or
+    // Command-Q, is wound up here too.
+    let before = seen.unwrap_or(session.phase);
     if keys.just_pressed(KeyCode::Escape) {
         session.quit();
     }
-    let before = session.phase;
     let spot = || {
         let (pos, yaw) = lanes.0.nearest(player.now.pos, player.yaw()).map_or(
             (player.now.pos, player.yaw()),
@@ -177,6 +205,7 @@ fn advance(
     };
     let (now, at, parked) = (now(&time), player.now.pos, player.parked());
     session.tick(now, at, parked, spot);
+    *seen = Some(session.phase);
     match (before, session.phase) {
         (Phase::Driving { .. }, Phase::Parking { spot, .. }) => {
             // A glowing bay at the curb.
@@ -268,5 +297,48 @@ mod tests {
         s.show(Mode::Break, 300, 300, 0.0);
         s.quit();
         assert_eq!(s.phase, Phase::Driving { ends: 300.0 });
+    }
+
+    #[test]
+    fn command_q_ends_a_break_and_other_command_keys_do_nothing() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Session>()
+            .add_systems(Update, command_keys);
+        app.world_mut()
+            .resource_mut::<Session>()
+            .show(Mode::Break, 300, 300, 0.0);
+        let press = |app: &mut App, keys: &[KeyCode]| {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            keys.iter().for_each(|&k| input.press(k));
+            app.update();
+        };
+        // Command-H and -M neither hide anything nor honk, and W alone drives.
+        press(
+            &mut app,
+            &[KeyCode::SuperLeft, KeyCode::KeyH, KeyCode::KeyM],
+        );
+        let input = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!input.pressed(KeyCode::KeyH) && !input.pressed(KeyCode::KeyM));
+        press(&mut app, &[KeyCode::KeyW]);
+        assert!(app
+            .world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW));
+        assert_eq!(
+            app.world().resource::<Session>().phase,
+            Phase::Driving { ends: 300.0 }
+        );
+        // Command-Q ends it, and does not shift down on the way.
+        press(&mut app, &[KeyCode::SuperRight, KeyCode::KeyQ]);
+        assert!(!app
+            .world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyQ));
+        assert_eq!(
+            app.world().resource::<Session>().phase,
+            Phase::Over(ParkReason::Quit)
+        );
     }
 }
