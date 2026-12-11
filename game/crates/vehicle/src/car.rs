@@ -14,6 +14,9 @@ use pitstop_core::ground::{Ground, Surface};
 /// Longest inner step, s: the game steps at 60 Hz, the car ten times inside.
 const MAX_SUBSTEP: f64 = 1.0 / 600.0;
 const AIR_DENSITY: f64 = 1.225;
+/// Helpers read slip speed over at least this road speed, m/s, so that
+/// pulling away allows some slip, as real wheel speed systems do.
+const SLIP_FLOOR: f64 = 5.0;
 /// The speed limiter closes the throttle over this much speed, m/s.
 const LIMITER_BAND: f64 = 0.5;
 
@@ -90,6 +93,10 @@ struct Wheel {
     tire: Tire,
     /// Contact point speed along the tire, m/s.
     speed: f64,
+    /// Slip ratio from wheel and road speed, as a wheel speed sensor sees it.
+    slip: f64,
+    /// Surface friction scale under the tire.
+    grip: f64,
     /// Share of brake ABS lets off.
     release: f64,
 }
@@ -104,7 +111,7 @@ pub struct Car {
     /// Controls as given, and after the steering helper, at the last step.
     last: Controls,
     smoothed: Controls,
-    /// Share of engine torque traction control cuts.
+    /// Traction control's running total.
     cut: f64,
     /// Time since the lever last settled in a gear, s.
     since_shift: f64,
@@ -192,7 +199,7 @@ impl Car {
 
     fn mount(&self, i: usize) -> DVec3 {
         let axle = self.axle(i);
-        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let side = if i.is_multiple_of(2) { -1.0 } else { 1.0 };
         self.body.pos + self.body.rot * DVec3::new(side * axle.half_track, axle.mount_y, axle.z)
     }
 
@@ -245,6 +252,9 @@ impl Car {
             - body.vel * body.vel.length() * 0.5 * AIR_DENSITY * self.spec.drag_area;
         let mut torque = DVec3::ZERO;
         let mut rolling = [0.0; 4];
+        // Driven wheels before the tires pull on them: the speed a closed
+        // clutch held the engine to at the end of the last substep.
+        let carrier = (self.wheels[2].omega + self.wheels[3].omega) / 2.0;
         for i in 0..4 {
             let axle = if i < 2 {
                 &self.spec.front
@@ -254,6 +264,7 @@ impl Car {
             let w = &mut self.wheels[i];
             w.steer = [left, right, 0.0, 0.0][i];
             w.load = 0.0;
+            w.slip = 0.0;
             let Some(hit) = hits[i] else {
                 w.tire = Tire::default();
                 continue;
@@ -264,7 +275,9 @@ impl Car {
             let side = fwd.cross(hit.normal);
             let v = body.point_velocity(hit.point);
             let (grip, roll) = surface(hit.surface);
+            w.grip = grip;
             w.speed = v.dot(fwd);
+            w.slip = (w.omega * axle.tire.radius - w.speed) / w.speed.abs().max(SLIP_FLOOR);
             let f = w
                 .tire
                 .step(&axle.tire, h, w.speed, v.dot(side), w.omega, w.load, grip);
@@ -281,30 +294,40 @@ impl Car {
         let limiter = ((self.spec.speed_limit - ahead) / LIMITER_BAND).clamp(0.0, 1.0);
         let gearbox = &self.drivetrain.gearbox;
         let rear = [self.wheels[2].omega, self.wheels[3].omega];
-        self.cut = if assists.traction_control {
+        let mut cut = 0.0;
+        if assists.traction_control {
             let drive = if gearbox.gear() < 0 { -1.0 } else { 1.0 };
             let slip = self.wheels[2..]
                 .iter()
-                .map(|w| w.tire.u)
-                .fold(f64::MIN, |a, u| a.max(u * drive));
-            let tire = &self.spec.rear.tire;
-            assists::traction(self.cut, slip / tire.relax_x, tire.peak_slip, h)
+                .fold(f64::MIN, |a, w| a.max(w.slip * drive));
+            let peak = self.spec.rear.tire.peak_slip;
+            (self.cut, cut) = assists::traction(self.cut, slip, peak, h);
         } else {
-            0.0
-        };
-        let mut throttle = c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - self.cut);
+            self.cut = 0.0;
+        }
+        let mut throttle = c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - cut);
         let rpm = self.drivetrain.engine.rpm();
+        let gearbox_rpm = Gearbox::ratio_of(&self.spec.gearbox, gearbox.gear()) * carrier / RPM;
         let engagement = if !assists.auto_clutch {
             clutch::engagement(c.clutch)
         } else if gearbox.shifting_from().is_some() {
-            let target =
-                Gearbox::ratio_of(&self.spec.gearbox, gearbox.gear()) * (rear[0] + rear[1]) / 2.0;
-            throttle = assists::rev_match(rpm, target / RPM);
+            throttle = assists::rev_match(rpm, gearbox_rpm);
             self.since_shift = 0.0;
             0.0
         } else {
             self.since_shift += h;
-            assists::auto_clutch(&self.spec.engine, rpm, throttle, self.since_shift)
+            let (spec, tire) = (&self.spec, &self.spec.rear.tire);
+            let ratio = Gearbox::ratio_of(&spec.gearbox, gearbox.gear()).abs();
+            let road: f64 = self.wheels[2..].iter().map(|w| w.load * w.grip).sum();
+            let grip = road * tire.mu_x * tire.radius
+                / (ratio * spec.gearbox.efficiency * spec.clutch_torque).max(1e-9);
+            let since = self.since_shift;
+            let (e, t) =
+                assists::auto_clutch(&spec.engine, rpm, gearbox_rpm, throttle, since, grip);
+            throttle = t;
+            // Traction control eases the clutch too, or a slipping clutch
+            // would keep spinning the wheels whatever the engine makes.
+            e * (1.0 - cut)
         };
         let t = self.drivetrain.step(h, throttle, engagement, rear);
         self.wheels[2].omega += t.left / self.spec.rear.wheel_inertia * h;
@@ -319,7 +342,7 @@ impl Car {
             };
             let w = &mut self.wheels[i];
             w.release = if assists.abs && c.brake > 0.0 && w.speed.abs() > ABS_MIN_SPEED {
-                let slip = w.tire.u / axle.tire.relax_x * w.speed.signum();
+                let slip = w.slip * w.speed.signum();
                 assists::abs(w.release, slip, axle.tire.peak_slip, h)
             } else {
                 0.0

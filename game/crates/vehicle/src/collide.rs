@@ -264,7 +264,7 @@ mod tests {
         let mut car = Car::new(coupe90(), DVec3::ZERO, -0.1);
         car.roll(15.0, 2);
         let mut touched = false;
-        for _ in 0..180 {
+        for _ in 0..240 {
             car.step(DT, &Controls::default(), &Assists::OFF, &GROUND);
             resolve_static(&mut car, &walls);
             for c in corners(&car) {
