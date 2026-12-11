@@ -68,6 +68,7 @@
 //! - Frame rates are noisy while the machine is busy; compare the same
 //!   camera before and after, back to back, more than once.
 
+mod arena;
 mod city_hall;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
@@ -88,7 +89,7 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 };
 
 /// Every landmark.
-const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL, tower_hall::TOWER_HALL];
+const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL, tower_hall::TOWER_HALL, arena::ARENA];
 
 pub struct Landmark {
     pub name: &'static str,
