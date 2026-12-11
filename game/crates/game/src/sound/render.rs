@@ -13,7 +13,7 @@ const STEP: f64 = 1.0 / 60.0;
 const PER_STEP: usize = dsp::RATE as usize / 60;
 /// The audio device asks for this many samples at once, so the synthesizer
 /// sees only the newest frame when each burst starts, as measured in the game.
-const BURST: usize = 2048;
+const BURST: usize = super::DEVICE_BUFFER as usize;
 
 /// One step of a recorded drive: what the synthesizer is told.
 struct Step {
@@ -52,19 +52,24 @@ fn record(
         .collect()
 }
 
-/// Renders a recorded drive and returns the samples and the seconds spent.
-fn render(steps: &[Step], chase: bool) -> (Vec<f32>, f64) {
+/// Renders a recorded drive and returns the left and right samples and the
+/// seconds spent.
+fn render(steps: &[Step], chase: bool) -> (Vec<[f32; 2]>, f64) {
     let mut synth = Synth::new(coupe90().engine.redline_rpm as f32);
     let total = steps.len() * PER_STEP;
     let mut out = Vec::with_capacity(total);
     let started = Instant::now();
     let mut sent = 0;
+    // From the left seat the engine bay is a little to the right, and so are
+    // the tailpipes behind; the chase view has the car in the middle.
+    let pan = if chase { [0.0; 2] } else { [0.22, 0.16] };
     while out.len() < total {
         // The steps finished by the time this burst is asked for.
         let done = out.len() / PER_STEP;
         if done > sent {
             synth.set(Frame {
                 chase,
+                pan,
                 ..steps[done - 1].frame
             });
             for cue in steps[sent..done].iter().flat_map(|s| &s.cues) {
@@ -78,27 +83,28 @@ fn render(steps: &[Step], chase: bool) -> (Vec<f32>, f64) {
     (out, started.elapsed().as_secs_f64())
 }
 
-fn write_wav(path: &std::path::Path, samples: &[f32]) {
+fn write_wav(path: &std::path::Path, samples: &[[f32; 2]]) {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    let bytes = samples.len() as u32 * 2;
+    let bytes = samples.len() as u32 * 4;
     let rate = dsp::RATE as u32;
     f.write_all(b"RIFF").unwrap();
     f.write_all(&(36 + bytes).to_le_bytes()).unwrap();
     f.write_all(b"WAVEfmt ").unwrap();
+    // PCM, two channels, the rate, bytes a second and a frame, 16 bits.
     for (v, n) in [
         (16, 4),
         (1, 2),
-        (1, 2),
-        (rate, 4),
-        (rate * 2, 4),
         (2, 2),
+        (rate, 4),
+        (rate * 4, 4),
+        (4, 2),
         (16, 2),
     ] {
         f.write_all(&u32::to_le_bytes(v)[..n]).unwrap();
     }
     f.write_all(b"data").unwrap();
     f.write_all(&bytes.to_le_bytes()).unwrap();
-    for s in samples {
+    for s in samples.iter().flatten() {
         f.write_all(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
             .unwrap();
     }
@@ -223,7 +229,10 @@ fn drives() {
         step.frame.horn = true;
     }
     let mut seventy = record(50.0, Assists::default(), cruise(6, 70.0 * 0.44704, 3500.0));
-    seventy[2700].cues.push(Cue::Hit(0.5));
+    seventy[2700].cues.push(Cue::Hit {
+        strength: 0.5,
+        pan: 0.8,
+    });
 
     let runs: [(&str, &[Step]); 5] = [
         ("gears", &gears),
@@ -266,7 +275,7 @@ fn cost() {
     let seconds = 60.0;
     let started = Instant::now();
     let sum: f32 = (0..(seconds * dsp::RATE) as usize)
-        .map(|_| synth.next())
+        .map(|_| synth.next()[0])
         .sum();
     let spent = started.elapsed().as_secs_f32();
     println!(

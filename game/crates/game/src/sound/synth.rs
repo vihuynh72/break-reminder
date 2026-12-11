@@ -1,15 +1,17 @@
 //! Everything the player hears, one sample at a time: the engine, tires,
-//! road and wind, horns and knocks, mixed for the driver's seat or the
-//! chase view.
+//! road and wind, horns and knocks, mixed in stereo for the driver's seat or
+//! the chase view.
 
 use super::dsp::*;
 use super::engine::{Drive, Engine};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
 
 /// The engine speed is carried forward along its last rate of change for
 /// at most this long while waiting for the next frame, s.
 const AHEAD: f32 = 0.05;
 const KNOCKS: usize = 6;
+/// How far toward one ear a sound at the side is put: 1 would be all of it.
+const WIDTH: f32 = 0.8;
 
 /// What the game tells the synthesizer each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -29,11 +31,14 @@ pub struct Frame {
     pub grounded: f32,
     pub horn: bool,
     pub chase: bool,
+    /// Where the engine bay and the tailpipes are, from -1 at the left ear
+    /// to 1 at the right.
+    pub pan: [f32; 2],
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
 }
 
-/// One-off sounds.
+/// One-off sounds, each from -1 at the left ear to 1 at the right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cue {
     /// The gear lever clicking into a gate, 0 to 1.
@@ -41,9 +46,21 @@ pub enum Cue {
     /// The clutch taking up the drive after a shift, 0 to 1.
     Clunk(f32),
     /// A hit, 0 to 1.
-    Hit(f32),
+    Hit { strength: f32, pan: f32 },
     /// Another car's horn for `seconds` at `gain`.
-    Horn { seconds: f32, gain: f32 },
+    Horn { seconds: f32, gain: f32, pan: f32 },
+}
+
+/// Left and right gains for a sound at `pan`, 1 each in the middle.
+pub fn place(pan: f32) -> [f32; 2] {
+    let a = (pan.clamp(-1.0, 1.0) * WIDTH + 1.0) * FRAC_PI_4;
+    [a.cos() * SQRT_2, a.sin() * SQRT_2]
+}
+
+/// Sums a sound into a stereo pair at the gains `at`.
+fn add(to: &mut [f32; 2], x: f32, at: [f32; 2]) {
+    to[0] += x * at[0];
+    to[1] += x * at[1];
 }
 
 pub struct Synth {
@@ -61,22 +78,27 @@ pub struct Synth {
     horn: f32,
     view: f32,
     gain: f32,
+    /// Smoothed pans of the engine bay and tailpipes, and their gains.
+    pan: [f32; 2],
+    at: [[f32; 2]; 2],
     engine: Engine,
-    noise: Noise,
-    tires: Tires,
-    /// Road roar and tread hiss from the tires, and wind, with their
-    /// levels for this block.
-    roar: Svf,
-    tread: Svf,
-    wind: Svf,
+    /// Road roar and tread hiss from the tires, and wind, each heard a
+    /// little differently at either ear, with their levels for this block.
+    noise: [Noise; 2],
+    roar: [Svf; 2],
+    tread: [Svf; 2],
+    wind: [Svf; 2],
     gust: Wander,
     levels: [f32; 3],
+    tires: Tires,
     horns: Horns,
     knocks: [Knock; KNOCKS],
-    clicks: [Svf; 2],
-    body: Svf,
+    /// The knocks' clicks ring through one filter inside the car and one
+    /// outside, for each ear.
+    clicks: [[Svf; 2]; 2],
     bay: Svf,
-    cabin: Svf,
+    body: [Svf; 2],
+    cabin: [Svf; 2],
 }
 
 impl Synth {
@@ -95,20 +117,22 @@ impl Synth {
             horn: 0.0,
             view: 0.0,
             gain: 0.0,
+            pan: [0.0; 2],
+            at: [[1.0; 2]; 2],
             engine: Engine::new(),
-            noise: Noise::new(77),
-            tires: Tires::new(),
-            roar: Svf::new(160.0, 0.6),
-            tread: Svf::new(1100.0, 0.8),
-            wind: Svf::new(400.0, 0.5),
+            noise: [Noise::new(77), Noise::new(79)],
+            roar: [Svf::new(160.0, 0.6); 2],
+            tread: [Svf::new(1100.0, 0.8); 2],
+            wind: [Svf::new(400.0, 0.5); 2],
             gust: Wander::new(3, 0.6, BLOCK_DT),
             levels: [0.0; 3],
+            tires: Tires::new(),
             horns: Horns::new(),
             knocks: Default::default(),
-            clicks: [Svf::new(1600.0, 0.9), Svf::new(900.0, 0.9)],
-            body: Svf::new(1000.0, 0.6),
+            clicks: [[Svf::new(1600.0, 0.9); 2], [Svf::new(900.0, 0.9); 2]],
             bay: Svf::new(2800.0, 0.7),
-            cabin: Svf::new(70.0, 1.0),
+            body: [Svf::new(1000.0, 0.6); 2],
+            cabin: [Svf::new(70.0, 1.0); 2],
         }
     }
 
@@ -118,22 +142,25 @@ impl Synth {
     }
 
     pub fn cue(&mut self, cue: Cue) {
-        let knock = |f0, f1, tau, amp, click, inside| Knock {
+        let knock = |f0, f1, tau, amp, click, pan, inside| Knock {
             t: 0.0,
             f0,
             f1,
             tau,
             amp,
             click,
+            at: place(pan),
             inside,
             phase: 0.0,
         };
         let new = match cue {
-            Cue::Shift(s) => knock(140.0, 90.0, 0.03, 0.10 * s, 0.25 * s, true),
-            Cue::Clunk(s) => knock(70.0, 48.0, 0.07, 0.22 * s, 0.03 * s, true),
-            Cue::Hit(s) => knock(95.0, 38.0, 0.16 + 0.1 * s, 0.7 * s, 0.3 * s, false),
-            Cue::Horn { seconds, gain } => {
-                self.horns.other = (seconds, gain);
+            Cue::Shift(s) => knock(140.0, 90.0, 0.03, 0.10 * s, 0.25 * s, 0.0, true),
+            Cue::Clunk(s) => knock(70.0, 48.0, 0.07, 0.22 * s, 0.03 * s, 0.0, true),
+            Cue::Hit { strength: s, pan } => {
+                knock(95.0, 38.0, 0.16 + 0.1 * s, 0.7 * s, 0.3 * s, pan, false)
+            }
+            Cue::Horn { seconds, gain, pan } => {
+                self.horns.other = (seconds, gain, place(pan));
                 return;
             }
         };
@@ -144,8 +171,13 @@ impl Synth {
         self.knocks[slot] = new;
     }
 
-    pub fn next(&mut self) -> f32 {
+    pub fn next(&mut self) -> [f32; 2] {
         let f = self.frame;
+        // Out of sight and faded out: nothing to work out.
+        if f.gain == 0.0 && self.gain < 1e-6 {
+            self.gain = 0.0;
+            return [0.0; 2];
+        }
         self.since += DT;
         // Frames come too seldom to follow the limiter's own cuts, so it
         // takes over from the redline until the revs or the throttle drop.
@@ -188,56 +220,75 @@ impl Synth {
         let engine = self.engine.next(&drive);
         let squeal = self.tires.next(self.squeal);
         let [roar, tread, wind] = self.levels;
-        let n = self.noise.next();
-        let roar = self.roar.low(n) * roar;
-        let tread = self.tread.band(n) * tread;
-        let wind = self.wind.band(self.noise.next()) * wind;
-        let (horn, other) = self.horns.next(self.horn);
-        let (mut inner, mut outer) = ([0.0; 2], [0.0; 2]);
-        for knock in &mut self.knocks {
-            let (thump, crack) = knock.next(&mut self.noise);
-            let bus = if knock.inside { &mut inner } else { &mut outer };
-            bus[0] += thump;
-            bus[1] += crack;
+        let (horn, other, other_at) = self.horns.next(self.horn);
+        let [bay, pipes] = self.at;
+        // What the body muffles from the seat, what comes in through the
+        // floor and firewall, and the chase view's mix.
+        let (mut out, mut inside, mut chase) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+        for ear in 0..2 {
+            let n = self.noise[ear].next();
+            let roar = self.roar[ear].low(n) * roar;
+            let tread = self.tread[ear].band(n) * tread;
+            let wind = self.wind[ear].band(self.noise[ear].next()) * wind;
+            out[ear] += 0.6 * tread + 0.4 * wind;
+            inside[ear] += roar;
+            chase[ear] += 0.5 * roar + tread + 0.7 * wind;
         }
-        let inner = inner[0] + self.clicks[0].band(inner[1]);
-        let outer = outer[0] + self.clicks[1].band(outer[1]);
-
-        // Inside, the body muffles what comes from outside and booms low;
-        // the engine bay and the road come through the floor and firewall.
-        let outside = 0.5 * engine.exhaust
-            + 0.55 * squeal
-            + 0.45 * (horn + other)
-            + 0.5 * outer
-            + 0.4 * wind
-            + 0.6 * tread;
-        let seat = self.body.low(outside)
-            + 0.7 * self.bay.low(engine.intake)
-            + 0.5 * engine.turbo
-            + roar
-            + inner;
-        let seat = self.cabin.peak(seat, 1.8);
-        let chase = engine.exhaust
-            + 0.45 * engine.intake
-            + 0.8 * engine.turbo
-            + squeal
-            + 0.5 * roar
-            + tread
-            + 0.7 * wind
-            + horn
-            + other
-            + outer
-            + 0.3 * inner;
-        let mix = seat + (chase - seat) * self.view;
-        soft(mix * self.gain)
+        add(&mut out, 0.5 * engine.exhaust, pipes);
+        add(&mut chase, engine.exhaust, pipes);
+        add(
+            &mut inside,
+            0.7 * self.bay.low(engine.intake) + 0.5 * engine.turbo,
+            bay,
+        );
+        add(&mut chase, 0.45 * engine.intake + 0.8 * engine.turbo, bay);
+        add(&mut out, 0.55 * squeal, [1.0; 2]);
+        add(&mut chase, squeal, [1.0; 2]);
+        add(&mut out, 0.45 * horn, bay);
+        add(&mut chase, horn, bay);
+        add(&mut out, 0.45 * other, other_at);
+        add(&mut chase, other, other_at);
+        let mut clicks = [[0.0; 2]; 2];
+        for knock in &mut self.knocks {
+            let (thump, crack) = knock.next(&mut self.noise[0]);
+            let (bus, seat, gain) = if knock.inside {
+                (&mut inside, 1.0, 0.3)
+            } else {
+                (&mut out, 0.5, 1.0)
+            };
+            add(bus, seat * thump, knock.at);
+            add(&mut chase, gain * thump, knock.at);
+            let click = &mut clicks[usize::from(!knock.inside)];
+            add(click, crack, knock.at);
+        }
+        let mut mix = [0.0; 2];
+        for ear in 0..2 {
+            let inner = self.clicks[0][ear].band(clicks[0][ear]);
+            let outer = self.clicks[1][ear].band(clicks[1][ear]);
+            let seat = self.body[ear].low(out[ear] + 0.5 * outer) + inside[ear] + inner;
+            let seat = self.cabin[ear].peak(seat, 1.8);
+            let chase = chase[ear] + outer + 0.3 * inner;
+            mix[ear] = soft((seat + (chase - seat) * self.view) * self.gain);
+        }
+        mix
     }
 
     fn retune(&mut self, d: &Drive) {
         self.engine.retune(d);
         self.tires.retune(self.squeal);
+        for i in 0..2 {
+            ease(
+                &mut self.pan[i],
+                self.frame.pan[i],
+                pole(0.05 / BLOCK as f32),
+            );
+            self.at[i] = place(self.pan[i]);
+        }
         let v = self.speed / 30.0;
-        self.roar.tune(90.0 + 3.0 * self.speed, 0.6);
-        self.wind.tune(200.0 + 12.0 * self.speed, 0.5);
+        for ear in 0..2 {
+            self.roar[ear].tune(90.0 + 3.0 * self.speed, 0.6);
+            self.wind[ear].tune(200.0 + 12.0 * self.speed, 0.5);
+        }
         let grounded = self.frame.grounded;
         let gust = 1.0 + 0.35 * self.gust.next();
         self.levels = [
@@ -306,8 +357,8 @@ impl Tires {
 struct Horns {
     mine: [f32; 2],
     theirs: [f32; 2],
-    /// Seconds left and gain of another car's horn, and its envelope.
-    other: (f32, f32),
+    /// Seconds left, gain and place of another car's horn, and its envelope.
+    other: (f32, f32, [f32; 2]),
     level: f32,
     tone: Svf,
 }
@@ -317,13 +368,13 @@ impl Horns {
         Self {
             mine: [0.0; 2],
             theirs: [0.0; 2],
-            other: (0.0, 0.0),
+            other: (0.0, 0.0, [1.0; 2]),
             level: 0.0,
             tone: Svf::new(2500.0, 0.7),
         }
     }
 
-    fn next(&mut self, on: f32) -> (f32, f32) {
+    fn next(&mut self, on: f32) -> (f32, f32, [f32; 2]) {
         let voice = |phases: &mut [f32; 2], hz: [f32; 2]| {
             phases[0] = (phases[0] + hz[0] * DT).fract();
             phases[1] = (phases[1] + hz[1] * DT).fract();
@@ -347,7 +398,7 @@ impl Horns {
             0.0
         };
         let mine = self.tone.low(mine);
-        (mine, theirs)
+        (mine, theirs, self.other.2)
     }
 }
 
@@ -361,6 +412,8 @@ struct Knock {
     amp: f32,
     click: f32,
     phase: f32,
+    /// Left and right gains.
+    at: [f32; 2],
     /// Made inside the car, such as the gear lever, rather than outside.
     inside: bool,
 }
@@ -391,11 +444,16 @@ impl Knock {
 mod tests {
     use super::*;
 
-    fn run(synth: &mut Synth, frame: Frame, seconds: f32) -> Vec<f32> {
+    /// The left and right ears over `seconds`.
+    fn run(synth: &mut Synth, frame: Frame, seconds: f32) -> [Vec<f32>; 2] {
         synth.set(frame);
-        (0..(seconds * RATE) as usize)
-            .map(|_| synth.next())
-            .collect()
+        let mut out = [Vec::new(), Vec::new()];
+        for _ in 0..(seconds * RATE) as usize {
+            let [l, r] = synth.next();
+            out[0].push(l);
+            out[1].push(r);
+        }
+        out
     }
 
     fn rms(x: &[f32]) -> f32 {
@@ -419,7 +477,10 @@ mod tests {
             gain: 0.0,
             ..cruising()
         };
-        assert!(run(&mut synth, hidden, 0.5).iter().all(|x| *x == 0.0));
+        assert!(run(&mut synth, hidden, 0.5)
+            .iter()
+            .flatten()
+            .all(|x| *x == 0.0));
         let everything = Frame {
             rpm: 6800.0,
             throttle: 1.0,
@@ -430,21 +491,27 @@ mod tests {
             chase: true,
             ..cruising()
         };
-        synth.cue(Cue::Hit(1.0));
+        synth.cue(Cue::Hit {
+            strength: 1.0,
+            pan: -1.0,
+        });
         let loud = run(&mut synth, everything, 2.0);
-        assert!(loud.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
-        assert!(rms(&loud[RATE as usize..]) > 0.05);
+        assert!(loud
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite() && x.abs() <= 1.0));
+        assert!(rms(&loud[0][RATE as usize..]) > 0.05);
     }
 
     #[test]
     fn answers_the_throttle_within_a_frame() {
         let mut synth = Synth::new(6800.0);
-        let closed = rms(&run(&mut synth, cruising(), 1.0)[24_000..]);
+        let closed = rms(&run(&mut synth, cruising(), 1.0)[0][24_000..]);
         let open = Frame {
             throttle: 1.0,
             ..cruising()
         };
-        let after = run(&mut synth, open, 1.0);
+        let [after, _] = run(&mut synth, open, 1.0);
         let steady = rms(&after[24_000..]);
         // Most of the way there in the first frame, all of it by the second.
         let frame = (RATE / 60.0) as usize;
@@ -475,10 +542,25 @@ mod tests {
                 ..pulling
             };
             let mut high = Svf::new(2500.0, 0.7);
-            let after = run(&mut synth, lifted, 0.3);
+            let [after, _] = run(&mut synth, lifted, 0.3);
             rms(&after.iter().map(|x| high.high(*x)).collect::<Vec<_>>())
         };
         let (vented, without) = (hiss(1.0), hiss(0.0));
         assert!(vented > 3.0 * without, "{vented} {without}");
+    }
+
+    #[test]
+    fn places_sounds_by_side() {
+        // The engine bay to the right, a horn to the left.
+        let mut synth = Synth::new(6800.0);
+        let right = Frame {
+            pan: [1.0, 1.0],
+            chase: true,
+            ..cruising()
+        };
+        let [l, r] = run(&mut synth, right, 1.0);
+        assert!(rms(&r[24_000..]) > 2.0 * rms(&l[24_000..]));
+        let [l, r] = place(-1.0);
+        assert!(l > 4.0 * r && (place(0.0)[0] - 1.0).abs() < 1e-6);
     }
 }
