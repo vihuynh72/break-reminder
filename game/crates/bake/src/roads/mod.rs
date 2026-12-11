@@ -5,6 +5,7 @@
 //! shapes overlapped at downtown's complex junctions.
 
 mod bridges;
+mod clear;
 mod clusters;
 mod connections;
 mod controls;
@@ -33,6 +34,7 @@ use pitstop_map::graph::{
 
 use crate::Raw;
 pub use bridges::BridgeStats;
+pub use clear::Roadway;
 use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.

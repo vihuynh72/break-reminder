@@ -17,6 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fetch::Fetcher;
+use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
 use pitstop_map::pack::{
     write_graph, write_manifest, write_neighborhoods, write_tile, Manifest, PACK_VERSION,
@@ -148,6 +149,10 @@ pub struct Baked {
     pub tiles: Vec<Tile>,
     pub bridges: roads::BridgeStats,
     pub kinds: tiles::KindCounts,
+    /// Trees and light poles moved out of the roadway, and how many are
+    /// still in it.
+    pub moved: usize,
+    pub in_road: usize,
 }
 
 /// Writes the pack for `raw` to `args.out`. A failure leaves `args.out` as it was.
@@ -157,7 +162,14 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     }
     let (graph, bridges) = roads::build(raw);
     let roads = pitstop_map::ground::MapGround::new(std::sync::Arc::new(graph.clone()));
-    let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads);
+    // Survey points the lanes could not fit around move behind the curb.
+    let roadway = roads::Roadway::new(&graph);
+    let trees = raw.trees.iter().map(|t| t.pos);
+    let points: Vec<DVec2> = trees.chain(raw.lights.iter().map(|p| p.pos)).collect();
+    let (placed, moved) = roadway.move_off(&points);
+    let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
+    let (trees, poles) = placed.split_at(raw.trees.len());
+    let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads, trees, poles);
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),
@@ -174,6 +186,8 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         tiles,
         bridges,
         kinds,
+        moved,
+        in_road,
     })
 }
 

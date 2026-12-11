@@ -830,6 +830,43 @@ fn lanes_stay_clear_of_street_trees() {
 }
 
 #[test]
+fn what_stands_in_the_road_moves_behind_the_curb() {
+    let g = build_graph(&town());
+    let road = super::Roadway::new(&g);
+    let lane = g
+        .lanes
+        .iter()
+        .find(|l| l.kind == LaneKind::Drive && l.length > 60.0)
+        .unwrap();
+    let mid = lane.path[lane.path.len() / 2];
+    let mid = DVec2::new(mid.x, mid.z);
+    // Two in one lane almost on top of each other, one in the signalled
+    // junction at the origin, and one off the road.
+    let points = [
+        mid,
+        mid + DVec2::new(0.3, 0.2),
+        DVec2::new(1.0, 1.0),
+        DVec2::new(-80.0, -70.0),
+    ];
+    assert!(road.contains(points[0]) && road.contains(points[2]));
+    assert!(!road.contains(points[3]));
+    let (placed, moved) = road.move_off(&points);
+    assert_eq!((moved, placed[3]), (3, points[3]));
+    for (i, &p) in placed.iter().enumerate() {
+        assert!(!road.contains(p), "{p} is still in the road");
+        assert!(
+            p.distance(points[i]) < 15.0,
+            "{p} moved far from {}",
+            points[i]
+        );
+        for &q in &placed[i + 1..] {
+            assert!(p.distance(q) >= 1.5, "{p} and {q} stand too close");
+        }
+    }
+    assert_eq!(check::inside_lanes(&g, &placed, |_| true), (vec![], vec![]));
+}
+
+#[test]
 fn every_stop_has_room_before_it() {
     // Streets crossing at an all-way stop 3 m inside the east edge of the map.
     let street = [("highway", "residential")];
