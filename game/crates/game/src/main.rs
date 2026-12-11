@@ -10,8 +10,12 @@
 //! left and up). `--autodrive` lets the car drive itself. `--shot-after
 //! <seconds>` takes the screenshot that long after `ready` instead of 4 s.
 //! `--quality low|medium|high` draws at that cost until the app says otherwise.
+//! `--size <width>x<height>` sizes the window, or the picture drawn off
+//! screen, in pixels; 1920x1080 by default. `--bench <seconds>` drives itself
+//! off screen and logs how long frames take (see `bench`).
 
 mod autodrive;
+mod bench;
 mod camera;
 mod car;
 mod clock;
@@ -52,11 +56,16 @@ pub struct Args {
     pub autodrive: bool,
     pub shot_after: Option<f64>,
     pub quality: pitstop_core::ipc::Quality,
+    pub size: [u32; 2],
+    pub bench: Option<f64>,
 }
 
 impl Args {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
-        let mut parsed = Args::default();
+        let mut parsed = Args {
+            size: [1920, 1080],
+            ..default()
+        };
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
@@ -89,6 +98,21 @@ impl Args {
                     parsed.quality = serde_json::from_str(&level)
                         .map_err(|_| "--quality needs low, medium or high")?;
                 }
+                "--size" => {
+                    let size = args.next().unwrap_or_default();
+                    let numbers: Vec<u32> =
+                        size.split('x').filter_map(|n| n.parse().ok()).collect();
+                    parsed.size = numbers
+                        .try_into()
+                        .ok()
+                        .filter(|s: &[u32; 2]| s.iter().all(|&n| n > 0))
+                        .ok_or("--size needs <width>x<height>")?;
+                }
+                "--bench" => {
+                    let seconds = args.next().and_then(|s| s.parse().ok());
+                    parsed.bench = Some(seconds.ok_or("--bench needs seconds")?);
+                    parsed.autodrive = true;
+                }
                 "--screenshot" => {
                     parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?);
                 }
@@ -100,6 +124,11 @@ impl Args {
         }
         Ok(parsed)
     }
+
+    /// Whether the picture goes into an image instead of the window.
+    pub fn offscreen(&self) -> bool {
+        self.screenshot.is_some() || self.bench.is_some()
+    }
 }
 
 fn main() -> AppExit {
@@ -109,8 +138,9 @@ fn main() -> AppExit {
     }
     let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| fail(err));
     let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
-    // Screenshot runs must not take focus or be throttled while unfocused.
-    let shot = args.screenshot.is_some();
+    // Runs drawn off screen keep the window out of sight and must not be
+    // throttled while it is.
+    let shot = args.offscreen();
     let winit = if shot {
         WinitSettings::continuous()
     } else if args.hidden {
@@ -135,8 +165,9 @@ fn main() -> AppExit {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Pit Stop".into(),
-                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
-                    visible: !args.hidden,
+                    resolution: WindowResolution::new(args.size[0], args.size[1])
+                        .with_scale_factor_override(1.0),
+                    visible: !args.hidden && !shot,
                     // Preloading out of sight must not take the keyboard from the user.
                     focused: !shot && !args.hidden,
                     ..default()
@@ -163,7 +194,7 @@ fn main() -> AppExit {
         minimap::MinimapPlugin,
         street_names::StreetNamesPlugin,
     ))
-    .add_systems(Update, screenshot)
+    .add_systems(Update, (screenshot, bench::measure))
     .run()
 }
 
@@ -237,5 +268,11 @@ mod tests {
             Ok(pitstop_core::ipc::Quality::Low)
         );
         assert!(quality("--quality ultra").is_err());
+        let parsed = args("--bench 20 --size 3024x1964").unwrap();
+        assert!(parsed.autodrive && parsed.offscreen());
+        assert_eq!((parsed.bench, parsed.size), (Some(20.0), [3024, 1964]));
+        assert_eq!(args("").unwrap().size, [1920, 1080]);
+        assert!(args("--size 3024").is_err() && args("--size 0x10").is_err());
+        assert!(args("--bench").is_err());
     }
 }

@@ -111,7 +111,7 @@ impl Look {
     }
 }
 
-/// With `--screenshot`, the camera draws into this image instead of the
+/// Off screen, the camera draws into this image instead of the
 /// window, which macOS stops drawing while another app has focus.
 #[derive(Resource)]
 pub struct Offscreen(pub Handle<Image>);
@@ -122,10 +122,7 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
-        let (chase, shot) = (
-            !args.driver && (args.chase || !COCKPIT),
-            args.screenshot.is_some(),
-        );
+        let (chase, shot) = (!args.driver && (args.chase || !COCKPIT), args.offscreen());
         app.insert_resource(View {
             chase,
             rig: Rig::default(),
@@ -174,10 +171,10 @@ fn spawn(
         // The overlays draw over this view even when it renders to an image.
         IsDefaultUiCamera,
     ));
-    if args.screenshot.is_some() {
+    if args.offscreen() {
         let image = images.add(Image::new_target_texture(
-            1920,
-            1080,
+            args.size[0],
+            args.size[1],
             TextureFormat::Rgba8Unorm,
             Some(TextureFormat::Rgba8UnormSrgb),
         ));
