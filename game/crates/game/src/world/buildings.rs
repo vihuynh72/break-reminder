@@ -11,7 +11,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use pitstop_map::tile::{Building, HeightGrid};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One window of the texture covers a bay this wide and a floor this tall.
 const BAY: f64 = 3.0;
@@ -27,6 +27,131 @@ const WALLS: [(f32, f32, f32); 6] = [
     (0.9, 0.9, 0.88),
     (0.6, 0.6, 0.62),
 ];
+
+/// What a building is used for. The numbers are the facade shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    House = 0,
+    Apartment = 1,
+    /// Shops under flats or offices.
+    Mixed = 2,
+    Shop = 3,
+    Office = 4,
+    Tower = 5,
+    Garage = 6,
+    Warehouse = 7,
+    /// Sheds, carports and huts: no windows.
+    Shed = 8,
+}
+
+/// The layout of a kind of building, in meters.
+struct Style {
+    floor: f64,
+    ground: f64,
+    parapet: f64,
+    bay: f64,
+}
+
+impl Kind {
+    fn style(self) -> Style {
+        let style = |floor, ground, parapet, bay| Style {
+            floor,
+            ground,
+            parapet,
+            bay,
+        };
+        match self {
+            Kind::House => style(2.9, 2.9, 0.0, 3.2),
+            Kind::Apartment => style(3.0, 3.2, 0.8, 3.4),
+            Kind::Mixed => style(3.4, 4.6, 1.0, 3.6),
+            Kind::Shop => style(3.6, 4.8, 1.3, 4.2),
+            Kind::Office => style(3.8, 5.0, 1.0, 3.0),
+            Kind::Tower => style(3.9, 6.0, 2.5, 1.6),
+            Kind::Garage => style(3.1, 3.4, 1.1, 8.0),
+            // One tall floor of tilt-up panels.
+            Kind::Warehouse => style(100.0, 100.0, 0.8, 7.5),
+            Kind::Shed => style(3.0, 3.0, 0.0, 3.0),
+        }
+    }
+}
+
+/// What a building is used for, from its footprint `area`, its `height`,
+/// how much of its rotated bounding box it fills, and whether most
+/// buildings around it are houses.
+// shortcut: guessed from size until the map carries the city's land-use
+// class per building; then take that class first and keep this as the fallback.
+fn kind(area: f64, height: f64, rectangular: f64, homes_around: bool, hash: u32) -> Kind {
+    let chance = |p: f64, bits: u32| f64::from((hash >> bits) & 255) < p * 256.0;
+    if area < 30.0 || height < 2.5 {
+        Kind::Shed
+    } else if height > 40.0 {
+        Kind::Tower
+    } else if height < 12.0 {
+        if homes_around && area < 400.0 {
+            Kind::House
+        } else if area > 2_500.0 {
+            Kind::Warehouse
+        } else if homes_around {
+            Kind::Apartment
+        } else {
+            Kind::Shop
+        }
+    } else if area > 1_500.0 && height < 26.0 && rectangular > 0.85 && chance(0.3, 8) {
+        Kind::Garage
+    } else if homes_around {
+        Kind::Apartment
+    } else if height > 22.0 || chance(0.4, 16) {
+        Kind::Office
+    } else {
+        Kind::Mixed
+    }
+}
+
+/// For each building given as (middle, area, height), whether most of the
+/// buildings within 120 m are small and low, as houses are.
+fn homes_around(sites: &[(DVec2, f64, f64)]) -> Vec<bool> {
+    const REACH: f64 = 120.0;
+    let small = |&(_, area, height): &(DVec2, f64, f64)| area < 400.0 && height < 12.0;
+    let cell = |p: DVec2| ((p.x / REACH).floor() as i64, (p.y / REACH).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (k, site) in sites.iter().enumerate() {
+        grid.entry(cell(site.0)).or_default().push(k);
+    }
+    sites
+        .iter()
+        .enumerate()
+        .map(|(k, site)| {
+            let (cx, cz) = cell(site.0);
+            let (mut near, mut houses, mut tall) = (0, 0, 0);
+            for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                for &j in grid.get(&(cx + dx, cz + dz)).into_iter().flatten() {
+                    if j != k && sites[j].0.distance(site.0) < REACH {
+                        near += 1;
+                        houses += usize::from(small(&sites[j]));
+                        tall += usize::from(sites[j].2 > 20.0);
+                    }
+                }
+            }
+            if near < 4 {
+                small(site)
+            } else {
+                houses * 10 >= near * 7 && tall * 20 < near
+            }
+        })
+        .collect()
+}
+
+/// Floor height and ground floor height for walls rising `height` meters
+/// from the ground floor's floor to the eaves or roof deck, so that the
+/// floors above the ground floor fill them exactly.
+fn floors(style: &Style, height: f64) -> (f64, f64) {
+    let above = height - style.ground;
+    if above < 0.6 * style.floor {
+        return (style.floor, height.max(0.5));
+    }
+    let n = (above / style.floor).round().max(1.0);
+    (above / n, style.ground)
+}
 
 /// Adds the buildings of the tile at `corner`, standing on its `ground`.
 pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
@@ -235,5 +360,36 @@ mod tests {
             (f64::from(bottom) - (ground - SINK)).abs() < 1e-4,
             "{bottom}"
         );
+    }
+
+    #[test]
+    fn floors_fill_the_walls() {
+        let office = Kind::Office.style();
+        let (floor, ground) = floors(&office, 40.0);
+        let n = (40.0 - ground) / floor;
+        assert!((n - n.round()).abs() < 1e-9 && (floor - 3.8).abs() < 0.4);
+        // Too short for a second floor: one tall ground floor.
+        assert_eq!(floors(&Kind::Shop.style(), 6.0).1, 6.0);
+    }
+
+    #[test]
+    fn kinds_follow_size_and_neighbours() {
+        assert_eq!(kind(150.0, 6.0, 0.9, true, 0), Kind::House);
+        assert_eq!(kind(150.0, 6.0, 0.9, false, 0), Kind::Shop);
+        assert_eq!(kind(5_000.0, 9.0, 0.9, false, 0), Kind::Warehouse);
+        assert_eq!(kind(2_000.0, 90.0, 0.9, false, 0), Kind::Tower);
+        assert_eq!(kind(12.0, 3.0, 0.9, true, 0), Kind::Shed);
+        let street = [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (40.0, 0.0),
+            (60.0, 0.0),
+            (80.0, 0.0),
+        ]
+        .map(|(x, z)| (DVec2::new(x, z), 160.0, 5.0));
+        assert!(homes_around(&street).iter().all(|&h| h));
+        let mut downtown = street.to_vec();
+        downtown.push((DVec2::new(30.0, 30.0), 3_000.0, 60.0));
+        assert!(!homes_around(&downtown)[0]);
     }
 }
