@@ -13,6 +13,8 @@ use super::topology::{is_clip, Edge};
 /// Nodes merge when less than this is left of the road between them once
 /// both ends are cut back for the junctions: too little to wait on.
 const MIN_GAP: f64 = 10.0;
+/// Roads off the map shorter than this past their junction go.
+const STUB: f64 = 5.0;
 /// No merged node spans more than this.
 const MAX_SPAN: f64 = 70.0;
 
@@ -49,6 +51,7 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
     let lens: Vec<f64> = edges.iter().map(|e| geom::length(&e.points)).collect();
     let mut parent: HashMap<i64, i64> = HashMap::new();
     let mut members: HashMap<i64, Vec<i64>> = HashMap::new();
+    let (mut cut, mut arms_at) = (HashMap::new(), HashMap::new());
     for _ in 0..4 {
         let mut ends: HashMap<i64, Vec<(usize, bool)>> = HashMap::new();
         for (i, e) in edges.iter().enumerate() {
@@ -58,7 +61,7 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
                 ends.entry(b).or_default().push((i, true));
             }
         }
-        let mut cut: HashMap<(usize, bool), f64> = HashMap::new();
+        cut.clear();
         let mut road = HashMap::new();
         for (&k, list) in &ends {
             let lines: Vec<Vec<DVec2>> = list
@@ -84,6 +87,7 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
                 cut.insert(end, t);
             }
             road.insert(k, list.iter().any(|&(i, _)| !freeway[i]));
+            arms_at.insert(k, list.len());
         }
         let mut close: Vec<(f64, usize)> = Vec::new();
         for (i, e) in edges.iter().enumerate() {
@@ -142,7 +146,15 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
             for &k in &e.osm {
                 alias.insert(k, a);
             }
-        } else {
+            continue;
+        }
+        // So does a road off the map, unless too little of it is left to
+        // stop on past a junction it leaves.
+        let (k, at_to) = if is_clip(a) { (b, true) } else { (a, false) };
+        let stub = is_clip(a) != is_clip(b)
+            && arms_at.get(&k).is_some_and(|&n| n > 2)
+            && cut.get(&(i, at_to)).is_some_and(|&t| lens[i] - t < STUB);
+        if !stub {
             keep.push(i);
         }
     }

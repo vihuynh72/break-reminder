@@ -600,6 +600,26 @@ fn a_junction_mapped_as_several_nodes_is_one() {
     assert!(nodes_near(&g, 100.0, -150.0, 2.0).is_empty());
 }
 
+#[test]
+fn every_stop_has_room_before_it() {
+    // Streets crossing at an all-way stop 3 m inside the east edge of the map.
+    let street = [("highway", "residential")];
+    let raw = map(
+        &[
+            (
+                &street,
+                &[(1, 247.0, -300.0), (2, 247.0, 0.0), (3, 247.0, 300.0)],
+            ),
+            (&street, &[(4, 0.0, 0.0), (2, 247.0, 0.0), (5, 300.0, 0.0)]),
+        ],
+        &[(2, &[("highway", "stop"), ("stop", "all")])],
+    );
+    let g = build_graph(&raw);
+    assert!(g.connections.iter().any(|c| c.stop));
+    assert_eq!(check::cramped_stops(&g, 5.0), Vec::<u32>::new());
+    assert_eq!(check::stuck_lanes(&g), 0);
+}
+
 /// A one-way road going from three lanes to four at x = 0, and a two-way
 /// road going from one lane each way to two lanes one way at x = 0.
 fn lane_changes() -> Raw {
