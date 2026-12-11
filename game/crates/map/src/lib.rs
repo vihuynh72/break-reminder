@@ -5,4 +5,5 @@ pub mod graph;
 pub mod ground;
 pub mod index;
 pub mod pack;
+pub mod street;
 pub mod tile;

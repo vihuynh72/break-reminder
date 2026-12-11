@@ -362,7 +362,7 @@ fn outline_distance(polygon: &[DVec2], p: DVec2) -> f64 {
 }
 
 /// Whether `p` lies inside the polygon, by counting edge crossings.
-fn inside(polygon: &[DVec2], p: DVec2) -> bool {
+pub(crate) fn inside(polygon: &[DVec2], p: DVec2) -> bool {
     let mut inside = false;
     for (i, &a) in polygon.iter().enumerate() {
         let b = polygon[(i + 1) % polygon.len()];

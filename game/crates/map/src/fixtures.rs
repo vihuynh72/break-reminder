@@ -46,6 +46,29 @@ pub fn grid_city(blocks: u32) -> RoadGraph {
     graph
 }
 
+/// `grid_city` with outlines shaped as the bake shapes them: each street's
+/// cut end, then the corner where its curb meets the next one's.
+pub fn shaped_city(blocks: u32) -> RoadGraph {
+    let mut graph = grid_city(blocks);
+    let half = f64::from(LANE_WIDTH);
+    for node in &mut graph.nodes {
+        let at = |x: f64, z: f64| DVec2::new(node.pos.x + x, node.pos.z + z);
+        node.outline = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+            .iter()
+            .flat_map(|&(x, z): &(f64, f64)| {
+                // Toward the next arm by rising angle.
+                let (tx, tz) = (-z, x);
+                [
+                    at(x * TRIM - tx * half, z * TRIM - tz * half),
+                    at(x * TRIM + tx * half, z * TRIM + tz * half),
+                    at((x + tx) * half, (z + tz) * half),
+                ]
+            })
+            .collect();
+    }
+    graph
+}
+
 fn add_street(graph: &mut RoadGraph, from: NodeId, to: NodeId) {
     let (a, b) = (graph.nodes[from as usize].pos, graph.nodes[to as usize].pos);
     let along = (b - a).normalize();
