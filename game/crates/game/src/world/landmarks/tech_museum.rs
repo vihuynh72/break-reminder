@@ -14,15 +14,11 @@
 //! OpenStreetMap gives the dome. Legorreta Arquitectos' page on the project
 //! gives the tiled cylinder under a metal dome at the corner and the beam
 //! over the Market Street entrance, the Pacific Coast Architecture Database
-//! the blue cone and hemisphere on the roof. The hoarding follows the map
-//! pack's outline. The rest is by eye from photographs on Wikimedia
-//! Commons, for shape and color only.
+//! the blue cone and hemisphere on the roof. The rest is by eye from
+//! photographs on Wikimedia Commons, for shape and color only.
 
-use super::kit::{band, dir, rect, Dome, Finish, Kit, Shapes};
+use super::kit::{band, circle, dir, rect, Dome, Finish, Kit};
 use super::{Landmark, Replace};
-use crate::world::facade::{tag, Surface};
-use bevy::math::{DVec3, Vec2, Vec3};
-use bevy::prelude::Color;
 use std::f64::consts::TAU;
 
 pub const TECH_MUSEUM: Landmark = Landmark {
@@ -30,7 +26,7 @@ pub const TECH_MUSEUM: Landmark = Landmark {
     // The middle of the dome.
     at: (37.331643, -121.890187),
     replaces: &[Replace::Named("The Tech Interactive")],
-    bounds: [[-91.0, -1.5, -25.0], [44.0, 23.0, 105.0]],
+    bounds: [[-47.0, -1.5, -25.0], [44.0, 23.0, 73.0]],
     build,
 };
 
@@ -51,11 +47,9 @@ const ROOF: Finish = Finish::Paint(0x77756F, 0.95, 0.0);
 const PLANT: Finish = Finish::Paint(0xB4B8BA, 0.6, 0.3);
 /// The blue letters over the entrance.
 const INK: Finish = Finish::Paint(0x2B3A9C, 0.5, 0.0);
-/// Painted plywood round the building site next door.
-const HOARDING: Finish = Finish::Paint(0x46524A, 0.9, 0.0);
-/// The atrium's cone and its glass lid, as rgb, roughness and metalness.
-const LILAC: (u32, f32, f32) = (0x6C58B4, 0.5, 0.0);
-const SKYLIGHT: (u32, f32, f32) = (0xA0B4C4, 0.1, 0.6);
+/// The atrium's cone and its glass lid.
+const LILAC: Finish = Finish::Paint(0x6C58B4, 0.5, 0.0);
+const SKYLIGHT: Finish = Finish::Paint(0xA0B4C4, 0.1, 0.6);
 
 /// The parapet of the box.
 const ROOF_TOP: f64 = 13.7;
@@ -91,7 +85,6 @@ fn build(kit: &mut Kit) {
     theater(kit);
     roof(kit);
     street_faces(kit);
-    building_site(kit);
 }
 
 /// A point `along` m down the Market Street wall from the corner and `out`
@@ -140,7 +133,8 @@ fn the_box(kit: &mut Kit) {
     let b = &mut kit.body;
     let [opening, slot] = [OPENING, SLOT].map(|[from, to]| [from, to, DEEP]);
     let entrance = [ENTRANCE[0], ENTRANCE[1], DOORWAY[0]];
-    b.extrude(&cut(&[slot], &[opening, entrance]), 0.0, BEAM, MANGO, ROOF);
+    let ground = cut(&[slot], &[opening, entrance]);
+    b.extrude(&ground, 0.0, BEAM, MANGO, ROOF);
     let terrace = [TERRACE[0], TERRACE[1], 5.0];
     b.extrude(&cut(&[], &[terrace]), BEAM, ROOF_TOP, MANGO, ROOF);
     let doorway = strip(ENTRANCE, [-DOORWAY[0], 0.0]);
@@ -154,6 +148,9 @@ fn the_box(kit: &mut Kit) {
     // level with the roof.
     b.extrude(&PIER, 0.0, 15.5, MANGO, ROOF);
     b.extrude(&SOUTH_WING, 0.0, 6.0, MANGO, ROOF);
+    for outline in [&ground[..], &SOUTH_BLOCK, &PIER, &SOUTH_WING] {
+        kit.solid(outline);
+    }
 }
 
 /// A piece of the Market Street wall from `along` [from, to] m and `out`
@@ -174,6 +171,8 @@ fn theater(kit: &mut Kit) {
         .cylinder(DOME.center, DRUM, 0.0, DOME.base, TILE, ROOF);
     kit.body.dome(&DOME, DOME_METAL);
     kit.fine.ribs(&DOME, 48, [0.12, 0.06], SEAM);
+    // The openings reach in to the drum.
+    kit.solid(&circle(DOME.center, DRUM, 32));
     // The drum has 32 faces, the first from north; a streak runs up the
     // middle of every one the openings show.
     let face = |k: usize| 360.0 * (k as f64 + 0.5) / 32.0;
@@ -191,27 +190,14 @@ fn theater(kit: &mut Kit) {
 fn roof(kit: &mut Kit) {
     // Placed by eye from photographs from the plaza and from the south.
     const CONE: [f64; 2] = [1.0, 34.0];
-    let point = point(&kit.body, &DOME);
-    let paint = |(rgb, rough, metal)| {
-        tag(
-            0,
-            0,
-            Surface::Paint {
-                rgb,
-                rough,
-                metal,
-                pattern: crate::world::facade::Pattern::Flat,
-            },
-        )
-    };
-    frustum(
-        &mut kit.body,
-        point + DVec3::new(CONE[0], 0.0, CONE[1]),
+    let b = &mut kit.body;
+    b.frustum(
+        CONE,
         [6.5, 4.4],
         [ROOF_TOP - 0.3, ROOF_TOP + 6.0],
-        [paint(LILAC), paint(SKYLIGHT)],
+        24,
+        [LILAC, SKYLIGHT],
     );
-    let b = &mut kit.body;
     b.extrude(
         &rect([14.0, 30.0], [7.0, 3.5], MARKET),
         13.0,
@@ -282,83 +268,11 @@ fn street_faces(kit: &mut Kit) {
     );
 }
 
-/// The map's outline for the museum takes in the lot of the old exhibition
-/// hall next door, now a building site, and the car stops at it: a hoarding
-/// stands round it.
-fn building_site(kit: &mut Kit) {
-    kit.fine
-        .extrude(&band(&SITE, 0.2), 0.0, 2.4, HOARDING, HOARDING);
-}
-
-/// Where the landmark's point is, in world meters, once `dome` is drawn.
-/// The kit keeps it to itself, but the body's highest corner is the dome's
-/// crown, straight over its middle.
-fn point(shapes: &Shapes, dome: &Dome) -> DVec3 {
-    let g = &shapes.geometry;
-    let crown = g
-        .positions
-        .iter()
-        .max_by(|a, b| a[1].total_cmp(&b[1]))
-        .expect("a dome");
-    let top = DVec3::new(dome.center[0], dome.base + dome.rise, dome.center[1]);
-    g.corner + Vec3::from(*crown).as_dvec3() - top
-}
-
-/// A cone cut off flat: round `middle` in world meters, from a circle of
-/// radius [lower, upper] m at [base, top] m up, its sides and its lid in
-/// the two colors.
-fn frustum(
-    shapes: &mut Shapes,
-    middle: DVec3,
-    [lower, upper]: [f64; 2],
-    [base, top]: [f64; 2],
-    [side, lid]: [Color; 2],
-) {
-    const N: usize = 24;
-    let g = &mut shapes.geometry;
-    let at = |r: f64, y: f64, j: usize| {
-        let d = dir(360.0 * j as f64 / N as f64) * r;
-        middle + DVec3::new(d.x, y, d.y)
-    };
-    let slope = (lower - upper) / (top - base);
-    let normal = |j: usize| {
-        let d = dir(360.0 * j as f64 / N as f64);
-        DVec3::new(d.x, slope, d.y).normalize().as_vec3()
-    };
-    let uv = |y: f64| Vec2::new(0.0, y as f32);
-    let bottom: Vec<u32> = (0..N)
-        .map(|j| g.vertex(at(lower, base, j), normal(j), uv(base), side))
-        .collect();
-    let upper_ring: Vec<u32> = (0..N)
-        .map(|j| g.vertex(at(upper, top, j), normal(j), uv(top), side))
-        .collect();
-    for j in 0..N {
-        let k = (j + 1) % N;
-        g.quad([bottom[k], bottom[j], upper_ring[j], upper_ring[k]]);
-    }
-    for (y, r, up, color) in [(top, upper, true, lid), (base, lower, false, side)] {
-        let n = if up { Vec3::Y } else { Vec3::NEG_Y };
-        let m = g.vertex(middle + DVec3::Y * y, n, uv(y), color);
-        let rim: Vec<u32> = (0..N)
-            .map(|j| g.vertex(at(r, y, j), n, uv(y), color))
-            .collect();
-        for j in 0..N {
-            let k = (j + 1) % N;
-            if up {
-                g.triangle(m, rim[k], rim[j]);
-            } else {
-                g.triangle(m, rim[j], rim[k]);
-            }
-        }
-    }
-}
-
 // Outlines from OpenStreetMap, in meters from the middle of the dome.
 
 /// Way 986088665, the box at 13.7 m round the dome: its Park Avenue wall
 /// runs from the fourth corner to the fifth, its Market Street wall from
-/// the fifth to the sixth. Its south-east wall is moved a meter in, onto the
-/// map's outline, where the car stops.
+/// the fifth to the sixth.
 const BOX: [[f64; 2]; 18] = [
     [-22.8, 39.1],
     [-33.6, 21.4],
@@ -373,8 +287,8 @@ const BOX: [[f64; 2]; 18] = [
     [34.3, 38.2],
     [35.0, 39.5],
     [36.0, 38.9],
-    [36.5, 39.8],
-    [8.8, 56.2],
+    [37.0, 40.7],
+    [9.4, 57.2],
     [7.1, 53.3],
     [0.7, 57.1],
     [-13.4, 33.5],
@@ -396,7 +310,7 @@ const SOUTH_BLOCK: [[f64; 2]; 10] = [
 const PIER: [[f64; 2]; 5] = [
     [0.7, 57.1],
     [7.1, 53.3],
-    [8.8, 56.2],
+    [9.4, 57.2],
     [1.9, 61.6],
     [-0.4, 57.8],
 ];
@@ -406,44 +320,6 @@ const SOUTH_WING: [[f64; 2]; 6] = [
     [-0.3, 67.4],
     [4.8, 64.4],
     [2.8, 61.1],
-    [8.8, 56.2],
+    [9.4, 57.2],
     [14.1, 65.1],
 ];
-/// The map's outline round the old hall's lot, from the box to the south
-/// wing.
-const SITE: [[f64; 2]; 21] = [
-    [-37.0, 23.3],
-    [-61.9, 37.8],
-    [-65.0, 32.6],
-    [-69.0, 35.0],
-    [-67.8, 37.1],
-    [-69.1, 37.9],
-    [-70.2, 35.9],
-    [-90.0, 47.7],
-    [-88.9, 49.6],
-    [-89.5, 50.0],
-    [-75.5, 73.9],
-    [-70.3, 70.8],
-    [-54.4, 97.9],
-    [-58.7, 100.5],
-    [-56.7, 104.0],
-    [-21.7, 83.3],
-    [-17.2, 84.4],
-    [-12.7, 85.5],
-    [-0.6, 78.3],
-    [-2.5, 74.5],
-    [2.5, 72.0],
-];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_point_is_found_from_the_crown() {
-        let origin = DVec3::new(300.0, 25.0, -200.0);
-        let mut kit = Kit::new(origin, DVec3::new(256.0, 0.0, -256.0), None);
-        kit.body.dome(&DOME, DOME_METAL);
-        assert!(point(&kit.body, &DOME).distance(origin) < 1e-3);
-    }
-}

@@ -16,10 +16,10 @@
 //! Martin Luther King, Jr. Library, San Jose, California"), for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit, Shapes};
+use super::kit::{dir, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
-use bevy::math::{DVec2, Vec2, Vec3};
+use bevy::math::DVec2;
 use std::ops::RangeInclusive;
 
 pub const KING_LIBRARY: Landmark = Landmark {
@@ -106,6 +106,16 @@ fn main_block(kit: &mut Kit) {
     b.extrude(&NORTH_EAST, 0.0, 20.0, PRECAST, ROOF);
     b.extrude(&SOUTH_WEST, 0.0, 19.9, PRECAST, ROOF);
     b.extrude(&SOUTH_GLASS, 0.0, 19.5, GLASS, ROOF);
+    for outline in [
+        &MAIN[..],
+        &GLASS_BAY,
+        &EAST_TOWER,
+        &NORTH_EAST,
+        &SOUTH_WEST,
+        &SOUTH_GLASS,
+    ] {
+        kit.solid(outline);
+    }
 
     // Faces that rise from the street, then those above the low blocks.
     for face in [
@@ -130,15 +140,13 @@ fn main_block(kit: &mut Kit) {
 fn corner_block(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&CORNER_BLOCK, LOBBY_TOP, 19.6, CORNER, ROOF);
-    b.extrude(&LOBBY.map(street), 0.0, LOBBY_TOP, GLASS, ROOF);
-    let pier = street([-29.9, -50.0]);
-    b.extrude(
-        &rect(pier, [2.4, 2.4], SAN_FERNANDO),
-        0.0,
-        LOBBY_TOP,
-        PANEL,
-        PANEL,
-    );
+    let lobby = LOBBY.map(street);
+    b.extrude(&lobby, 0.0, LOBBY_TOP, GLASS, ROOF);
+    let pier = rect(street([-29.9, -50.0]), [2.4, 2.4], SAN_FERNANDO);
+    b.extrude(&pier, 0.0, LOBBY_TOP, PANEL, PANEL);
+    // The car drives in under the block to the lobby's glass.
+    kit.solid(&lobby);
+    kit.solid(&pier);
     let [x, z] = street([-18.4, -47.45]);
     kit.fine.sign(
         [x, 4.6, z],
@@ -151,16 +159,12 @@ fn corner_block(kit: &mut Kit) {
 }
 
 /// The atrium, glass from the ground, whose north end rises from the roof
-/// to a point as a blade with a sloping top.
+/// to a point as a blade, its top sloping at 45 degrees.
 fn atrium(kit: &mut Kit) {
-    sloped(
-        &mut kit.body,
-        &ATRIUM,
-        [TOP, 50.0],
-        FOURTH,
-        1.0,
-        [GLASS, SKYLIGHT],
-    );
+    let b = &mut kit.body;
+    b.extrude(&ATRIUM, 0.0, TOP, GLASS, SKYLIGHT);
+    b.sloped(&BLADE, TOP, [39.6, 50.0], FOURTH + 180.0, GLASS, SKYLIGHT);
+    kit.solid(&ATRIUM);
 }
 
 /// The bronze canopy round the campus entrance, the library's name over
@@ -223,49 +227,6 @@ fn skin([a, b]: [[f64; 2]; 2], [inner, outer]: [f64; 2], inset: f64) -> [[f64; 2
 /// along 4th Street (south-south-east) from the landmark's point.
 fn street([u, v]: [f64; 2]) -> [f64; 2] {
     (dir(SAN_FERNANDO) * u + dir(FOURTH) * v).to_array()
-}
-
-/// As [`Shapes::extrude`] from the ground, with the top falling from `high`
-/// at the outline's end against `bearing`, by `fall` m for each meter along
-/// it, to no lower than `low`. It belongs in the kit beside `extrude`.
-fn sloped(
-    shapes: &mut Shapes,
-    outline: &[[f64; 2]],
-    [low, high]: [f64; 2],
-    bearing: f64,
-    fall: f64,
-    [walls, top]: [Finish; 2],
-) {
-    let first = shapes.geometry.vertex_count() as usize;
-    shapes.extrude(outline, 0.0, high, walls, top);
-    let g = &mut shapes.geometry;
-    let way = dir(bearing).as_vec2();
-    let along = |p: [f32; 3]| way.dot(Vec2::new(p[0], p[2]));
-    let new = first..g.positions.len();
-    let crown = new
-        .clone()
-        .map(|i| g.positions[i][1])
-        .fold(f32::MIN, f32::max);
-    let start = new
-        .clone()
-        .map(|i| along(g.positions[i]))
-        .fold(f32::MAX, f32::min);
-    let (fall, rise) = (fall as f32, (high - low) as f32);
-    let tilted = Vec3::new(fall * way.x, 1.0, fall * way.y).normalize();
-    for i in new {
-        let p = g.positions[i];
-        if (p[1] - crown).abs() > 1e-3 {
-            continue;
-        }
-        let drop = (fall * (along(p) - start)).min(rise);
-        g.positions[i][1] -= drop;
-        if g.normals[i][1] < 0.5 {
-            // Walls count meters up in their uv.
-            g.uvs[i][1] -= drop;
-        } else if drop < rise {
-            g.normals[i] = tilted.to_array();
-        }
-    }
 }
 
 // Outlines from OpenStreetMap, in meters from the landmark's point.
@@ -358,6 +319,14 @@ const ATRIUM: [[f64; 2]; 5] = [
     [-13.7, 3.6],
     [-38.7, -13.7],
     [-37.8, -26.3],
+];
+/// The atrium's north end, cut square to 4th Street where its top, falling
+/// a meter for every meter from its tip, comes down to the roof.
+const BLADE: [[f64; 2]; 4] = [
+    [-37.8, -26.3],
+    [-33.1, -23.1],
+    [-28.3, -19.8],
+    [-38.7, -13.7],
 ];
 /// Way 973338176, the canopy round the campus entrance.
 const CANOPY: [[f64; 2]; 10] = [
