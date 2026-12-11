@@ -1,8 +1,10 @@
-//! Street trees and light poles. Every one shares a few meshes and
-//! materials, so Bevy draws each kind as one instanced batch. Further than a
-//! few hundred meters away they are too small to matter and are not drawn.
+//! Street trees and light poles, and the ground colors of a tile. Every
+//! tree and pole shares a few meshes and materials, so Bevy draws each kind
+//! as one instanced batch. Further than a few hundred meters away they are
+//! too small to matter and are not drawn.
 
-use super::Palette;
+use super::landcover::{on_ground, Cover};
+use super::{terrain, Palette};
 use bevy::{camera::visibility::VisibilityRange, prelude::*};
 use pitstop_map::tile::Tile;
 
@@ -15,16 +17,22 @@ const TREES_SHOWN: f32 = 400.0;
 const POLES_SHOWN: f32 = 250.0;
 
 /// Trees as (base, height, crown width) and poles as (base, height), relative
-/// to the tile corner.
-#[derive(Default)]
+/// to the tile corner, and the ground's vertex colors for the near and far
+/// terrain meshes.
 pub struct Props {
     trees: Vec<(Vec3, f32, f32)>,
     poles: Vec<(Vec3, f32)>,
+    ground: [Vec<[f32; 4]>; 2],
 }
 
 impl Props {
     pub fn new(tile: &Tile, corner: bevy::math::DVec3) -> Self {
+        let cover = Cover::new(tile, corner);
+        let ground = [1, terrain::FAR_STEP].map(|step| {
+            terrain::colors(&tile.terrain, corner, step, |p| on_ground(cover.color(p)))
+        });
         Self {
+            ground,
             trees: tile
                 .trees
                 .iter()
@@ -43,6 +51,9 @@ impl Props {
     }
 
     pub fn spawn(self, commands: &mut Commands, root: Entity, palette: &Palette) {
+        let (terrain, ground) = (palette.terrain.clone(), self.ground);
+        // After this frame's earlier commands, which spawn the terrain.
+        commands.queue(move |world: &mut World| paint(world, root, &terrain, &ground));
         let mut part = |mesh: &Handle<Mesh>,
                         material: &Handle<StandardMaterial>,
                         at: Vec3,
@@ -88,6 +99,41 @@ impl Props {
                 Vec3::splat(0.6),
                 POLES_SHOWN,
             );
+        }
+    }
+}
+
+/// Gives the terrain meshes under `root` the ground's colors, matching
+/// each mesh by its vertex count.
+// shortcut: the world module builds terrain before it reads the tile's
+// buildings and ground cover, so the colors arrive here; pass the tile to
+// `terrain::build` and paint them there instead.
+fn paint(
+    world: &mut World,
+    root: Entity,
+    terrain: &Handle<StandardMaterial>,
+    ground: &[Vec<[f32; 4]>],
+) {
+    let Some(children) = world.get::<Children>(root) else {
+        return;
+    };
+    let meshes: Vec<Handle<Mesh>> = children
+        .iter()
+        .filter(|&c| {
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(c)
+                .is_some_and(|m| m.0 == *terrain)
+        })
+        .filter_map(|c| world.get::<Mesh3d>(c).map(|m| m.0.clone()))
+        .collect();
+    let mut assets = world.resource_mut::<Assets<Mesh>>();
+    for handle in meshes {
+        let Some(mut mesh) = assets.get_mut(&handle) else {
+            continue;
+        };
+        let count = mesh.count_vertices();
+        if let Some(colors) = ground.iter().find(|c| c.len() == count) {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.clone());
         }
     }
 }
