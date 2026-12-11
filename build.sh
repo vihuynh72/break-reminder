@@ -17,6 +17,12 @@ cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
 cp "game/target/$TARGET/release/pitstop-game" "$APP/Contents/Helpers/pitstop-game"
 # The game finds these at ../Resources/assets from its own folder.
 cp -R assets "$APP/Contents/Resources/assets"
+# A baked map pack, when there is one, goes in too; without it the game draws
+# its demo city. The game finds it at ../Resources/packs/downtown.
+if [ -d data/packs/downtown ]; then
+	mkdir -p "$APP/Contents/Resources/packs"
+	cp -R data/packs/downtown "$APP/Contents/Resources/packs/downtown"
+fi
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
