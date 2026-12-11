@@ -5,8 +5,11 @@
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
 //! `--fly` lets the keys move the camera; `--at x,y,z,yaw,pitch` places it
 //! (meters, then degrees). `--pack <dir>` draws that map pack instead of the
-//! installed one.
+//! installed one. `--chase` starts with the chase camera. `--autodrive`
+//! lets the car drive itself. `--shot-after <seconds>` takes the screenshot
+//! that long after `ready` instead of 4 s.
 
+mod autodrive;
 mod camera;
 mod car;
 mod clock;
@@ -33,6 +36,9 @@ pub struct Args {
     pub fly: bool,
     pub at: Option<[f64; 5]>,
     pub pack: Option<std::path::PathBuf>,
+    pub chase: bool,
+    pub autodrive: bool,
+    pub shot_after: Option<f64>,
 }
 
 impl Args {
@@ -42,6 +48,12 @@ impl Args {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
                 "--fly" => parsed.fly = true,
+                "--chase" => parsed.chase = true,
+                "--autodrive" => parsed.autodrive = true,
+                "--shot-after" => {
+                    let seconds = args.next().and_then(|s| s.parse().ok());
+                    parsed.shot_after = Some(seconds.ok_or("--shot-after needs seconds")?);
+                }
                 "--at" => {
                     let pose = args.next().unwrap_or_default();
                     let numbers: Vec<f64> =
@@ -109,8 +121,8 @@ fn main() -> AppExit {
     .run()
 }
 
-/// With `--screenshot`, logs the frame rate over the 4 s after `ready`, then
-/// saves a frame and exits.
+/// With `--screenshot`, logs the frame rate over the 4 s (or `--shot-after`)
+/// after `ready`, then saves a frame and exits.
 fn screenshot(
     mut commands: Commands,
     args: Res<Args>,
@@ -130,7 +142,7 @@ fn screenshot(
         return;
     }
     *frames += 1;
-    if now - *start >= 4.0 {
+    if now - *start >= args.shot_after.unwrap_or(4.0) {
         info!(
             "{:.1} frames per second",
             f64::from(*frames) / (now - *start)
@@ -156,13 +168,17 @@ mod tests {
         let args = |s: &str| Args::parse(s.split_whitespace().map(String::from));
         let parsed =
             args("--hidden --screenshot /tmp/a.png --at 1,2.5,-3,90,-10 --pack /tmp/p").unwrap();
-        assert!(parsed.hidden && !parsed.fly);
+        assert!(parsed.hidden && !parsed.fly && !parsed.autodrive);
         assert_eq!(parsed.screenshot.as_deref(), Some("/tmp/a.png"));
         assert_eq!(parsed.at, Some([1.0, 2.5, -3.0, 90.0, -10.0]));
         assert_eq!(parsed.pack, Some("/tmp/p".into()));
         assert!(args("--screenshot").is_err());
         assert!(args("--pack").is_err());
         assert!(args("--at 1,2,3").is_err());
+        let parsed = args("--autodrive --chase --shot-after 6.5").unwrap();
+        assert!(parsed.autodrive && parsed.chase);
+        assert_eq!(parsed.shot_after, Some(6.5));
+        assert!(args("--shot-after soon").is_err());
         assert!(args("--fast").is_err());
     }
 }
