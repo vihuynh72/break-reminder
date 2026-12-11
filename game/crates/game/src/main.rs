@@ -17,10 +17,14 @@ mod ground;
 mod hud;
 mod input;
 mod ipc;
+mod minimap;
 mod origin;
 mod route;
 mod save;
 mod session;
+mod sound;
+mod street_names;
+mod traffic_view;
 mod world;
 
 use bevy::{
@@ -121,6 +125,12 @@ fn main() -> AppExit {
     // After the world, which brings the road graph.
     .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
     .add_plugins((session::SessionPlugin, hud::HudPlugin))
+    .add_plugins((
+        traffic_view::TrafficViewPlugin,
+        sound::SoundPlugin,
+        minimap::MinimapPlugin,
+        street_names::StreetNamesPlugin,
+    ))
     .add_systems(Update, screenshot)
     .run()
 }

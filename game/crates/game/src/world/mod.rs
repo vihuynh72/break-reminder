@@ -3,9 +3,12 @@
 
 mod buildings;
 pub mod demo;
+mod facade;
+mod landcover;
 mod markings;
 mod props;
 mod roads;
+mod roofs;
 mod shape;
 mod signals;
 pub mod sky;
