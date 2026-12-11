@@ -1,9 +1,11 @@
-//! A picture of part of a pack from above: ground cover, rails, roads and
-//! buildings colored by kind.
+//! A picture of part of a pack from above: ground cover, rails, roads with
+//! their drive and parking lanes, buildings colored by kind, street trees and
+//! light poles.
 
 use std::fmt::Write;
 
 use glam::DVec2;
+use pitstop_map::graph::LaneKind;
 use pitstop_map::pack::Pack;
 use pitstop_map::tile::{tile_of, AreaKind, BuildingKind, RailKind, TreeKind};
 
@@ -61,17 +63,45 @@ pub fn render(pack: &Pack, centre: DVec2, size: f64) -> String {
             area_color(a.kind)
         );
     }
-    for seg in &pack.graph().segments {
-        let line: Vec<DVec2> = seg
-            .centerline
-            .iter()
-            .map(|p| DVec2::new(p.x, p.z))
-            .collect();
+    // Road surface, then its lanes: medians and bus lanes show as the
+    // surface between them.
+    let graph = pack.graph();
+    let flat = |p: &[glam::DVec3]| p.iter().map(|p| DVec2::new(p.x, p.z)).collect::<Vec<_>>();
+    let near = |p: DVec2| p.cmpge(lo - 100.0).all() && p.cmple(lo + size + 100.0).all();
+    for seg in graph
+        .segments
+        .iter()
+        .filter(|g| near(flat(&g.centerline[..1])[0]))
+    {
         let _ = write!(
             s,
-            r##"<polyline points="{}" fill="none" stroke="#fbfaf7" stroke-width="{}" stroke-linejoin="round"/>"##,
-            points(&line),
+            r##"<polyline points="{}" fill="none" stroke="#f4f1ea" stroke-width="{}"/>"##,
+            points(&flat(&seg.centerline)),
             seg.width
+        );
+    }
+    for node in graph
+        .nodes
+        .iter()
+        .filter(|n| n.outline.len() > 2 && near(n.outline[0]))
+    {
+        let _ = write!(
+            s,
+            r##"<polygon points="{}" fill="#a9a7a2"/>"##,
+            points(&node.outline)
+        );
+    }
+    for lane in graph.lanes.iter().filter(|l| near(flat(&l.path[..1])[0])) {
+        let color = match lane.kind {
+            LaneKind::Drive => "#9b9a96",
+            LaneKind::Parking => "#cfcbc2",
+            LaneKind::Bike => "#7fb37f",
+        };
+        let _ = write!(
+            s,
+            r##"<polyline points="{}" fill="none" stroke="{color}" stroke-width="{:.2}"/>"##,
+            points(&flat(&lane.path)),
+            lane.width - 0.15
         );
     }
     for r in tiles.iter().flat_map(|t| &t.rails) {
@@ -96,15 +126,19 @@ pub fn render(pack: &Pack, centre: DVec2, size: f64) -> String {
             points(&b.footprint)
         );
     }
-    for t in tiles
-        .iter()
-        .flat_map(|t| &t.trees)
-        .filter(|t| t.kind == TreeKind::Palm)
-    {
+    for t in tiles.iter().flat_map(|t| &t.trees) {
+        let r = if t.kind == TreeKind::Palm { 2.0 } else { 1.2 };
         let _ = write!(
             s,
-            r##"<circle cx="{:.1}" cy="{:.1}" r="2.5" fill="#1e7b34"/>"##,
+            r##"<circle cx="{:.1}" cy="{:.1}" r="{r}" fill="#1e7b34"/>"##,
             t.pos.x, t.pos.z
+        );
+    }
+    for p in tiles.iter().flat_map(|t| &t.lights) {
+        let _ = write!(
+            s,
+            r##"<circle cx="{:.1}" cy="{:.1}" r="0.7" fill="#1d4ed8"/>"##,
+            p.pos.x, p.pos.z
         );
     }
     let font = size / 90.0;
