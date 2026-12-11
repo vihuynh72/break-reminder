@@ -4,6 +4,8 @@
 
 mod dsp;
 mod engine;
+#[cfg(test)]
+mod render;
 mod synth;
 mod watch;
 
