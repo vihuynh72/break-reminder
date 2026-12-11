@@ -15,6 +15,10 @@ public enum TrafficLevel: String, Codable, Sendable {
     case none, light, real, heavy
 }
 
+public enum Quality: String, Codable, CaseIterable, Sendable {
+    case low, medium, high
+}
+
 public struct GameSettings: Codable, Equatable, Sendable {
     public var traffic = TrafficLevel.real
     public var volume = 1.0
@@ -22,11 +26,12 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var tractionControl = true
     public var steerAssist = true
     public var autoClutch = true
+    public var quality = Quality.medium
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case traffic, volume, abs
+        case traffic, volume, abs, quality
         case tractionControl = "traction_control"
         case steerAssist = "steer_assist"
         case autoClutch = "auto_clutch"

@@ -41,6 +41,27 @@ final class GameSessionTests: XCTestCase {
             try ToGame.show(mode: .break, breakSeconds: 300, graceSeconds: 300).line() + "\n")
     }
 
+    func testSendsSettingsBeforeShow() throws {
+        let received = folder.appendingPathComponent("received")
+        let session = GameSession(executable: try stub("""
+            echo '{"type":"ready"}'
+            read first
+            read second
+            printf '%s\\n%s\\n' "$first" "$second" > '\(received.path)'
+            echo '{"type":"parked","reason":"player"}'
+            """), readyTimeout: 5)
+        let parked = expectation(description: "parked")
+        session.onEvent = { if $0 == .parked(reason: .player) { parked.fulfill() } }
+        var settings = GameSettings()
+        settings.quality = .low
+        session.show(mode: .break, breakSeconds: 300, graceSeconds: 300, settings: settings)
+        wait(for: [parked], timeout: 5)
+        XCTAssertEqual(
+            try String(contentsOf: received, encoding: .utf8),
+            try ToGame.settings(settings).line() + "\n"
+                + ToGame.show(mode: .break, breakSeconds: 300, graceSeconds: 300).line() + "\n")
+    }
+
     func testFallsBackWhenNotReady() throws {
         let session = GameSession(executable: try stub("exec sleep 30"), readyTimeout: 0.2)
         let failed = expectation(description: "failure")

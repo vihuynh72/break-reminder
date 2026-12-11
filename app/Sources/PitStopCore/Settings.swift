@@ -16,6 +16,7 @@ public struct Settings: Codable, Equatable, Sendable {
     /// `nil` means always.
     public var workingHours: WorkingHours?
     public var display = GameDisplay.pointer
+    public var quality = Quality.medium
 
     public static let snoozeLength: TimeInterval = 5 * 60
     public static let snoozes = 2

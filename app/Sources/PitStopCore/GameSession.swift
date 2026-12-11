@@ -14,6 +14,7 @@ public final class GameSession {
     private var output = Data()
     private var ready = false
     private var pendingShow: ToGame?
+    private var pendingSettings: ToGame?
     /// A break was shown and the game has not ended it.
     private var onBreak = false
     /// The game said it parked or is exiting, so its exit is expected.
@@ -66,8 +67,10 @@ public final class GameSession {
         }
     }
 
-    public func show(mode: GameMode, breakSeconds: Int, graceSeconds: Int) {
+    /// With `settings`, the game gets them just before the show message.
+    public func show(mode: GameMode, breakSeconds: Int, graceSeconds: Int, settings: GameSettings? = nil) {
         onBreak = true
+        pendingSettings = settings.map { .settings($0) }
         pendingShow = .show(mode: mode, breakSeconds: breakSeconds, graceSeconds: graceSeconds)
         preload()
         guard onBreak else { return }
@@ -135,6 +138,8 @@ public final class GameSession {
     private func sendPendingShow() {
         guard let message = pendingShow else { return }
         pendingShow = nil
+        if let settings = pendingSettings { send(settings) }
+        pendingSettings = nil
         send(message)
     }
 
