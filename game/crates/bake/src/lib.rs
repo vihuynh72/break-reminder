@@ -3,11 +3,18 @@
 pub mod cache;
 pub mod fetch;
 pub mod sources;
+pub mod terrain;
+pub mod tiles;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use fetch::Fetcher;
+use pitstop_map::graph::RoadGraph;
+use pitstop_map::pack::{write_graph, write_manifest, write_tile, Manifest, PACK_VERSION};
+use pitstop_map::tile::Tile;
 use sources::{Building, CitySignal, Dem, Osm, Pole, Street, Tree};
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown --out <dir> \
@@ -119,4 +126,88 @@ pub fn load(args: &Args) -> Result<Raw, String> {
         buildings: sources::buildings(&f, b)?,
         dem: sources::dem(&f, b)?,
     })
+}
+
+/// Writes the pack for `raw` to `args.out` and returns its tiles. A failure
+/// leaves `args.out` as it was.
+pub fn write_pack(raw: &Raw, args: &Args) -> Result<Vec<Tile>, String> {
+    if raw.dem.cols < 2 || raw.dem.rows < 2 {
+        return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
+    }
+    let tiles = tiles::build(raw, &args.bbox);
+    // Roads: this becomes `roads::build_graph(raw)` when the roads module lands.
+    let graph = RoadGraph::default();
+    let manifest = Manifest {
+        version: PACK_VERSION,
+        area: args.area.clone(),
+    };
+    replace_dir(&args.out, |dir| {
+        write_manifest(dir, &manifest)?;
+        write_graph(dir, &graph)?;
+        tiles.iter().try_for_each(|tile| write_tile(dir, tile))
+    })
+    .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;
+    Ok(tiles)
+}
+
+/// Runs `build` on an empty folder beside `out`, then puts that folder in
+/// place of `out`. When `build` fails, the folder is removed and `out` is
+/// left as it was.
+pub fn replace_dir(out: &Path, build: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let name = out
+        .file_name()
+        .ok_or_else(|| io::Error::other("the output path has no folder name"))?
+        .to_string_lossy();
+    let (partial, old) = (
+        out.with_file_name(format!(".{name}.partial")),
+        out.with_file_name(format!(".{name}.old")),
+    );
+    let _ = fs::remove_dir_all(&partial);
+    fs::create_dir_all(&partial)?;
+    let result = build(&partial).and_then(|()| {
+        let _ = fs::remove_dir_all(&old);
+        let had_out = out.exists();
+        if had_out {
+            fs::rename(out, &old)?;
+        }
+        fs::rename(&partial, out).inspect_err(|_| {
+            if had_out {
+                let _ = fs::rename(&old, out);
+            }
+        })?;
+        let _ = fs::remove_dir_all(&old);
+        Ok(())
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_step_leaves_out_untouched() {
+        let root =
+            std::env::temp_dir().join(format!("pitstop-bake-replace-{}", std::process::id()));
+        let out = root.join("pack");
+        let fail = |dir: &Path| -> io::Result<()> {
+            fs::write(dir.join("half"), "")?;
+            Err(io::Error::other("step failed"))
+        };
+        assert!(replace_dir(&out, fail).is_err());
+        assert!(!out.exists());
+
+        replace_dir(&out, |dir| fs::write(dir.join("old"), "")).unwrap();
+        assert!(replace_dir(&out, fail).is_err());
+        assert!(out.join("old").exists() && !out.join("half").exists());
+
+        replace_dir(&out, |dir| fs::write(dir.join("new"), "")).unwrap();
+        assert!(out.join("new").exists() && !out.join("old").exists());
+        // Nothing is left beside the pack.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

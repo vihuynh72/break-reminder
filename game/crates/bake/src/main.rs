@@ -1,15 +1,16 @@
-use pitstop_bake::{load, Args};
+use pitstop_bake::{load, write_pack, Args};
 
 fn main() {
-    // Nothing is written to --out yet; later steps write the pack only after
-    // every source has loaded.
-    let raw = match Args::parse(std::env::args().skip(1)).and_then(|args| load(&args)) {
-        Ok(raw) => raw,
-        Err(e) => {
-            eprintln!("pitstop-bake: {e}");
-            std::process::exit(1);
-        }
-    };
+    if let Err(e) = run() {
+        eprintln!("pitstop-bake: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Loads every source first, so nothing is written to `--out` unless they all load.
+fn run() -> Result<(), String> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    let raw = load(&args)?;
     let osm = &raw.osm;
     println!("osm ways: {}", osm.ways.len());
     println!("osm signals: {}", osm.count_nodes("traffic_signals"));
@@ -25,4 +26,21 @@ fn main() {
         "usgs elevation grid: {} x {} at {} m",
         raw.dem.cols, raw.dem.rows, raw.dem.spacing
     );
+
+    let tiles = write_pack(&raw, &args)?;
+    let count =
+        |items: fn(&pitstop_map::tile::Tile) -> usize| tiles.iter().map(items).sum::<usize>();
+    let (low, high) = tiles
+        .iter()
+        .flat_map(|t| &t.terrain.heights)
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &h| {
+            (lo.min(h), hi.max(h))
+        });
+    println!("pack tiles: {}", tiles.len());
+    println!("pack buildings: {}", count(|t| t.buildings.len()));
+    println!("pack trees: {}", count(|t| t.trees.len()));
+    println!("pack light poles: {}", count(|t| t.lights.len()));
+    println!("pack terrain: {low:.1} m to {high:.1} m");
+    println!("pack written to {}", args.out.display());
+    Ok(())
 }
