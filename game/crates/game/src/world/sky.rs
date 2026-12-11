@@ -40,7 +40,8 @@ pub fn setup(mut commands: Commands, mut media: ResMut<Assets<ScatteringMedium>>
 }
 
 /// The camera components that show the sky, light the shade from it and fade
-/// the distance, where the loaded tiles end.
+/// the distance, where the loaded tiles end. Squared falloff keeps the near
+/// city clear and still hides the edge 1,000 to 1,400 m out.
 pub fn view() -> impl Bundle {
     (
         AtmosphereSettings::default(),
@@ -48,7 +49,7 @@ pub fn view() -> impl Bundle {
         Exposure { ev100: 13.0 },
         DistanceFog {
             color: Color::srgb(0.78, 0.83, 0.88),
-            falloff: FogFalloff::from_visibility(2_000.0),
+            falloff: FogFalloff::from_visibility_squared(1_500.0),
             ..default()
         },
     )
