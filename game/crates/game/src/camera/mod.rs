@@ -1,14 +1,19 @@
 //! The view. It rides in the car, chasing it or from the driver's seat (V),
-//! looking left, back or right while J, K or L is held. With `--at` it
-//! stands still; with `--fly` it flies: W A S D move, Space and Left Shift
-//! rise and sink, the arrow keys turn.
+//! and looks round where the pointer turns it (see `look` and `pointer`),
+//! or left, back or right while J, K or L is held. With `--at` it stands still; with `--fly`
+//! it flies: W A S D move, Space and Left Shift rise and sink, the arrow
+//! keys turn.
 //!
 //! The chase camera hangs on a springy arm: it swings round after the car,
 //! looks a little into the turn, drops back and widens with speed, and eases
-//! back under power and closer under braking. It stays out of buildings and
-//! above the ground. From the seat the head gives a little to the car's pull,
-//! the view widens slightly with speed, and the horizon rolls half as much as
-//! the body.
+//! back under power and closer under braking. Looking round circles it about
+//! the car. It stays out of buildings and above the ground. From the seat
+//! the head gives a little to the car's pull and leans into a shoulder
+//! check, the view widens slightly with speed, and the horizon rolls half as
+//! much as the body.
+
+mod look;
+mod pointer;
 
 use crate::car::Player;
 use crate::ground::WorldGround;
@@ -114,8 +119,9 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
+        let (chase, shot) = (args.chase || !COCKPIT, args.screenshot.is_some());
         app.insert_resource(View {
-            chase: args.chase || !COCKPIT,
+            chase,
             rig: Rig::default(),
         })
         .add_systems(Startup, spawn);
@@ -123,7 +129,11 @@ impl Plugin for CameraPlugin {
             app.add_systems(Update, fly);
         }
         if riding {
-            app.add_systems(Update, follow);
+            if !shot {
+                pointer::let_go_on_exit();
+            }
+            app.init_resource::<pointer::Pointer>()
+                .add_systems(Update, (pointer::take, follow).chain());
         }
     }
 }
@@ -199,16 +209,21 @@ fn fly(
 }
 
 /// Puts the camera behind the car or at the driver's eye.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
+    pointer: Res<pointer::Pointer>,
     player: Res<Player>,
     world: Res<WorldGround>,
     mut view: ResMut<View>,
     mut camera: Single<(&mut WorldPos, &mut Transform, &mut Projection), With<Camera3d>>,
 ) {
-    view.chase ^= keys.just_pressed(KeyCode::KeyV);
+    if keys.just_pressed(KeyCode::KeyV) {
+        view.chase ^= true;
+        view.rig.gaze = look::Gaze::default();
+    }
     let (chase, rig) = (view.chase, &mut view.rig);
     let dt = time.delta_secs_f64();
     let m = Motion::of(
@@ -217,12 +232,15 @@ fn follow(
         fixed.timestep().as_secs_f64(),
     );
     rig.feel(&m, dt);
+    let reach = if chase { look::ORBIT } else { look::SEAT };
+    rig.gaze.turn(pointer.turn.x, pointer.turn.y, reach);
     // Back over the shoulder on the passenger's side, unless already turned left.
-    let look = if keys.pressed(KeyCode::KeyK) {
-        if rig.look.x > 0.1 {
-            PI
+    let back = reach.yaw.unwrap_or(PI);
+    let glance = if keys.pressed(KeyCode::KeyK) {
+        if rig.glance.x > 0.1 {
+            back
         } else {
-            -PI
+            -back
         }
     } else if keys.pressed(KeyCode::KeyJ) {
         FRAC_PI_2
@@ -231,9 +249,14 @@ fn follow(
     } else {
         0.0
     };
-    let look = rig.look.step(look, GLANCE, dt);
+    let glance = rig.glance.step(glance, GLANCE, dt);
+    // A glance takes over from the free look as it swings out.
+    let (yaw, pitch) = rig.gaze.step(m.speed, dt);
+    let free = 1.0 - (glance.abs() / FRAC_PI_2).min(1.0);
+    let look = (glance + yaw * free, pitch * free);
     let shot = if chase {
-        let walls = world.walls_near(m.pos.x, m.pos.z, BACK + PULL + MAX_SURGE + MARGIN);
+        let arm = BACK + PULL + MAX_SURGE + HIGH + LIFT;
+        let walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
         rig.chase(&m, look, &world.ground, &walls, dt)
     } else {
         rig.driver(&m, look, dt)
@@ -345,8 +368,9 @@ struct Shot {
 /// The camera's springs.
 #[derive(Clone, Copy, Debug, Default)]
 struct Rig {
-    /// The look keys' turn, rad.
-    look: Spring,
+    /// The look keys' glance, and the free look, rad.
+    glance: Spring,
+    gaze: look::Gaze,
     /// The car's pull and turn rate, smoothed so the camera answers them
     /// with a shift rather than a shake.
     surge: Spring,
@@ -355,7 +379,7 @@ struct Rig {
     /// Which view the springs below are set for, if any.
     chase: Option<bool>,
     fov: Spring,
-    /// The chase arm's heading, and its length that walls allow, m.
+    /// The chase arm's heading, and the share of its length that walls allow.
     arm: Spring,
     reach: f64,
     /// The driver's view pitch and roll.
@@ -376,16 +400,18 @@ impl Rig {
             self.chase = Some(chase);
             self.fov = Spring::at(fov);
             self.arm = Spring::at(m.heading());
-            self.reach = f64::INFINITY;
+            self.reach = 1.0;
             let (_, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
             (self.pitch, self.roll) = (Spring::at(pitch), Spring::at(roll * ROLL));
         }
     }
 
+    /// `look` turns the camera round the car (yaw, rad, positive left) and
+    /// tilts its view (pitch, rad, positive up, which lowers the camera).
     fn chase(
         &mut self,
         m: &Motion,
-        look: f64,
+        look: (f64, f64),
         ground: &dyn Ground,
         walls: &[Wall],
         dt: f64,
@@ -399,8 +425,11 @@ impl Rig {
         }
         let w = widen(m.speed);
         let back = BACK + PULL * w + (SURGE * self.surge.x).clamp(-MAX_SURGE, MAX_SURGE);
-        let arm =
-            DQuat::from_rotation_y(self.arm.x + look) * DVec3::new(0.0, HIGH + LIFT * w, back);
+        let high = HIGH + LIFT * w;
+        let rise = high.atan2(back) - look.1;
+        let arm = DQuat::from_rotation_y(self.arm.x + look.0)
+            * DVec3::new(0.0, rise.sin(), rise.cos())
+            * high.hypot(back);
         let pivot = m.pos + DVec3::Y * AIM;
         let full = m.pos + arm;
 
@@ -408,13 +437,13 @@ impl Rig {
         // close it rises to look over the roof.
         let flat = |p: DVec3| DVec2::new(p.x, p.z);
         let length = flat(full).distance(flat(pivot)).max(1e-6);
-        let room = room(flat(pivot), flat(full), walls);
+        let room = (room(flat(pivot), flat(full), walls) / length).min(1.0);
         self.reach = if room < self.reach {
             room
         } else {
             self.reach + (room - self.reach) * (1.0 - (-OUT * dt).exp())
         };
-        let k = (self.reach / length).min(1.0);
+        let k = self.reach;
         let mut at = pivot + (full - pivot) * k + DVec3::Y * OVER * (1.0 - k);
         if let Some(c) = ground.contact(at.x, at.z, at.y) {
             at.y = at.y.max(c.height + CLEAR);
@@ -422,7 +451,9 @@ impl Rig {
 
         // Aimed ahead, where the car is turning.
         let lead = (LEAD * self.turn.x).clamp(-MAX_LEAD, MAX_LEAD);
-        let aim = pivot + DQuat::from_rotation_y(heading + lead + look) * DVec3::NEG_Z * AHEAD;
+        // Looking down from above, it aims nearer the car, which stays in view.
+        let ahead = AHEAD * (1.0 + look.1.min(0.0) / look::ORBIT.down);
+        let aim = pivot + DQuat::from_rotation_y(heading + lead + look.0) * DVec3::NEG_Z * ahead;
         Shot {
             at,
             rot: Transform::default()
@@ -432,21 +463,27 @@ impl Rig {
         }
     }
 
-    fn driver(&mut self, m: &Motion, look: f64, dt: f64) -> Shot {
+    /// `look` turns the head in the car: yaw and pitch, rad, positive left and up.
+    fn driver(&mut self, m: &Motion, look: (f64, f64), dt: f64) -> Shot {
         self.cut(false, m, driver_fov(m.speed));
         let (yaw, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
         // Slopes come through, bumps and body roll only in part.
         let pitch = self.pitch.step(pitch, STEADY, dt);
         let roll = self.roll.turn(roll * ROLL, STEADY, dt);
+        let car = DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
         let give = |pull: f64| (HEAD_GIVE * pull).clamp(-HEAD, HEAD);
         // Pushed back under power, forward under braking, out in a turn.
-        let head = DVec3::new(give(self.sway.x), 0.0, give(self.surge.x));
+        let head = look::head(
+            look.0,
+            DVec3::new(give(self.sway.x), 0.0, give(self.surge.x)),
+        );
         let nod = (NOD * self.surge.x).clamp(-MAX_NOD, MAX_NOD);
         let into = (INTO * self.turn.x).clamp(-MAX_INTO, MAX_INTO);
+        let turn =
+            DQuat::from_rotation_y(look.0 + into) * DQuat::from_rotation_x(look.1 - TILT + nod);
         Shot {
             at: m.pos + m.rot * (EYE + head),
-            rot: DQuat::from_euler(EulerRot::YXZ, yaw + look + into, pitch - TILT + nod, roll)
-                .as_quat(),
+            rot: (car * turn).as_quat(),
             fov: self.fov.step(driver_fov(m.speed), WIDEN, dt),
         }
     }
@@ -535,7 +572,7 @@ mod tests {
                 ..moving(pos, yaw, 12.0)
             };
             rig.feel(&m, DT);
-            let shot = rig.chase(&m, 0.0, &ground, &[], DT);
+            let shot = rig.chase(&m, (0.0, 0.0), &ground, &[], DT);
             // The camera sits behind and to the inside while turning, at most `MAX_LAG` round.
             let lag = wrap(rig.arm.x - yaw);
             assert!(lag.abs() <= MAX_LAG + 1e-9);
@@ -573,9 +610,9 @@ mod tests {
             for _ in 0..90 {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
                 let f = if k % 2 == 0 {
-                    rig.chase(&m, 0.0, &FlatGround(0.0), &[], DT).fov
+                    rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], DT).fov
                 } else {
-                    rig.driver(&m, 0.0, DT).fov
+                    rig.driver(&m, (0.0, 0.0), DT).fov
                 };
                 assert!((56.0..=70.0).contains(&f), "{f}");
             }
@@ -612,7 +649,7 @@ mod tests {
                 (DVec3::new(x, 0.0, -20.0), -FRAC_PI_2, PI)
             };
             let m = moving(pos.with_y(height(pos)), yaw, 10.0);
-            let at = rig.chase(&m, look, &Hill, &[], DT).at;
+            let at = rig.chase(&m, (look, 0.0), &Hill, &[], DT).at;
             assert!(at.y >= height(at) + CLEAR - 1e-9, "{step}: {at}");
         }
     }
@@ -626,12 +663,12 @@ mod tests {
         };
         let (mut rig, ground) = (Rig::default(), FlatGround(0.0));
         let m = moving(DVec3::ZERO, 0.0, 0.0);
-        let at = rig.chase(&m, 0.0, &ground, &[wall], DT).at;
+        let at = rig.chase(&m, (0.0, 0.0), &ground, &[wall], DT).at;
         assert!(at.z <= 3.0 - MARGIN + 1e-9 && at.y > HIGH, "{at}");
         // Away from it, the camera slides back out to its place.
         let mut last = at.z;
         for _ in 0..300 {
-            let at = rig.chase(&m, 0.0, &ground, &[], DT).at;
+            let at = rig.chase(&m, (0.0, 0.0), &ground, &[], DT).at;
             assert!(at.z >= last - 1e-9);
             last = at.z;
         }
@@ -642,6 +679,33 @@ mod tests {
             b: DVec2::new(1.0, 10.0),
         };
         assert_eq!(room(DVec2::ZERO, DVec2::new(0.0, 6.0), &[side]), 6.0);
+    }
+
+    #[test]
+    fn looking_round_keeps_the_chase_camera_clear() {
+        // A building's face 2.5 m to the car's right, on the hills.
+        let wall = Wall {
+            a: DVec2::new(2.5, -20.0),
+            b: DVec2::new(2.5, 20.0),
+        };
+        let height = |p: DVec3| Hill.contact(p.x, p.z, p.y).unwrap().height;
+        let (mut rig, reach) = (Rig::default(), look::ORBIT);
+        let m = moving(DVec3::ZERO, 0.0, 0.0);
+        for k in 0..=72 {
+            let yaw = f64::from(k) * 5f64.to_radians();
+            for pitch in [-reach.down, 0.0, reach.up] {
+                let at = rig.chase(&m, (yaw, pitch), &Hill, &[wall], DT).at;
+                assert!(at.x < 2.5 - 0.15, "{yaw} {pitch}: {at}");
+                assert!(at.y >= height(at) + CLEAR - 1e-9, "{yaw} {pitch}: {at}");
+            }
+        }
+        // Looking down lifts it over the roof and looking up lowers it,
+        // with no wall to hold it in.
+        let mut rig = Rig::default();
+        let mut high = |pitch| rig.chase(&m, (0.0, pitch), &FlatGround(0.0), &[], DT).at.y;
+        assert!(high(-reach.down) > HIGH + 2.0);
+        assert!(high(reach.up) < HIGH - 0.8);
+        assert!((high(0.0) - HIGH).abs() < 1e-9);
     }
 
     #[test]
@@ -658,9 +722,9 @@ mod tests {
         };
         for _ in 0..120 {
             rig.feel(&m, DT);
-            rig.driver(&m, 0.0, DT);
+            rig.driver(&m, (0.0, 0.0), DT);
         }
-        let shot = rig.driver(&m, 0.0, DT);
+        let shot = rig.driver(&m, (0.0, 0.0), DT);
         let eye = m.rot * EYE;
         let moved = m.rot.inverse() * (shot.at - eye);
         // Thrown forward and out to the right, by a few centimeters.
