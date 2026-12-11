@@ -20,10 +20,8 @@ use crate::ground::WorldGround;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::{route, Args};
 use bevy::{
-    camera::RenderTarget,
     math::{DQuat, DVec2, DVec3},
     prelude::*,
-    render::render_resource::TextureFormat,
 };
 use pitstop_core::ground::Ground;
 use pitstop_vehicle::collide::Wall;
@@ -111,11 +109,6 @@ impl Look {
     }
 }
 
-/// Off screen, the camera draws into this image instead of the
-/// window, which macOS stops drawing while another app has focus.
-#[derive(Resource)]
-pub struct Offscreen(pub Handle<Image>);
-
 pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
@@ -141,12 +134,7 @@ impl Plugin for CameraPlugin {
     }
 }
 
-fn spawn(
-    mut commands: Commands,
-    args: Res<Args>,
-    mut images: ResMut<Assets<Image>>,
-    player: Res<Player>,
-) {
+fn spawn(mut commands: Commands, args: Res<Args>, player: Res<Player>) {
     // At the car unless told otherwise, so the world loads around it first.
     let [x, y, z, yaw, pitch] = args.at.unwrap_or_else(|| {
         let p = player.now.pos + DVec3::Y * player.eye().y;
@@ -156,7 +144,7 @@ fn spawn(
         yaw: (yaw as f32).to_radians(),
         pitch: (pitch as f32).to_radians(),
     };
-    let mut camera = commands.spawn((
+    commands.spawn((
         Camera3d::default(),
         Projection::from(PerspectiveProjection {
             fov: 70f32.to_radians(),
@@ -168,19 +156,7 @@ fn spawn(
         WorldPos(DVec3::new(x, y, z)),
         OriginFocus,
         crate::world::sky::view(),
-        // The overlays draw over this view even when it renders to an image.
-        IsDefaultUiCamera,
     ));
-    if args.offscreen() {
-        let image = images.add(Image::new_target_texture(
-            args.size[0],
-            args.size[1],
-            TextureFormat::Rgba8Unorm,
-            Some(TextureFormat::Rgba8UnormSrgb),
-        ));
-        camera.insert(RenderTarget::Image(image.clone().into()));
-        commands.insert_resource(Offscreen(image));
-    }
 }
 
 fn fly(
