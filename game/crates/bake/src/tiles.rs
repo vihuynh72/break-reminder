@@ -39,6 +39,8 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
                 buildings: Vec::new(),
                 trees: Vec::new(),
                 lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
             };
             tiles.insert((tz, tx), tile);
         }
@@ -52,6 +54,8 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
                 footprint,
                 base_y: y as f32,
                 height: b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT) as f32,
+                kind: Default::default(),
+                name: None,
             });
         }
     }
@@ -62,6 +66,7 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
                 pos: DVec3::new(t.pos.x, y, t.pos.y),
                 height: height as f32,
                 crown: (0.6 * height).max(2.0) as f32,
+                kind: Default::default(),
             });
         }
     }

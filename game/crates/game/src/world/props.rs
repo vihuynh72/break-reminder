@@ -104,6 +104,7 @@ mod tests {
             pos: DVec3::new(10.0, 20.0, 30.0),
             height,
             crown,
+            kind: Default::default(),
         };
         let tile = Tile {
             tx: 0,
@@ -116,6 +117,8 @@ mod tests {
             buildings: Vec::new(),
             trees: vec![tree(585.2, 351.1), tree(8.0, 4.8)],
             lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
         };
         let props = Props::new(&tile, DVec3::ZERO);
         for (&(_, height, crown), (h, c)) in props.trees.iter().zip([(30.0, 18.0), (8.0, 4.8)]) {

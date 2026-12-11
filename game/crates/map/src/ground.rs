@@ -390,6 +390,8 @@ mod tests {
             buildings: Vec::new(),
             trees: Vec::new(),
             lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
         }
     }
 

@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 
 use fetch::Fetcher;
 use pitstop_map::graph::RoadGraph;
-use pitstop_map::pack::{write_graph, write_manifest, write_tile, Manifest, PACK_VERSION};
+use pitstop_map::pack::{
+    write_graph, write_manifest, write_neighborhoods, write_tile, Manifest, PACK_VERSION,
+};
 use pitstop_map::tile::Tile;
 use sources::{Building, CitySignal, Dem, Osm, Pole, Street, Tree};
 
@@ -151,6 +153,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     replace_dir(&args.out, |dir| {
         write_manifest(dir, &manifest)?;
         write_graph(dir, &graph)?;
+        write_neighborhoods(dir, &[])?;
         tiles.iter().try_for_each(|tile| write_tile(dir, tile))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;
