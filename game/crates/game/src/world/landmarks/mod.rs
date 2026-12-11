@@ -72,6 +72,7 @@ mod arena;
 mod city_hall;
 #[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
 mod kit;
+mod park_avenue_towers;
 mod tower_hall;
 
 use super::{corner, Geometry, Part};
@@ -89,7 +90,13 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 };
 
 /// Every landmark.
-const LANDMARKS: &[Landmark] = &[city_hall::CITY_HALL, tower_hall::TOWER_HALL, arena::ARENA];
+const LANDMARKS: &[Landmark] = &[
+    city_hall::CITY_HALL,
+    tower_hall::TOWER_HALL,
+    arena::ARENA,
+    park_avenue_towers::TOWERS,
+    park_avenue_towers::NORTH_TOWER,
+];
 
 pub struct Landmark {
     pub name: &'static str,
