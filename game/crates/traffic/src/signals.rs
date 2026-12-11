@@ -484,8 +484,13 @@ impl TrafficSim {
                     // the light is still yellow at the line.
                     Light::Yellow => {
                         let eta = dist / v.speed.max(1.0);
-                        dist - 1.0 < v.speed * v.speed / 7.0
-                            && signal.light(c, t + eta) != Light::Red
+                        // A turn that waited at the line for a gap through
+                        // the green takes it as oncoming traffic stops.
+                        let waited = !conn.yields_to.is_empty()
+                            && v.d.stopped_at.is_some_and(|(s, _)| s == c);
+                        waited
+                            || dist - 1.0 < v.speed * v.speed / 7.0
+                                && signal.light(c, t + eta) != Light::Red
                     }
                     Light::Red => false,
                 }
@@ -495,6 +500,16 @@ impl TrafficSim {
         control && (inner || !conn.stop || v.d.stopped_at.is_some_and(|(s, _)| s == c))
     }
 
+    /// Whether a car stands where `c`'s path passes too close to its lane's
+    /// line, or comes too fast to stop short of it.
+    pub(crate) fn brushed(&self, c: ConnId) -> bool {
+        self.net.brushes[c as usize].iter().any(|&(l, depth)| {
+            let first = self.range(Edge::Lane(l)).first();
+            let reach = |e: &Entry| e.s + self.car(e).speed.powi(2) / (2.0 * B_HARD);
+            first.is_some_and(|e| reach(e) > self.net.len(Edge::Lane(l)) - depth)
+        })
+    }
+
     /// Whether other cars leave `c` free for car `i`: none with right of way
     /// about to come, none waiting too close to its path, and none on a
     /// crossing path or waiting longer for one.
@@ -502,12 +517,6 @@ impl TrafficSim {
         let v = &self.vehicles[i];
         let g = &self.net.g;
         let conn = &g.connections[c as usize];
-        // A car there already, or coming too fast to stop short of it.
-        let waiting = |&(l, depth): &(LaneId, f64)| {
-            let first = self.range(Edge::Lane(l)).first();
-            let reach = |e: &Entry| e.s + self.car(e).speed.powi(2) / (2.0 * B_HARD);
-            first.is_some_and(|e| reach(e) > self.net.len(Edge::Lane(l)) - depth)
-        };
         let since =
             v.d.claim
                 .filter(|&(x, _)| x == c)
@@ -525,8 +534,7 @@ impl TrafficSim {
         // Inside a signalled crossing the first light protects the turn.
         let inner = self.net.inner[c as usize];
         let protected = inner && matches!(g.nodes[conn.node as usize].control, Control::Signal(_));
-        let near = self.net.brushes[c as usize].iter().any(waiting);
-        if near || !(protected || self.may_go(i, c, t)) {
+        if self.brushed(c) || !(protected || self.may_go(i, c, t)) {
             Way::Yield
         } else if self.net.conflicts[c as usize].iter().all(open)
             && !self.net.brushes[c as usize].iter().any(claims)

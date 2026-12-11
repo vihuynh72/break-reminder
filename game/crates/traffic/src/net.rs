@@ -3,7 +3,7 @@
 
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, ConnId, LaneId, RoadGraph, Turn};
+use pitstop_map::graph::{path_length, ConnId, LaneId, RoadClass, RoadGraph, Turn};
 use std::sync::Arc;
 
 /// Sideways acceleration drivers accept in a turn, m/s².
@@ -257,10 +257,23 @@ impl Net {
     }
 }
 
+/// How big a road is, for drivers who keep to big roads.
+fn rank(class: RoadClass) -> i32 {
+    match class {
+        RoadClass::Motorway | RoadClass::Ramp => 4,
+        RoadClass::Arterial => 3,
+        RoadClass::Collector => 2,
+        RoadClass::Residential => 1,
+        RoadClass::Service => 0,
+    }
+}
+
 /// Picks the connection to take at the end of a lane: mostly straight on,
-/// almost never into a dead end.
+/// seldom from a main road down to a side street, and almost never into a
+/// dead end.
 pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Option<ConnId> {
     let g = &net.g;
+    let here = g.segments[g.lanes[lane as usize].segment as usize].class;
     let weight = |c: ConnId| {
         let conn = &g.connections[c as usize];
         let w = match conn.turn {
@@ -269,6 +282,14 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             // Fewer lefts: short left phases downtown pass only a car or two.
             Turn::Left => 0.6,
             Turn::UTurn => 0.1,
+        };
+        // Where a main road bends, the way straight on is often a side
+        // street that could not carry its traffic.
+        let there = g.segments[g.lanes[conn.to as usize].segment as usize].class;
+        let w = if rank(there) <= rank(here) - 2 {
+            w * 0.4
+        } else {
+            w
         };
         if net.doomed[conn.to as usize] || net.pocket[conn.to as usize] {
             w * 0.01

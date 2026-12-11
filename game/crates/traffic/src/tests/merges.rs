@@ -1,4 +1,5 @@
-//! Lanes that merge at a shallow angle, and turns too tight for two cars.
+//! Small hand-built junctions: lanes that merge at a shallow angle, turns
+//! too tight for two cars, and a main road that bends at a side street.
 
 use super::*;
 use crate::net::Net;
@@ -132,4 +133,41 @@ fn a_tight_u_turn_takes_one_car_at_a_time() {
     run(&mut sim, 0.0, 30.0, &player_far(), |sim, t| {
         assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
     });
+}
+
+#[test]
+fn a_main_road_keeps_most_of_its_traffic_where_it_bends() {
+    // An arterial east meets a residential street straight on and turns
+    // right as the arterial.
+    let mut g = RoadGraph::default();
+    let (n0, m, n2, n3) = (
+        node(&mut g, 0.0, 0.0),
+        node(&mut g, 100.0, 0.0),
+        node(&mut g, 200.0, 0.0),
+        node(&mut g, 100.0, 100.0),
+    );
+    let main = lane(&mut g, n0, m, vec![p(0.0, 0.0), p(100.0, 0.0)]);
+    let side = lane(&mut g, m, n2, vec![p(102.0, 0.0), p(200.0, 0.0)]);
+    let bend = lane(&mut g, m, n3, vec![p(100.0, 2.0), p(100.0, 100.0)]);
+    let classes = [
+        (main, RoadClass::Arterial),
+        (bend, RoadClass::Arterial),
+        (side, RoadClass::Residential),
+    ];
+    for (l, class) in classes {
+        let seg = g.lanes[l as usize].segment as usize;
+        g.segments[seg].class = class;
+    }
+    let ahead = connect(&mut g, main, side, m, vec![p(100.0, 0.0), p(102.0, 0.0)]);
+    let right = connect(&mut g, main, bend, m, vec![p(100.0, 0.0), p(100.0, 2.0)]);
+    g.connections[right as usize].turn = Turn::Right;
+    let net = Net::new(Arc::new(g));
+    let mut rng = fastrand::Rng::with_seed(7);
+    let n = 4000;
+    let straight = (0..n)
+        .filter(|_| crate::net::pick_next(&net, &mut rng, main) == Some(ahead))
+        .count();
+    // Three to one by turn alone; the side street takes barely half.
+    let share = straight as f64 / f64::from(n);
+    assert!(share > 0.45 && share < 0.65, "{share}");
 }

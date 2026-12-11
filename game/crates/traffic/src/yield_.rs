@@ -3,7 +3,7 @@
 
 use crate::signals::room_for;
 use crate::sim::TrafficSim;
-use crate::vehicle::{Edge, Vehicle};
+use crate::vehicle::{Cause, Edge, Vehicle};
 use pitstop_map::graph::{ConnId, Control, LaneId, Light};
 
 /// Cars further than this from their line are not about to cross it.
@@ -55,7 +55,9 @@ impl TrafficSim {
                 return true;
             };
             let earlier = (theirs, other.id) < (mine, me.id);
-            !earlier || !self.net.conflicts[c as usize].contains(&k) || self.jammed(e.car())
+            // One whose path a waiting car stands in, perhaps this one, cannot go first.
+            let stuck = self.jammed(e.car()) || self.brushed(k);
+            !earlier || !self.net.conflicts[c as usize].contains(&k) || stuck
         })
     }
 
@@ -91,8 +93,11 @@ impl TrafficSim {
         self.none_coming(p, from, 0.0, 0, &|dist, car| {
             let eta = dist / car.speed.max(2.0);
             let red = signal.is_some_and(|s| s.light(p, t + eta) == Light::Red);
-            // Away from signals, a car standing still is not about to come.
-            let standing = signal.is_none() && car.speed < 0.5;
+            // Away from signals a car standing still is not about to come, nor
+            // is one held at its line, as with no room beyond; should it be
+            // let go, the reservation taken here makes it wait.
+            let held = matches!(car.d.cause, Cause::Line(_));
+            let standing = car.speed < 0.5 && (signal.is_none() || held);
             red || standing || eta > accept
         })
     }
