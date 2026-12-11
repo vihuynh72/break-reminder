@@ -97,7 +97,7 @@ mod city_hall;
 mod diridon_station;
 mod hotel_de_anza;
 mod king_library;
-#[allow(dead_code)] // Shapes and finishes for the landmarks still to come.
+#[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 mod kit;
 mod museum_of_art;
 mod park_avenue_towers;
@@ -159,7 +159,6 @@ pub struct Landmark {
 /// A way to pick the map buildings a landmark stands in for.
 pub enum Replace {
     /// Those whose outline holds this latitude and longitude.
-    #[allow(dead_code)] // For buildings without a name; City Hall has one.
     Containing(f64, f64),
     /// Those of this name with a corner within the landmark's bounds.
     Named(&'static str),
