@@ -17,6 +17,13 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(store.load(), Settings())
     }
 
+    func testSettingsSavedWithoutQualityGetTheDefault() {
+        let suiteDefaults = UserDefaults(suiteName: suite)!
+        suiteDefaults.set(Data(#"{"strict":true}"#.utf8), forKey: "settings")
+        XCTAssertEqual(store.load().quality, .medium)
+        XCTAssertTrue(store.load().strict)
+    }
+
     func testClampsOutOfRange() {
         var settings = Settings()
         settings.interval = 10 * 60
@@ -42,6 +49,7 @@ final class SettingsStoreTests: XCTestCase {
         settings.waitDuringCalls = false
         settings.workingHours = WorkingHours(days: [2, 3, 4], start: 8 * 60, end: 18 * 60)
         settings.display = .fixed(id: 2)
+        settings.quality = .low
         store.store(settings)
         XCTAssertEqual(store.load(), settings)
     }

@@ -42,6 +42,12 @@ struct SettingsView: View {
                 }
                 Text("A window").tag(GameDisplay.window)
             }
+            Picker("Graphics", selection: $settings.quality) {
+                Text("Low").tag(Quality.low)
+                Text("Medium").tag(Quality.medium)
+                Text("High").tag(Quality.high)
+            }
+            Text("Lower it if driving feels choppy.").font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .frame(width: 460)

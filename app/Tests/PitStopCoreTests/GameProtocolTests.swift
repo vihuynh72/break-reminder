@@ -29,4 +29,12 @@ final class GameProtocolTests: XCTestCase {
         XCTAssertTrue(line.contains(#""traction_control":true"#))
         XCTAssertFalse(line.contains("\n"))
     }
+
+    func testEncodesEachQuality() throws {
+        for quality in Quality.allCases {
+            var settings = GameSettings()
+            settings.quality = quality
+            XCTAssertTrue(try ToGame.settings(settings).line().contains(#""quality":"\#(quality.rawValue)""#))
+        }
+    }
 }
