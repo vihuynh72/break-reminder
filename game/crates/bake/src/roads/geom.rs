@@ -1,6 +1,6 @@
 //! Polyline helpers on the ground plane, `x` east and `y` south.
 
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 
 use crate::sources::Dem;
 pub use crate::terrain::height;
@@ -67,6 +67,22 @@ pub fn cut(p: &[DVec2], a: f64, b: f64) -> Vec<DVec2> {
         }
     }
     out.push(at(p, b).0);
+    out
+}
+
+/// `p` without its last `back` meters.
+pub fn shorten(p: &[DVec3], back: f64) -> Vec<DVec3> {
+    let mut keep = p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() - back;
+    let mut out = vec![p[0]];
+    for w in p.windows(2) {
+        let len = w[0].distance(w[1]);
+        if keep <= len {
+            out.push(w[0].lerp(w[1], (keep / len.max(1e-9)).max(0.0)));
+            break;
+        }
+        out.push(w[1]);
+        keep -= len;
+    }
     out
 }
 

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use glam::DVec2;
 use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, Light, RoadGraph, Turn};
+use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{ground::MapGround, pack::Pack};
 
 use super::{build_graph, check, lanes, ways};
@@ -523,6 +524,40 @@ fn wide_crossing(marks: &str) -> Raw {
 }
 
 #[test]
+fn lanes_into_signals_and_stop_signs_end_short_of_the_crosswalk() {
+    let g = build_graph(&town());
+    let [full, part, none] = check::stop_lines(&g, CROSSWALK + STOP_GAP);
+    assert!(full >= 8 && part == 0 && none == 0, "{full} {part} {none}");
+    // The avenue going on past the stop sign on Quiet Street runs to the intersection.
+    let lanes_to = |x: f64, z: f64| {
+        g.lanes.iter().filter(move |l| {
+            let end = l.path[l.path.len() - 1];
+            l.kind == LaneKind::Drive && DVec2::new(end.x - x, end.z - z).length() < 20.0
+        })
+    };
+    let reach = |l: &pitstop_map::graph::Lane| {
+        let s = &g.segments[l.segment as usize];
+        let end = if l.forward {
+            s.centerline[s.centerline.len() - 1]
+        } else {
+            s.centerline[0]
+        };
+        let p = &l.path;
+        let (a, b) = (p[p.len() - 2], p[p.len() - 1]);
+        (end - b).dot((b - a).normalize())
+    };
+    let quiet = |l: &&pitstop_map::graph::Lane| g.segments[l.segment as usize].way_id == 102;
+    assert!(lanes_to(0.0, -150.0)
+        .filter(|l| !quiet(l))
+        .all(|l| reach(l) < 0.5));
+    assert!(lanes_to(0.0, -150.0)
+        .filter(quiet)
+        .all(|l| reach(l) > CROSSWALK + STOP_GAP - 0.1));
+    assert_eq!(check::stuck_lanes(&g), 0);
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+}
+
+#[test]
 fn left_turns_get_a_phase_only_where_the_lanes_call_for_one() {
     let lefts_alone = |g: &RoadGraph| {
         let left = |c: &u32| g.connections[*c as usize].turn == Turn::Left;
@@ -1032,6 +1067,8 @@ fn report(raw: &Raw, g: &RoadGraph, took: std::time::Duration) {
         "signal phases with too short a yellow, all red or green: {}",
         check::unsafe_timing(g).len()
     );
+    let [full, part, none] = check::stop_lines(g, CROSSWALK + STOP_GAP);
+    println!("lanes at signals and stop signs: {full} end at a stop line short of the crosswalk, {part} closer, {none} at the intersection");
     println!(
         "connections with a stop: {}",
         g.connections.iter().filter(|c| c.stop).count()

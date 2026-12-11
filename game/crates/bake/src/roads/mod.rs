@@ -421,6 +421,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         }
     }
 
+    controls::stop_lines(&mut graph, &ctx, &raw.osm);
     connections::connect(&mut graph, &ctx, &raw.osm);
     controls::assign(&mut graph, &ctx, &raw.osm);
     (graph, stats)

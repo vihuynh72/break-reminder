@@ -256,6 +256,26 @@ mod tests {
     }
 
     #[test]
+    fn a_movement_in_two_phases_in_a_row_stays_green_between_them() {
+        let graph = grid_city(3);
+        let mut signal = graph.signals[0].clone();
+        let conn = signal.phases[0].connections[0];
+        signal.phases[1].connections.push(conn);
+        signal.phases.push(Phase {
+            green: 10.0,
+            yellow: 3.0,
+            all_red: 2.0,
+            connections: Vec::new(),
+        });
+        for t in [1.0, 21.0, 24.0, 30.0, 44.0, 66.0] {
+            assert_eq!(signal.light(conn, t), Light::Green, "at {t} s");
+        }
+        assert_eq!(signal.light(conn, 46.0), Light::Yellow);
+        assert_eq!(signal.light(conn, 49.0), Light::Red);
+        assert_eq!(signal.light(conn, 60.0), Light::Red);
+    }
+
+    #[test]
     fn left_turns_yield_to_oncoming_traffic() {
         let graph = grid_city(3);
         let left = graph

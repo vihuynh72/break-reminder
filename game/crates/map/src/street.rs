@@ -19,6 +19,11 @@ pub const LIFT: f64 = 0.04;
 pub const CURB: f64 = 0.15;
 /// Height of a walk above the road's base.
 pub const WALK: f64 = LIFT + CURB;
+/// At a signal or stop sign a crosswalk this wide (10 ft) runs across the
+/// road where it meets the intersection, and lanes end at a stop line this
+/// far (4 ft) before it (MUTCD 3B.16, 3B.18).
+pub const CROSSWALK: f64 = 3.0;
+pub const STOP_GAP: f64 = 1.2;
 /// The paved ground is felt through a ball this round, the size of a
 /// car's wheel, so a curb is climbed rather than stepped through.
 // shortcut: one size for every wheel; pass each tire's radius to the
