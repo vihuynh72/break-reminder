@@ -450,7 +450,7 @@ fn paint(finish: Finish) -> Color {
             rgb,
             rough,
             metal,
-            slats: false,
+            pattern: crate::world::facade::Pattern::Flat,
         },
     )
 }

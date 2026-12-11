@@ -91,10 +91,11 @@ use pitstop_core::geo::to_local;
 use pitstop_map::tile::{inside, tile_of, Building, Tile};
 
 /// Small parts show within this many meters of the camera, measured to
-/// their middle, and fade out over the last 60.
+/// their middle. They go at once rather than fade: the shader measures a
+/// fade from the mesh's origin, the middle of its tile, not from the parts.
 pub const DETAIL: VisibilityRange = VisibilityRange {
     start_margin: 0.0..0.0,
-    end_margin: 290.0..350.0,
+    end_margin: 350.0..350.0,
     use_aabb: true,
 };
 

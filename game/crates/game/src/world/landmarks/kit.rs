@@ -7,7 +7,7 @@
 
 use crate::street_names::signs;
 use crate::world::buildings::{self, Kind, Wall};
-use crate::world::facade::{tag, Surface};
+use crate::world::facade::{tag, Pattern, Surface};
 use crate::world::shape::triangulate;
 use crate::world::Geometry;
 use bevy::{
@@ -32,6 +32,11 @@ pub enum Finish {
     /// Paint cut into horizontal blades with dark glass between, as on
     /// louvres and sunscreens.
     Slats(u32, f32, f32),
+    /// Clay tile in barrel courses of a color, for pitched roofs.
+    Tile(u32),
+    /// Stucco or render of a color, mottled: walls without windows in any
+    /// color, such as a dusty rose (0xC9A09A) or a cool white (0xE8ECEE).
+    Stucco(u32),
     /// Windows as the facade shader lays them out on a `kind` of building:
     /// floors `floor` m apart over a ground floor `ground` m tall. `look`
     /// (0 to 255) picks the variant it would pick for a building with that
@@ -54,17 +59,20 @@ impl Finish {
     /// The vertex tag for a surface `top` m tall: windows stop at the last
     /// whole floor below it.
     fn tag(self, top: f64) -> Color {
+        let paint = |rgb, rough, metal, pattern| {
+            let surface = Surface::Paint {
+                rgb,
+                rough,
+                metal,
+                pattern,
+            };
+            tag(0, 0, surface)
+        };
         match self {
-            Finish::Paint(rgb, rough, metal) | Finish::Slats(rgb, rough, metal) => {
-                let slats = matches!(self, Finish::Slats(..));
-                let surface = Surface::Paint {
-                    rgb,
-                    rough,
-                    metal,
-                    slats,
-                };
-                tag(0, 0, surface)
-            }
+            Finish::Paint(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Flat),
+            Finish::Slats(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Slats),
+            Finish::Tile(rgb) => paint(rgb, 0.75, 0.0, Pattern::Tile),
+            Finish::Stucco(rgb) => paint(rgb, 0.9, 0.0, Pattern::Stucco),
             Finish::Windows {
                 kind,
                 look,

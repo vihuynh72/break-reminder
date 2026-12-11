@@ -9,6 +9,13 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::ssao::utils::ssao_multibounce;
+
 // The paints below are given as they look; buildings reflect this share of
 // it, so sunlit walls sit in the same range as the walks and roads.
 const ALBEDO: f32 = 0.75;
@@ -31,6 +38,8 @@ const PLAIN: i32 = 3;
 const UNIT: i32 = 4;
 const PAINT: i32 = 5;
 const SLATS: i32 = 6;
+const TILE: i32 = 7;
+const STUCCO: i32 = 8;
 
 // Each facade's bays start at a multiple of this (buildings.rs).
 const FACADE: u32 = 100u;
@@ -174,6 +183,18 @@ fn brick(p: vec2<f32>, color: vec3<f32>, seed: u32, dv: f32) -> vec3<f32> {
     return mix(far, mix(each, mortar, joint), near);
 }
 
+// Stucco or render in a color, mottled and, close up, grained. p is in
+// meters across and up the wall; dv is meters per pixel.
+fn stucco(color: vec3<f32>, p: vec2<f32>, seed: u32, dv: f32) -> Look {
+    let fine = 1.0 - smoothstep(0.015, 0.05, dv);
+    let blotch = noise(p * 0.6, seed) - 0.5;
+    var grain = 0.0;
+    if fine > 0.0 {
+        grain = (noise(p * 6.0, seed + 7u) - 0.5) * fine;
+    }
+    return matte(color * (1.0 + 0.08 * blotch + 0.06 * grain), 0.9);
+}
+
 // The wall itself before any opening: siding, stucco, brick, concrete or
 // panels. p is in meters across and up the wall; dv is meters per pixel.
 fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Look {
@@ -196,16 +217,16 @@ fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Look {
             let lip = (1.0 - smoothstep(0.0, 0.18, board)) * fine;
             return matte(color * (1.0 - 0.25 * lip) * (1.0 + 0.04 * blotch), 0.8);
         }
-        return matte(color * (1.0 + 0.08 * blotch + 0.06 * grain), 0.9);
+        return stucco(color, p, id, dv);
     }
     if kind == APARTMENT {
-        return matte(stucco_paint(paint) * (1.0 + 0.08 * blotch + 0.06 * grain), 0.9);
+        return stucco(stucco_paint(paint), p, id, dv);
     }
     if kind == MIXED || kind == SHOP {
         if pick < 0.4 {
             return matte(brick(p, brick_paint(paint), id, dv) * (1.0 + 0.06 * blotch), 0.85);
         }
-        return matte(stucco_paint(paint) * (1.0 + 0.08 * blotch + 0.06 * grain), 0.9);
+        return stucco(stucco_paint(paint), p, id, dv);
     }
     if kind == WAREHOUSE {
         return matte(stucco_paint(paint) * (1.0 + 0.05 * blotch + 0.04 * grain), 0.85);
@@ -439,16 +460,22 @@ fn wall(id: u32, uv: vec2<f32>, du: f32, dv: f32, floor_h: f32, ground_h: f32, t
 
 // A pitched roof: asphalt shingles, or clay tile in barrel courses. uv is
 // meters along the eaves and up the slope.
+// Clay tile in barrel courses of a color; uv as for a pitched roof.
+fn clay(color: vec3<f32>, uv: vec2<f32>, seed: u32, du: f32, dv: f32) -> Look {
+    let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
+    let barrel = 0.5 + 0.5 * sin(uv.x * 6.2832 / 0.25);
+    let course = smoothstep(0.85, 1.0, fract(uv.y / 0.35));
+    let shade = mix(0.92, (0.72 + 0.4 * barrel) * (1.0 - 0.25 * course), fade);
+    let mottle = 0.85 + 0.3 * noise(uv * vec2(4.0, 2.8), seed);
+    return matte(color * shade * mottle, 0.75);
+}
+
 fn roof(id: u32, uv: vec2<f32>, du: f32, dv: f32) -> Look {
     let r = rnd(id * 29u + 3u);
     let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
     if r < 0.15 {
         let color = srgb(vec3(0.62, 0.40, 0.30)) * (0.8 + 0.3 * rnd(id * 31u));
-        let barrel = 0.5 + 0.5 * sin(uv.x * 6.2832 / 0.25);
-        let course = smoothstep(0.85, 1.0, fract(uv.y / 0.35));
-        let shade = mix(0.92, (0.72 + 0.4 * barrel) * (1.0 - 0.25 * course), fade);
-        let mottle = 0.85 + 0.3 * noise(uv * vec2(4.0, 2.8), id);
-        return matte(color * shade * mottle, 0.75);
+        return clay(color, uv, id, du, dv);
     }
     var greys = array<vec3<f32>, 6>(
         vec3(0.34, 0.33, 0.32), vec3(0.25, 0.24, 0.24), vec3(0.38, 0.32, 0.27),
@@ -526,6 +553,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = paint(in.color.r, in.color.b, in.color.a);
     } else if surface == SLATS {
         look = slats(paint(in.color.r, in.color.b, in.color.a), in.uv.y, dv);
+    } else if surface == TILE {
+        look = clay(paint(in.color.r, 0.0, 0.0).color, in.uv, id, du, dv);
+    } else if surface == STUCCO {
+        let p = vec2(in.uv.x * 3.0, in.uv.y);
+        look = stucco(paint(in.color.r, 0.0, 0.0).color, p, id, dv);
     } else if surface == PLAIN {
         let kind = id / 256u;
         look = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
@@ -536,6 +568,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = look.rough;
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
+    // Bevy works the ambient occlusion out from the base color times the
+    // vertex color, which here holds the surface's numbers, not a color: it
+    // left red unshaded and green shaded, tinting the shade pink. Work it
+    // out again from the color drawn.
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let at = vec2<i32>(in.position.xy - view.viewport.xy);
+        let ssao = textureLoad(screen_space_ambient_occlusion_texture, at, 0i).r;
+        pbr.diffuse_occlusion = min(vec3(1.0), ssao_multibounce(ssao, pbr.material.base_color.rgb));
+        let roughness = perceptualRoughnessToRoughness(look.rough);
+        let n_dot_v = max(dot(pbr.N, pbr.V), 0.0001);
+        pbr.specular_occlusion = saturate(pow(n_dot_v + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
+}
     // The sky shows in a wall only where the street lets it: low on a wall,
     // reflections aimed near the horizon meet the buildings across the way.
     var skyline = -0.2;
