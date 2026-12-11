@@ -3,7 +3,7 @@
 
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, ConnId, Control, LaneId, RoadGraph, Turn};
+use pitstop_map::graph::{path_length, ConnId, LaneId, RoadGraph, Turn};
 use std::sync::Arc;
 
 /// Sideways acceleration drivers accept in a turn, m/s².
@@ -20,6 +20,9 @@ pub(crate) struct Net {
     pub node_in: Vec<Vec<LaneId>>,
     /// The connections that lead into each lane.
     pub into: Vec<Vec<ConnId>>,
+    /// Lanes from which every way on ends in a dead end, such as a one-way
+    /// road leaving the map.
+    pub doomed: Vec<bool>,
     /// Connections at the same node whose cars could touch.
     pub conflicts: Vec<Vec<ConnId>>,
     /// Connections from the same lane, with how far along them a car's rear
@@ -57,12 +60,14 @@ impl Net {
         for (id, c) in g.connections.iter().enumerate() {
             into[c.to as usize].push(id as ConnId);
         }
+        let doomed = doomed(&g, &into);
         Self {
             g,
             cum,
             v_turn,
             node_in,
             into,
+            doomed,
             conflicts,
             siblings,
         }
@@ -212,9 +217,7 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             Turn::Left | Turn::Right => 1.0,
             Turn::UTurn => 0.1,
         };
-        let dead_end = g.lanes[conn.to as usize].outgoing.is_empty()
-            || g.nodes[conn.node as usize].control == Control::Closure;
-        if dead_end {
+        if net.doomed[conn.to as usize] {
             w * 0.01
         } else {
             w
@@ -229,6 +232,25 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             r <= 0.0
         })
         .or(out.last().copied())
+}
+
+/// Marks the lanes from which every way on ends in a dead end: those with no
+/// way out, then those whose ways out all lead to such lanes.
+fn doomed(g: &RoadGraph, into: &[Vec<ConnId>]) -> Vec<bool> {
+    let mut open: Vec<usize> = g.lanes.iter().map(|l| l.outgoing.len()).collect();
+    let mut doomed: Vec<bool> = open.iter().map(|&n| n == 0).collect();
+    let mut todo: Vec<usize> = (0..g.lanes.len()).filter(|&l| doomed[l]).collect();
+    while let Some(lane) = todo.pop() {
+        for &k in &into[lane] {
+            let from = g.connections[k as usize].from as usize;
+            open[from] -= 1;
+            if open[from] == 0 && !doomed[from] {
+                doomed[from] = true;
+                todo.push(from);
+            }
+        }
+    }
+    doomed
 }
 
 /// How sharply a path turns: the angle between its ends over its length.
