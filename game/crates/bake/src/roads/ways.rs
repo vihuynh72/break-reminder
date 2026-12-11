@@ -1,0 +1,144 @@
+//! Which OpenStreetMap ways are roads for cars, and what their tags say.
+
+use pitstop_map::graph::RoadClass;
+
+use crate::sources::{Osm, OsmWay, Tags};
+
+const MPH: f64 = 0.44704;
+
+pub struct Way<'a> {
+    pub osm: &'a OsmWay,
+    pub class: RoadClass,
+    pub oneway: bool,
+    /// Drawn against the direction of travel (`oneway=-1`), so `nodes` runs
+    /// backwards from the tags' point of view.
+    pub reversed: bool,
+    /// In the direction of travel for one-way roads.
+    pub nodes: Vec<i64>,
+}
+
+impl Way<'_> {
+    pub fn tags(&self) -> &Tags {
+        &self.osm.tags
+    }
+
+    pub fn tag(&self, key: &str) -> Option<&str> {
+        self.osm.tags.get(key).map(String::as_str)
+    }
+}
+
+pub fn class(highway: &str) -> Option<RoadClass> {
+    Some(match highway {
+        "motorway" => RoadClass::Motorway,
+        "motorway_link" | "trunk_link" | "primary_link" | "secondary_link" | "tertiary_link" => {
+            RoadClass::Ramp
+        }
+        "trunk" | "primary" | "secondary" => RoadClass::Arterial,
+        "tertiary" => RoadClass::Collector,
+        "unclassified" | "residential" | "living_street" => RoadClass::Residential,
+        _ => return None,
+    })
+}
+
+/// The ways cars may drive on; service roads, paths and closed roads are left out.
+pub fn select(osm: &Osm) -> Vec<Way<'_>> {
+    osm.ways
+        .iter()
+        .filter_map(|w| {
+            let highway = w.tags.get("highway")?;
+            let class = class(highway)?;
+            let no = |key: &str| w.tags.get(key).is_some_and(|v| v == "no");
+            if no("access") && !w.tags.contains_key("motor_vehicle") || no("motor_vehicle") {
+                return None;
+            }
+            let oneway = w.tags.get("oneway").map(String::as_str);
+            let implied = highway == "motorway"
+                || highway == "motorway_link"
+                || w.tags
+                    .get("junction")
+                    .is_some_and(|j| j == "roundabout" || j == "circular");
+            let reversed = oneway == Some("-1");
+            let oneway = match oneway {
+                Some("yes" | "true" | "1" | "-1") => true,
+                Some("no" | "false" | "0") => false,
+                _ => implied,
+            };
+            let mut nodes = w.nodes.clone();
+            if reversed {
+                nodes.reverse();
+            }
+            Some(Way {
+                osm: w,
+                class,
+                oneway,
+                reversed,
+                nodes,
+            })
+        })
+        .collect()
+}
+
+/// `maxspeed` in m/s: "25 mph", or a bare number in km/h.
+pub fn maxspeed(tags: &Tags) -> Option<f32> {
+    let v = tags.get("maxspeed")?;
+    let (n, unit) = match v.strip_suffix("mph") {
+        Some(n) => (n.trim(), MPH),
+        None => (v.trim(), 1.0 / 3.6),
+    };
+    n.parse::<f64>().ok().map(|n| (n * unit) as f32)
+}
+
+/// Speed limit when neither the tags nor the city say.
+pub fn default_speed(class: RoadClass) -> f32 {
+    let mph = match class {
+        RoadClass::Motorway => 65.0,
+        RoadClass::Ramp => 35.0,
+        RoadClass::Arterial => 35.0,
+        RoadClass::Collector => 30.0,
+        RoadClass::Residential | RoadClass::Service => 25.0,
+    };
+    (mph * MPH) as f32
+}
+
+pub fn name(tags: &Tags) -> String {
+    tags.get("name")
+        .or_else(|| tags.get("ref"))
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub fn bridge(tags: &Tags) -> bool {
+    tags.get("bridge").is_some_and(|b| b != "no")
+}
+
+/// Higher for bigger roads.
+pub fn rank(class: RoadClass) -> u8 {
+    match class {
+        RoadClass::Motorway => 5,
+        RoadClass::Arterial => 4,
+        RoadClass::Ramp => 3,
+        RoadClass::Collector => 2,
+        RoadClass::Residential => 1,
+        RoadClass::Service => 0,
+    }
+}
+
+/// The tags that must agree for two ways to join into one segment.
+pub fn same_road(a: &Tags, b: &Tags) -> bool {
+    const KEYS: [&str; 13] = [
+        "highway",
+        "name",
+        "ref",
+        "oneway",
+        "lanes",
+        "lanes:forward",
+        "lanes:backward",
+        "lanes:both_ways",
+        "turn:lanes",
+        "turn:lanes:forward",
+        "turn:lanes:backward",
+        "maxspeed",
+        "bridge",
+    ];
+    KEYS.iter().all(|k| a.get(*k) == b.get(*k))
+}
