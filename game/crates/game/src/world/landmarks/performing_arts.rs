@@ -18,7 +18,7 @@
 //! photographs on Wikimedia Commons (category "San Jose Center for the
 //! Performing Arts"), for shape and color only.
 
-use super::kit::{arc, arch_curve, band, circle, dir, rect, stations, Finish, Kit, Shapes};
+use super::kit::{arc, arch_curve, band, circle, dir, rect, stations, Dome, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 use std::f64::consts::TAU;
@@ -221,13 +221,15 @@ fn fountain(kit: &mut Kit) {
     kit.fine.columns(&jets, 0.3, 0.5, 3.5, SPRAY);
 }
 
-/// A white globe lamp standing on a parapet `top` m up, cut in six facets
-/// above and below its middle: a dome would take half again as many
-/// triangles, and there are 35 of them.
+/// A white globe lamp 0.72 m across standing on a parapet `top` m up.
 fn globe(shapes: &mut Shapes, center: [f64; 2], top: f64) {
-    let middle = top + 0.34;
-    shapes.frustum(center, [0.12, 0.36], [top, middle], 6, [GLOBE, GLOBE]);
-    shapes.cone(center, 0.36, middle, 0.36, 6, GLOBE);
+    let ball = Dome {
+        center,
+        radius: 0.12,
+        base: top,
+        rise: 0.7,
+    };
+    shapes.dome(&ball, GLOBE);
 }
 
 // Outlines from OpenStreetMap, in meters from the middle of the hall.
