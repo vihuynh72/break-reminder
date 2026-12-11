@@ -151,8 +151,8 @@ pub fn coupe90() -> CarSpec {
     let spring = 36_000.0;
     let tire = |radius: f64| TireSpec {
         radius,
-        mu_x: 1.05,
-        mu_y: 1.0,
+        mu_x: 1.10,
+        mu_y: 1.05,
         peak_slip: 0.10,
         peak_angle: 0.123,
         slide: 0.82,
