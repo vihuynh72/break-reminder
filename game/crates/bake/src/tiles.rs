@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use glam::{DVec2, DVec3};
 use pitstop_core::geo::to_local;
 use pitstop_map::ground::MapGround;
-use pitstop_map::tile::{tile_of, Building, LightPole, Tile, Tree, TILE_SIZE};
+use pitstop_map::tile::{
+    tile_of, Building, BuildingKind, LightPole, Tile, Tree, TreeKind, TILE_SIZE,
+};
 
 use crate::cover;
+use crate::kinds::{tree_kind, Kinds, Source};
 use crate::terrain::{fit_to_roads, tile_terrain};
 use crate::{Bbox, Raw};
 
@@ -17,16 +20,21 @@ const MIN_BUILDING_AREA: f64 = 4.0;
 /// Heights in meters where the sources have none.
 const BUILDING_HEIGHT: f64 = 6.0;
 const TREE_HEIGHT: f64 = 8.0;
+/// Crown diameter of a palm the city gives no spread for.
+const PALM_CROWN: f64 = 4.0;
 /// The city records no pole heights.
 const POLE_HEIGHT: f32 = 9.0;
 
 /// Tiles keyed by `(tz, tx)`, so they come out row by row from the north-west.
 type Tiles = BTreeMap<(i32, i32), Tile>;
 
+/// How many buildings got each kind from each source.
+pub type KindCounts = BTreeMap<(BuildingKind, Source), usize>;
+
 /// Every tile the bbox touches, its terrain fitted to `roads`. Each building
 /// goes to the tile holding its centroid, and everything stands on that
 /// tile's terrain; ground cover and rails are cut at tile edges.
-pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
+pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> (Vec<Tile>, KindCounts) {
     let (nw, se) = (to_local(bbox.n, bbox.w), to_local(bbox.s, bbox.e));
     let ((x0, z0), (x1, z1)) = (tile_of(nw.x, nw.y), tile_of(se.x, se.y));
     let mut tiles = Tiles::new();
@@ -47,28 +55,43 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
             tiles.insert((tz, tx), tile);
         }
     }
+    let kinds = Kinds::new(&raw.cover, &raw.land_use);
+    let mut counts = KindCounts::new();
     for b in &raw.buildings {
-        let Some((footprint, centroid)) = b.rings.first().and_then(|ring| outline(ring)) else {
+        let Some((footprint, centroid, area)) = b.rings.first().and_then(|ring| outline(ring))
+        else {
             continue;
         };
         if let Some((tile, y)) = ground(&mut tiles, centroid) {
+            let height = b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT);
+            let (kind, source, name) = kinds.kind(centroid, area, height);
+            *counts.entry((kind, source)).or_default() += 1;
             tile.buildings.push(Building {
                 footprint,
                 base_y: y as f32,
-                height: b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT) as f32,
-                kind: Default::default(),
-                name: None,
+                height: height as f32,
+                kind,
+                name,
             });
         }
     }
     for t in &raw.trees {
         if let Some((tile, y)) = ground(&mut tiles, t.pos) {
             let height = t.height.filter(|h| *h > 0.0).unwrap_or(TREE_HEIGHT);
+            let kind = tree_kind(&t.species);
+            let crown = match kind {
+                TreeKind::Palm => PALM_CROWN,
+                _ => (0.6 * height).max(2.0),
+            };
             tile.trees.push(Tree {
                 pos: DVec3::new(t.pos.x, y, t.pos.y),
                 height: height as f32,
-                crown: (0.6 * height).max(2.0) as f32,
-                kind: Default::default(),
+                // The city's spread where it is plausible.
+                crown: t
+                    .spread
+                    .filter(|s| (1.0..=30.0).contains(s))
+                    .unwrap_or(crown) as f32,
+                kind,
             });
         }
     }
@@ -82,7 +105,7 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
     }
     let (areas, rails) = cover::cover(&raw.cover);
     cover::add_to_tiles(&areas, &rails, &mut tiles);
-    tiles.into_values().collect()
+    (tiles.into_values().collect(), counts)
 }
 
 /// The tile holding a ground position and its terrain height there, or `None`
@@ -95,9 +118,9 @@ fn ground(tiles: &mut Tiles, p: DVec2) -> Option<(&mut Tile, f64)> {
     Some((tile, y))
 }
 
-/// The ring without its repeated closing point, and its centroid; `None` when
-/// it has under three points or encloses under `MIN_BUILDING_AREA`.
-fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2)> {
+/// The ring without its repeated closing point, its centroid and its area;
+/// `None` when it has under three points or encloses under `MIN_BUILDING_AREA`.
+fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2, f64)> {
     let mut ring = ring.to_vec();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
@@ -114,7 +137,8 @@ fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2)> {
         twice_area += cross;
         sum += (a + b) * cross;
     }
-    (twice_area.abs() / 2.0 >= MIN_BUILDING_AREA).then(|| (ring, o + sum / (3.0 * twice_area)))
+    let area = twice_area.abs() / 2.0;
+    (area >= MIN_BUILDING_AREA).then(|| (ring, o + sum / (3.0 * twice_area), area))
 }
 
 #[cfg(test)]
@@ -223,7 +247,7 @@ mod tests {
     #[test]
     fn buildings_sit_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads());
+        let tiles = build(&raw, &bbox, &no_roads()).0;
         let buildings: Vec<&Building> = tiles.iter().flat_map(|t| &t.buildings).collect();
         // The triangle's tile comes first, from the north-west.
         assert_eq!(
@@ -243,7 +267,7 @@ mod tests {
     #[test]
     fn neighbouring_tiles_share_edges() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads());
+        let tiles = build(&raw, &bbox, &no_roads()).0;
         assert_eq!(tiles.len(), 4);
         let at = |tx, tz| {
             &tiles
@@ -263,7 +287,7 @@ mod tests {
     #[test]
     fn trees_and_poles_stand_on_terrain() {
         let (raw, bbox) = fixture();
-        let tiles = build(&raw, &bbox, &no_roads());
+        let tiles = build(&raw, &bbox, &no_roads()).0;
         let trees: Vec<&Tree> = tiles.iter().flat_map(|t| &t.trees).collect();
         assert_eq!(trees.len(), 3);
         for t in trees {

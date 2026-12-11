@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use pitstop_bake::kinds::Source;
 use pitstop_bake::{cover, load, write_pack, Args};
-use pitstop_map::tile::RailKind;
+use pitstop_map::tile::{RailKind, TreeKind};
 
 fn main() {
     if let Err(e) = run() {
@@ -90,6 +91,39 @@ fn run() -> Result<(), String> {
             .sum::<f64>()
             / 1000.0;
         println!("pack rails {kind:?}: {km:.1} km");
+    }
+    let total: usize = baked.kinds.values().sum();
+    let share = |n: usize| 100.0 * n as f64 / total.max(1) as f64;
+    for source in [Source::Osm, Source::LandUse, Source::Nothing] {
+        let n: usize = baked
+            .kinds
+            .iter()
+            .filter(|(k, _)| k.1 == source)
+            .map(|e| e.1)
+            .sum();
+        println!(
+            "pack building kinds from {source:?}: {n} ({:.1}%)",
+            share(n)
+        );
+    }
+    let mut kinds = BTreeMap::new();
+    for ((kind, source), n) in &baked.kinds {
+        kinds
+            .entry(*kind)
+            .or_insert_with(Vec::new)
+            .push((*source, *n));
+    }
+    for (kind, sources) in kinds {
+        let n: usize = sources.iter().map(|s| s.1).sum();
+        println!("  {kind:?}: {n} ({:.1}%) {sources:?}", share(n));
+    }
+    for kind in [TreeKind::Palm, TreeKind::Conifer] {
+        let n = tiles
+            .iter()
+            .flat_map(|t| &t.trees)
+            .filter(|t| t.kind == kind)
+            .count();
+        println!("pack trees {kind:?}: {n}");
     }
     println!("pack terrain: {low:.1} m to {high:.1} m");
     println!("pack written to {}", args.out.display());
