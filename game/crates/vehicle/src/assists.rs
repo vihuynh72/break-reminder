@@ -33,8 +33,11 @@ pub struct Assists {
     pub traction_control: bool,
     pub auto_clutch: bool,
     pub auto_shift: bool,
-    /// Keyboard steering that eases in and narrows with speed.
+    /// Keyboard steering that eases in, slower at speed, to a lock that
+    /// narrows with speed to what the front tires can use.
     pub steering: bool,
+    /// Letting go of the steering brings it back faster than it went out.
+    pub self_centering: bool,
     /// The throttle and brake keys ramp their pedals.
     pub pedals: bool,
 }
@@ -46,6 +49,7 @@ impl Assists {
         auto_clutch: false,
         auto_shift: false,
         steering: false,
+        self_centering: false,
         pedals: false,
     };
 }
@@ -58,6 +62,7 @@ impl Default for Assists {
             auto_clutch: true,
             auto_shift: false,
             steering: true,
+            self_centering: true,
             pedals: true,
         }
     }

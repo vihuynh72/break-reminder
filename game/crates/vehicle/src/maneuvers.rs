@@ -21,13 +21,22 @@ struct Keys {
 struct Sample {
     /// Since the maneuver began, s.
     t: f64,
+    /// Along the nose, m/s.
+    speed: f64,
+    /// rad/s, positive left.
+    yaw_rate: f64,
     /// Turned since the start, rad, positive left.
     heading: f64,
-    /// Along the nose, m/s².
+    /// Sideways, positive left, and along the nose, m/s².
+    lateral: f64,
     longitudinal: f64,
+    /// Road wheel angle, rad, positive left.
+    steer: f64,
     /// Left of and along the starting line, m.
     left: f64,
     ahead: f64,
+    /// Front tires' mean slip angle, rad.
+    front_slip: f64,
     /// Largest rear slip ratio.
     rear_spin: f64,
 }
@@ -114,17 +123,23 @@ impl Rig {
         self.car.step(DT, &c, &self.assists, &GROUND);
         self.t += DT;
         let t = self.car.telemetry();
-        let fwd = t.rot * DVec3::NEG_Z;
+        let (fwd, left) = (t.rot * DVec3::NEG_Z, t.rot * DVec3::NEG_X);
         let acc = (t.vel - self.vel) / DT;
         self.vel = t.vel;
-        self.heading += self.car.body.spin.y * DT;
+        let yaw_rate = self.car.body.spin.y;
+        self.heading += yaw_rate * DT;
         let off = t.pos - self.origin;
         Sample {
             t: self.t,
+            speed: t.vel.dot(fwd),
+            yaw_rate,
             heading: self.heading,
+            lateral: acc.dot(left),
             longitudinal: acc.dot(fwd),
+            steer: t.steer,
             left: -off.x,
             ahead: -off.z,
+            front_slip: (t.wheels[0].slip_angle.abs() + t.wheels[1].slip_angle.abs()) / 2.0,
             rear_spin: t.wheels[2]
                 .slip_ratio
                 .abs()
@@ -155,8 +170,167 @@ fn reach(run: &[Sample], level: f64, key: impl Fn(&Sample) -> f64) -> f64 {
     f64::INFINITY
 }
 
+fn mean(run: &[Sample], key: impl Fn(&Sample) -> f64) -> f64 {
+    run.iter().map(key).sum::<f64>() / run.len() as f64
+}
+
 fn most(run: &[Sample], key: impl Fn(&Sample) -> f64) -> f64 {
     run.iter().map(key).fold(f64::MIN, f64::max)
+}
+
+/// How quickly a held steering key turns the wheels and the car.
+#[derive(Debug)]
+struct Response {
+    /// Seconds to 70% of the lock the helper allows, and to half the
+    /// steady yaw rate.
+    wheels: f64,
+    yaw: f64,
+    /// Road wheel angle held, rad.
+    lock: f64,
+    /// Peak yaw rate over the steady one, less one.
+    overshoot: f64,
+    /// Steady sideways acceleration, g, and front slip angle, rad.
+    g: f64,
+    front_slip: f64,
+}
+
+fn step_steer(mph: f64, gear: i8) -> Response {
+    let mut rig = Rig::rolling(mph, gear);
+    let run = rig.run(3.0, |r| Keys {
+        left: true,
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    let tail = &run[run.len() - 60..];
+    let lock = mean(tail, |s| s.steer);
+    let yaw_rate = mean(tail, |s| s.yaw_rate);
+    Response {
+        wheels: reach(&run, 0.7 * lock, |s| s.steer),
+        yaw: reach(&run, 0.5 * yaw_rate, |s| s.yaw_rate),
+        lock,
+        overshoot: most(&run, |s| s.yaw_rate) / yaw_rate - 1.0,
+        g: mean(tail, |s| s.lateral) / G,
+        front_slip: mean(tail, |s| s.front_slip),
+    }
+}
+
+/// The road wheel angle that corners hardest at `mph`, rad, and the
+/// sideways acceleration it gives, g, with the steering helpers off.
+fn usable_lock(mph: f64, gear: i8, most_angle: f64) -> (f64, f64) {
+    let mut best = (0.0, 0.0);
+    for i in 1..=40 {
+        let angle = most_angle * f64::from(i) / 40.0;
+        let mut rig = Rig::rolling(mph, gear);
+        rig.assists = Assists {
+            steering: false,
+            ..rig.assists
+        };
+        let steer = angle / rig.car.spec.steering.max_angle;
+        let mut run = Vec::new();
+        for _ in 0..180 {
+            let throttle = if rig.hold(mph) { 1.0 } else { 0.0 };
+            let c = Controls {
+                throttle,
+                steer,
+                ..Default::default()
+            };
+            rig.car.step(DT, &c, &rig.assists, &GROUND);
+            let t = rig.car.telemetry();
+            let acc = (t.vel - rig.vel) / DT;
+            rig.vel = t.vel;
+            run.push(acc.dot(t.rot * DVec3::NEG_X));
+        }
+        let g = run[120..].iter().sum::<f64>() / 60.0 / G;
+        if g > best.1 {
+            best = (angle, g);
+        }
+    }
+    best
+}
+
+/// Holding the key, then letting go.
+#[derive(Debug)]
+struct Release {
+    /// Seconds from letting go until the wheels are within 10% of center,
+    /// and until the heading stops changing.
+    center: f64,
+    settle: f64,
+    /// Yaw rate the other way after letting go, as a share of the held one.
+    weave: f64,
+}
+
+fn release(mph: f64, gear: i8) -> Release {
+    let mut rig = Rig::rolling(mph, gear);
+    let held = rig.run(2.0, |r| Keys {
+        left: true,
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    let (lock, yaw) = (held.last().unwrap().steer, held.last().unwrap().yaw_rate);
+    rig.restart();
+    let run = rig.run(3.0, |r| Keys {
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    Release {
+        center: reach(&run, -0.1 * lock, |s| -s.steer.abs()),
+        settle: settle(&run),
+        weave: most(&run, |s| -s.yaw_rate) / yaw,
+    }
+}
+
+/// When the heading stops changing for good, s from the run's start.
+fn settle(run: &[Sample]) -> f64 {
+    run.iter()
+        .rev()
+        .find(|s| s.yaw_rate.abs() > 0.025)
+        .map_or(0.0, |s| s.t)
+}
+
+#[derive(Debug)]
+struct Corner {
+    /// Turning circle with the key held at 15 mph, m.
+    radius: f64,
+    /// How far on and across the car goes while turning 90 degrees, m.
+    ahead: f64,
+    across: f64,
+    /// Front slip angle over the tire's peak through the second half.
+    scrub: f64,
+}
+
+fn city_corner() -> Corner {
+    let mph = 15.0;
+    let mut rig = Rig::rolling(mph, 2);
+    let held = rig.run(3.0, |r| Keys {
+        left: true,
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    let tail = &held[held.len() - 60..];
+    let radius = mean(tail, |s| s.speed) / mean(tail, |s| s.yaw_rate);
+
+    let mut rig = Rig::rolling(mph, 2);
+    let peak = rig.car.spec.front.tire.peak_angle.atan();
+    let mut run = Vec::new();
+    loop {
+        let throttle = rig.hold(mph);
+        let s = rig.step(Keys {
+            left: true,
+            throttle,
+            ..Default::default()
+        });
+        run.push(s);
+        if s.heading >= std::f64::consts::FRAC_PI_2 || s.t > 6.0 {
+            break;
+        }
+    }
+    let end = run.last().unwrap();
+    Corner {
+        radius,
+        ahead: end.ahead,
+        across: end.left,
+        scrub: mean(&run[run.len() / 2..], |s| s.front_slip) / peak,
+    }
 }
 
 #[derive(Debug)]
@@ -195,6 +369,61 @@ fn brake_response() -> f64 {
         ..Default::default()
     });
     reach(&run, 0.5 * G, |s| -s.longitudinal)
+}
+
+#[test]
+fn steering_answers_the_keys_quickly() {
+    // At 15 mph the held key asks for 1.2 rad/s; front grip times the
+    // distance to the front axle over the yaw inertia allows about
+    // 3.9 rad/s², so half of it takes at least a quarter second.
+    for (mph, gear, wheels, yaw) in [
+        (15.0, 2, 0.12, 0.32),
+        (30.0, 3, 0.12, 0.2),
+        (60.0, 4, 0.2, 0.3),
+    ] {
+        let r = step_steer(mph, gear);
+        assert!(
+            r.wheels <= wheels && r.yaw <= yaw && r.overshoot < 0.3,
+            "{mph} mph: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn lock_at_speed_uses_the_front_tires_to_their_peak() {
+    for (mph, gear, most) in [(30.0, 3, 0.35)] {
+        let r = step_steer(mph, gear);
+        let peak = coupe90().front.tire.peak_angle.atan();
+        let (angle, g) = usable_lock(mph, gear, most);
+        assert!(
+            (0.85..1.3).contains(&(r.lock / angle)) && r.g > 0.95 * g,
+            "{mph} mph: lock {r:?} against {angle} rad giving {g} g"
+        );
+        assert!(
+            (0.8..1.3).contains(&(r.front_slip / peak)),
+            "{mph} mph: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn city_corner_is_tight_without_ploughing() {
+    let c = city_corner();
+    assert!(
+        c.radius < 8.0 && c.ahead < 9.0 && c.across < 9.0 && c.scrub < 1.6,
+        "{c:?}"
+    );
+}
+
+#[test]
+fn letting_go_recentres_and_settles() {
+    for (mph, gear) in [(15.0, 2), (30.0, 3)] {
+        let r = release(mph, gear);
+        assert!(
+            r.center <= 0.3 && r.settle <= 1.0 && r.weave < 0.1,
+            "{mph} mph: {r:?}"
+        );
+    }
 }
 
 #[test]
