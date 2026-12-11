@@ -2,13 +2,15 @@
 //! are painted with. The map's ground cover (parking, lawns, parks,
 //! pitches, water and plazas) goes over open ground, which is lawn, dry
 //! grass and soil where buildings are few and low, and paving where they
-//! are many and tall.
+//! are many and tall. Railway and light-rail tracks lie on top.
 
+use super::shape::{band, length};
+use super::Geometry;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use pitstop_map::tile::{inside, Area, AreaKind, Building, Tile, TILE_SIZE};
+use pitstop_map::tile::{inside, Area, AreaKind, Building, RailKind, Tile, TILE_SIZE};
 
 /// Weathered asphalt reflects about a tenth of the light.
 pub const ASPHALT: Color = Color::srgb(0.32, 0.32, 0.33);
@@ -205,6 +207,43 @@ impl<'a> Cover<'a> {
     }
 }
 
+/// Half the distance between the rails of standard-gauge track.
+const GAUGE: f64 = 0.7175;
+/// Meters between points where a track's height is taken from the ground.
+const RAIL_STEP: f64 = 4.0;
+
+/// The tile's tracks: two steel rails on a bed, ballast for railways and
+/// dark concrete for light rail, laid over the ground.
+pub fn rails(geometry: &mut Geometry, tile: &Tile, corner: DVec3) {
+    let steel = Color::srgb(0.55, 0.55, 0.56);
+    for rail in &tile.rails {
+        let (bed, color) = match rail.kind {
+            RailKind::Railway => (3.4, Color::srgb(0.33, 0.3, 0.27)),
+            RailKind::LightRail => (2.8, Color::srgb(0.27, 0.27, 0.28)),
+        };
+        let mut line = Vec::new();
+        for w in rail.path.windows(2) {
+            let pieces = (w[0].distance(w[1]) / RAIL_STEP).ceil().max(1.0);
+            for k in 0..pieces as usize {
+                line.push(w[0].lerp(w[1], k as f64 / pieces));
+            }
+        }
+        line.extend(rail.path.last());
+        let line: Vec<DVec3> = line
+            .iter()
+            .map(|p| {
+                let y = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
+                DVec3::new(p.x, y, p.y)
+            })
+            .collect();
+        let len = length(&line);
+        band(geometry, &line, 0.0, len, 0.0, bed, 0.08, color);
+        for side in [-1.0, 1.0] {
+            band(geometry, &line, 0.0, len, side * GAUGE, 0.08, 0.12, steel);
+        }
+    }
+}
+
 /// The color of open ground at `p` where the land is `built` up (0 to 1).
 fn open(p: DVec3, built: f64) -> Color {
     let dry = smooth(noise(p, 41.0));
@@ -294,6 +333,30 @@ mod tests {
         assert_eq!(at(110.0), Some(AreaKind::Park));
         assert_eq!(at(130.0), Some(AreaKind::Pitch));
         assert_eq!(at(90.0), None);
+    }
+
+    #[test]
+    fn tracks_lie_on_the_ground_with_rails_a_gauge_apart() {
+        let mut t = tile(Vec::new(), Vec::new());
+        t.terrain.heights = vec![10.0; 4];
+        t.rails = vec![pitstop_map::tile::Rail {
+            kind: RailKind::LightRail,
+            path: vec![DVec2::new(100.0, 50.0), DVec2::new(100.0, 90.0)],
+        }];
+        let mut g = Geometry::new(DVec3::ZERO);
+        rails(&mut g, &t, DVec3::ZERO);
+        let rail_x: Vec<f32> = g
+            .positions
+            .iter()
+            .filter(|p| (p[1] - 10.12).abs() < 1e-4)
+            .map(|p| p[0])
+            .collect();
+        assert!(!rail_x.is_empty());
+        for x in rail_x {
+            let off = (x - 100.0).abs();
+            assert!((off - GAUGE as f32).abs() < 0.05, "a rail at {x}");
+        }
+        assert!(g.positions.iter().all(|p| p[1] >= 10.0 && p[1] < 10.2));
     }
 
     #[test]
