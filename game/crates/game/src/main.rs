@@ -115,17 +115,31 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "Pit Stop".into(),
-            resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
-            visible: !args.hidden,
-            // Preloading out of sight must not take the keyboard from the user.
-            focused: !shot && !args.hidden,
-            ..default()
-        }),
-        ..default()
-    }))
+    // `assets` sits in the app bundle's Contents/Resources, beside the
+    // game's Contents/Helpers, or else in the repo.
+    let bundled = std::env::current_exe().map(|exe| exe.with_file_name("../Resources/assets"));
+    let assets = match bundled {
+        Ok(dir) if dir.is_dir() => dir.display().to_string(),
+        _ => concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets").into(),
+    };
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Pit Stop".into(),
+                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
+                    visible: !args.hidden,
+                    // Preloading out of sight must not take the keyboard from the user.
+                    focused: !shot && !args.hidden,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(AssetPlugin {
+                file_path: assets,
+                ..default()
+            }),
+    )
     .insert_resource(winit)
     // The simulation steps at 60 Hz; Bevy defaults to 64.
     .insert_resource(Time::<Fixed>::from_hz(60.0))

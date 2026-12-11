@@ -1,5 +1,6 @@
 //! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
-//! building walls, and put back on a lane when it leaves the map.
+//! building walls, and put back on a lane when it leaves the map. Its model
+//! follows the simulation.
 
 mod model;
 
@@ -108,6 +109,11 @@ impl Player {
         self.now = self.car.telemetry();
         self.before = self.now;
         self.lost = 0.0;
+    }
+
+    /// The driver's eye in the car's frame: x right, y up, z back.
+    pub fn eye(&self) -> DVec3 {
+        model::origin(&self.spec) + model::EYE.as_dvec3()
     }
 
     pub fn yaw(&self) -> f64 {

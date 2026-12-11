@@ -4,7 +4,8 @@
 
 glTF: meters, y up, the car faces -z, origin on the ground under the middle
 of the wheelbase. driver_eye is an empty at the eye point the mirrors are
-aimed from.
+aimed from. The body, wing, cabin and steering wheel carry baked ambient
+occlusion as vertex colors (see ao.py).
 """
 import os
 import sys
@@ -15,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
+import ao  # noqa: E402
 import body  # noqa: E402
 import cabin  # noqa: E402
 import cockpit  # noqa: E402
@@ -50,7 +52,7 @@ def export(path=os.path.join(HERE, "coupe90.glb")):
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_yup=True,
                               export_apply=True, export_texcoords=True, export_normals=True,
                               export_materials="EXPORT", export_cameras=False, export_lights=False,
-                              export_extras=True)
+                              export_extras=True, export_vertex_color="ACTIVE")
     tris = sum(common.tri_count(o) for o in bpy.data.objects if o.type == "MESH")
     print(f"exported {path}: {tris} triangles")
     print("nodes:", " ".join(sorted(o.name for o in bpy.data.objects)))
@@ -58,4 +60,6 @@ def export(path=os.path.join(HERE, "coupe90.glb")):
 
 if __name__ == "__main__":
     build()
+    ao.bake(["body", "wing"], distance=0.3, floor=0.3)
+    ao.bake(["interior", "steering_wheel"], distance=10.0, floor=0.22)
     export()

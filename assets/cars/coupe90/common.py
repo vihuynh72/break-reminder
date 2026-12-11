@@ -79,7 +79,7 @@ def materials():
         plastic=mat("interior_plastic", "#2a2b2e", rough=0.6),
         cloth=mat("interior_cloth", "#3a3b3f", rough=0.95),
         cloth_insert=mat("interior_cloth_insert", "#55575c", rough=0.95),
-        lining=mat("interior_lining", "#aaa7a1", rough=0.95),
+        lining=mat("interior_lining", "#8c8a85", rough=0.95),
         carpet=mat("interior_carpet", "#1a1a1b", rough=1.0),
         leather=mat("interior_leather", "#1b1b1c", rough=0.45),
         dial=mat("dial_face", "#0b0b0c", rough=0.5),

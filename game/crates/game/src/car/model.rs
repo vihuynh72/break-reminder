@@ -1,84 +1,55 @@
-//! A stand-in for the car's model until it exists: a body, a cabin and four
-//! wheels, placed from the telemetry. From the driver's seat only the hood
-//! shows, since the cabin's faces all point away from the eye.
+//! The car's model, `assets/cars/coupe90/coupe90.glb` (built by the Blender
+//! scripts beside it), placed from the telemetry: the body from the car's
+//! pose, and the wheels where the suspension holds them, steered and turning.
 
 use super::Player;
 use crate::origin::WorldPos;
-use bevy::prelude::*;
-use std::f32::consts::FRAC_PI_2;
+use bevy::{math::DVec3, prelude::*, world_serialization::WorldInstanceReady};
+use pitstop_vehicle::CarSpec;
 
+pub const PATH: &str = "cars/coupe90/coupe90.glb";
+/// The model's `driver_eye` node: x right, y up, z back from its origin.
+pub const EYE: Vec3 = Vec3::new(-0.37, 1.1, 0.7);
+/// Wheel nodes in the telemetry's order.
+const WHEELS: [&str; 4] = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"];
+
+/// The model's root, on the ground under the middle of the wheelbase.
 #[derive(Component)]
 pub struct Body;
 
 #[derive(Component)]
 pub struct Wheel(usize);
 
-/// Body sides from this high to the hood, m.
-const SILL: f32 = 0.2;
-const HOOD: f32 = 0.7;
-const ROOF: f32 = 1.3;
+/// The model's origin in the car's frame, where the telemetry's origin is
+/// under the center of mass.
+pub fn origin(spec: &CarSpec) -> DVec3 {
+    DVec3::Z * (spec.front.z + spec.rear.z) / 2.0
+}
 
-pub fn spawn(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    player: Res<Player>,
-) {
-    let spec = &player.spec;
-    let paint = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.7, 0.08, 0.06),
-        perceptual_roughness: 0.35,
-        ..default()
-    });
-    let glass = materials.add(Color::srgb(0.06, 0.08, 0.1));
-    let rubber = materials.add(Color::srgb(0.04, 0.04, 0.04));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    // Narrower than the collision box, so the wheels show.
-    let (w, l) = (
-        2.0 * spec.half_extents.x as f32 - 0.24,
-        2.0 * spec.half_extents.y as f32,
-    );
-    let z = spec.box_offset as f32;
+pub fn spawn(mut commands: Commands, assets: Res<AssetServer>, player: Res<Player>) {
     commands
         .spawn((
             Body,
             WorldPos(player.now.pos),
-            Transform::default(),
-            Visibility::default(),
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(PATH))),
         ))
-        .with_children(|car| {
-            car.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(paint),
-                Transform::from_xyz(0.0, (SILL + HOOD) / 2.0, z).with_scale(Vec3::new(
-                    w,
-                    HOOD - SILL,
-                    l,
-                )),
-            ));
-            car.spawn((
-                Mesh3d(cube),
-                MeshMaterial3d(glass),
-                Transform::from_xyz(0.0, (HOOD + ROOF) / 2.0, z + 0.35).with_scale(Vec3::new(
-                    w - 0.2,
-                    ROOF - HOOD,
-                    2.1,
-                )),
-            ));
-        });
-    for i in 0..4 {
-        let radius = if i < 2 {
-            spec.front.tire.radius
-        } else {
-            spec.rear.tire.radius
-        } as f32;
-        commands.spawn((
-            Wheel(i),
-            Mesh3d(meshes.add(Cylinder::new(radius, 0.24).mesh().resolution(16))),
-            MeshMaterial3d(rubber.clone()),
-            WorldPos(player.now.wheels[i].center),
-            Transform::default(),
-        ));
+        .observe(tag);
+}
+
+fn tag(
+    ready: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut commands: Commands,
+) {
+    for node in children.iter_descendants(ready.entity) {
+        let wheel = names
+            .get(node)
+            .ok()
+            .and_then(|n| WHEELS.iter().position(|w| n.as_str() == *w));
+        if let Some(i) = wheel {
+            commands.entity(node).insert(Wheel(i));
+        }
     }
 }
 
@@ -87,18 +58,60 @@ pub fn place(
     player: Res<Player>,
     time: Res<Time<Fixed>>,
     mut body: Single<(&mut WorldPos, &mut Transform), With<Body>>,
-    mut wheels: Query<(&Wheel, &mut WorldPos, &mut Transform), Without<Body>>,
+    mut wheels: Query<(&Wheel, &mut Transform), Without<Body>>,
 ) {
     let a = time.overstep_fraction_f64();
     let (pos, rot) = player.pose(a);
-    let rot = rot.as_quat();
-    body.0 .0 = pos;
-    body.1.rotation = rot;
-    for (wheel, mut at, mut transform) in &mut wheels {
+    let at = pos + rot * origin(&player.spec);
+    body.0 .0 = at;
+    body.1.rotation = rot.as_quat();
+    let step = time.timestep().as_secs_f64();
+    for (wheel, mut transform) in &mut wheels {
         let (before, now) = (&player.before.wheels[wheel.0], &player.now.wheels[wheel.0]);
-        at.0 = before.center.lerp(now.center, a);
-        // The cylinder's axis turned from up to across the car.
+        let center = before.center.lerp(now.center, a);
+        transform.translation = (rot.inverse() * (center - at)).as_vec3();
+        // Rolling forward turns the top of the wheel towards -z.
+        let spin = before.spin + now.omega * step * a;
         transform.rotation =
-            rot * Quat::from_rotation_y(now.steer as f32) * Quat::from_rotation_z(FRAC_PI_2);
+            Quat::from_rotation_y(now.steer as f32) * Quat::from_rotation_x(-spin as f32);
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use pitstop_vehicle::coupe90;
+
+    /// The nodes of the model file, from its JSON chunk.
+    pub fn nodes() -> Vec<serde_json::Value> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/");
+        let glb = std::fs::read(format!("{path}{PATH}")).unwrap();
+        let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+        json["nodes"].as_array().unwrap().clone()
+    }
+
+    pub fn translation(nodes: &[serde_json::Value], name: &str) -> Vec3 {
+        let node = nodes.iter().find(|n| n["name"] == name);
+        let t = &node.unwrap_or_else(|| panic!("no node {name}"))["translation"];
+        serde_json::from_value::<[f32; 3]>(t.clone()).map_or(Vec3::ZERO, Vec3::from)
+    }
+
+    #[test]
+    fn model_matches_the_simulation() {
+        let nodes = nodes();
+        assert!(translation(&nodes, "driver_eye").distance(EYE) < 1e-4);
+        let spec = coupe90();
+        let z = origin(&spec).z;
+        for (i, name) in WHEELS.iter().enumerate() {
+            let axle = if i < 2 { &spec.front } else { &spec.rear };
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+            let sim = Vec3::new((side * axle.half_track) as f32, 0.0, (axle.z - z) as f32);
+            let at = translation(&nodes, name).with_y(0.0);
+            assert!(
+                at.distance(sim) < 0.01,
+                "{name} at {at}, simulated at {sim}"
+            );
+        }
     }
 }
