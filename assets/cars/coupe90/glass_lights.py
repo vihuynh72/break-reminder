@@ -30,8 +30,10 @@ def split_by_material(ob, material, name):
 
 
 def glass(body, M):
+    """One-sided glass, seen from outside only. Lit from inside by the open
+    sky the cabin hides, a pane's back would veil the whole view out."""
     g = split_by_material(body, M["glass"], "glass")
-    M["glass"].use_backface_culling = False
+    M["glass"].use_backface_culling = True
     return g
 
 
