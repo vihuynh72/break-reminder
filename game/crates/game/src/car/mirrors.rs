@@ -3,7 +3,7 @@
 //! reflects to the driver's eye. Each view costs a set of passes, so the
 //! three mirrors share one, and the quality level sets how sharp and how
 //! far it sees. It draws its own layer, lit by its own copy of the sun with
-//! cheaper shadows (see [`LAYER`]), and works the sky out coarsely.
+//! cheaper shadows (see [`LAYER`]).
 
 use super::model::EYE;
 use crate::world::sky::{self, Sun};
@@ -14,7 +14,7 @@ use bevy::{
     light::CascadeShadowConfigBuilder,
     math::Affine2,
     mesh::VertexAttributeValues,
-    pbr::{AtmosphereSettings, ScreenSpaceAmbientOcclusion},
+    pbr::ScreenSpaceAmbientOcclusion,
     post_process::bloom::Bloom,
     prelude::*,
     render::render_resource::TextureFormat,
@@ -23,9 +23,9 @@ use bevy::{
 
 /// The layer the mirrors' camera draws. Every mesh is on it as well as on
 /// the default layer, but the main view's sun is not: the engine draws a
-/// sun's full set of shadow maps for each view it lights, which took a third
-/// of the frame for the mirrors. A copy of the sun on this layer lights the
-/// mirrors and casts shadows in one cascade, as far as they see.
+/// sun's full set of shadow cascades for each view it lights, so the mirrors'
+/// shadows cost as much as the main view's. A copy of the sun on this layer
+/// lights the mirrors and casts shadows in one cascade, as far as they see.
 pub const LAYER: usize = 2;
 
 /// Puts each new mesh on the mirrors' layer too, unless it has its own layers.
@@ -190,20 +190,8 @@ pub fn fit(
             DepthPrepass,
             NormalPrepass,
         )>()
-        // A quarter of the main view's samples or fewer: the sky shows in a
-        // thin strip, small.
-        .insert(AtmosphereSettings {
-            transmittance_lut_size: UVec2::new(128, 64),
-            transmittance_lut_samples: 20,
-            multiscattering_lut_size: UVec2::new(16, 16),
-            multiscattering_lut_dirs: 32,
-            multiscattering_lut_samples: 10,
-            sky_view_lut_size: UVec2::new(100, 50),
-            sky_view_lut_samples: 8,
-            aerial_view_lut_size: UVec3::new(16, 16, 16),
-            aerial_view_lut_samples: 5,
-            ..default()
-        });
+        // They borrow the main view's kept light from the sky.
+        .insert(sky::kept_sky_tables());
 }
 
 /// The part of the rear camera's image, as texture coordinates from its top

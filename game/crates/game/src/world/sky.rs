@@ -216,13 +216,33 @@ pub fn keep_sky_light(
             commands.insert_resource(KeptSky(light.clone()));
             commands
                 .entity(camera)
-                .remove::<(AtmosphereEnvironmentMapLight, Forming)>();
+                .remove::<(AtmosphereEnvironmentMapLight, Forming)>()
+                .insert(kept_sky_tables());
         }
     }
     if let Some(kept) = kept {
         for camera in &bare {
             commands.entity(camera).insert(kept.0.clone());
         }
+    }
+}
+
+/// The sky's lookup tables once its light is kept: a quarter of the usual
+/// sizes and samples. The light from the sky needs the full tables while it
+/// forms, but the sky and haze drawn each frame look the same from these,
+/// which take a third of the time to work out each frame.
+pub fn kept_sky_tables() -> AtmosphereSettings {
+    AtmosphereSettings {
+        transmittance_lut_size: UVec2::new(128, 64),
+        transmittance_lut_samples: 20,
+        multiscattering_lut_size: UVec2::new(16, 16),
+        multiscattering_lut_dirs: 32,
+        multiscattering_lut_samples: 10,
+        sky_view_lut_size: UVec2::new(200, 100),
+        sky_view_lut_samples: 8,
+        aerial_view_lut_size: UVec3::new(16, 16, 16),
+        aerial_view_lut_samples: 5,
+        ..default()
     }
 }
 
