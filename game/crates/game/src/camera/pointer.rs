@@ -14,7 +14,7 @@ use bevy::{
     },
     math::DVec2,
     prelude::*,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -36,6 +36,9 @@ static HELD: AtomicBool = AtomicBool::new(false);
 pub struct Pointer {
     held: bool,
     settle: u8,
+    /// Whether macOS has made the window key. `Window::focused` also turns
+    /// true when the game asks for focus, which macOS may refuse.
+    focused: bool,
     /// Escape let go of the pointer; a click takes it back.
     let_go: bool,
     fingers: Fingers,
@@ -52,20 +55,24 @@ pub fn take(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
+    mut focus: MessageReader<WindowFocused>,
     time: Res<Time<Real>>,
     mut pointer: ResMut<Pointer>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let (mut window, mut cursor) = window.into_inner();
     let pointer = &mut *pointer;
+    if let Some(f) = focus.read().last() {
+        pointer.focused = f.focused;
+    }
     pointer.let_go = (pointer.let_go || keys.just_pressed(KeyCode::Escape))
-        && window.focused
+        && pointer.focused
         && !buttons.just_pressed(MouseButton::Left);
     let driving = !matches!(session.phase, Phase::Fading { .. } | Phase::Over(_));
     let want = args.screenshot.is_none()
         && READY.load(Relaxed)
         && window.visible
-        && window.focused
+        && pointer.focused
         && driving
         && !pointer.let_go;
     if want != pointer.held {
