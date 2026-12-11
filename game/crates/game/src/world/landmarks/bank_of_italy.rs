@@ -17,7 +17,7 @@
 //! against the 17.6 m width of the tower's narrow face, for shape and color
 //! only.
 
-use super::kit::{dir, rect, stations, Finish, Kit};
+use super::kit::{arch_curve, dir, rect, stations, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -71,7 +71,7 @@ const RED_FRAMES: Finish = Finish::Windows {
     ground: BASE as f32,
 };
 /// Clay tile.
-const TILE: Finish = Finish::Roof(1);
+const TILE: Finish = Finish::Tile(0x9E6050);
 const COPPER: Finish = Finish::Paint(0x5C9485, 0.55, 0.3);
 const WHITE: Finish = Finish::Paint(0xE8E6E0, 0.5, 0.0);
 const ROOF: Finish = Finish::Deck(0);
@@ -104,6 +104,7 @@ fn build(kit: &mut Kit) {
     cupola(kit);
     for (outline, height, walls) in NEIGHBOURS {
         kit.body.extrude(outline, 0.0, height, walls, ROOF);
+        kit.solid(outline);
     }
 }
 
@@ -128,16 +129,13 @@ fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
 /// an entablature and a floor of windows, tall windows between piers on
 /// Santa Clara Street, and a band at the foot of the brick.
 fn base(kit: &mut Kit) {
+    let hall = block([0.5, LENGTH], [LOGGIA, WIDTH]);
+    let ends = [[0.0, 3.0], [LENGTH - 3.0, LENGTH]].map(|u| block(u, [0.0, 4.6]));
+    let piers = [[8.2, 9.5], [12.4, 13.7], [16.4, WIDTH]].map(|v| block([0.0, 0.5], v));
     let b = &mut kit.body;
-    b.extrude(
-        &block([0.5, LENGTH], [LOGGIA, WIDTH]),
-        0.0,
-        BASE,
-        GRANITE_WALLS,
-        ROOF,
-    );
-    for u in [[0.0, 3.0], [LENGTH - 3.0, LENGTH]] {
-        b.extrude(&block(u, [0.0, 4.6]), 0.0, BASE, GRANITE, ROOF);
+    b.extrude(&hall, 0.0, BASE, GRANITE_WALLS, ROOF);
+    for end in &ends {
+        b.extrude(end, 0.0, BASE, GRANITE, ROOF);
     }
     let over = block([3.0, LENGTH - 3.0], [0.0, LOGGIA]);
     b.extrude(&over, 10.4, 11.8, GRANITE, GRANITE);
@@ -151,8 +149,8 @@ fn base(kit: &mut Kit) {
         b.extrude(&square, 0.0, 0.8, GRANITE, GRANITE);
         b.extrude(&square, 9.7, 10.8, GRANITE, GRANITE);
     }
-    for v in [[8.2, 9.5], [12.4, 13.7], [16.4, WIDTH]] {
-        b.extrude(&block([0.0, 0.5], v), 0.0, 7.8, GRANITE, GRANITE);
+    for pier in &piers {
+        b.extrude(pier, 0.0, 7.8, GRANITE, GRANITE);
     }
     b.extrude(
         &block([0.0, 0.5], [4.6, WIDTH]),
@@ -168,6 +166,12 @@ fn base(kit: &mut Kit) {
         GRANITE,
         GRANITE,
     );
+    // The hall, its ends and the piers stand on the ground, and the columns
+    // on their square bases stand clear of the hall.
+    for outline in [&hall].into_iter().chain(&ends).chain(&piers) {
+        kit.solid(outline);
+    }
+    kit.posts(&columns, 0.75);
 }
 
 /// The brick shaft, with a core standing out on its east side, the cream
@@ -221,21 +225,18 @@ fn tower(kit: &mut Kit) {
         kit.fine
             .extrude(&out(0.25), y - 0.3, y + 0.3, TERRACOTTA, TERRACOTTA);
     }
-    // The cornice, a meter out, tiled on top as the roof is.
+    // The cornice, a meter out, under the hipped roof's eaves.
     b.extrude(&out(0.4), ORDER, 53.2, TERRACOTTA, TERRACOTTA);
-    b.extrude(&out(1.0), 53.2, EAVE, TERRACOTTA, TILE);
-    // A hipped block's walls rise from the ground: 3.5 m in from the
-    // tower's faces they stay inside it and clear of the colonnade, and the
-    // tiled cornice fills the edge.
-    let roof = 3.5;
-    b.hipped(
+    b.extrude(&out(1.0), 53.2, EAVE, TERRACOTTA, TERRACOTTA);
+    b.roof(
         at(LENGTH / 2.0, WIDTH / 2.0),
-        [LENGTH - 2.0 * roof, WIDTH - 2.0 * roof],
+        [LENGTH + 2.6, WIDTH + 2.6],
         FIRST,
         [EAVE, RIDGE],
-        BRICK_PLAIN,
-        TILE,
+        true,
+        [TILE, TERRACOTTA],
     );
+    kit.solid(&core);
 }
 
 /// The cupola in the middle of the roof: a brick foot under a terrace with
@@ -273,26 +274,20 @@ fn cupola(kit: &mut Kit) {
     }
     b.extrude(&square(6.4), crown, belfry - 0.6, TERRACOTTA, TERRACOTTA);
     b.extrude(&square(7.6), belfry - 0.6, belfry, TERRACOTTA, COPPER);
-    // Each arch's head in three steps between the piers, at 30, 55 and 75
-    // degrees round the arch.
-    for [from, to, half] in [
-        [spring, spring + 0.85, 1.47],
-        [spring + 0.85, spring + 1.39, 0.98],
-        [spring + 1.39, crown, 0.44],
-    ] {
-        let side = radius - half;
-        for s in [-1.0, 1.0] {
-            let mid = s * (half + side / 2.0);
-            for face in [-2.45, 2.45] {
-                let heads = [
-                    rect(off(face, mid), [1.5, side], FIRST),
-                    rect(off(mid, face), [side, 1.5], FIRST),
-                ];
-                for head in &heads {
-                    kit.fine.extrude(head, from, to, TERRACOTTA, TERRACOTTA);
-                }
-            }
-        }
+    // Each arch's head between the piers: the wall over a round arch, up
+    // to the frieze, as deep as the piers.
+    let mut head = vec![[-radius, crown], [radius, crown]];
+    head.extend(
+        arch_curve(2.0 * radius, [spring, radius], 12)
+            .into_iter()
+            .rev(),
+    );
+    let center = off(0.0, 0.0);
+    for k in 0..4 {
+        let facing = FIRST + 90.0 * f64::from(k);
+        let d = dir(facing) * 2.45;
+        let at = [center[0] + d.x, 0.0, center[1] + d.y];
+        kit.fine.upright(&head, at, facing, 1.5, TERRACOTTA);
     }
 
     // The terrace's balustrade with posts at its corners, and copper
@@ -319,7 +314,6 @@ fn cupola(kit: &mut Kit) {
 
     // The lantern: a copper drum, an open ring of columns round a core, a
     // cap and a copper spire, then the white needle.
-    let center = off(0.0, 0.0);
     b.cylinder(center, 2.2, belfry, belfry + 0.7, COPPER, COPPER);
     b.cylinder(center, 1.0, belfry + 0.7, belfry + 3.3, COPPER, COPPER);
     b.cylinder(center, 1.6, belfry + 3.3, belfry + 3.8, COPPER, COPPER);
