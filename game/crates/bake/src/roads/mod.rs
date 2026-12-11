@@ -6,5 +6,6 @@
 
 mod geom;
 mod intersections;
+mod lanes;
 mod topology;
 mod ways;
