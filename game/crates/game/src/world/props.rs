@@ -2,15 +2,19 @@
 //!
 //! Palms and conifers take models of their own and broadleaf trees one of
 //! three crowns, at the height and spread the city records, with size,
-//! shade and lean varied by a hash of where they stand. Light poles carry a
-//! globe. All of them share a few meshes and materials, so Bevy draws each
-//! kind as one instanced batch.
+//! shade and lean varied by a hash of where they stand. Tall light poles
+//! carry an arm and a lamp over the nearest lane, short ones a globe. All of
+//! them share a few meshes and materials, so Bevy draws each kind as one
+//! instanced batch.
 
 use super::landcover::{on_ground, Cover};
 use super::roads::hash;
-use super::{terrain, Palette};
+use super::{terrain, Palette, Roads};
 use bevy::{
-    camera::visibility::VisibilityRange, math::DVec3, mesh::VertexAttributeValues, prelude::*,
+    camera::visibility::VisibilityRange,
+    math::{DVec2, DVec3},
+    mesh::VertexAttributeValues,
+    prelude::*,
 };
 use pitstop_map::tile::{Tile, Tree, TreeKind};
 use std::f32::consts::TAU;
@@ -24,6 +28,10 @@ const CROWN_PER_HEIGHT: f32 = 0.6;
 const TREES_SHOWN: f32 = 450.0;
 const POLES_SHOWN: f32 = 260.0;
 const FADE: f32 = 60.0;
+/// A light pole's arm reaches toward lanes within this distance.
+const ARM_REACH: f64 = 30.0;
+/// Poles shorter than this light the walk, with a globe on top.
+const WALK_LIGHT: f32 = 6.5;
 
 /// Crown shapes, each one mesh one meter wide and one meter tall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +109,7 @@ impl Plant {
 /// Trees, poles as (base, height), and the ground's vertex colors for the
 /// near and far terrain meshes.
 pub struct Props {
+    corner: DVec3,
     trees: Vec<Plant>,
     poles: Vec<(Vec3, f32)>,
     ground: [Vec<[f32; 4]>; 2],
@@ -113,6 +122,7 @@ impl Props {
             terrain::colors(&tile.terrain, corner, step, |p| on_ground(cover.color(p)))
         });
         Self {
+            corner,
             trees: tile.trees.iter().map(|t| Plant::new(t, corner)).collect(),
             poles: tile
                 .lights
@@ -140,6 +150,11 @@ impl Props {
     fn place(self, world: &mut World, root: Entity, palette: &Shared) {
         paint(world, root, &palette.terrain, &self.ground);
         let kit = Kit::get(world);
+        let arms: Vec<f32> = self
+            .poles
+            .iter()
+            .map(|&(base, _)| arm_yaw(world, self.corner + base.as_dvec3()))
+            .collect();
         let shown = |end: f32| VisibilityRange {
             start_margin: 0.0..0.0,
             end_margin: end - FADE..end,
@@ -202,7 +217,7 @@ impl Props {
                 ChildOf(root),
             ));
         }
-        for &(base, height) in &self.poles {
+        for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
             parts.push((
                 Mesh3d(kit.trunk.clone()),
                 MeshMaterial3d(palette.metal.clone()),
@@ -210,17 +225,47 @@ impl Props {
                 shown(POLES_SHOWN),
                 ChildOf(root),
             ));
+            // Short poles light the walk with a globe on top; tall ones the
+            // road from an arm.
+            let (mesh, material, transform) = if height < WALK_LIGHT {
+                (
+                    &palette.sphere,
+                    &palette.globe,
+                    Transform::from_translation(base + Vec3::Y * (height + 0.25))
+                        .with_scale(Vec3::new(0.5, 0.65, 0.5)),
+                )
+            } else {
+                (
+                    &kit.lamp,
+                    &kit.painted,
+                    Transform::from_translation(base + Vec3::Y * height)
+                        .with_rotation(Quat::from_rotation_y(yaw)),
+                )
+            };
             parts.push((
-                Mesh3d(palette.sphere.clone()),
-                MeshMaterial3d(palette.globe.clone()),
-                Transform::from_translation(base + Vec3::Y * (height + 0.25))
-                    .with_scale(Vec3::new(0.5, 0.65, 0.5)),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                transform,
                 shown(POLES_SHOWN),
                 ChildOf(root),
             ));
         }
         world.spawn_batch(parts);
     }
+}
+
+/// Where trees and poles stand in world meters on the ground plane, with
+/// their trunk radius, for posts the car can hit.
+// Read once the car collides with them.
+#[allow(dead_code)]
+pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let trees = tile
+        .trees
+        .iter()
+        .map(|t| (flat(t.pos), Plant::new(t, DVec3::ZERO).trunk()));
+    let poles = tile.lights.iter().map(|l| (flat(l.pos), 0.12));
+    trees.chain(poles).collect()
 }
 
 /// Gives the terrain meshes under `root` the ground's colors, matching
@@ -258,6 +303,44 @@ fn paint(
     }
 }
 
+/// The turn about the vertical that points a lamp arm (built along −Z)
+/// from `pole` toward the nearest lane, or a turn from a hash of the
+/// position when no lane is near.
+fn arm_yaw(world: &World, pole: DVec3) -> f32 {
+    let fallback = hash((pole.x * 10.0) as i64 as u64) as f32 * TAU;
+    let (Some(lanes), Some(roads)) = (
+        world.get_resource::<crate::car::Lanes>(),
+        world.get_resource::<Roads>(),
+    ) else {
+        return fallback;
+    };
+    let nearest = [0.0, std::f64::consts::PI]
+        .into_iter()
+        .filter_map(|yaw| lanes.0.nearest(pole, yaw))
+        .map(|(lane, along)| point_at(&roads.0.lanes[lane as usize].path, f64::from(along)))
+        .min_by(|a, b| a.distance(pole).total_cmp(&b.distance(pole)));
+    match nearest {
+        Some(p) if p.distance(pole) < ARM_REACH => {
+            let d = (p - pole).with_y(0.0);
+            // −Z turned by yaw y points at (−sin y, −cos y).
+            (-d.x).atan2(-d.z) as f32
+        }
+        _ => fallback,
+    }
+}
+
+fn point_at(path: &[DVec3], s: f64) -> DVec3 {
+    let mut left = s;
+    for w in path.windows(2) {
+        let len = w[0].distance(w[1]);
+        if left <= len && len > 0.0 {
+            return w[0].lerp(w[1], left / len);
+        }
+        left -= len;
+    }
+    path[path.len() - 1]
+}
+
 /// The palette's handles that trees and poles use.
 struct Shared {
     terrain: Handle<StandardMaterial>,
@@ -277,9 +360,12 @@ struct Kit {
     crowns: [Handle<Mesh>; 4],
     palm_trunk: Handle<Mesh>,
     palm_crown: Handle<Mesh>,
+    lamp: Handle<Mesh>,
     palm_bark: Handle<StandardMaterial>,
     /// Shades of green beside the palette's own.
     leaves: [Handle<StandardMaterial>; 4],
+    /// Takes its colors from the vertices.
+    painted: Handle<StandardMaterial>,
 }
 
 impl Kit {
@@ -298,6 +384,7 @@ impl Kit {
         .map(|shape| meshes.add(crown(shape)));
         let palm_trunk = meshes.add(frustum(0.5, 0.42, Color::WHITE));
         let palm_crown = meshes.add(palm());
+        let lamp = meshes.add(lamp());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let mut matte = |color: Color, roughness: f32| {
             materials.add(StandardMaterial {
@@ -319,8 +406,10 @@ impl Kit {
             crowns,
             palm_trunk,
             palm_crown,
+            lamp,
             palm_bark: matte(Color::srgb(0.5, 0.45, 0.38), 0.95),
             leaves,
+            painted: matte(Color::WHITE, 0.55),
         };
         world.insert_resource(kit.clone());
         kit
@@ -524,6 +613,37 @@ impl Fronds {
     }
 }
 
+/// A cobra-head street lamp on an arm reaching 2.4 m along −Z from the top
+/// of its pole, painted grey with a pale lens underneath.
+fn lamp() -> Mesh {
+    let grey = Color::srgb(0.55, 0.56, 0.56);
+    let arm = paint_mesh(
+        Cuboid::new(0.09, 0.09, 2.3)
+            .mesh()
+            .build()
+            .rotated_by(Quat::from_rotation_x(0.08))
+            .translated_by(Vec3::new(0.0, 0.05, -1.15)),
+        |_| grey,
+    );
+    let mut head = paint_mesh(
+        Cuboid::new(0.34, 0.16, 0.72)
+            .mesh()
+            .build()
+            .translated_by(Vec3::new(0.0, 0.17, -2.55)),
+        |_| grey,
+    );
+    let lens = paint_mesh(
+        Cuboid::new(0.26, 0.03, 0.52)
+            .mesh()
+            .build()
+            .translated_by(Vec3::new(0.0, 0.08, -2.55)),
+        |_| Color::srgb(0.92, 0.9, 0.82),
+    );
+    head.merge(&arm).expect("lamp parts share attributes");
+    head.merge(&lens).expect("lamp parts share attributes");
+    head
+}
+
 /// Sets each vertex's color from its position.
 fn paint_mesh(mut mesh: Mesh, color: impl Fn(Vec3) -> Color) -> Mesh {
     let colors: Vec<[f32; 4]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
@@ -616,6 +736,15 @@ mod tests {
     }
 
     #[test]
+    fn posts_stand_where_trees_and_poles_do() {
+        let posts = posts(&tile(vec![tree(8.0, 4.8)]));
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].0, DVec2::new(10.0, 30.0));
+        assert!(posts[0].1 > 0.1 && posts[0].1 < 0.4);
+        assert_eq!(posts[1].0, DVec2::new(5.0, 6.0));
+    }
+
+    #[test]
     fn models_are_upright_and_sized() {
         for shape in [
             Shape::Round,
@@ -639,6 +768,6 @@ mod tests {
                 hi.x - lo.x
             );
         }
-        assert!(palm().count_vertices() > 0);
+        assert!(palm().count_vertices() > 0 && lamp().count_vertices() > 0);
     }
 }
