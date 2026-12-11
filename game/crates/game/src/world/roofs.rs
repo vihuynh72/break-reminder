@@ -1,5 +1,10 @@
-//! Roof shapes for buildings: flat roofs with a parapet and rooftop units.
-//! Outlines run counter-clockwise seen from above, as the walls draw them.
+//! Roof shapes for buildings: pitched roofs laid over the footprint's
+//! rotated bounding box, and flat roofs with a parapet and rooftop units.
+//!
+//! A pitched roof is a height over the ground plan, highest along the long
+//! axis of the bounding box, so it covers any footprint without a straight
+//! skeleton. Outlines run counter-clockwise seen from above, as the walls
+//! draw them.
 
 use super::facade::{tag, Surface};
 use super::shape::{hull, triangulate};
@@ -72,6 +77,202 @@ impl Frame {
 
     pub fn area(&self) -> f64 {
         4.0 * self.half_length * self.half_width
+    }
+}
+
+/// A gabled roof with its ridge along the long side of the frame, or a
+/// hipped one that also slopes down to the short sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pitched {
+    pub frame: Frame,
+    /// Height of the eaves above the datum.
+    pub eave: f64,
+    /// Rise per meter of run.
+    pub slope: f64,
+    pub hipped: bool,
+}
+
+impl Pitched {
+    /// The roof's height above a point of the footprint.
+    pub fn height(&self, p: DVec2) -> f64 {
+        let l = self.frame.local(p);
+        let mut run = self.frame.half_width - l.y.abs();
+        if self.hipped {
+            run = run.min(self.frame.half_length - l.x.abs());
+        }
+        self.eave + self.slope * run
+    }
+
+    /// The lines where the slope changes, as a direction in the frame and
+    /// an offset: the ridge, and for a hipped roof the four hips.
+    fn creases(&self) -> Vec<(DVec2, f64)> {
+        let mut lines = vec![(DVec2::Y, 0.0)];
+        if self.hipped {
+            let d = self.frame.half_length - self.frame.half_width;
+            for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                lines.push((DVec2::new(a, b), d));
+            }
+        }
+        lines
+    }
+
+    /// Where creases cross the wall from `p0` to `p1`, as fractions of the
+    /// way along it, in order.
+    pub fn breaks(&self, p0: DVec2, p1: DVec2) -> Vec<f64> {
+        let (l0, l1) = (self.frame.local(p0), self.frame.local(p1));
+        let mut at: Vec<f64> = self
+            .creases()
+            .into_iter()
+            .filter_map(|(n, c)| {
+                let (f0, f1) = (n.dot(l0) - c, n.dot(l1) - c);
+                (f0 * f1 < 0.0).then(|| f0 / (f0 - f1))
+            })
+            .filter(|t| (1e-6..1.0 - 1e-6).contains(t))
+            .collect();
+        at.sort_by(f64::total_cmp);
+        at
+    }
+}
+
+/// How far eaves reach past the walls, and how deep the board along their edge is.
+const EAVES: f64 = 0.45;
+const FASCIA: f64 = 0.2;
+
+/// Adds a pitched roof over `outline`, with eaves reaching past the walls,
+/// cut along its creases so each piece is flat. `trim` paints the eaves'
+/// underside and edge.
+pub fn pitched(
+    geometry: &mut Geometry,
+    roof: &Pitched,
+    outline: &[DVec2],
+    color: Color,
+    trim: Color,
+) {
+    let n = outline.len();
+    let outer = inset(outline, -EAVES);
+    let over: Vec<Vec<DVec2>> = triangulate(outline)
+        .into_iter()
+        .map(|[a, b, c]| vec![outline[a], outline[b], outline[c]])
+        .collect();
+    let eaves: Vec<Vec<DVec2>> = (0..n)
+        .flat_map(|k| {
+            let j = (k + 1) % n;
+            [
+                vec![outline[k], outline[j], outer[j]],
+                vec![outline[k], outer[j], outer[k]],
+            ]
+        })
+        .collect();
+    let center = roof.frame.center;
+    for piece in cut(roof, over) {
+        face(geometry, &piece, center, color, false);
+    }
+    for piece in cut(roof, eaves) {
+        face(geometry, &piece, center, color, false);
+        face(geometry, &piece, center, trim, true);
+    }
+    for k in 0..n {
+        let (q0, q1) = (outer[k], outer[(k + 1) % n]);
+        let d = (q1 - q0).normalize_or_zero();
+        let normal = Vec3::new(-d.y as f32, 0.0, d.x as f32);
+        let mut stops = vec![0.0];
+        stops.extend(roof.breaks(q0, q1));
+        stops.push(1.0);
+        let length = q0.distance(q1);
+        for w in stops.windows(2) {
+            let corners = [w[0], w[1]].map(|t| {
+                let p = q0.lerp(q1, t);
+                (p, roof.height(p), (t * length) as f32)
+            });
+            let [(a, ha, ua), (b, hb, ub)] = corners;
+            let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+            let board = [
+                geometry.vertex(at(a, ha - FASCIA), normal, Vec2::new(ua, 0.0), trim),
+                geometry.vertex(at(b, hb - FASCIA), normal, Vec2::new(ub, 0.0), trim),
+                geometry.vertex(at(b, hb), normal, Vec2::new(ub, FASCIA as f32), trim),
+                geometry.vertex(at(a, ha), normal, Vec2::new(ua, FASCIA as f32), trim),
+            ];
+            geometry.quad(board);
+        }
+    }
+}
+
+/// Cuts convex polygons along a roof's creases and lifts them onto it.
+fn cut(roof: &Pitched, polygons: Vec<Vec<DVec2>>) -> Vec<Vec<DVec3>> {
+    let mut pieces = polygons;
+    for (n, offset) in roof.creases() {
+        let side = |p: DVec2| n.dot(roof.frame.local(p)) - offset;
+        pieces = pieces
+            .into_iter()
+            .flat_map(|piece| {
+                let (front, back) = split(&piece, side);
+                [front, back]
+            })
+            .filter(|piece| piece.len() >= 3)
+            .collect();
+    }
+    pieces
+        .into_iter()
+        .map(|piece| {
+            piece
+                .iter()
+                .map(|p| DVec3::new(p.x, roof.height(*p), p.y))
+                .collect()
+        })
+        .collect()
+}
+
+/// Splits a convex polygon where `side` changes sign, into the part where it
+/// is positive and the part where it is negative.
+fn split(polygon: &[DVec2], side: impl Fn(DVec2) -> f64) -> (Vec<DVec2>, Vec<DVec2>) {
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for (k, &p) in polygon.iter().enumerate() {
+        let q = polygon[(k + 1) % polygon.len()];
+        let (sp, sq) = (side(p), side(q));
+        if sp >= 0.0 {
+            front.push(p);
+        }
+        if sp <= 0.0 {
+            back.push(p);
+        }
+        if sp * sq < 0.0 {
+            let x = p + (q - p) * (sp / (sp - sq));
+            front.push(x);
+            back.push(x);
+        }
+    }
+    (front, back)
+}
+
+/// Adds a flat convex polygon facing up, or `down` for the underside of
+/// eaves, with uv in meters along the eaves and up the slope.
+fn face(geometry: &mut Geometry, points: &[DVec3], center: DVec2, color: Color, down: bool) {
+    let mut normal = DVec3::ZERO;
+    for (k, &p) in points.iter().enumerate() {
+        normal += p.cross(points[(k + 1) % points.len()]);
+    }
+    // Slivers left by cutting have no trustworthy facing, nor any size.
+    if normal.length() < 1e-4 {
+        return;
+    }
+    let normal = normal.normalize();
+    let up = if normal.y < 0.0 { -normal } else { normal };
+    let uphill = (-up.xz()).try_normalize().unwrap_or(DVec2::Y);
+    let facing = if down { -up } else { up };
+    let first = geometry.vertex_count();
+    for &p in points {
+        let d = p.xz() - center;
+        let uv = DVec2::new(d.dot(uphill.perp()), d.dot(uphill) / up.y.max(0.2));
+        geometry.vertex(p, facing.as_vec3(), uv.as_vec2(), color);
+    }
+    for k in 1..points.len() - 1 {
+        let (pa, pb, pc) = (points[0], points[k], points[k + 1]);
+        let (b, c) = (first + k as u32, first + k as u32 + 1);
+        if ((pb - pa).cross(pc - pa).y >= 0.0) != down {
+            geometry.triangle(first, b, c);
+        } else {
+            geometry.triangle(first, c, b);
+        }
     }
 }
 
@@ -261,6 +462,76 @@ mod tests {
         assert!((frame.half_length - 10.0).abs() < 1e-9 && (frame.half_width - 4.0).abs() < 1e-9);
         assert!(frame.along.dot(DVec2::from_angle(0.4)).abs() > 1.0 - 1e-9);
         assert!(frame.center.distance(DVec2::new(100.0, 50.0)) < 1e-9);
+    }
+
+    #[test]
+    fn roofs_rise_to_the_ridge_and_cover_the_footprint() {
+        let outline = rectangle(0.4, 20.0, 8.0);
+        let frame = Frame::of(&outline);
+        for hipped in [false, true] {
+            let roof = Pitched {
+                frame,
+                eave: 3.0,
+                slope: 0.5,
+                hipped,
+            };
+            assert!((roof.height(frame.center) - 5.0).abs() < 1e-9);
+            for &p in &outline {
+                assert!((roof.height(p) - 3.0).abs() < 1e-9);
+            }
+            let mut g = Geometry::new(DVec3::ZERO);
+            pitched(&mut g, &roof, &outline, Color::WHITE, Color::BLACK);
+            let (mut up, mut down) = (0.0, 0.0);
+            for t in g.indices.chunks(3) {
+                let [a, b, c] =
+                    [0, 1, 2].map(|k| DVec3::from(Vec3::from(g.positions[t[k] as usize])));
+                let n = (b - a).cross(c - a);
+                if n.y.abs() < 1e-6 {
+                    // The board along the eaves.
+                    continue;
+                }
+                for p in [a, b, c] {
+                    let h = roof.height(p.xz());
+                    assert!((p.y - h).abs() < 1e-3, "off the roof by {}", p.y - h);
+                }
+                if n.y > 0.0 {
+                    up += n.y / 2.0;
+                } else {
+                    down -= n.y / 2.0;
+                }
+            }
+            // The roof reaches past the walls, and the eaves have an underside.
+            let wide = (20.0 + 2.0 * EAVES) * (8.0 + 2.0 * EAVES);
+            assert!((up - wide).abs() < 1e-2, "covers {up}");
+            assert!((down - (wide - 160.0)).abs() < 1e-2, "underside {down}");
+            // A gable has two faces; a hip roof four.
+            let mut distinct: Vec<Vec3> = Vec::new();
+            for n in g
+                .normals
+                .iter()
+                .map(|&n| Vec3::from(n))
+                .filter(|n| n.y > 0.0)
+            {
+                if distinct.iter().all(|d| d.distance(n) > 0.02) {
+                    distinct.push(n);
+                }
+            }
+            assert_eq!(distinct.len(), if hipped { 4 } else { 2 }, "{distinct:?}");
+        }
+    }
+
+    #[test]
+    fn walls_break_where_they_cross_the_ridge() {
+        let outline = rectangle(0.0, 20.0, 8.0);
+        let roof = Pitched {
+            frame: Frame::of(&outline),
+            eave: 3.0,
+            slope: 0.5,
+            hipped: false,
+        };
+        // The short west side crosses the ridge halfway; the long north side never.
+        assert_eq!(roof.breaks(outline[0], outline[1]), vec![0.5]);
+        assert!(roof.breaks(outline[3], outline[0]).is_empty());
     }
 
     #[test]
