@@ -49,6 +49,10 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Graphics(pub Quality);
 
+/// The sun. The mirrors have their own copy (see `mirrors::LAYER`).
+#[derive(Component)]
+pub struct Sun;
+
 /// How the exposure follows the scene, made once.
 #[derive(Resource)]
 pub struct Metering(AutoExposure);
@@ -78,6 +82,7 @@ pub fn setup(
         NotShadowCaster,
     ));
     commands.spawn((
+        Sun,
         DirectionalLight {
             // Unfiltered sunlight: the atmosphere dims and warms it.
             illuminance: lux::RAW_SUNLIGHT,
@@ -241,7 +246,7 @@ pub fn apply(
     metering: Res<Metering>,
     main: Query<Entity, (With<AtmosphereSettings>, With<OriginFocus>)>,
     added: Query<(Entity, Has<OriginFocus>), Added<AtmosphereSettings>>,
-    sun: Single<Entity, With<DirectionalLight>>,
+    sun: Single<Entity, With<Sun>>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     mut mirrors: ResMut<MirrorQuality>,
 ) {
