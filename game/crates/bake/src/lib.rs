@@ -1,6 +1,7 @@
 //! Turns open map data into a Pit Stop map pack.
 
 pub mod cache;
+pub mod cover;
 pub mod fetch;
 pub mod roads;
 pub mod sources;

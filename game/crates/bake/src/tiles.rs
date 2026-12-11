@@ -1,4 +1,5 @@
-//! Cuts the sources into 512 m tiles of terrain, buildings, trees and light poles.
+//! Cuts the sources into 512 m tiles of terrain, buildings, trees, light
+//! poles, ground cover and rails.
 
 use std::collections::BTreeMap;
 
@@ -7,6 +8,7 @@ use pitstop_core::geo::to_local;
 use pitstop_map::ground::MapGround;
 use pitstop_map::tile::{tile_of, Building, LightPole, Tile, Tree, TILE_SIZE};
 
+use crate::cover;
 use crate::terrain::{fit_to_roads, tile_terrain};
 use crate::{Bbox, Raw};
 
@@ -23,7 +25,7 @@ type Tiles = BTreeMap<(i32, i32), Tile>;
 
 /// Every tile the bbox touches, its terrain fitted to `roads`. Each building
 /// goes to the tile holding its centroid, and everything stands on that
-/// tile's terrain.
+/// tile's terrain; ground cover and rails are cut at tile edges.
 pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
     let (nw, se) = (to_local(bbox.n, bbox.w), to_local(bbox.s, bbox.e));
     let ((x0, z0), (x1, z1)) = (tile_of(nw.x, nw.y), tile_of(se.x, se.y));
@@ -78,6 +80,8 @@ pub fn build(raw: &Raw, bbox: &Bbox, roads: &MapGround) -> Vec<Tile> {
             });
         }
     }
+    let (areas, rails) = cover::cover(&raw.cover);
+    cover::add_to_tiles(&areas, &rails, &mut tiles);
     tiles.into_values().collect()
 }
 
@@ -116,7 +120,7 @@ fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::{self, Dem, Osm, Pole};
+    use crate::sources::{self, Dem, Osm, OsmShape, Pole};
     use crate::terrain::SAMPLES;
     use crate::{write_pack, Args};
     use pitstop_core::geo::to_latlon;
@@ -200,7 +204,12 @@ mod tests {
                 building(square(DVec2::splat(5000.0), 10.0), Some(5.0)),
             ],
             dem,
-            cover: Vec::new(),
+            // A park over the corner where the four tiles meet.
+            cover: vec![OsmShape {
+                id: 1,
+                tags: [("leisure".into(), "park".into())].into(),
+                parts: vec![square(DVec2::ZERO, 20.0)],
+            }],
             land_use: Vec::new(),
             neighborhoods: Vec::new(),
         };
@@ -299,6 +308,9 @@ mod tests {
             assert!((y - truth(p)).abs() < 1e-3, "{y} at {p}");
         }
         assert_eq!(pack.tile(0, 0).unwrap().buildings.len(), 1);
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            assert_eq!(pack.tile(tx, tz).unwrap().areas.len(), 1);
+        }
         std::fs::remove_dir_all(out).unwrap();
     }
 }
