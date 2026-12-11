@@ -93,13 +93,20 @@ impl Plugin for WorldPlugin {
             .insert_resource(Roads(self.0.graph()))
             .insert_resource(Neighborhoods(self.0.neighborhoods()))
             .init_resource::<Tiles>()
+            .init_resource::<props::Unplaced>()
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
                 facade::FacadePlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
             .add_systems(Startup, (Palette::setup, sky::setup))
-            .add_systems(Update, (streaming::stream, signals::light))
+            .add_systems(
+                Update,
+                (
+                    (streaming::stream, props::place_some).chain(),
+                    signals::light,
+                ),
+            )
             .add_systems(
                 Update,
                 (sky::settings, sky::apply, sky::keep_sky_light).chain(),
