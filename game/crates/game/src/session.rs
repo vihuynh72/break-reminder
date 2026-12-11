@@ -130,6 +130,7 @@ fn receive(
                     auto_clutch: s.auto_clutch,
                     auto_shift: false,
                     steering: s.steer_assist,
+                    ..Assists::default()
                 };
             }
             ToGame::Quit => {}
