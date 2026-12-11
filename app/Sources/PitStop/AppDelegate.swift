@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var breakEnd = Date()
     /// Where this break's game shows, chosen as it starts.
     private var breakScreen: DisplayFrame?
+    /// The app in front when the break started, to get the keys back after it.
+    private var before: NSRunningApplication?
     private var scheduler: BreakScheduler!
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
@@ -35,15 +37,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         game?.onEvent = { [unowned self] event in
             if event != .ready { act(.breakEnded) }
         }
-        game?.onFailure = { [unowned self] in
-            act(.breakEnded)
-            showFallback()
-        }
+        game?.onFailure = { [unowned self] in showFallback() }
+        game?.willShow = { [unowned self] in yieldToGame() }
         let timer = Timer(timeInterval: 1, repeats: true) { [unowned self] _ in
             MainActor.assumeIsolated { tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        // Loaded once out of sight now, the game is quick to load for the first break.
+        game?.preload()
         tick()
         if Self.startsBreakNow(CommandLine.arguments) { act(.startNow) }
     }
@@ -53,8 +55,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         arguments.dropFirst().contains("--start-break-now")
     }
 
+    /// For testing: `PITSTOP_PROMPT_ANSWER` set to start, snooze or skip answers the prompt a
+    /// second after it shows.
+    nonisolated static func promptAnswer(_ environment: [String: String]) -> UserAction? {
+        switch environment["PITSTOP_PROMPT_ANSWER"] {
+        case "start": .startBreak
+        case "snooze": .snooze
+        case "skip": .skip
+        default: nil
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         game?.quit()
+    }
+
+    /// The app becomes active after Start, which may come before or after the game is told to
+    /// show; macOS may also make it active again when the game exits.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if phase == .onBreak { yieldToGame() } else { giveFocusBack() }
+    }
+
+    /// macOS lets the game make itself active only when the active app yields to it. The game
+    /// keeps asking for a few seconds after it shows.
+    private func yieldToGame() {
+        log.info("letting the game take over, app active \(NSApp.isActive)")
+        guard let pid = game?.processIdentifier, let app = NSRunningApplication(processIdentifier: pid) else { return }
+        NSApp.yieldActivation(to: app)
+    }
+
+    /// The app is active only to hand the keys to the game, so after the break it hands them back.
+    private func giveFocusBack() {
+        guard NSApp.isActive, phase != .onBreak, settingsWindow?.isVisible != true, let before else { return }
+        self.before = nil
+        NSApp.yieldActivation(to: before)
+        before.activate(from: .current, options: [])
     }
 
     private func tick() {
@@ -77,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 prompt.show(snoozesLeft: snoozesLeft, strict: scheduler.settings.strict) { [unowned self] in
                     act($0)
                 }
+                if let answer = Self.promptAnswer(ProcessInfo.processInfo.environment) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [unowned self] in act(answer) }
+                }
             }
         } else {
             prompt.hide()
@@ -85,19 +123,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .dimming, .waiting, .prompting: game?.preload()
         case .onBreak: if phase != .onBreak { startBreak() }
         case let .working(remaining) where remaining <= Settings.snoozeLength: break
-        // Also covers the Mac sleeping through a break.
-        default: game?.quit()
+        // A load is left to finish: the first one after an install compiles the game's shaders,
+        // which takes over half a minute. Also covers the Mac sleeping through a break.
+        default: if game?.loading != true { game?.quit() }
         }
-        if phase == .onBreak && new != .onBreak { endBreakScreens() }
+        let breakOver = phase == .onBreak && new != .onBreak
         if new != phase { log.info("phase \(String(describing: new), privacy: .public)") }
         phase = new
+        if breakOver {
+            fallback.hide()
+            blackouts.hide()
+            giveFocusBack()
+        }
     }
 
     private func startBreak() {
         let settings = scheduler.settings
-        breakEnd = Date() + settings.breakLength
+        let end = Date() + settings.breakLength
+        breakEnd = end
         breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
         if settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
+        // The click on Start lets the app become active, and only the active app can let the
+        // game take over (`yieldToGame`).
+        before = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
+        NSApp.activate()
         if let game {
             game.show(
                 mode: .break, breakSeconds: Int(settings.breakLength), graceSeconds: Int(settings.grace),
@@ -105,21 +154,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             showFallback()
         }
-    }
-
-    /// The rest of the break without the game.
-    private func showFallback() {
-        guard breakEnd > Date() else { return }
-        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
-        fallback.show(until: breakEnd, on: breakScreen?.frame ?? NSScreen.main?.frame ?? .zero) { [unowned self] in
-            endBreakScreens()
+        // A game that stops answering must not hold the screen. By then it has had the time to
+        // get ready, the grace and the autopilot.
+        DispatchQueue.main.asyncAfter(deadline: .now() + settings.breakLength + settings.grace + 60) {
+            [unowned self] in
+            guard phase == .onBreak, breakEnd == end else { return }
+            log.error("the game did not end the break; stopping it")
+            game?.quit()
             act(.breakEnded)
         }
     }
 
-    private func endBreakScreens() {
-        fallback.hide()
-        blackouts.hide()
+    /// The rest of the break without the game. The break ends with it.
+    private func showFallback() {
+        guard breakEnd > Date() else { return act(.breakEnded) }
+        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
+        fallback.show(until: breakEnd, on: breakScreen?.frame ?? NSScreen.main?.frame ?? .zero) { [unowned self] in
+            act(.breakEnded)
+        }
     }
 
     private static func displays() -> [DisplayFrame] {
@@ -146,16 +198,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// For testing: `PITSTOP_INTERVAL_SECONDS` and `PITSTOP_DIM_LEAD_SECONDS` replace the saved values,
-    /// and `PITSTOP_ASSUME_PRESENT=1` reports an active, unlocked user with no holds.
-    private static func withOverrides(_ settings: Settings) -> Settings {
+    /// For testing: `PITSTOP_INTERVAL_SECONDS`, `PITSTOP_DIM_LEAD_SECONDS`, `PITSTOP_BREAK_SECONDS`,
+    /// `PITSTOP_GRACE_SECONDS` and `PITSTOP_VOLUME` (0 to 1) replace the saved values, past their
+    /// usual limits, and `PITSTOP_ASSUME_PRESENT=1` reports an active, unlocked user with no holds.
+    nonisolated static func withOverrides(
+        _ settings: Settings, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Settings {
         var settings = settings
-        let environment = ProcessInfo.processInfo.environment
-        if let seconds = environment["PITSTOP_INTERVAL_SECONDS"].flatMap(TimeInterval.init) {
-            settings.interval = seconds
-        }
-        if let seconds = environment["PITSTOP_DIM_LEAD_SECONDS"].flatMap(TimeInterval.init) {
-            settings.dimLead = seconds
+        let keys: [(String, WritableKeyPath<Settings, Double>)] = [
+            ("PITSTOP_INTERVAL_SECONDS", \.interval), ("PITSTOP_DIM_LEAD_SECONDS", \.dimLead),
+            ("PITSTOP_BREAK_SECONDS", \.breakLength), ("PITSTOP_GRACE_SECONDS", \.grace),
+            ("PITSTOP_VOLUME", \.volume),
+        ]
+        for (name, key) in keys {
+            if let value = environment[name].flatMap(Double.init) { settings[keyPath: key] = value }
         }
         return settings
     }

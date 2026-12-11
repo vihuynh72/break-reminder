@@ -64,6 +64,10 @@ fn read_stdin(tx: mpsc::Sender<ToGame>) {
     }
     // The app closed our input: it has quit or crashed.
     let _ = tx.send(ToGame::Quit);
+    // Nobody is left to stop a game whose frames stall, and its window
+    // would stay over the screen.
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    std::process::exit(0);
 }
 
 fn receive(
