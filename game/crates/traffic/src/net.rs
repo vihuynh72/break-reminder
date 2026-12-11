@@ -118,7 +118,7 @@ impl Net {
             Some(p) if rear_s < 0.0 => self.at(p, self.len(p) + rear_s).0,
             _ => self.at(d.edge, rear_s).0,
         };
-        v.pos = (front + rear) / 2.0;
+        v.pos = (front + rear) / 2.0 + d.offset;
         v.yaw = yaw_of(front - rear);
         v.braking = d.acc < -0.5 || v.speed < 0.2;
         let turn = match d.edge {
@@ -131,6 +131,29 @@ impl Net {
             Some(Turn::Right) => Blinker::Right,
             _ => Blinker::Off,
         };
+        if d.from_lane.is_some() {
+            let right = DVec3::new(rear.z - front.z, 0.0, front.x - rear.x);
+            v.signal = if d.offset.dot(right) < 0.0 {
+                Blinker::Right
+            } else {
+                Blinker::Left
+            };
+        }
+    }
+
+    /// How far along an edge the point of its path nearest `p` is.
+    pub fn project(&self, e: Edge, p: DVec3) -> f64 {
+        let (path, cum) = (self.path(e), &self.cum[self.key(e) as usize]);
+        let mut best = (f64::INFINITY, 0.0);
+        for (k, w) in path.windows(2).enumerate() {
+            let ab = w[1] - w[0];
+            let f = ((p - w[0]).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let dist = p.distance(w[0] + ab * f);
+            if dist < best.0 {
+                best = (dist, cum[k] + f * (cum[k + 1] - cum[k]));
+            }
+        }
+        best.1
     }
 }
 

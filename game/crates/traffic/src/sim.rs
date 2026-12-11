@@ -14,12 +14,22 @@ use std::sync::Arc;
 /// How far ahead a driver looks for other cars, in meters.
 const LOOK: f64 = 150.0;
 
+/// Marks an index entry that stands for a car still leaving its old lane.
+const GHOST: u32 = 1 << 31;
+
 /// A car's place in the step's index: the edge's key, how far along, and the car.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Entry {
     pub key: u32,
     pub s: f64,
     pub idx: u32,
+}
+
+impl Entry {
+    /// The car's index in `vehicles`.
+    pub fn car(&self) -> usize {
+        (self.idx & !GHOST) as usize
+    }
 }
 
 pub struct TrafficSim {
@@ -40,6 +50,7 @@ pub struct TrafficSim {
     /// Lanes with a nonzero `committed`.
     pub(crate) touched: Vec<LaneId>,
     pub(crate) spawn: Spawner,
+    steps: u64,
 }
 
 impl TrafficSim {
@@ -57,6 +68,7 @@ impl TrafficSim {
             committed: vec![0.0; graph.lanes.len()],
             touched: Vec::new(),
             spawn: Spawner::default(),
+            steps: 0,
         }
     }
 
@@ -68,6 +80,7 @@ impl TrafficSim {
     /// signals and `hour` the time of day that sets how busy the roads are.
     pub fn step(&mut self, dt: f64, t: f64, hour: f32, player: &PlayerObs) -> &[Event] {
         self.events.clear();
+        self.steps += 1;
         self.maintain(player, hour);
         self.build_index();
         for i in 0..self.vehicles.len() {
@@ -104,6 +117,9 @@ impl TrafficSim {
             room: 0.0,
             honked: f64::NEG_INFINITY,
             yielding: false,
+            offset: DVec3::ZERO,
+            from_lane: None,
+            bumped: None,
         };
         let mut v = Vehicle {
             id,
@@ -132,12 +148,18 @@ impl TrafficSim {
     fn build_index(&mut self) {
         self.index.clear();
         for (i, v) in self.vehicles.iter().enumerate() {
-            let key = self.net.key(v.d.edge);
-            self.index.push(Entry {
-                key,
-                s: v.d.s,
-                idx: i as u32,
-            });
+            let (key, idx) = (self.net.key(v.d.edge), i as u32);
+            self.index.push(Entry { key, s: v.d.s, idx });
+            // A car moving over still blocks its old lane until it is clear of it.
+            if let (Some(old), Edge::Lane(now)) = (v.d.from_lane, v.d.edge) {
+                let ratio = self.net.len(Edge::Lane(old)) / self.net.len(Edge::Lane(now));
+                let (key, s) = (self.net.key(Edge::Lane(old)), v.d.s * ratio);
+                self.index.push(Entry {
+                    key,
+                    s,
+                    idx: idx | GHOST,
+                });
+            }
         }
         self.index.sort_unstable_by(|a, b| {
             a.key
@@ -147,7 +169,9 @@ impl TrafficSim {
         });
         self.slot.resize(self.vehicles.len(), 0);
         for (k, e) in self.index.iter().enumerate() {
-            self.slot[e.idx as usize] = k;
+            if e.idx & GHOST == 0 {
+                self.slot[e.car()] = k;
+            }
         }
         for &l in &self.touched {
             self.committed[l as usize] = 0.0;
@@ -172,7 +196,7 @@ impl TrafficSim {
     }
 
     pub(crate) fn car(&self, e: &Entry) -> &Vehicle {
-        &self.vehicles[e.idx as usize]
+        &self.vehicles[e.car()]
     }
 
     /// The nearest car ahead along this car's route: the gap to its rear and its speed.
@@ -187,6 +211,15 @@ impl TrafficSim {
         }
         if let Edge::Conn(c) = d.edge {
             self.blockers(c, -d.s, d.s, &mut best);
+        }
+        // While still straddling its old lane, the car ahead there counts too.
+        if let (Some(old), Edge::Lane(now)) = (d.from_lane, d.edge) {
+            let s = d.s * self.net.len(Edge::Lane(old)) / self.net.len(Edge::Lane(now));
+            let cars = self.range(Edge::Lane(old)).iter().rev();
+            if let Some(e) = cars.filter(|e| e.car() != i).find(|e| e.s > s) {
+                let car = self.car(e);
+                nearer(&mut best, e.s - f64::from(car.length) - s, car.speed);
+            }
         }
         let (mut edge, mut base) = (d.edge, self.net.len(d.edge) - d.s);
         for _ in 0..2 {
@@ -228,7 +261,7 @@ impl TrafficSim {
 
     /// The speed this driver wants here: the limit to taste, and slow enough
     /// for the turn ahead.
-    fn desired(&self, v: &Vehicle) -> f64 {
+    pub(crate) fn desired(&self, v: &Vehicle) -> f64 {
         let d = &v.d;
         let v0 = self.net.limit(d.edge) * d.me.speed;
         match (d.edge, d.next) {
@@ -243,6 +276,11 @@ impl TrafficSim {
 
     /// Works out the car's acceleration for this step from the scene at its start.
     fn decide(&mut self, i: usize, t: f64, player: &PlayerObs) {
+        if self.vehicles[i].d.bumped.is_some() {
+            let d = &mut self.vehicles[i].d;
+            (d.acc, d.room) = (0.0, 0.0);
+            return;
+        }
         let (gap, v_lead) = self.ahead(i);
         let merging = self.player_merging(i, player);
         let v = &self.vehicles[i];
@@ -256,6 +294,17 @@ impl TrafficSim {
         };
         let mut acc = idm::accel(speed, v0, time_gap, gap, v_lead);
         let mut room = gap;
+        // About every half second, see whether the next lane over is better.
+        if (self.steps + u64::from(v.id)).is_multiple_of(30) {
+            if let Some((acc, room)) = self.change_lane(i, acc, player) {
+                let d = &mut self.vehicles[i].d;
+                (d.acc, d.room) = (acc, room.max(0.0));
+                return;
+            }
+        }
+        // shortcut: a car sees a stop line only once on its lane, so a lane
+        // shorter than its stopping distance ends in a hard stop; look one lane
+        // further ahead if baked maps have such lanes.
         if let Edge::Lane(_) = edge {
             let to_end = self.net.len(edge) - s;
             if !self.gate(i, t) {
@@ -283,6 +332,10 @@ impl TrafficSim {
             ..
         } = self;
         let v = &mut vehicles[i];
+        if v.d.bumped.is_some() {
+            crate::react::slide(net, v, dt);
+            return;
+        }
         let d = &mut v.d;
         let mut speed = (v.speed + d.acc * dt).max(0.0);
         let mut ds = 0.5 * (v.speed + speed) * dt;
@@ -312,6 +365,15 @@ impl TrafficSim {
                 }
             }
             d.s = over;
+        }
+        // Ease back onto the path after a lane change or a bump.
+        let off = d.offset.length();
+        if off > 0.0 {
+            let left = (off - (0.3 * speed).min(1.5) * dt).max(0.0);
+            d.offset *= left / off;
+            if left <= 0.8 {
+                d.from_lane = None;
+            }
         }
         // The reservation ends once the rear is out of the connection.
         if let Some(c) = d.held {

@@ -13,10 +13,14 @@ const WIDTHS: f64 = 2.3;
 /// The longest car plus a margin.
 const LONGEST: f64 = 6.0;
 
+/// Connections from the same lane as one connection, each with how far along
+/// it a car's rear must be before it is clear of that one.
+pub(crate) type Siblings = Vec<(ConnId, f64)>;
+
 /// For each connection, the connections at its node whose cars could touch
 /// its cars, and the connections from the same lane with how far along them a
 /// car's rear must be before it is clear of this one.
-pub(crate) fn conflicts(g: &RoadGraph) -> (Vec<Vec<ConnId>>, Vec<Vec<(ConnId, f64)>>) {
+pub(crate) fn conflicts(g: &RoadGraph) -> (Vec<Vec<ConnId>>, Vec<Siblings>) {
     // A car leaving a connection still covers the start of the next lane.
     let shape = |c: &Connection| {
         let mut pts: Vec<DVec2> = c.path.iter().map(|&p| flat(p)).collect();

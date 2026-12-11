@@ -80,4 +80,11 @@ pub(crate) struct Driver {
     pub honked: f64,
     /// Making room for the player to merge in.
     pub yielding: bool,
+    /// How far the box sits off the path, eased back to nothing after a lane
+    /// change or a bump.
+    pub offset: DVec3,
+    /// The lane the car is moving over from, while it still overlaps it.
+    pub from_lane: Option<LaneId>,
+    /// Sliding after a bump: its velocity, then seconds left to wait once stopped.
+    pub bumped: Option<(DVec3, f64)>,
 }
