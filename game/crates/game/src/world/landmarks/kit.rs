@@ -1,7 +1,9 @@
 //! The shapes landmarks are built from, in meters from the landmark's
 //! point: x east, y up from the ground there, z south. Outlines are lists
 //! of `[x, z]` in either winding; directions are compass bearings in
-//! degrees (0 north, 90 east). Every solid is closed and faces out, and
+//! degrees (0 north, 90 east). Shapes that stand upright in a wall, such as
+//! arches and round windows, take outlines of `[u, v]`: u to the right and
+//! v up, as seen from in front. Every solid is closed and faces out, and
 //! takes its look from a [`Finish`] through the facade material, so a
 //! landmark stands in the same light as the buildings around it.
 
@@ -14,7 +16,7 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 /// Solids that start at the ground reach this far below it, to meet
 /// sloping ground.
@@ -134,6 +136,33 @@ pub struct Shapes {
 }
 
 impl Shapes {
+    /// Where the landmark's point is, in world meters.
+    pub fn origin(&self) -> DVec3 {
+        self.origin
+    }
+
+    /// A point in meters from the landmark's point, in world meters.
+    pub fn world(&self, [x, y, z]: [f64; 3]) -> DVec3 {
+        self.origin + DVec3::new(x, y, z)
+    }
+
+    /// An outline in world meters, without repeated or collinear corners,
+    /// counter-clockwise seen from above.
+    fn plan(&self, outline: &[[f64; 2]]) -> Vec<DVec2> {
+        let o = self.origin;
+        let world: Vec<DVec2> = outline
+            .iter()
+            .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
+            .collect();
+        straight(buildings::clean(&world))
+    }
+
+    /// The world height a solid starting `from` m up begins at: a little
+    /// below the ground when it starts there.
+    fn foot(&self, _outline: &[DVec2], from: f64) -> f64 {
+        self.origin.y + if from <= 0.0 { -SINK } else { from }
+    }
+
     /// A prism over `outline` from `from` to `to` m up, with walls in
     /// `walls` and its top in `top`.
     pub fn extrude(
@@ -144,16 +173,12 @@ impl Shapes {
         walls: Finish,
         top: Finish,
     ) {
-        let o = self.origin;
-        let world: Vec<DVec2> = outline
-            .iter()
-            .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
-            .collect();
-        let outline = buildings::clean(&world);
+        let outline = self.plan(outline);
         if outline.len() < 3 || to <= from {
             return;
         }
-        let bottom = o.y + if from <= 0.0 { -SINK } else { from };
+        let o = self.origin;
+        let bottom = self.foot(&outline, from);
         let wall = Wall {
             bottom,
             base: o.y,
@@ -168,8 +193,79 @@ impl Shapes {
             |_| o.y + to,
             |_, _| Vec::new(),
         );
-        self.cap(&outline, o.y + to, top.tag(to), true);
-        self.cap(&outline, bottom, walls.plain(), false);
+        self.cap(&outline, |_| o.y + to, top.tag(to), true);
+        self.cap(&outline, |_| bottom, walls.plain(), false);
+    }
+
+    /// A prism over `outline` from `from` m up to a flat top that slopes:
+    /// `low` m up at its side away from `bearing`, `high` m at its side
+    /// toward it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sloped(
+        &mut self,
+        outline: &[[f64; 2]],
+        from: f64,
+        [low, high]: [f64; 2],
+        bearing: f64,
+        walls: Finish,
+        top: Finish,
+    ) {
+        let outline = self.plan(outline);
+        if outline.len() < 3 {
+            return;
+        }
+        let o = self.origin;
+        let height = slope(&outline, o.y + low, o.y + high, bearing);
+        let bottom = self.foot(&outline, from);
+        let wall = Wall {
+            bottom,
+            base: o.y,
+            bay: walls.bay(),
+            color: walls.tag(low.min(high)),
+            plain: walls.plain(),
+        };
+        buildings::walls(&mut self.geometry, &outline, &wall, &height, |_, _| {
+            Vec::new()
+        });
+        self.cap(&outline, &height, top.tag(high), true);
+        self.cap(&outline, |_| bottom, walls.plain(), false);
+    }
+
+    /// A slab `thickness` m thick over `outline` whose top slopes as
+    /// [`Shapes::sloped`]'s does: a pent roof, or with a second one falling
+    /// the other way, a butterfly roof.
+    pub fn slab(
+        &mut self,
+        outline: &[[f64; 2]],
+        [low, high]: [f64; 2],
+        bearing: f64,
+        thickness: f64,
+        finish: Finish,
+    ) {
+        let outline = self.plan(outline);
+        if outline.len() < 3 {
+            return;
+        }
+        let o = self.origin;
+        let top = slope(&outline, o.y + low, o.y + high, bearing);
+        let bottom = |p: DVec2| top(p) - thickness;
+        let color = finish.tag(high);
+        let n = outline.len();
+        for k in 0..n {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+            self.face(
+                &[
+                    at(a, bottom(a)),
+                    at(b, bottom(b)),
+                    at(b, top(b)),
+                    at(a, top(a)),
+                ],
+                color,
+            );
+        }
+        self.cap(&outline, &top, color, true);
+        self.cap(&outline, bottom, color, false);
     }
 
     /// An upright cylinder, with a side for every 3 m or so of its edge.
@@ -206,7 +302,7 @@ impl Shapes {
         // `circle` runs clockwise seen from above: reversed, the outer walls
         // face out; as it is, the inner ones face into the hole.
         let (outer, inner) = (world(outer), world(inner));
-        let bottom = o.y + if from <= 0.0 { -SINK } else { from };
+        let bottom = self.foot(&outer, from);
         let wall = Wall {
             bottom,
             base: o.y,
@@ -327,9 +423,66 @@ impl Shapes {
         self.disk(center, radius, base, sides, finish.plain());
     }
 
+    /// A cone cut flat: radius `lower` at `from` m going to `upper` at `to`
+    /// m, with `sides` faces in `walls` (round past a dozen) and its top in
+    /// `lid`.
+    pub fn frustum(
+        &mut self,
+        center: [f64; 2],
+        [lower, upper]: [f64; 2],
+        [from, to]: [f64; 2],
+        sides: usize,
+        [walls, lid]: [Finish; 2],
+    ) {
+        let (n, o) = (sides.max(3), self.origin);
+        let ring = |r: f64| -> Vec<DVec2> {
+            circle(center, r, n)
+                .iter()
+                .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
+                .collect()
+        };
+        let (bottom_ring, top_ring) = (ring(lower), ring(upper));
+        let bottom = self.foot(&bottom_ring, from);
+        let top = o.y + to;
+        let color = walls.tag(to);
+        let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+        let middle = DVec2::new(o.x + center[0], o.z + center[1]);
+        for j in 0..n {
+            let k = (j + 1) % n;
+            // Clockwise rings: next, this, up, and the next up faces out.
+            let quad = [
+                at(bottom_ring[k], bottom),
+                at(bottom_ring[j], bottom),
+                at(top_ring[j], top),
+                at(top_ring[k], top),
+            ];
+            if n <= 12 {
+                self.face(&quad, color);
+                continue;
+            }
+            let normal = |p: DVec2| {
+                let out = (p - middle).normalize_or_zero();
+                DVec3::new(
+                    out.x * (top - bottom),
+                    lower - upper,
+                    out.y * (top - bottom),
+                )
+                .normalize_or_zero()
+                .as_vec3()
+            };
+            let corners = [k, j, j, k];
+            let ids =
+                [0, 1, 2, 3].map(|i| self.vertex(quad[i], normal(bottom_ring[corners[i]]), color));
+            self.geometry.quad(ids);
+        }
+        let flat = |r: &[DVec2]| r.iter().rev().copied().collect::<Vec<DVec2>>();
+        self.cap(&flat(&top_ring), |_| top, lid.tag(to), true);
+        self.cap(&flat(&bottom_ring), |_| bottom, walls.plain(), false);
+    }
+
     /// A block `size` = [length, width] m centered on `center` with its
-    /// length along `bearing`, walls up to `eave` m under a roof whose ridge
-    /// runs its length at `ridge` m, with gables at its ends.
+    /// ridge along `bearing`, the way its length runs, walls up to `eave` m
+    /// under a roof whose ridge is `ridge` m up, gabled at its ends.
     pub fn gabled(
         &mut self,
         center: [f64; 2],
@@ -342,7 +495,8 @@ impl Shapes {
         self.pitched(center, size, bearing, [eave, ridge], [walls, roof], false);
     }
 
-    /// As [`Shapes::gabled`], with the roof also sloping down to the ends.
+    /// As [`Shapes::gabled`], with the roof also sloping down to the ends
+    /// and its ridge along the longer side.
     pub fn hipped(
         &mut self,
         center: [f64; 2],
@@ -355,6 +509,27 @@ impl Shapes {
         self.pitched(center, size, bearing, [eave, ridge], [walls, roof], true);
     }
 
+    /// A roof alone, to sit on walls: over a rectangle `size` = [along the
+    /// ridge, across] centered on `center` with its ridge along `bearing`,
+    /// from eaves `eave` m up to a ridge `ridge` m up. Hipped, it slopes to
+    /// every side; gabled, its ends are upright in `ends`. Make it larger
+    /// than the walls under it for eaves that overhang.
+    #[allow(clippy::too_many_arguments)]
+    pub fn roof(
+        &mut self,
+        center: [f64; 2],
+        size: [f64; 2],
+        bearing: f64,
+        [eave, ridge]: [f64; 2],
+        hipped: bool,
+        [slopes, ends]: [Finish; 2],
+    ) {
+        let corners = self.plan(&rect(center, size, bearing));
+        let o = self.origin;
+        self.cap(&corners, |_| o.y + eave, ends.plain(), false);
+        self.pitch(center, size, bearing, [eave, ridge], hipped, [slopes, ends]);
+    }
+
     fn pitched(
         &mut self,
         center: [f64; 2],
@@ -364,18 +539,15 @@ impl Shapes {
         [walls, roof]: [Finish; 2],
         hipped: bool,
     ) {
-        let o = self.origin;
-        let (length, width, bearing) = if length >= width {
-            (length, width, bearing)
+        // A hip roof's ridge runs the longer way.
+        let (size, bearing) = if hipped && length < width {
+            ([width, length], bearing + 90.0)
         } else {
-            (width, length, bearing + 90.0)
+            ([length, width], bearing)
         };
-        let corners: Vec<DVec2> = rect(center, [length, width], bearing)
-            .iter()
-            .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
-            .collect();
-        let corners = buildings::clean(&corners);
-        let bottom = o.y - SINK;
+        let corners = self.plan(&rect(center, size, bearing));
+        let o = self.origin;
+        let bottom = self.foot(&corners, 0.0);
         let wall = Wall {
             bottom,
             base: o.y,
@@ -390,9 +562,28 @@ impl Shapes {
             |_| o.y + eave,
             |_, _| Vec::new(),
         );
-        // Each eave rises to the nearer end of the ridge, or to both; a gable
-        // end is wall up to the ridge.
-        let run = if hipped { length - width } else { length } / 2.0;
+        self.pitch(center, size, bearing, [eave, ridge], hipped, [roof, walls]);
+        self.cap(&corners, |_| bottom, walls.plain(), false);
+    }
+
+    /// The slopes and ends of a roof whose eaves run round a rectangle:
+    /// each eave rises to the nearer end of the ridge, or to both.
+    fn pitch(
+        &mut self,
+        center: [f64; 2],
+        [length, width]: [f64; 2],
+        bearing: f64,
+        [eave, ridge]: [f64; 2],
+        hipped: bool,
+        [slopes, ends]: [Finish; 2],
+    ) {
+        let o = self.origin;
+        let corners = self.plan(&rect(center, [length, width], bearing));
+        let run = if hipped {
+            (length - width).max(0.0)
+        } else {
+            length
+        } / 2.0;
         let ridge_ends = [-run, run].map(|s| {
             let p = DVec2::from(center) + dir(bearing) * s;
             o + DVec3::new(p.x, ridge, p.y)
@@ -403,18 +594,19 @@ impl Shapes {
                 .min_by(|a, b| a.xz().distance(p).total_cmp(&b.xz().distance(p)))
                 .expect("two ends")
         };
-        for k in 0..4 {
-            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let n = corners.len();
+        for k in 0..n {
+            let (a, b) = (corners[k], corners[(k + 1) % n]);
             let (ra, rb) = (near(a), near(b));
             let at = |p: DVec2| DVec3::new(p.x, o.y + eave, p.y);
             if ra != rb {
-                self.face(&[at(a), at(b), rb, ra], roof.tag(ridge));
+                self.slope_face(&[at(a), at(b), rb, ra], slopes.tag(ridge));
+            } else if hipped {
+                self.slope_face(&[at(a), at(b), ra], slopes.tag(ridge));
             } else {
-                let finish = if hipped { roof } else { walls };
-                self.face(&[at(a), at(b), ra], finish.tag(eave));
+                self.face(&[at(a), at(b), ra], ends.tag(eave));
             }
         }
-        self.cap(&corners, bottom, walls.plain(), false);
     }
 
     /// A tower of stacked blocks centered on `center` with sides along
@@ -461,6 +653,99 @@ impl Shapes {
         self.extrude(&band(path, size), height - beam, height, finish, finish);
     }
 
+    /// A straight bar `size` m square from `from` to `to`, each [x, y, z]:
+    /// a strut, a brace, a frame's member.
+    pub fn bar(&mut self, from: [f64; 3], to: [f64; 3], size: f64, finish: Finish) {
+        let (a, b) = (self.world(from), self.world(to));
+        let along = (b - a).normalize_or(DVec3::Y);
+        let side = if along.y.abs() < 0.99 {
+            along.cross(DVec3::Y).normalize()
+        } else {
+            DVec3::X
+        };
+        let up = side.cross(along);
+        let h = size / 2.0;
+        let section = |c: DVec3| {
+            [
+                c - side * h - up * h,
+                c + side * h - up * h,
+                c + side * h + up * h,
+                c - side * h + up * h,
+            ]
+        };
+        self.loft(&[section(a), section(b)], finish.tag(from[1].max(to[1])));
+    }
+
+    /// A flat shape standing upright: `outline` of `[u, v]` (u to the right
+    /// and v up, as seen from in front) about `at` [x, y, z], its face
+    /// toward `facing`, `depth` m thick about `at`. Arches, round windows,
+    /// clock faces and panels standing out of a wall.
+    pub fn upright(
+        &mut self,
+        outline: &[[f64; 2]],
+        at: [f64; 3],
+        facing: f64,
+        depth: f64,
+        finish: Finish,
+    ) {
+        let mut flat: Vec<DVec2> = Vec::new();
+        for &[u, v] in outline {
+            let q = DVec2::new(u, v);
+            if flat.last().is_none_or(|p| p.distance(q) > 1e-4) {
+                flat.push(q);
+            }
+        }
+        while flat.len() > 2 && flat[0].distance(flat[flat.len() - 1]) <= 1e-4 {
+            flat.pop();
+        }
+        // Counter-clockwise seen from in front: a positive area in (u, v).
+        let area: f64 = (0..flat.len())
+            .map(|k| flat[k].perp_dot(flat[(k + 1) % flat.len()]))
+            .sum();
+        if area < 0.0 {
+            flat.reverse();
+        }
+        let flat = straight(flat);
+        if flat.len() < 3 {
+            return;
+        }
+        let (right, out) = (dir(facing - 90.0), dir(facing));
+        let base = self.world(at);
+        let place = |q: DVec2, w: f64| {
+            base + DVec3::new(right.x * q.x + out.x * w, q.y, right.y * q.x + out.y * w)
+        };
+        let top = at[1] + flat.iter().map(|q| q.y).fold(f64::MIN, f64::max);
+        let color = finish.tag(top);
+        let h = depth / 2.0;
+        // `triangulate` winds clockwise in (u, -v): counter-clockwise from in front.
+        let mirrored: Vec<DVec2> = flat.iter().map(|q| DVec2::new(q.x, -q.y)).collect();
+        for [a, b, c] in triangulate(&mirrored) {
+            self.face(
+                &[place(flat[a], h), place(flat[b], h), place(flat[c], h)],
+                color,
+            );
+            self.face(
+                &[place(flat[a], -h), place(flat[c], -h), place(flat[b], -h)],
+                color,
+            );
+        }
+        let n = flat.len();
+        for k in 0..n {
+            let (p, q) = (flat[k], flat[(k + 1) % n]);
+            self.face(
+                &[place(q, h), place(p, h), place(p, -h), place(q, -h)],
+                color,
+            );
+        }
+    }
+
+    /// A round shape standing upright, `radius` m across its middle `at`,
+    /// facing `facing`, `depth` m thick: a clock face, a rose window.
+    pub fn disc(&mut self, at: [f64; 3], facing: f64, radius: f64, depth: f64, finish: Finish) {
+        let round = circle([0.0, 0.0], radius, sides(radius).max(16));
+        self.upright(&round, at, facing, depth, finish);
+    }
+
     /// A panel `size` = [width, height, depth] m standing on its bottom
     /// middle `at` = [x, y, z], its face toward `facing`, with `text` in
     /// capitals `letter` m tall across its middle.
@@ -476,30 +761,33 @@ impl Shapes {
         let [x, y, z] = at;
         let outline = rect([x, z], [width, depth], facing + 90.0);
         self.extrude(&outline, y, y + height, panel, panel);
-        let out = dir(facing);
+        let out = dir(facing) * (depth / 2.0 + 0.01);
+        let foot = [x + out.x, y + (height - letter) / 2.0, z + out.y];
+        self.letters(foot, facing, text, letter, ink);
+    }
+
+    /// Letters alone: `text` in capitals `height` m tall, standing on `at`
+    /// [x, y, z], the middle of their foot, facing `facing`. From behind they
+    /// read backwards; [`Shapes::letters_both`] reads from both sides.
+    pub fn letters(&mut self, at: [f64; 3], facing: f64, text: &str, height: f64, ink: Finish) {
         let right = dir(facing - 90.0);
+        let out = dir(facing);
         let normal = Vec3::new(out.x as f32, 0.0, out.y as f32);
-        let face =
-            self.origin + DVec3::new(x, y, z) + (out * (depth / 2.0 + 0.01)).extend(0.0).xzy();
-        let place = |u: f64, v: f64| face + (right * u).extend(0.0).xzy() + DVec3::Y * v;
-        let total: f64 = text
-            .chars()
-            .map(|c| f64::from(signs::advance(c)))
-            .sum::<f64>()
-            * letter;
-        let (mut u, base) = (-total / 2.0, (height - letter) / 2.0);
+        let foot = self.world(at);
+        let place = |u: f64, v: f64| foot + DVec3::new(right.x * u, v, right.y * u);
+        let total: f64 = text.chars().map(|c| glyph(c).0).sum::<f64>() * height;
+        let mut u = -total / 2.0;
         let color = ink.tag(0.0);
-        let half = STROKE * letter / 2.0;
+        let half = STROKE * height / 2.0;
         for c in text.chars() {
-            let (stroke_width, lines) = signs::strokes(c.to_ascii_uppercase());
-            let advance = f64::from(signs::advance(c));
-            let left = u + (advance - f64::from(stroke_width)) / 2.0 * letter;
+            let (advance, width, lines) = glyph(c);
+            let left = u + (advance - width) / 2.0 * height;
             for line in &lines {
                 let points: Vec<DVec2> = line
                     .iter()
-                    .map(|p| {
-                        let v = STROKE / 2.0 + f64::from(p.y) * (1.0 - STROKE);
-                        DVec2::new(left + f64::from(p.x) * letter, base + v * letter)
+                    .map(|&[x, y]| {
+                        let v = STROKE / 2.0 + y * (1.0 - STROKE);
+                        DVec2::new(left + x * height, v * height)
                     })
                     .collect();
                 for w in points.windows(2) {
@@ -513,8 +801,24 @@ impl Shapes {
                     self.geometry.quad(quad);
                 }
             }
-            u += advance * letter;
+            u += advance * height;
         }
+    }
+
+    /// Letters as [`Shapes::letters`], back to back with a set that reads
+    /// from behind: a sign seen from both ways along a street.
+    pub fn letters_both(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        text: &str,
+        height: f64,
+        ink: Finish,
+    ) {
+        let out = dir(facing) * 0.01;
+        let [x, y, z] = at;
+        self.letters([x + out.x, y, z + out.y], facing, text, height, ink);
+        self.letters([x - out.x, y, z - out.y], facing + 180.0, text, height, ink);
     }
 
     /// A corner whose uv is meters out from the landmark's point and up from
@@ -527,32 +831,53 @@ impl Shapes {
 
     /// A flat polygon, counter-clockwise seen from the front, shaded flat.
     fn face(&mut self, points: &[DVec3], color: Color) {
-        let normal = (1..points.len() - 1)
-            .map(|k| (points[k] - points[0]).cross(points[k + 1] - points[0]))
-            .sum::<DVec3>()
-            .normalize_or_zero()
-            .as_vec3();
+        let normal = normal(points);
         let first = self.geometry.vertex_count();
         for &p in points {
-            self.vertex(p, normal, color);
+            self.vertex(p, normal.as_vec3(), color);
         }
         for k in 1..points.len() as u32 - 1 {
             self.geometry.triangle(first, first + k, first + k + 1);
         }
     }
 
-    /// A flat face over a counter-clockwise outline at world height `y`,
-    /// facing up or down.
-    fn cap(&mut self, outline: &[DVec2], y: f64, color: Color, up: bool) {
+    /// A roof's face, whose first two corners are on the eave: uv runs in
+    /// meters along the eave and up the slope, as roof tiles want.
+    fn slope_face(&mut self, points: &[DVec3], color: Color) {
+        let normal = normal(points);
+        let a = points[0].xz();
+        let along = (points[1].xz() - a).normalize_or_zero();
         let first = self.geometry.vertex_count();
-        let normal = if up { Vec3::Y } else { Vec3::NEG_Y };
-        for p in outline {
-            // A flat roof's seams run in meters east and south.
-            let uv = (*p - self.origin.xz()).as_vec2();
-            self.geometry
-                .vertex(DVec3::new(p.x, y, p.y), normal, uv, color);
+        for &p in points {
+            let d = p.xz() - a;
+            let up = along.perp_dot(d).abs() / normal.y.abs().max(0.1);
+            let uv = Vec2::new(along.dot(d) as f32, up as f32);
+            self.geometry.vertex(p, normal.as_vec3(), uv, color);
         }
-        for [a, b, c] in triangulate(outline) {
+        for k in 1..points.len() as u32 - 1 {
+            self.geometry.triangle(first, first + k, first + k + 1);
+        }
+    }
+
+    /// A face over a counter-clockwise outline at the world heights
+    /// `height` gives, facing up or down; its uv is in meters east and
+    /// south, as flat roofs want.
+    fn cap(&mut self, outline: &[DVec2], height: impl Fn(DVec2) -> f64, color: Color, up: bool) {
+        let at = |p: DVec2| DVec3::new(p.x, height(p), p.y);
+        let triangles = triangulate(outline);
+        let Some(&[a, b, c]) = triangles.first() else {
+            return;
+        };
+        let mut normal = normal(&[at(outline[a]), at(outline[b]), at(outline[c])]);
+        if !up {
+            normal = -normal;
+        }
+        let first = self.geometry.vertex_count();
+        for &p in outline {
+            let uv = (p - self.origin.xz()).as_vec2();
+            self.geometry.vertex(at(p), normal.as_vec3(), uv, color);
+        }
+        for [a, b, c] in triangles {
             let [a, b, c] = [a, b, c].map(|k| first + k as u32);
             if up {
                 self.geometry.triangle(a, b, c);
@@ -592,10 +917,14 @@ impl Shapes {
         let (first, last) = (sections[0], sections[sections.len() - 1]);
         faces.push(first.iter().rev().copied().collect());
         faces.push(last.to_vec());
-        // Whichever way the sections run, turn the faces to look out.
+        // Whichever way the sections run, turn the faces to look out; the
+        // volume is taken about the first corner so it stays exact.
+        let o = first[0];
         let volume: f64 = faces
             .iter()
-            .flat_map(|f| (1..f.len() - 1).map(move |k| f[0].dot(f[k].cross(f[k + 1]))))
+            .flat_map(|f| {
+                (1..f.len() - 1).map(move |k| (f[0] - o).dot((f[k] - o).cross(f[k + 1] - o)))
+            })
             .sum();
         for mut f in faces {
             if volume < 0.0 {
@@ -604,6 +933,66 @@ impl Shapes {
             self.face(&f, color);
         }
     }
+}
+
+/// The unit normal of a flat polygon wound counter-clockwise seen from the
+/// front.
+fn normal(points: &[DVec3]) -> DVec3 {
+    (1..points.len() - 1)
+        .map(|k| (points[k] - points[0]).cross(points[k + 1] - points[0]))
+        .sum::<DVec3>()
+        .normalize_or_zero()
+}
+
+/// The world height over a plane rising along `bearing` across `outline`,
+/// from `low` at its back to `high` at its front.
+fn slope(outline: &[DVec2], low: f64, high: f64, bearing: f64) -> impl Fn(DVec2) -> f64 {
+    let d = dir(bearing);
+    let (lo, hi) = outline
+        .iter()
+        .map(|p| p.dot(d))
+        .fold((f64::MAX, f64::MIN), |(lo, hi), s| (lo.min(s), hi.max(s)));
+    let span = (hi - lo).max(1e-9);
+    move |p: DVec2| low + (high - low) * (p.dot(d) - lo) / span
+}
+
+/// An outline without corners that lie on the line between their
+/// neighbours, which make faces of no width.
+fn straight(mut outline: Vec<DVec2>) -> Vec<DVec2> {
+    let mut k = 0;
+    while outline.len() > 3 && k < outline.len() {
+        let n = outline.len();
+        let (a, p, b) = (outline[(k + n - 1) % n], outline[k], outline[(k + 1) % n]);
+        let (u, v) = (p - a, b - p);
+        if u.perp_dot(v).abs() <= 1e-9 * u.length() * v.length() {
+            outline.remove(k);
+            k = k.saturating_sub(1);
+        } else {
+            k += 1;
+        }
+    }
+    outline
+}
+
+/// A letter's advance and ink width in letter heights, and its strokes in
+/// letter heights from the left of its ink and up from its foot: the street
+/// signs' letters, and a comma, which they do not need.
+fn glyph(c: char) -> (f64, f64, Vec<Vec<[f64; 2]>>) {
+    // Half an advance of no ink: the space each side of a letter.
+    let bearing = f64::from(signs::advance('I')) / 2.0;
+    if c == ',' {
+        return (
+            0.1 + 2.0 * bearing,
+            0.1,
+            vec![vec![[0.08, 0.08], [0.0, -0.16]]],
+        );
+    }
+    let (width, lines) = signs::strokes(c.to_ascii_uppercase());
+    let lines = lines
+        .iter()
+        .map(|l| l.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect())
+        .collect();
+    (f64::from(signs::advance(c)), f64::from(width), lines)
 }
 
 /// A dome: part of a sphere standing on a circle of `radius` m at `base` m
@@ -654,6 +1043,11 @@ pub fn dir(bearing: f64) -> DVec2 {
     DVec2::new(b.sin(), -b.cos())
 }
 
+/// The compass bearing in degrees from `a` toward `b`.
+pub fn bearing(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (b[0] - a[0]).atan2(-(b[1] - a[1])).to_degrees()
+}
+
 fn point(center: [f64; 2], radius: f64, bearing: f64) -> [f64; 2] {
     let d = dir(bearing) * radius;
     [center[0] + d.x, center[1] + d.y]
@@ -689,6 +1083,83 @@ pub fn arc(center: [f64; 2], radius: f64, [from, to]: [f64; 2], steps: usize) ->
     (0..=steps)
         .map(|k| point(center, radius, from + (to - from) * k as f64 / steps as f64))
         .collect()
+}
+
+/// Points on the circular arc from `a` to `b` whose middle stands
+/// `sagitta` m to the right of the straight way from `a` to `b` (to the
+/// left when negative), `steps` pieces: a bowed facade, a drum's segment.
+pub fn bow(a: [f64; 2], b: [f64; 2], sagitta: f64, steps: usize) -> Vec<[f64; 2]> {
+    let (a, b) = (DVec2::from(a), DVec2::from(b));
+    let half = a.distance(b) / 2.0;
+    if sagitta.abs() < 1e-9 || half < 1e-9 {
+        return (0..=steps)
+            .map(|k| a.lerp(b, k as f64 / steps as f64).to_array())
+            .collect();
+    }
+    let right = (b - a).normalize().perp();
+    let radius = (half * half + sagitta * sagitta) / (2.0 * sagitta.abs());
+    let peak = (a + b) / 2.0 + right * sagitta;
+    let center = peak - right * sagitta.signum() * radius;
+    let (from, to) = ((a - center).to_angle(), (b - center).to_angle());
+    let mut sweep = to - from;
+    // Round the side the peak is on.
+    let through = (peak - center).to_angle() - from;
+    let wrap = |x: f64| (x + PI).rem_euclid(TAU) - PI;
+    if wrap(through).signum() != wrap(sweep).signum() || sweep.abs() < 1e-12 {
+        sweep = wrap(sweep) - wrap(sweep).signum() * TAU;
+    } else {
+        sweep = wrap(sweep);
+    }
+    (0..=steps)
+        .map(|k| {
+            (center + DVec2::from_angle(from + sweep * k as f64 / steps as f64) * radius).to_array()
+        })
+        .collect()
+}
+
+/// The outline moved `by` m in from every side, or out for a negative
+/// `by`, whichever way it winds; corners are mitred, to no more than
+/// twice `by` from where they were.
+pub fn inset(outline: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
+    let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
+    let n = p.len();
+    let area: f64 = (0..n).map(|k| p[k].perp_dot(p[(k + 1) % n])).sum();
+    let inward = |k: usize| (p[(k + 1) % n] - p[k]).normalize_or_zero().perp() * area.signum();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (inward((k + n - 1) % n), inward(k));
+            (p[k] + (a + b) / (1.0 + a.dot(b)).max(0.5) * by).to_array()
+        })
+        .collect()
+}
+
+/// The curve of an arch `width` m across whose sides spring at `spring`
+/// m and whose crown is `rise` m above them, in `[u, v]` from the left
+/// springing to the right: half the width for a round arch, less for a
+/// segmental one.
+pub fn arch_curve(width: f64, [spring, rise]: [f64; 2], steps: usize) -> Vec<[f64; 2]> {
+    let half = width / 2.0;
+    let rise = rise.clamp(1e-3, half);
+    let radius = (half * half + rise * rise) / (2.0 * rise);
+    let center = spring + rise - radius;
+    let open = (half / radius).asin();
+    (0..=steps)
+        .map(|k| {
+            let a = -open + 2.0 * open * k as f64 / steps as f64;
+            [radius * a.sin(), center + radius * a.cos()]
+        })
+        .collect()
+}
+
+/// The outline of an arched opening or panel, in `[u, v]` about its foot's
+/// middle: `width` m across, upright sides from `sill` to `spring` m, and
+/// an arch rising `rise` m above them, half the width for a round head.
+pub fn arch(width: f64, [sill, spring]: [f64; 2], rise: f64) -> Vec<[f64; 2]> {
+    let half = width / 2.0;
+    let mut outline = vec![[half, sill]];
+    outline.extend(arch_curve(width, [spring, rise], 12).into_iter().rev());
+    outline.push([-half, sill]);
+    outline
 }
 
 /// The outline of a strip `width` m wide along an open path, mitred at
@@ -743,14 +1214,21 @@ pub(super) mod tests {
         floor: 3.5,
         ground: 4.5,
     };
+    const ORIGIN: DVec3 = DVec3::new(300.0, 25.0, -200.0);
+    const CORNER: DVec3 = DVec3::new(256.0, 0.0, -256.0);
 
     fn shapes() -> Shapes {
         // Off the origin and above the ground, as in a tile.
-        Kit::new(
-            DVec3::new(300.0, 25.0, -200.0),
-            DVec3::new(256.0, 0.0, -256.0),
-        )
-        .body
+        Kit::new(ORIGIN, CORNER).body
+    }
+
+    /// The corners of a shape, in meters from the landmark's point.
+    fn local(s: &Shapes) -> Vec<DVec3> {
+        let g = &s.geometry;
+        g.positions
+            .iter()
+            .map(|p| Vec3::from(*p).as_dvec3() + CORNER - ORIGIN)
+            .collect()
     }
 
     /// Checks that triangles make closed solids facing out: every edge is
@@ -791,7 +1269,17 @@ pub(super) mod tests {
             [0.0, 20.0],
         ];
         let reversed: Vec<[f64; 2]> = l.iter().rev().copied().collect();
-        let arch = arc([0.0, 0.0], 30.0, [200.0, 340.0], 7);
+        // Corners exactly on the lines between their neighbours.
+        let straight = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 5.0],
+        ];
+        let arch_path = arc([0.0, 0.0], 30.0, [200.0, 340.0], 7);
         let (o, roof) = ([0.0, 0.0], Finish::Roof(0));
         let shallow = Dome {
             center: o,
@@ -804,6 +1292,7 @@ pub(super) mod tests {
             ..shallow
         };
         let tiers = [[30.0, 20.0, 40.0], [20.0, 14.0, 60.0], [8.0, 8.0, 70.0]];
+        let ring_arch = band(&arch_curve(4.0, [3.0, 2.0], 12), 0.5);
         let check = |name: &str, build: &dyn Fn(&mut Shapes)| {
             let mut s = shapes();
             build(&mut s);
@@ -812,6 +1301,9 @@ pub(super) mod tests {
         check("extrude", &|s| s.extrude(&l, 0.0, 30.0, WINDOWS, PAINT));
         check("reversed", &|s| {
             s.extrude(&reversed, 4.0, 9.0, PAINT, PAINT)
+        });
+        check("straight corners", &|s| {
+            s.extrude(&straight, 0.0, 6.0, PAINT, PAINT)
         });
         check("cylinder", &|s| {
             s.cylinder(o, 15.0, 0.0, 12.0, WINDOWS, PAINT)
@@ -822,6 +1314,12 @@ pub(super) mod tests {
         check("ribs", &|s| s.ribs(&bulging, 12, [0.4, 0.3], PAINT));
         check("spire", &|s| s.cone(o, 3.0, 40.0, 20.0, 4, PAINT));
         check("cone", &|s| s.cone(o, 8.0, 10.0, 6.0, 24, PAINT));
+        check("frustum", &|s| {
+            s.frustum(o, [8.0, 3.0], [0.0, 6.0], 24, [PAINT, PAINT])
+        });
+        check("flared frustum", &|s| {
+            s.frustum(o, [2.0, 5.0], [10.0, 12.0], 6, [PAINT, PAINT])
+        });
         check("gabled", &|s| {
             s.gabled([5.0, 5.0], [12.0, 8.0], 30.0, [6.0, 9.0], WINDOWS, roof)
         });
@@ -834,13 +1332,77 @@ pub(super) mod tests {
         check("pyramid", &|s| {
             s.hipped(o, [10.0, 10.0], 0.0, [8.0, 11.0], PAINT, roof)
         });
+        check("gable roof", &|s| {
+            s.roof(o, [12.0, 8.0], 30.0, [6.0, 9.0], false, [roof, PAINT])
+        });
+        check("hip roof", &|s| {
+            s.roof(
+                o,
+                [12.0, 8.0],
+                30.0,
+                [6.0, 9.0],
+                true,
+                [Finish::Tile(0xA8604E), PAINT],
+            )
+        });
         check("setback", &|s| s.setback(o, 20.0, &tiers, WINDOWS, PAINT));
         check("colonnade", &|s| {
-            s.colonnade(&arch, 4.0, 0.6, [8.0, 1.0], PAINT)
+            s.colonnade(&arch_path, 4.0, 0.6, [8.0, 1.0], PAINT)
         });
         check("fin", &|s| {
-            s.extrude(&band(&arch, 0.3), 20.0, 20.25, PAINT, PAINT)
+            s.extrude(&band(&arch_path, 0.3), 20.0, 20.25, PAINT, PAINT)
         });
+        check("sloped", &|s| {
+            s.sloped(&l, 0.0, [8.0, 12.0], 45.0, WINDOWS, PAINT)
+        });
+        check("slab", &|s| s.slab(&l, [8.0, 12.0], 200.0, 0.3, PAINT));
+        check("bar", &|s| {
+            s.bar([0.0, 0.0, 0.0], [3.0, 4.0, -2.0], 0.2, PAINT)
+        });
+        check("upright bar", &|s| {
+            s.bar([1.0, 0.0, 1.0], [1.0, 5.0, 1.0], 0.3, PAINT)
+        });
+        check("arched window", &|s| {
+            s.upright(
+                &arch(2.0, [1.0, 3.0], 1.0),
+                [0.0, 0.0, 0.0],
+                30.0,
+                0.2,
+                PAINT,
+            )
+        });
+        check("segmental arch", &|s| {
+            s.upright(&ring_arch, [5.0, 2.0, 1.0], 120.0, 0.4, PAINT)
+        });
+        check("clock", &|s| {
+            s.disc([0.0, 12.0, 4.0], 270.0, 1.2, 0.1, PAINT)
+        });
+        check("stucco", &|s| {
+            s.extrude(&l, 0.0, 5.0, Finish::Stucco(0xC9A09A), PAINT)
+        });
+    }
+
+    #[test]
+    fn flat_roofs_face_up_over_straight_corners() {
+        let mut s = shapes();
+        let straight = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [0.0, 10.0],
+        ];
+        s.extrude(&straight, 0.0, 6.0, PAINT, PAINT);
+        let g = &s.geometry;
+        let mut roof = 0;
+        for t in g.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(g.positions[t[k] as usize]));
+            if [a, b, c].iter().all(|p| p.y > 30.9) {
+                assert!((b - a).cross(c - a).y > 0.0, "inside out at {a} {b} {c}");
+                roof += 1;
+            }
+        }
+        assert!(roof > 0);
     }
 
     #[test]
@@ -858,16 +1420,31 @@ pub(super) mod tests {
         // The panel's four walls and two caps take 24 corners; the rest is
         // lettering.
         let panel = 24;
-        let letters = &g.positions[panel..];
+        let letters = &local(&s)[panel..];
         assert!(letters.len() > 4 * 20, "{}", letters.len());
-        let corner = Vec3::new(256.0, 0.0, -256.0);
         for (p, n) in letters.iter().zip(&g.normals[panel..]) {
-            let p = Vec3::from(*p) + corner - Vec3::new(300.0, 25.0, -200.0);
             // Facing east, just proud of the panel's east face, within it.
             assert!(Vec3::from(*n).distance(Vec3::X) < 1e-6, "{n:?}");
             assert!((p.x - 0.41).abs() < 1e-3, "{p}");
             assert!(p.z.abs() < 3.0 && p.y > 0.2 && p.y < 0.8, "{p}");
         }
+    }
+
+    #[test]
+    fn letters_both_ways_read_from_either_side() {
+        let mut s = shapes();
+        s.letters_both([0.0, 10.0, 0.0], 0.0, "AB, C", 1.0, PAINT);
+        let (g, p) = (&s.geometry, local(&s));
+        let half = p.len() / 2;
+        assert_eq!(p.len(), 2 * half);
+        // Facing north then south; each set's first letter is on its
+        // reader's left, east for one facing north, so they run opposite
+        // ways along the street.
+        assert!(Vec3::from(g.normals[0]).distance(Vec3::NEG_Z) < 1e-6);
+        assert!(Vec3::from(g.normals[half]).distance(Vec3::Z) < 1e-6);
+        assert!(p[0].x > 0.0 && p[half].x < 0.0, "{} {}", p[0], p[half]);
+        // The comma has ink, below the foot of the letters.
+        assert!(p.iter().any(|q| q.y < 10.0 - 0.05));
     }
 
     #[test]
@@ -886,5 +1463,42 @@ pub(super) mod tests {
         let corner = DVec2::from(b[1]).distance(DVec2::new(10.0, 0.0));
         assert!((corner - 2f64.sqrt()).abs() < 1e-9, "{corner}");
         assert_eq!(stations(&path, 5.0).len(), 5);
+    }
+
+    #[test]
+    fn insets_stay_inside_whichever_way_round() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        for outline in [square.to_vec(), square.iter().rev().copied().collect()] {
+            let inner = inset(&outline, 1.0);
+            assert!(inner.iter().all(|p| p
+                .iter()
+                .all(|&c| (c - 1.0).abs() < 1e-9 || (c - 9.0).abs() < 1e-9)));
+            let outer = inset(&outline, -1.0);
+            assert!(outer.iter().all(|p| p
+                .iter()
+                .all(|&c| (c + 1.0).abs() < 1e-9 || (c - 11.0).abs() < 1e-9)));
+        }
+    }
+
+    #[test]
+    fn bows_and_arches_meet_their_ends() {
+        let (a, b) = ([0.0, 0.0], [10.0, 0.0]);
+        for sagitta in [2.0, -2.0, 7.0] {
+            let curve = bow(a, b, sagitta, 8);
+            assert!(DVec2::from(curve[0]).distance(DVec2::from(a)) < 1e-9);
+            assert!(DVec2::from(curve[8]).distance(DVec2::from(b)) < 1e-9);
+            // Heading east, the right is south: the middle stands that far south.
+            assert!(
+                (curve[4][1] - sagitta).abs() < 1e-9,
+                "{sagitta}: {:?}",
+                curve[4]
+            );
+        }
+        assert!((bearing([0.0, 0.0], [1.0, 0.0]) - 90.0).abs() < 1e-9);
+        assert!((bearing([0.0, 0.0], [0.0, 1.0]).abs() - 180.0).abs() < 1e-9);
+        let head = arch_curve(2.0, [3.0, 1.0], 12);
+        assert!((head[6][1] - 4.0).abs() < 1e-9 && (head[0][0] + 1.0).abs() < 1e-9);
+        let low = arch_curve(4.0, [3.0, 0.5], 12);
+        assert!((low[6][1] - 3.5).abs() < 1e-9 && (low[12][1] - 3.0).abs() < 1e-9);
     }
 }
