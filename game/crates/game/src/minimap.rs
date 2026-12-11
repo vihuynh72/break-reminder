@@ -232,7 +232,11 @@ pub fn spawn(
                 ))
                 .with_child((
                     Text::new("N"),
-                    TextFont::from_font_size(14.0),
+                    TextFont {
+                        font: crate::hud::BOLD.into(),
+                        font_size: 14.0.into(),
+                        ..default()
+                    },
                     TextColor(Color::srgb(1.0, 0.82, 0.3)),
                 ));
         });
