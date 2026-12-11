@@ -234,12 +234,31 @@ fn drives() {
         pan: 0.8,
     });
 
-    let runs: [(&str, &[Step]); 5] = [
+    // Held still for measuring: two seconds flat out on boost at 4,500 rpm,
+    // then two of a hard slide at part throttle.
+    let held = |i: usize| Step {
+        frame: Frame {
+            rpm: if i < 120 { 4500.0 } else { 3000.0 },
+            throttle: if i < 120 { 1.0 } else { 0.3 },
+            boost: if i < 120 { 1.0 } else { 0.2 },
+            speed: 20.0,
+            squeal: if i < 120 { 0.0 } else { 1.0 },
+            grounded: 1.0,
+            gain: 1.0,
+            ..Frame::default()
+        },
+        cues: Vec::new(),
+        gear: 3,
+    };
+    let steady: Vec<Step> = (0..240).map(held).collect();
+
+    let runs: [(&str, &[Step]); 6] = [
         ("gears", &gears),
         ("lift", &lift),
         ("corner", &corner),
         ("cruise30", &thirty[thirty.len() - 600..]),
         ("cruise70", &seventy[seventy.len() - 600..]),
+        ("steady", &steady),
     ];
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);

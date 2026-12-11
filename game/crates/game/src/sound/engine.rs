@@ -46,17 +46,29 @@ pub struct Engine {
     /// engine works and the pulse shape that follows from it.
     offset: [f32; CYLINDERS],
     gain: [f32; CYLINDERS],
+    /// Each firing burns a little differently: its own strength and timing,
+    /// drawn once the last one's pulse has passed.
+    firing: [(f32, f32); CYLINDERS],
+    drawn: [bool; CYLINDERS],
     hard: f32,
     inv_rise: f32,
     inv_fall: f32,
     noise: Noise,
     rough: Svf,
     banks: [Svf; 2],
+    /// Each bank's three runners and its turbine housing ring at their own
+    /// lengths before the banks meet.
+    runners: [(Delay, Svf); 2],
     pipe: Delay,
     pipe_loss: Svf,
     dc: Svf,
     muffler: Svf,
     boom: Svf,
+    /// The muffler's chambers lift one band and take out another, and the
+    /// tailpipe rings at its own length.
+    chamber: Svf,
+    baffle: Svf,
+    tailpipe: Delay,
     presence: Svf,
     rasp: Svf,
     intake_dc: Svf,
@@ -82,17 +94,26 @@ impl Engine {
             strength: std::array::from_fn(|i| Wander::new(31 + i as u32, 6.0, BLOCK_DT)),
             offset: std::array::from_fn(|k| k as f32 / CYLINDERS as f32),
             gain: [1.0; CYLINDERS],
+            firing: [(1.0, 0.0); CYLINDERS],
+            drawn: [false; CYLINDERS],
             hard: 0.0,
             inv_rise: 1.0,
             inv_fall: 1.0,
             noise: Noise::new(5),
             rough: Svf::new(1500.0, 0.7),
             banks: [Svf::new(2400.0, 0.8), Svf::new(1800.0, 0.8)],
+            runners: [
+                (Delay::new(0.0016), Svf::new(2000.0, 0.6)),
+                (Delay::new(0.0023), Svf::new(2000.0, 0.6)),
+            ],
             pipe: Delay::new(0.0068),
             pipe_loss: Svf::new(1400.0, 0.6),
             dc: Svf::new(28.0, 0.6),
             muffler: Svf::new(1000.0, 0.75),
             boom: Svf::new(105.0, 1.2),
+            chamber: Svf::new(420.0, 3.0),
+            baffle: Svf::new(1400.0, 2.0),
+            tailpipe: Delay::new(0.0031),
             presence: Svf::new(1100.0, 1.0),
             rasp: Svf::new(2800.0, 0.8),
             intake_dc: Svf::new(40.0, 0.6),
@@ -123,6 +144,9 @@ impl Engine {
         }
         self.muffler
             .tune(650.0 + 2800.0 * self.hard * self.hard.sqrt(), 0.75);
+        // The throttle plate hisses narrowly when nearly shut and roars wide open.
+        self.hiss
+            .tune(900.0 + 1600.0 * d.throttle, 2.5 - 1.7 * d.throttle);
         self.turbo.retune();
     }
 
@@ -154,14 +178,25 @@ impl Engine {
 
         self.phase = (self.phase + rpm / 120.0 * DT).fract();
         let (mut banks, mut flow) = ([0.0; 2], 0.0);
+        // Idle and light load vary most from one firing to the next.
+        let spread = 0.04 + 0.08 * (1.0 - hard);
         for k in 0..CYLINDERS {
+            let (strength, late) = self.firing[k];
             // Time since this cylinder's exhaust valve opened, in cycles.
-            let x = (self.phase - self.offset[k]).rem_euclid(1.0);
+            let x = (self.phase - self.offset[k] - late).rem_euclid(1.0);
+            // Its pulse and intake are both over: draw the next firing.
+            if x >= 0.7 && !self.drawn[k] {
+                let late = (0.003 + 0.004 * (1.0 - hard)) * self.noise.next();
+                self.firing[k] = (1.0 + spread * self.noise.next(), late);
+                self.drawn[k] = true;
+            } else if x < 0.5 {
+                self.drawn[k] = false;
+            }
             if x < 0.6 {
                 // Starting flat keeps the pulse's top harmonics from folding
                 // back below the sample rate's limit.
                 let rise = 1.0 - exp(-x * self.inv_rise);
-                banks[k % 2] += rise * rise * exp(-x * self.inv_fall) * self.gain[k];
+                banks[k % 2] += rise * rise * exp(-x * self.inv_fall) * self.gain[k] * strength;
             }
             // Its intake valve opens about 250 degrees later, for 0.3 cycles.
             let open = (x - 0.35).rem_euclid(1.0) / 0.3;
@@ -188,7 +223,13 @@ impl Engine {
         }
         self.pop *= 1.0 - DT / 0.004;
 
-        let gas = self.banks[0].low(banks[0]) + 0.93 * self.banks[1].low(banks[1]);
+        let mut gas = 0.0;
+        for (i, weight) in [1.0, 0.93].into_iter().enumerate() {
+            let (runner, loss) = &mut self.runners[i];
+            let ringing = self.banks[i].low(banks[i]) + 0.35 * loss.low(runner.tap());
+            runner.push(ringing);
+            gas += weight * ringing;
+        }
         let n = self.noise.next();
         let turbulence = 1.0 + (0.2 + 0.6 * hard) * self.rough.low(n);
         let spark = self.spark * pressure * running;
@@ -200,6 +241,9 @@ impl Engine {
         self.pipe.push(pipe);
         let tone = self.muffler.low(pipe);
         let tone = self.boom.peak(tone, 2.0);
+        let tone = self.baffle.peak(self.chamber.peak(tone, 1.6), 0.55);
+        let tone = tone + 0.25 * self.tailpipe.tap();
+        self.tailpipe.push(tone);
         let tone = self.presence.peak(tone, 1.0 + 0.8 * hard);
         let rasp = self.rasp.band(n * gas) * 0.3 * hard * hard * spark;
         let drive = 1.0 + 3.0 * hard;
