@@ -1,16 +1,20 @@
 //! The mini-map in the bottom-right corner: a second camera looks straight
-//! down on flat shapes of the roads and draws them into an image shown in
-//! the corner. The map turns so the car points up, puts the car below the
-//! middle to show more road ahead, and zooms out as the car speeds up.
-//! Roads come from the road graph once at startup.
+//! down on flat shapes of the roads, buildings and signals and draws them
+//! into an image shown in the corner. The map turns so the car points up,
+//! puts the car below the middle to show more road ahead, and zooms out as
+//! the car speeds up.
+//!
+//! Roads come from the road graph once at startup. Buildings come from the
+//! map tiles near the car, read on a worker thread of their own; land cover
+//! such as parks and water joins them in `tile_mesh` once tiles carry it.
 
 use crate::car::Player;
-use crate::route;
 use crate::world::{Roads, TileId};
+use crate::{route, Args};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
-    math::DVec3,
+    math::{DVec2, DVec3},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::{
@@ -19,10 +23,12 @@ use bevy::{
     },
 };
 use pitstop_map::{
-    graph::{RoadClass, RoadGraph, Segment},
-    tile::tile_of,
+    graph::{Control, RoadClass, RoadGraph, Segment},
+    tile::{tile_of, Tile, TILE_SIZE},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::TAU;
+use std::sync::{mpsc, Mutex};
 
 /// The frame on screen, in UI pixels, and its gap from the screen's corner.
 pub const WIDTH: f32 = 340.0;
@@ -42,18 +48,30 @@ const FAR_VIEW: f32 = 760.0;
 const FAST: f32 = 31.0;
 /// Seconds for the zoom to settle after the speed changes.
 const ZOOM_EASE: f32 = 1.2;
+/// Signals show while the map spans less than this, m.
+const SIGNALS_UNDER: f32 = 420.0;
 /// The car arrow is this tall on screen, UI pixels.
 const ARROW: f32 = 15.0;
+/// Tiles whose nearest point is this close to the car get their buildings
+/// drawn; beyond the second distance they are dropped, m.
+const LOAD: f64 = 800.0;
+const UNLOAD: f64 = 1_200.0;
 /// Minimap shapes live on their own render layer.
 const LAYER: usize = 1;
 
 /// Depth of each kind of shape: higher draws on top.
+const Z_BUILDING: f32 = 1.0;
+const Z_SIGNAL: f32 = 6.0;
 const Z_ARROW: f32 = 8.0;
 /// Bridges lift this far above the roads they cross.
 const Z_BRIDGE: f32 = 1.0;
 
 pub fn background() -> Color {
     Color::srgb(0.115, 0.125, 0.14)
+}
+
+fn building() -> Color {
+    Color::srgb(0.235, 0.25, 0.275)
 }
 
 /// Color, depth and narrowest drawn width in meters of each road class.
@@ -80,14 +98,19 @@ struct MapCamera;
 struct Arrow(f32);
 
 #[derive(Component)]
+struct SignalLayer;
+
+#[derive(Component)]
 struct North;
 
 pub struct MinimapPlugin;
 
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (spawn, roads))
-            .add_systems(Update, follow);
+        let pack = app.world().resource::<Args>().pack.clone();
+        app.insert_resource(Buildings::new(pack))
+            .add_systems(Startup, (spawn, roads))
+            .add_systems(Update, (follow, load_buildings));
     }
 }
 
@@ -201,14 +224,33 @@ fn roads(
 ) {
     let graph = &roads.0;
     let white = materials.add(Color::WHITE);
-    let mut tiles: HashMap<TileId, Shapes> = HashMap::new();
+    let mut tiles: HashMap<TileId, (Shapes, Shapes)> = HashMap::new();
     for segment in &graph.segments {
         let p = segment.centerline[0];
-        road(tiles.entry(tile_of(p.x, p.z)).or_default(), graph, segment);
+        road(
+            &mut tiles.entry(tile_of(p.x, p.z)).or_default().0,
+            graph,
+            segment,
+        );
     }
-    for roads in tiles.into_values() {
+    for (id, node) in graph.nodes.iter().enumerate() {
+        let tile = tiles.entry(tile_of(node.pos.x, node.pos.z)).or_default();
+        junction(&mut tile.0, graph, id);
+        if matches!(node.control, Control::Signal(_)) {
+            signal(&mut tile.1, flat(node.pos));
+        }
+    }
+    for (roads, signals) in tiles.into_values() {
         if let Some(mesh) = roads.into_mesh() {
             commands.spawn((
+                Mesh2d(meshes.add(mesh)),
+                MeshMaterial2d(white.clone()),
+                RenderLayers::layer(LAYER),
+            ));
+        }
+        if let Some(mesh) = signals.into_mesh() {
+            commands.spawn((
+                SignalLayer,
                 Mesh2d(meshes.add(mesh)),
                 MeshMaterial2d(white.clone()),
                 RenderLayers::layer(LAYER),
@@ -227,6 +269,7 @@ fn follow(
     mut view: Local<Option<f32>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<MapCamera>>,
     mut arrows: Query<(&Arrow, &mut Transform), Without<MapCamera>>,
+    mut signals: Query<&mut Visibility, With<SignalLayer>>,
     mut north: Single<&mut Node, With<North>>,
 ) {
     let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
@@ -250,6 +293,14 @@ fn follow(
         arrow.translation = at.extend(arrow.translation.z);
         arrow.rotation = Quat::from_rotation_z(yaw);
         arrow.scale = Vec3::splat(size * ARROW * meters_per_pixel);
+    }
+    let shown = if height < SIGNALS_UNDER {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut signals {
+        visibility.set_if_neq(shown);
     }
     let [left, top] = north_marker(yaw, 22.0);
     north.left = Val::Px(left);
@@ -304,6 +355,31 @@ impl Shapes {
         self.positions.push([p.x, p.y, z]);
         self.colors.push(color.to_linear().to_f32_array());
         (self.positions.len() - 1) as u32
+    }
+
+    /// A fan from `middle` round `rim`, which must be star-shaped about it.
+    fn fan(&mut self, middle: Vec2, rim: &[Vec2], z: f32, color: Color) {
+        let first = self.vertex(middle, z, color);
+        for p in rim {
+            self.vertex(*p, z, color);
+        }
+        let n = rim.len() as u32;
+        for k in 0..n {
+            self.indices
+                .extend([first, first + 1 + k, first + 1 + (k + 1) % n]);
+        }
+    }
+
+    /// A simple polygon of world `(x, z)` points.
+    fn polygon(&mut self, outline: &[DVec2], z: f32, color: Color) {
+        let first = self.positions.len() as u32;
+        for p in outline {
+            self.vertex(Vec2::new(p.x as f32, -p.y as f32), z, color);
+        }
+        for [a, b, c] in triangulate(outline) {
+            self.indices
+                .extend([first + a as u32, first + b as u32, first + c as u32]);
+        }
     }
 
     /// A band `half` wide on each side of `line`, with mitred bends.
@@ -377,6 +453,43 @@ fn road(shapes: &mut Shapes, graph: &RoadGraph, segment: &Segment) {
     shapes.band(&line, segment.width.max(narrowest) / 2.0, z, color);
 }
 
+/// The paved area of an intersection, in the color of the most important
+/// street through it: freeways only when nothing else meets there, since a
+/// ramp's end belongs to the street it joins.
+fn junction(shapes: &mut Shapes, graph: &RoadGraph, id: usize) {
+    let node = &graph.nodes[id];
+    if node.outline.len() < 3 {
+        return;
+    }
+    let classes = node
+        .segments
+        .iter()
+        .map(|&s| graph.segments[s as usize].class);
+    let freeway = |c: &RoadClass| matches!(c, RoadClass::Motorway | RoadClass::Ramp);
+    let rank = |c: &RoadClass| (!freeway(c), style(*c).1.to_bits());
+    let Some(class) = classes.max_by_key(rank) else {
+        return;
+    };
+    let (color, z, _) = style(class);
+    shapes.polygon(&node.outline, z, color);
+}
+
+/// A signal: a yellow dot in a dark ring.
+fn signal(shapes: &mut Shapes, at: Vec2) {
+    let circle = |r: f32| -> Vec<Vec2> {
+        (0..12)
+            .map(|k| at + Vec2::from_angle(k as f32 / 12.0 * TAU) * r)
+            .collect()
+    };
+    shapes.fan(at, &circle(4.2), Z_SIGNAL, Color::srgb(0.06, 0.06, 0.07));
+    shapes.fan(
+        at,
+        &circle(2.6),
+        Z_SIGNAL + 0.1,
+        Color::srgb(1.0, 0.8, 0.25),
+    );
+}
+
 /// An arrow one unit tall pointing up the map, its middle at the origin.
 fn arrow_mesh() -> Mesh {
     let mut shapes = Shapes::default();
@@ -388,9 +501,177 @@ fn arrow_mesh() -> Mesh {
     shapes.into_mesh().expect("the arrow has triangles")
 }
 
+/// Building footprints near the car, read from the map tiles on a thread of
+/// their own and drawn one mesh per tile.
+#[derive(Resource)]
+struct Buildings {
+    requests: mpsc::Sender<TileId>,
+    results: Mutex<mpsc::Receiver<(TileId, Option<Mesh>)>>,
+    wanted: HashSet<TileId>,
+    spawned: HashMap<TileId, Entity>,
+    material: Option<Handle<ColorMaterial>>,
+}
+
+impl Buildings {
+    fn new(pack: Option<std::path::PathBuf>) -> Self {
+        let (requests, jobs) = mpsc::channel::<TileId>();
+        let (done, results) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("minimap loader".into())
+            .spawn(move || {
+                // The world already reported it if this fails.
+                let Ok(source) = crate::world::source(pack.as_deref()) else {
+                    return;
+                };
+                for id in jobs {
+                    let mesh = source.tile(id.0, id.1).and_then(|t| tile_mesh(&t));
+                    if done.send((id, mesh)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("the minimap loader thread starts");
+        Self {
+            requests,
+            results: Mutex::new(results),
+            wanted: HashSet::new(),
+            spawned: HashMap::new(),
+            material: None,
+        }
+    }
+}
+
+/// The flat shapes of one tile's buildings.
+fn tile_mesh(tile: &Tile) -> Option<Mesh> {
+    let mut shapes = Shapes::default();
+    for b in &tile.buildings {
+        shapes.polygon(&b.footprint, Z_BUILDING, building());
+    }
+    shapes.into_mesh()
+}
+
+fn load_buildings(
+    mut commands: Commands,
+    player: Res<Player>,
+    mut buildings: ResMut<Buildings>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+) {
+    let (x, z) = (player.now.pos.x, player.now.pos.z);
+    let Buildings {
+        requests,
+        results,
+        wanted,
+        spawned,
+        material,
+    } = &mut *buildings;
+    let (cx, cz) = tile_of(x, z);
+    let reach = (LOAD / TILE_SIZE).ceil() as i32 + 1;
+    for tx in cx - reach..=cx + reach {
+        for tz in cz - reach..=cz + reach {
+            if distance((tx, tz), x, z) <= LOAD && wanted.insert((tx, tz)) {
+                // A failed loader just leaves the map without buildings.
+                let _ = requests.send((tx, tz));
+            }
+        }
+    }
+    wanted.retain(|&id| {
+        let keep = distance(id, x, z) <= UNLOAD;
+        if !keep {
+            if let Some(entity) = spawned.remove(&id) {
+                commands.entity(entity).despawn();
+            }
+        }
+        keep
+    });
+    let material = material.get_or_insert_with(|| materials.add(Color::WHITE));
+    while let Ok((id, mesh)) = results.get_mut().unwrap().try_recv() {
+        if !wanted.contains(&id) || spawned.contains_key(&id) {
+            continue;
+        }
+        if let Some(mesh) = mesh {
+            let entity = commands
+                .spawn((
+                    Mesh2d(meshes.add(mesh)),
+                    MeshMaterial2d(material.clone()),
+                    RenderLayers::layer(LAYER),
+                ))
+                .id();
+            spawned.insert(id, entity);
+        }
+    }
+}
+
+/// Meters from `(x, z)` to the nearest point of a tile.
+fn distance((tx, tz): TileId, x: f64, z: f64) -> f64 {
+    let gap = |p: f64, t: i32| {
+        let start = f64::from(t) * TILE_SIZE;
+        (start - p).max(p - start - TILE_SIZE).max(0.0)
+    };
+    gap(x, tx).hypot(gap(z, tz))
+}
+
+/// Splits a simple polygon into triangles by ear clipping. A self-touching
+/// outline keeps the triangles found before it got stuck.
+fn triangulate(points: &[DVec2]) -> Vec<[usize; 3]> {
+    let n = points.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let turn =
+        |a: usize, b: usize, c: usize| (points[b] - points[a]).perp_dot(points[c] - points[a]);
+    let area: f64 = (0..n)
+        .map(|i| points[i].perp_dot(points[(i + 1) % n]))
+        .sum();
+    // Counter-clockwise, so an ear turns left.
+    let mut left: Vec<usize> = if area > 0.0 {
+        (0..n).collect()
+    } else {
+        (0..n).rev().collect()
+    };
+    let mut triangles = Vec::with_capacity(n - 2);
+    while left.len() > 3 {
+        let m = left.len();
+        let corner = |k: usize| (left[(k + m - 1) % m], left[k], left[(k + 1) % m]);
+        let ear = (0..m).find(|&k| {
+            let (a, b, c) = corner(k);
+            turn(a, b, c) > 0.0
+                && !left.iter().any(|&p| {
+                    ![a, b, c].contains(&p)
+                        && turn(a, b, p) >= 0.0
+                        && turn(b, c, p) >= 0.0
+                        && turn(c, a, p) >= 0.0
+                })
+        });
+        let Some(k) = ear else { return triangles };
+        let (a, b, c) = corner(k);
+        triangles.push([a, b, c]);
+        left.remove(k);
+    }
+    triangles.push([left[0], left[1], left[2]]);
+    triangles
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triangulates_an_l_shape_exactly() {
+        // An L of three unit squares, wound both ways.
+        let l: Vec<DVec2> = [(0., 0.), (2., 0.), (2., 1.), (1., 1.), (1., 2.), (0., 2.)]
+            .map(DVec2::from)
+            .to_vec();
+        for outline in [l.clone(), l.into_iter().rev().collect()] {
+            let triangles = triangulate(&outline);
+            assert_eq!(triangles.len(), 4);
+            let area: f64 = triangles
+                .iter()
+                .map(|&[a, b, c]| (outline[b] - outline[a]).perp_dot(outline[c] - outline[a]) / 2.0)
+                .sum();
+            assert!((area - 3.0).abs() < 1e-9, "{area}");
+        }
+    }
 
     #[test]
     fn zooms_out_with_speed() {
