@@ -451,15 +451,8 @@ mod tests {
 
     #[test]
     fn surface_is_asphalt_on_roads_and_junctions() {
-        let mut graph = grid_city(1);
         // Node 1 sits at (60, −60), where the street gaps meet.
-        graph.nodes[1].outline = vec![
-            DVec2::new(52.0, -68.0),
-            DVec2::new(68.0, -68.0),
-            DVec2::new(68.0, -52.0),
-            DVec2::new(52.0, -52.0),
-        ];
-        let mut ground = MapGround::new(Arc::new(graph));
+        let mut ground = MapGround::new(Arc::new(grid_city(1)));
         ground.add_tile(&flat_tile(0, -1));
         assert_eq!(
             ground.contact(60.0, -30.0, 0.0).unwrap().surface,
@@ -473,6 +466,36 @@ mod tests {
             ground.contact(30.0, -30.0, 0.0).unwrap().surface,
             Surface::Grass
         );
+    }
+
+    /// The point halfway along `path`.
+    fn halfway(path: &[DVec3]) -> DVec3 {
+        let mut left = path.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() / 2.0;
+        for w in path.windows(2) {
+            let step = w[0].distance(w[1]);
+            if left <= step {
+                return w[0].lerp(w[1], left / step);
+            }
+            left -= step;
+        }
+        path[path.len() - 1]
+    }
+
+    #[test]
+    fn grid_city_junctions_are_asphalt() {
+        let graph = Arc::new(grid_city(2));
+        let mut ground = MapGround::new(graph.clone());
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            ground.add_tile(&flat_tile(tx, tz));
+        }
+        let surface = |p: DVec3| ground.contact(p.x, p.z, 0.0).unwrap().surface;
+        for node in &graph.nodes {
+            assert_eq!(surface(node.pos), Surface::Asphalt, "at {}", node.pos);
+        }
+        for c in &graph.connections {
+            let p = halfway(&c.path);
+            assert_eq!(surface(p), Surface::Asphalt, "{:?} turn at {p}", c.turn);
+        }
     }
 
     #[test]

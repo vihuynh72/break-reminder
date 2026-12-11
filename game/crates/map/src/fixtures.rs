@@ -1,7 +1,7 @@
 //! A small synthetic city for tests: a square grid of two-way streets.
 
 use crate::graph::*;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 
 const BLOCK: f64 = 120.0;
 const LANE_WIDTH: f32 = 3.3;
@@ -16,14 +16,15 @@ pub fn grid_city(blocks: u32) -> RoadGraph {
     let mut graph = RoadGraph::default();
     for j in 0..n {
         for i in 0..n {
+            let (x, z) = (f64::from(i) * BLOCK - half, f64::from(j) * BLOCK - half);
             graph.nodes.push(Node {
-                pos: DVec3::new(
-                    f64::from(i) * BLOCK - half,
-                    0.0,
-                    f64::from(j) * BLOCK - half,
-                ),
+                pos: DVec3::new(x, 0.0, z),
                 control: Control::AllWayStop,
-                outline: Vec::new(),
+                // The square out to where the lanes stop, wound as the bake
+                // winds outlines: by rising angle in (x, z).
+                outline: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(dx, dz)| DVec2::new(x + dx * TRIM, z + dz * TRIM))
+                    .to_vec(),
                 segments: Vec::new(),
             });
         }
@@ -196,6 +197,18 @@ mod tests {
         assert_eq!(graph.nodes.len(), 16);
         assert_eq!(graph.signals.len(), 4);
         assert!(graph.lanes.iter().all(|lane| !lane.outgoing.is_empty()));
+    }
+
+    #[test]
+    fn outlines_wind_like_the_bake() {
+        // The bake's outlines have a positive signed area in (x, z).
+        for node in &grid_city(2).nodes {
+            let o = &node.outline;
+            let area: f64 = (0..o.len())
+                .map(|i| o[i].perp_dot(o[(i + 1) % o.len()]))
+                .sum();
+            assert!(area > 0.0, "{area} at {}", node.pos);
+        }
     }
 
     #[test]
