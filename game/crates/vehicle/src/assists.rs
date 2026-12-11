@@ -26,6 +26,12 @@ const CLOSE_TIME: f64 = 0.1;
 /// than the gearbox, rpm, so closing the clutch then does not jolt the car.
 const MEET: f64 = 20.0;
 
+/// Stability control starts when the yaw rate turns the nose this much
+/// faster than the grip can turn the path, and gives this share of brake per
+/// unit of excess.
+const ESC_START: f64 = 1.05;
+const ESC_GAIN: f64 = 3.0;
+
 /// Each helper switches on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Assists {
@@ -38,6 +44,10 @@ pub struct Assists {
     pub steering: bool,
     /// Letting go of the steering brings it back faster than it went out.
     pub self_centering: bool,
+    /// The wheels turn toward the direction of travel when the rear slides.
+    pub counter_steer: bool,
+    /// Brakes a front wheel and eases the throttle against a sliding rear.
+    pub stability: bool,
     /// The throttle and brake keys ramp their pedals.
     pub pedals: bool,
 }
@@ -50,6 +60,8 @@ impl Assists {
         auto_shift: false,
         steering: false,
         self_centering: false,
+        counter_steer: false,
+        stability: false,
         pedals: false,
     };
 }
@@ -63,6 +75,8 @@ impl Default for Assists {
             auto_shift: false,
             steering: true,
             self_centering: true,
+            counter_steer: true,
+            stability: true,
             pedals: true,
         }
     }
@@ -119,6 +133,20 @@ pub fn auto_clutch(
         throttle = throttle.min((hold - rpm) / HOLD_BAND).max(0.0);
     }
     (((rpm - lo) / span).clamp(0.0, most), throttle)
+}
+
+/// Stability control: its share, and the front wheel it brakes (0 left, 1
+/// right). The tires can curve the car's path at most `grip` (m/s²), so at
+/// `speed` (m/s) a `yaw_rate` (rad/s, positive left) beyond grip over speed
+/// turns the nose faster than the path and the slide grows. It damps that
+/// yaw: it brakes the front wheel on the outside, and lets off the others
+/// and the throttle, by a share that grows with the excess.
+pub fn stability(yaw_rate: f64, speed: f64, grip: f64) -> (f64, usize) {
+    let over = yaw_rate.abs() * speed / grip - ESC_START;
+    (
+        (ESC_GAIN * over).clamp(0.0, 1.0),
+        usize::from(yaw_rate > 0.0),
+    )
 }
 
 /// Throttle that brings the engine to `target` rpm while the clutch is open.

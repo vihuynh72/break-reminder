@@ -27,6 +27,8 @@ struct Sample {
     yaw_rate: f64,
     /// Turned since the start, rad, positive left.
     heading: f64,
+    /// Body slip: travel left of the nose, rad.
+    slip: f64,
     /// Sideways, positive left, and along the nose, m/s².
     lateral: f64,
     longitudinal: f64,
@@ -134,6 +136,7 @@ impl Rig {
             speed: t.vel.dot(fwd),
             yaw_rate,
             heading: self.heading,
+            slip: t.vel.dot(left).atan2(t.vel.dot(fwd).abs().max(0.1)),
             lateral: acc.dot(left),
             longitudinal: acc.dot(fwd),
             steer: t.steer,
@@ -223,6 +226,8 @@ fn usable_lock(mph: f64, gear: i8, most_angle: f64) -> (f64, f64) {
         let mut rig = Rig::rolling(mph, gear);
         rig.assists = Assists {
             steering: false,
+            counter_steer: false,
+            stability: false,
             ..rig.assists
         };
         let steer = angle / rig.car.spec.steering.max_angle;
@@ -334,6 +339,168 @@ fn city_corner() -> Corner {
 }
 
 #[derive(Debug)]
+struct LaneChange {
+    /// Seconds from the last key release until the heading stops changing.
+    settle: f64,
+    /// Yaw rate back the other way after the last release, as a share of
+    /// the peak while straightening.
+    overshoot: f64,
+    /// Largest body slip, rad.
+    slip: f64,
+    /// Where the car is once settled, m left, and its heading then, rad.
+    offset: f64,
+    heading: f64,
+    /// Whether every phase finished in time.
+    done: bool,
+}
+
+/// How far ahead the driver looks when letting go of a key, s.
+const LEAD: f64 = 0.15;
+
+/// Left until nearly halfway across a 3.5 m lane, right until nearly
+/// straight, let go.
+fn lane_change(mph: f64, gear: i8) -> LaneChange {
+    let mut rig = Rig::rolling(mph, gear);
+    let mut run = Vec::new();
+    let mut done = true;
+    let across = |s: &Sample| s.left + s.speed * s.heading.sin() * LEAD >= 1.75;
+    let straight = |s: &Sample| s.heading + s.yaw_rate * LEAD <= 0.0;
+    for (left, until) in [
+        (true, &across as &dyn Fn(&Sample) -> bool),
+        (false, &straight),
+    ] {
+        let mut n = 0;
+        loop {
+            let throttle = rig.hold(mph);
+            let s = rig.step(Keys {
+                left,
+                right: !left,
+                throttle,
+                ..Default::default()
+            });
+            run.push(s);
+            n += 1;
+            if until(&s) {
+                break;
+            }
+            if n > 300 {
+                done = false;
+                break;
+            }
+        }
+    }
+    let straightening = run
+        .iter()
+        .rev()
+        .take_while(|s| s.yaw_rate < 0.0 || s.heading > 0.0)
+        .fold(0.0_f64, |m, s| m.max(-s.yaw_rate));
+    let released = rig.t;
+    let after = rig.run(3.0, |r| Keys {
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    run.extend(&after);
+    let settled = settle(&after);
+    let end = after.iter().find(|s| s.t >= settled).unwrap_or(&after[0]);
+    LaneChange {
+        settle: settled - released,
+        overshoot: most(&after, |s| s.yaw_rate) / straightening,
+        slip: most(&run, |s| s.slip.abs()),
+        offset: end.left,
+        heading: end.heading,
+        done,
+    }
+}
+
+#[derive(Debug)]
+struct FullLock {
+    /// Mean sideways acceleration after the first half second, g.
+    g: f64,
+    /// Largest front slip angle over the tire's peak, and body slip, rad.
+    scrub: f64,
+    slip: f64,
+}
+
+fn full_lock(mph: f64, gear: i8) -> FullLock {
+    let mut rig = Rig::rolling(mph, gear);
+    let peak = rig.car.spec.front.tire.peak_angle.atan();
+    let run = rig.run(2.0, |r| Keys {
+        left: true,
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    FullLock {
+        g: mean(&run[30..], |s| s.lateral) / G,
+        scrub: most(&run, |s| s.front_slip) / peak,
+        slip: most(&run, |s| s.slip.abs()),
+    }
+}
+
+#[derive(Debug)]
+struct MidCorner {
+    /// Yaw rate times speed, g, which is the sideways acceleration while
+    /// the car follows its nose and grows past the grip when it spins, and
+    /// body slip, rad, while cornering on the throttle.
+    turn: f64,
+    slip: f64,
+    /// The most of each over the two seconds after lifting or braking.
+    turn_after: f64,
+    slip_after: f64,
+}
+
+fn mid_corner(mph: f64, brake: bool) -> MidCorner {
+    let mut rig = Rig::rolling(mph, 3);
+    let run = rig.run(2.5, |r| Keys {
+        left: true,
+        throttle: r.hold(mph),
+        ..Default::default()
+    });
+    let tail = &run[run.len() - 30..];
+    let after = rig.run(2.0, |_| Keys {
+        left: true,
+        brake,
+        ..Default::default()
+    });
+    let turn = |s: &Sample| (s.yaw_rate * s.speed).abs() / G;
+    // Slowing to a crawl at full lock the body slips by geometry alone.
+    let rolling: Vec<Sample> = after.into_iter().filter(|s| s.speed > 8.0).collect();
+    MidCorner {
+        turn: mean(tail, turn),
+        slip: mean(tail, |s| s.slip.abs()),
+        turn_after: most(&rolling, turn),
+        slip_after: most(&rolling, |s| s.slip.abs()),
+    }
+}
+
+#[derive(Debug)]
+struct Handbrake {
+    /// Largest body slip while the tail is out, rad.
+    slip: f64,
+    /// Turned in all, rad, and seconds from letting go until the heading
+    /// stops changing.
+    turned: f64,
+    settle: f64,
+}
+
+fn handbrake_turn() -> Handbrake {
+    let mph = 25.0;
+    let mut rig = Rig::rolling(mph, 2);
+    let mut run = rig.run(0.6, |_| Keys {
+        left: true,
+        handbrake: true,
+        ..Default::default()
+    });
+    let released = rig.t;
+    let after = rig.run(3.0, |_| Keys::default());
+    run.extend(&after);
+    Handbrake {
+        slip: most(&run, |s| s.slip.abs()),
+        turned: after.last().unwrap().heading,
+        settle: settle(&after) - released,
+    }
+}
+
+#[derive(Debug)]
 struct Launch {
     /// Seconds from the throttle key until the car has moved 5 cm and 1 m,
     /// and until it pulls 0.2 g.
@@ -391,7 +558,7 @@ fn steering_answers_the_keys_quickly() {
 
 #[test]
 fn lock_at_speed_uses_the_front_tires_to_their_peak() {
-    for (mph, gear, most) in [(30.0, 3, 0.35)] {
+    for (mph, gear, most) in [(30.0, 3, 0.35), (60.0, 4, 0.2)] {
         let r = step_steer(mph, gear);
         let peak = coupe90().front.tire.peak_angle.atan();
         let (angle, g) = usable_lock(mph, gear, most);
@@ -417,13 +584,54 @@ fn city_corner_is_tight_without_ploughing() {
 
 #[test]
 fn letting_go_recentres_and_settles() {
-    for (mph, gear) in [(15.0, 2), (30.0, 3)] {
+    for (mph, gear) in [(15.0, 2), (30.0, 3), (60.0, 4)] {
         let r = release(mph, gear);
         assert!(
             r.center <= 0.3 && r.settle <= 1.0 && r.weave < 0.1,
             "{mph} mph: {r:?}"
         );
     }
+}
+
+#[test]
+fn lane_changes_settle_without_weaving() {
+    for (mph, gear) in [(30.0, 3), (50.0, 3), (70.0, 4)] {
+        let l = lane_change(mph, gear);
+        assert!(
+            l.done && l.settle <= 1.5 && l.overshoot < 0.2 && l.slip < 0.1,
+            "{mph} mph: {l:?}"
+        );
+        assert!(
+            (2.5..7.0).contains(&l.offset) && l.heading.abs() < 0.1,
+            "{mph} mph: {l:?}"
+        );
+    }
+}
+
+#[test]
+fn full_lock_at_60_mph_holds_the_grip() {
+    let f = full_lock(60.0, 4);
+    assert!(f.g > 0.85 && f.scrub < 1.5 && f.slip < 0.1, "{f:?}");
+}
+
+#[test]
+fn no_snap_oversteer_lifting_or_braking_mid_corner() {
+    for brake in [false, true] {
+        let m = mid_corner(40.0, brake);
+        assert!(
+            m.turn > 0.8 && m.turn_after < 1.15 && m.slip_after < m.slip.max(0.05) + 0.05,
+            "brake {brake}: {m:?}"
+        );
+    }
+}
+
+#[test]
+fn handbrake_turn_steps_out_and_recovers() {
+    let h = handbrake_turn();
+    assert!(
+        h.slip > 0.15 && h.settle < 1.5 && h.turned.abs() < 1.5,
+        "{h:?}"
+    );
 }
 
 #[test]

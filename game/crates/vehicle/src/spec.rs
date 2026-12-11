@@ -254,7 +254,7 @@ pub fn coupe90() -> CarSpec {
             anti_roll: 20_000.0,
             wheel_inertia: 1.3,
             brake_torque: 1150.0,
-            handbrake_torque: 1400.0,
+            handbrake_torque: 2000.0,
             ..axle(
                 wheelbase * front_share,
                 0.7625,

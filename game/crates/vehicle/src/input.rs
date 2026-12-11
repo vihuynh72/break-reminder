@@ -59,6 +59,14 @@ pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
     (turn.atan() + MARGIN * tire.peak_angle.atan()).min(spec.steering.max_angle)
 }
 
+/// Road wheel angle to add while the rear slides, rad. `rear` is the rear
+/// axle's direction of travel against the nose, rad, positive left: past
+/// the rear tires' peak the wheels follow it toward where the car is going.
+pub fn counter_steer(spec: &CarSpec, rear: f64) -> f64 {
+    let peak = spec.rear.tire.peak_angle.atan();
+    rear - rear.clamp(-peak, peak)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +107,15 @@ mod tests {
             "{city} {highway}"
         );
         assert!(highway < peak, "{highway}");
+    }
+
+    #[test]
+    fn counter_steers_only_past_the_rear_tires_peak() {
+        let spec = coupe90();
+        let peak = spec.rear.tire.peak_angle.atan();
+        assert_eq!(counter_steer(&spec, -0.9 * peak), 0.0);
+        assert!((counter_steer(&spec, -peak - 0.2) + 0.2).abs() < 1e-12);
+        assert!((counter_steer(&spec, peak + 0.1) - 0.1).abs() < 1e-12);
     }
 
     #[test]
