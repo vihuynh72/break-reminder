@@ -67,8 +67,12 @@ pub struct Traffic {
 
 impl Traffic {
     fn new(graph: Arc<RoadGraph>, level: TrafficLevel) -> Self {
+        // Buildings and fog hide cars past about 400 m downtown, and a lower
+        // cap keeps rush hour from filling the streets.
         let cfg = TrafficConfig {
             level,
+            radius_m: 400.0,
+            max_vehicles: 250,
             ..TrafficConfig::default()
         };
         Self {
