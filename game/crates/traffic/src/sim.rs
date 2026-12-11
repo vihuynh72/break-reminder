@@ -344,7 +344,8 @@ impl TrafficSim {
                         break;
                     };
                     if !self.line(i, c, k, dist, keep, t) {
-                        (gap, speed, cause) = ((dist - keep).max(0.0), 0.0, Cause::Line(c));
+                        let back = self.net.back[l as usize];
+                        (gap, speed, cause) = ((dist - back).max(0.0), 0.0, Cause::Line(c));
                         break;
                     }
                     k += 1;

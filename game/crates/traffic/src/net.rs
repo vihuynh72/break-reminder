@@ -3,7 +3,7 @@
 
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, ConnId, LaneId, RoadGraph, Turn};
+use pitstop_map::graph::{path_length, ConnId, LaneId, RoadClass, RoadGraph, Turn};
 use std::sync::Arc;
 
 /// Sideways acceleration drivers accept in a turn, m/s².
@@ -35,6 +35,13 @@ pub(crate) struct Net {
     /// (see `signals::Brushes`), and the same by lane.
     pub brushes: Vec<Vec<(LaneId, f64)>>,
     pub brushed_by: Vec<Vec<(ConnId, f64)>>,
+    /// How far before its end a car waits on each lane: clear of every path
+    /// that brushes it and of a lane merging alongside, as far as the lane
+    /// leaves room.
+    pub back: Vec<f64>,
+    /// Lanes whose only ways on are U-turns, such as one side of a dead-end
+    /// street, which drivers do not choose to enter.
+    pub pocket: Vec<bool>,
 }
 
 impl Net {
@@ -82,6 +89,23 @@ impl Net {
             })
             .collect();
         let inner = crate::signals::inner(&g, &busy, &into);
+        let zones = crate::signals::zones(&g, &node_in);
+        let back = (0..g.lanes.len())
+            .map(|l| {
+                let brushed = brushed_by[l].iter().map(|&(_, d)| d).fold(0.0, f64::max);
+                // A short lane must still hold a waiting car.
+                let room = (f64::from(g.lanes[l].length) - crate::signals::STAND).max(0.0);
+                brushed.max(zones[l]).min(room)
+            })
+            .collect();
+        let pocket = g
+            .lanes
+            .iter()
+            .map(|l| {
+                let turns = l.outgoing.iter().map(|&c| g.connections[c as usize].turn);
+                !l.outgoing.is_empty() && turns.into_iter().all(|t| t == Turn::UTurn)
+            })
+            .collect();
         Self {
             g,
             cum,
@@ -94,6 +118,8 @@ impl Net {
             siblings,
             brushes,
             brushed_by,
+            back,
+            pocket,
         }
     }
 
@@ -231,10 +257,23 @@ impl Net {
     }
 }
 
+/// How big a road is, for drivers who keep to big roads.
+fn rank(class: RoadClass) -> i32 {
+    match class {
+        RoadClass::Motorway | RoadClass::Ramp => 4,
+        RoadClass::Arterial => 3,
+        RoadClass::Collector => 2,
+        RoadClass::Residential => 1,
+        RoadClass::Service => 0,
+    }
+}
+
 /// Picks the connection to take at the end of a lane: mostly straight on,
-/// almost never into a dead end.
+/// seldom from a main road down to a side street, and almost never into a
+/// dead end.
 pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Option<ConnId> {
     let g = &net.g;
+    let here = g.segments[g.lanes[lane as usize].segment as usize].class;
     let weight = |c: ConnId| {
         let conn = &g.connections[c as usize];
         let w = match conn.turn {
@@ -244,7 +283,15 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             Turn::Left => 0.6,
             Turn::UTurn => 0.1,
         };
-        if net.doomed[conn.to as usize] {
+        // Where a main road bends, the way straight on is often a side
+        // street that could not carry its traffic.
+        let there = g.segments[g.lanes[conn.to as usize].segment as usize].class;
+        let w = if rank(there) <= rank(here) - 2 {
+            w * 0.4
+        } else {
+            w
+        };
+        if net.doomed[conn.to as usize] || net.pocket[conn.to as usize] {
             w * 0.01
         } else {
             w

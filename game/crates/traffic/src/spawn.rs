@@ -91,7 +91,8 @@ impl TrafficSim {
         sp.lanes.clear();
         let mut total = 0.0;
         for (id, lane) in g.lanes.iter().enumerate() {
-            if lane.kind != LaneKind::Drive || lane.path.len() < 2 || self.net.doomed[id] {
+            let avoided = self.net.doomed[id] || self.net.pocket[id];
+            if lane.kind != LaneKind::Drive || lane.path.len() < 2 || avoided {
                 continue;
             }
             let mid = (lane.path[0] + lane.path[lane.path.len() - 1]) / 2.0;
@@ -149,6 +150,10 @@ impl TrafficSim {
             return;
         }
         let s = length + 15.0 + self.rng.f64() * (lane_len - length - 25.0);
+        // Never inside the stretch where the lane merges with another.
+        if s > lane_len - self.net.back[lane as usize] {
+            return;
+        }
         let p = self.net.at(Edge::Lane(lane), s).0;
         let dist = flat_dist(p, player.pos);
         let hidden = if fill {

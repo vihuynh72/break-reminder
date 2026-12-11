@@ -1,6 +1,7 @@
 //! Shared helpers for the traffic tests.
 
 mod drivers;
+mod merges;
 mod real;
 mod sim;
 
