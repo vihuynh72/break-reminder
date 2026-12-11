@@ -38,13 +38,21 @@ jobs:
         with:
           workspaces: game
       - run: cargo check -p pitstop-game
+      - run: cargo test -p pitstop-game
 
   app:
     name: Swift app
     runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: game
       - run: swift test
+        working-directory: app
+      - name: Build and sign the bundle
+        run: |
+          ./build.sh
+          test -f "build/Pit Stop.app/Contents/Helpers/pitstop-game"
+          codesign --verify --deep --verbose=2 "build/Pit Stop.app"
