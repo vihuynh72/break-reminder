@@ -323,8 +323,8 @@ fn show(
 }
 
 mod signs {
-    //! Street-name signs: per tile one mesh of every sign, blade and post in
-    //! it, all drawn from one small texture.
+    //! Street-name signs: lettering from a stroke font drawn into one texture
+    //! in code, and per tile one mesh of every sign, blade and post in it.
 
     use super::*;
 
@@ -679,7 +679,7 @@ mod signs {
     /// The front of a sign, or with `back` its back, lettered to read from
     /// that side.
     fn face(shapes: &mut Shapes, sign: &Sign, back: bool) {
-        let (_, w, h) = squeeze(sign);
+        let (fit, w, h) = squeeze(sign);
         let right = if back { -sign.right } else { sign.right };
         let up = Vec3::Y;
         let normal = right.cross(up);
@@ -707,16 +707,33 @@ mod signs {
         );
         let inner = origin + up * border + right * border;
         let face = up * cap * FACE;
-        shapes.quad(inner, right * (w - 2.0 * border), face, slot(GREEN));
+        let pad = PAD * cap;
+        shapes.quad(inner, right * pad, face, slot(GREEN));
+        let mut x = pad;
+        for c in sign.text.chars() {
+            let width = advance(c) * cap * fit;
+            shapes.quad(inner + right * x, right * width, face, glyph_uv(c));
+            x += width;
+        }
+        shapes.quad(inner + right * x, right * pad, face, slot(GREEN));
     }
 
-    /// The texture: 64-pixel slots, eight to a row, of plain green, white
-    /// and metal.
+    /// The atlas: 64-pixel slots, eight to a row. Each letter's slot holds
+    /// it white on sign green, its cap 40 pixels tall; the last slots hold
+    /// plain green, white and metal.
     const ATLAS: usize = 512;
     const SLOT: usize = 64;
-    const GREEN: usize = 0;
-    const WHITE: usize = 1;
-    const METAL: usize = 2;
+    const CAP_PX: f32 = 40.0;
+    /// From a slot's left edge to where a letter's advance starts, and from
+    /// its top to the top of the face, px.
+    const INSET: f32 = 4.0;
+    const CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'./- ";
+    const GREEN: usize = CHARS.len();
+    const WHITE: usize = GREEN + 1;
+    const METAL: usize = GREEN + 2;
+    /// Stroke width and the space each side of a letter, in cap heights.
+    const STROKE: f32 = 0.17;
+    const BEARING: f32 = STROKE / 2.0 + 0.06;
 
     fn colors() -> [[u8; 4]; 3] {
         let srgb = |c: Color| c.to_srgba().to_u8_array();
@@ -738,19 +755,69 @@ mod signs {
         Rect::from_corners((c + 16.0) / ATLAS as f32, (c + 48.0) / ATLAS as f32)
     }
 
-    /// The width a letter takes on a sign, in cap heights.
-    pub fn advance(c: char) -> f32 {
-        if c == ' ' {
-            0.32
+    fn index(c: char) -> usize {
+        let c = if c == '’' {
+            '\''
         } else {
-            0.72
-        }
+            c.to_ascii_uppercase()
+        };
+        CHARS.find(c).unwrap_or(CHARS.len() - 1)
     }
 
-    /// The sign texture, with mipmaps so far signs do not shimmer.
+    /// The width a letter takes on a sign, in cap heights.
+    pub fn advance(c: char) -> f32 {
+        let (width, _) = strokes(CHARS.as_bytes()[index(c)] as char);
+        width + 2.0 * BEARING
+    }
+
+    fn glyph_uv(c: char) -> Rect {
+        let corner = slot_corner(index(c));
+        let min = corner + Vec2::new(INSET, INSET);
+        let max = min + Vec2::new(advance(c) * CAP_PX, FACE * CAP_PX);
+        Rect::from_corners(min / ATLAS as f32, max / ATLAS as f32)
+    }
+
+    /// The lettering texture, with mipmaps so far signs do not shimmer.
     pub fn atlas() -> Image {
         let [green, white, metal] = colors();
         let mut level = vec![green; ATLAS * ATLAS];
+        let face_top = INSET + (FACE - 1.0) / 2.0 * CAP_PX;
+        for (k, c) in CHARS.chars().enumerate() {
+            let corner = slot_corner(k);
+            let (_, lines) = strokes(c);
+            // Strokes in pixels: cap height maps to `CAP_PX`, y downward.
+            let to_px = |p: Vec2| {
+                let x = BEARING + p.x;
+                let y = STROKE / 2.0 + p.y * (1.0 - STROKE);
+                corner + Vec2::new(INSET + x * CAP_PX, face_top + (1.0 - y) * CAP_PX)
+            };
+            let mut pieces: Vec<(Vec2, Vec2)> = Vec::new();
+            for line in &lines {
+                let line: Vec<Vec2> = line.iter().map(|&p| to_px(p)).collect();
+                pieces.push((line[0], line[0]));
+                pieces.extend(line.windows(2).map(|w| (w[0], w[1])));
+            }
+            for y in 0..SLOT {
+                for x in 0..SLOT {
+                    let p = corner + Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let d = pieces
+                        .iter()
+                        .map(|&(a, b)| {
+                            let ab = b - a;
+                            let t =
+                                ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                            p.distance(a + ab * t)
+                        })
+                        .fold(f32::INFINITY, f32::min);
+                    let ink = (STROKE * CAP_PX / 2.0 - d + 0.5).clamp(0.0, 1.0);
+                    let texel = &mut level[(corner.y as usize + y) * ATLAS + corner.x as usize + x];
+                    *texel = std::array::from_fn(|i| {
+                        (f32::from(green[i]) + (f32::from(white[i]) - f32::from(green[i])) * ink)
+                            as u8
+                    });
+                }
+            }
+        }
         for (k, color) in [(WHITE, white), (METAL, metal)] {
             let corner = slot_corner(k);
             for y in 0..SLOT {
@@ -800,6 +867,243 @@ mod signs {
             ..default()
         });
         image
+    }
+
+    /// A capital, digit or mark as strokes through points in units of the
+    /// cap height, y up from the baseline, and its width. The letters are
+    /// narrow and even in weight, after the lettering on US street signs.
+    pub fn strokes(c: char) -> (f32, Vec<Vec<Vec2>>) {
+        let l = |points: &[(f32, f32)]| points.iter().map(|&p| Vec2::from(p)).collect::<Vec<_>>();
+        // An arc of an ellipse from one angle to another, in degrees.
+        let arc = |c: (f32, f32), r: (f32, f32), from: f32, to: f32| -> Vec<Vec2> {
+            let steps = ((to - from).abs() / 15.0).ceil().max(2.0) as usize;
+            (0..=steps)
+                .map(|k| {
+                    let a = (from + (to - from) * k as f32 / steps as f32).to_radians();
+                    Vec2::new(c.0 + r.0 * a.cos(), c.1 + r.1 * a.sin())
+                })
+                .collect()
+        };
+        let ring = |c, r| arc(c, r, 0.0, 360.0);
+        let join = |parts: &[Vec<Vec2>]| parts.concat();
+        match c {
+            'A' => (
+                0.62,
+                vec![
+                    l(&[(0.0, 0.0), (0.31, 1.0), (0.62, 0.0)]),
+                    l(&[(0.1, 0.32), (0.52, 0.32)]),
+                ],
+            ),
+            'B' => (
+                0.56,
+                vec![
+                    join(&[
+                        l(&[(0.0, 0.53), (0.0, 1.0), (0.3, 1.0)]),
+                        arc((0.3, 0.765), (0.235, 0.235), 90.0, -90.0),
+                        l(&[(0.0, 0.53)]),
+                    ]),
+                    join(&[
+                        l(&[(0.0, 0.53), (0.0, 0.0), (0.32, 0.0)]),
+                        arc((0.32, 0.265), (0.24, 0.265), -90.0, 90.0),
+                        l(&[(0.0, 0.53)]),
+                    ]),
+                ],
+            ),
+            'C' => (0.56, vec![arc((0.29, 0.5), (0.29, 0.5), 45.0, 315.0)]),
+            'D' => (
+                0.58,
+                vec![join(&[
+                    l(&[(0.24, 0.0), (0.0, 0.0), (0.0, 1.0), (0.24, 1.0)]),
+                    arc((0.24, 0.5), (0.34, 0.5), 90.0, -90.0),
+                ])],
+            ),
+            'E' => (
+                0.5,
+                vec![
+                    l(&[(0.5, 1.0), (0.0, 1.0), (0.0, 0.0), (0.5, 0.0)]),
+                    l(&[(0.0, 0.52), (0.42, 0.52)]),
+                ],
+            ),
+            'F' => (
+                0.48,
+                vec![
+                    l(&[(0.48, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+                    l(&[(0.0, 0.52), (0.4, 0.52)]),
+                ],
+            ),
+            'G' => (
+                0.6,
+                vec![
+                    join(&[arc((0.3, 0.5), (0.3, 0.5), 45.0, 360.0), l(&[(0.6, 0.45)])]),
+                    l(&[(0.6, 0.45), (0.34, 0.45)]),
+                ],
+            ),
+            'H' => (
+                0.56,
+                vec![
+                    l(&[(0.0, 0.0), (0.0, 1.0)]),
+                    l(&[(0.56, 0.0), (0.56, 1.0)]),
+                    l(&[(0.0, 0.52), (0.56, 0.52)]),
+                ],
+            ),
+            'I' => (0.0, vec![l(&[(0.0, 0.0), (0.0, 1.0)])]),
+            'J' => (
+                0.44,
+                vec![join(&[
+                    l(&[(0.44, 1.0)]),
+                    arc((0.22, 0.28), (0.22, 0.28), 0.0, -180.0),
+                ])],
+            ),
+            'K' => (
+                0.56,
+                vec![
+                    l(&[(0.0, 0.0), (0.0, 1.0)]),
+                    l(&[(0.55, 1.0), (0.0, 0.36)]),
+                    l(&[(0.2, 0.59), (0.56, 0.0)]),
+                ],
+            ),
+            'L' => (0.48, vec![l(&[(0.0, 1.0), (0.0, 0.0), (0.48, 0.0)])]),
+            'M' => (
+                0.72,
+                vec![l(&[
+                    (0.0, 0.0),
+                    (0.0, 1.0),
+                    (0.36, 0.3),
+                    (0.72, 1.0),
+                    (0.72, 0.0),
+                ])],
+            ),
+            'N' => (
+                0.58,
+                vec![l(&[(0.0, 0.0), (0.0, 1.0), (0.58, 0.0), (0.58, 1.0)])],
+            ),
+            'O' => (0.62, vec![ring((0.31, 0.5), (0.31, 0.5))]),
+            'P' => (
+                0.54,
+                vec![join(&[
+                    l(&[(0.0, 0.0), (0.0, 1.0), (0.28, 1.0)]),
+                    arc((0.28, 0.74), (0.26, 0.26), 90.0, -90.0),
+                    l(&[(0.0, 0.48)]),
+                ])],
+            ),
+            'Q' => (
+                0.62,
+                vec![
+                    ring((0.31, 0.5), (0.31, 0.5)),
+                    l(&[(0.36, 0.25), (0.64, -0.02)]),
+                ],
+            ),
+            'R' => {
+                let (_, mut p) = strokes('P');
+                p.push(l(&[(0.26, 0.48), (0.56, 0.0)]));
+                (0.56, p)
+            }
+            'S' => (
+                0.54,
+                vec![join(&[
+                    arc((0.27, 0.75), (0.25, 0.25), 20.0, 270.0),
+                    arc((0.27, 0.25), (0.27, 0.25), 90.0, -160.0),
+                ])],
+            ),
+            'T' => (
+                0.56,
+                vec![
+                    l(&[(0.0, 1.0), (0.56, 1.0)]),
+                    l(&[(0.28, 1.0), (0.28, 0.0)]),
+                ],
+            ),
+            'U' => (
+                0.56,
+                vec![join(&[
+                    l(&[(0.0, 1.0)]),
+                    arc((0.28, 0.3), (0.28, 0.3), 180.0, 360.0),
+                    l(&[(0.56, 1.0)]),
+                ])],
+            ),
+            'V' => (0.6, vec![l(&[(0.0, 1.0), (0.3, 0.0), (0.6, 1.0)])]),
+            'W' => (
+                0.84,
+                vec![l(&[
+                    (0.0, 1.0),
+                    (0.2, 0.0),
+                    (0.42, 0.72),
+                    (0.64, 0.0),
+                    (0.84, 1.0),
+                ])],
+            ),
+            'X' => (
+                0.58,
+                vec![l(&[(0.0, 0.0), (0.58, 1.0)]), l(&[(0.0, 1.0), (0.58, 0.0)])],
+            ),
+            'Y' => (
+                0.6,
+                vec![
+                    l(&[(0.0, 1.0), (0.3, 0.48), (0.6, 1.0)]),
+                    l(&[(0.3, 0.48), (0.3, 0.0)]),
+                ],
+            ),
+            'Z' => (
+                0.54,
+                vec![l(&[(0.02, 1.0), (0.54, 1.0), (0.0, 0.0), (0.54, 0.0)])],
+            ),
+            '0' => (0.54, vec![ring((0.27, 0.5), (0.27, 0.5))]),
+            '1' => (0.26, vec![l(&[(0.0, 0.8), (0.26, 1.0), (0.26, 0.0)])]),
+            '2' => (
+                0.54,
+                vec![join(&[
+                    arc((0.27, 0.73), (0.26, 0.27), 165.0, -10.0),
+                    l(&[(0.0, 0.0), (0.54, 0.0)]),
+                ])],
+            ),
+            '3' => (
+                0.54,
+                vec![join(&[
+                    arc((0.26, 0.76), (0.24, 0.24), 155.0, -90.0),
+                    arc((0.26, 0.26), (0.28, 0.26), 90.0, -155.0),
+                ])],
+            ),
+            '4' => (
+                0.58,
+                vec![l(&[(0.44, 0.0), (0.44, 1.0), (0.0, 0.3), (0.58, 0.3)])],
+            ),
+            '5' => (
+                0.54,
+                vec![join(&[
+                    l(&[(0.5, 1.0), (0.1, 1.0)]),
+                    arc((0.27, 0.33), (0.27, 0.33), 130.0, -150.0),
+                ])],
+            ),
+            '6' => (
+                0.54,
+                vec![
+                    join(&[arc((0.27, 0.5), (0.27, 0.5), 55.0, 180.0), l(&[(0.0, 0.3)])]),
+                    ring((0.27, 0.3), (0.27, 0.3)),
+                ],
+            ),
+            '7' => (0.54, vec![l(&[(0.0, 1.0), (0.54, 1.0), (0.16, 0.0)])]),
+            '8' => (
+                0.54,
+                vec![
+                    ring((0.27, 0.76), (0.23, 0.24)),
+                    ring((0.27, 0.26), (0.27, 0.26)),
+                ],
+            ),
+            '9' => (
+                0.54,
+                vec![
+                    join(&[
+                        arc((0.27, 0.5), (0.27, 0.5), 235.0, 360.0),
+                        l(&[(0.54, 0.7)]),
+                    ]),
+                    ring((0.27, 0.7), (0.27, 0.3)),
+                ],
+            ),
+            '\'' => (0.0, vec![l(&[(0.0, 1.0), (0.0, 0.74)])]),
+            '.' => (0.0, vec![l(&[(0.0, 0.0), (0.0, 0.01)])]),
+            '/' => (0.4, vec![l(&[(0.0, 0.0), (0.4, 1.0)])]),
+            '-' => (0.32, vec![l(&[(0.0, 0.45), (0.32, 0.45)])]),
+            _ => (0.2, Vec::new()),
+        }
     }
 }
 
@@ -863,6 +1167,21 @@ mod tests {
         assert_eq!(on_lane(&graph, &lanes, mid, 0.0), None);
         // Nothing within 30 m.
         assert_eq!(next_cross(&graph, lane, along, 30.0), None);
+    }
+
+    #[test]
+    fn every_sign_letter_has_ink_and_width() {
+        for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'./-".chars() {
+            let (width, lines) = signs::strokes(c);
+            assert!(!lines.is_empty(), "{c}");
+            assert!(signs::advance(c) > width, "{c}");
+            for p in lines.iter().flatten() {
+                assert!(
+                    (-0.05..=width + 0.11).contains(&p.x) && (-0.05..=1.01).contains(&p.y),
+                    "{c} {p}"
+                );
+            }
+        }
     }
 
     #[test]
