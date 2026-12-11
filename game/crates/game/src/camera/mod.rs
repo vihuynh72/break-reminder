@@ -29,13 +29,8 @@ use pitstop_core::ground::Ground;
 use pitstop_vehicle::collide::Wall;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-/// Whether the car has a cockpit to sit in. Until it does, the chase view
-/// comes first.
-const COCKPIT: bool = false;
-
-/// The driver's eye in the car's frame (x right, y up, z back): the left
-/// seat, about 1.1 m above the ground.
-const EYE: DVec3 = DVec3::new(-0.37, 1.1, 0.2);
+/// Whether the car has a cockpit to sit in; then the game starts in it.
+const COCKPIT: bool = true;
 
 /// The chase camera at rest: this far behind the car's ground point and this
 /// high over it, aimed at a point `AIM` high and `AHEAD` in front of it, m.
@@ -48,9 +43,16 @@ const PULL: f64 = 1.3;
 const LIFT: f64 = 0.3;
 /// The speed by which the view has widened and pulled back fully, m/s.
 const FULL: f64 = 32.0;
-/// Vertical field of view at rest and the most speed adds, degrees.
+/// Vertical field of view at rest and the most speed adds, degrees. From
+/// the seat it is about the 70 degrees across of a racing game's cockpit
+/// view at 16:9, so the windscreen fills the view rather than the roof
+/// lining and the dashboard.
 const CHASE_FOV: (f64, f64) = (56.0, 14.0);
-const DRIVER_FOV: (f64, f64) = (64.0, 6.0);
+const DRIVER_FOV: (f64, f64) = (44.0, 6.0);
+/// Nearest the views draw, m. From the seat the roof lining is a hand's
+/// width above the eye.
+const CHASE_NEAR: f32 = 0.1;
+const SEAT_NEAR: f32 = 0.03;
 
 /// How briskly each spring follows, rad/s: a critically damped spring settles
 /// in about 5 / this seconds without passing its target.
@@ -85,8 +87,9 @@ const MAX_NOD: f64 = 0.04;
 const INTO: f64 = 0.12;
 const MAX_INTO: f64 = 0.08;
 const ROLL: f64 = 0.5;
-/// The driver's view tilts down this far, rad.
-const TILT: f64 = 0.03;
+/// The driver's view tilts down this far, rad, bringing the tops of the
+/// dials into view under the road ahead.
+const TILT: f64 = 0.052;
 
 /// Which camera is on, and its springs.
 #[derive(Resource)]
@@ -149,7 +152,7 @@ fn spawn(
 ) {
     // At the car unless told otherwise, so the world loads around it first.
     let [x, y, z, yaw, pitch] = args.at.unwrap_or_else(|| {
-        let p = player.now.pos + DVec3::Y * EYE.y;
+        let p = player.now.pos + DVec3::Y * player.eye().y;
         [p.x, p.y, p.z, player.yaw().to_degrees(), 0.0]
     });
     let look = Look {
@@ -266,13 +269,14 @@ fn follow(
         let walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
         rig.chase(&m, look, &world.ground, &walls, dt)
     } else {
-        rig.driver(&m, look, dt)
+        rig.driver(&m, player.eye(), player.head_room(), look, dt)
     };
     let (at, transform, projection) = &mut *camera;
     at.0 = shot.at;
     transform.rotation = shot.rot;
     if let Projection::Perspective(p) = &mut **projection {
         p.fov = (shot.fov as f32).to_radians();
+        p.near = if chase { CHASE_NEAR } else { SEAT_NEAR };
     }
 }
 
@@ -470,8 +474,17 @@ impl Rig {
         }
     }
 
-    /// `look` turns the head in the car: yaw and pitch, rad, positive left and up.
-    fn driver(&mut self, m: &Motion, look: (f64, f64), dt: f64) -> Shot {
+    /// `look` turns the head in the car: yaw and pitch, rad, positive left and
+    /// up. The eye rests at `eye` and stays in the box `room`, both in the
+    /// car's frame.
+    fn driver(
+        &mut self,
+        m: &Motion,
+        eye: DVec3,
+        room: [DVec3; 2],
+        look: (f64, f64),
+        dt: f64,
+    ) -> Shot {
         self.cut(false, m, driver_fov(m.speed));
         let (yaw, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
         // Slopes come through, bumps and body roll only in part.
@@ -489,7 +502,7 @@ impl Rig {
         let turn =
             DQuat::from_rotation_y(look.0 + into) * DQuat::from_rotation_x(look.1 - TILT + nod);
         Shot {
-            at: m.pos + m.rot * (EYE + head),
+            at: m.pos + m.rot * (eye + head).clamp(room[0], room[1]),
             rot: (car * turn).as_quat(),
             fov: self.fov.step(driver_fov(m.speed), WIDEN, dt),
         }
@@ -527,6 +540,9 @@ mod tests {
     use pitstop_core::ground::{Contact, FlatGround, Surface};
 
     const DT: f64 = 1.0 / 60.0;
+    /// An eye and its room, as the car gives them.
+    const EYE: DVec3 = DVec3::new(-0.37, 1.07, 0.78);
+    const ROOM: [DVec3; 2] = [DVec3::new(-0.52, 1.0, 0.53), DVec3::new(0.25, 1.13, 0.9)];
 
     /// A car driving at `speed` along heading `yaw` from `pos`.
     fn moving(pos: DVec3, yaw: f64, speed: f64) -> Motion {
@@ -607,7 +623,7 @@ mod tests {
         for k in 0..=200 {
             let speed = f64::from(k) * 0.5;
             let (c, d) = (chase_fov(speed), driver_fov(speed));
-            assert!((56.0..=70.0).contains(&c) && (64.0..=70.0).contains(&d));
+            assert!((56.0..=70.0).contains(&c) && (44.0..=50.0).contains(&d));
             assert!(c >= last && chase_fov(-speed) == c);
             last = c;
         }
@@ -616,12 +632,13 @@ mod tests {
         for (k, speed) in [0.0, 40.0, 0.0, 25.0, 90.0, -10.0].iter().enumerate() {
             for _ in 0..90 {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
-                let f = if k % 2 == 0 {
-                    rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], DT).fov
+                let (f, range) = if k % 2 == 0 {
+                    let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], DT);
+                    (shot.fov, 56.0..=70.0)
                 } else {
-                    rig.driver(&m, (0.0, 0.0), DT).fov
+                    (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=50.0)
                 };
-                assert!((56.0..=70.0).contains(&f), "{f}");
+                assert!(range.contains(&f), "{f}");
             }
         }
     }
@@ -729,9 +746,9 @@ mod tests {
         };
         for _ in 0..120 {
             rig.feel(&m, DT);
-            rig.driver(&m, (0.0, 0.0), DT);
+            rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT);
         }
-        let shot = rig.driver(&m, (0.0, 0.0), DT);
+        let shot = rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT);
         let eye = m.rot * EYE;
         let moved = m.rot.inverse() * (shot.at - eye);
         // Thrown forward and out to the right, by a few centimeters.
@@ -743,5 +760,20 @@ mod tests {
         assert!(yaw > 0.0 && f64::from(yaw) <= MAX_INTO + 1e-6, "{yaw}");
         assert!(f64::from(pitch) < -TILT, "{pitch}");
         assert!((f64::from(roll) + 0.035).abs() < 1e-3, "{roll}");
+    }
+
+    #[test]
+    fn head_turns_about_the_neck_inside_its_room() {
+        let mut rig = Rig::default();
+        let m = moving(DVec3::ZERO, 0.0, 0.0);
+        let eye_at = |rig: &mut Rig, yaw: f64| rig.driver(&m, EYE, ROOM, (yaw, 0.0), DT).at;
+        assert!(eye_at(&mut rig, 0.0).distance(EYE) < 1e-9);
+        // A quarter turn left swings the eye left and back about the neck.
+        let left = eye_at(&mut rig, FRAC_PI_2);
+        assert!(left.x < EYE.x - 0.08 && left.z > EYE.z + 0.03, "{left}");
+        for k in -30..=30 {
+            let at = eye_at(&mut rig, f64::from(k) * 0.05);
+            assert!(at.cmpge(ROOM[0]).all() && at.cmple(ROOM[1]).all(), "{at}");
+        }
     }
 }

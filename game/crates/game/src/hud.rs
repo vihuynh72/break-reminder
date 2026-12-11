@@ -86,6 +86,7 @@ fn spawn(mut commands: Commands) {
 fn update(
     session: Res<Session>,
     player: Res<Player>,
+    cockpit: Res<crate::car::CockpitView>,
     time: Res<Time<Real>>,
     mut texts: Query<(&Hud, &mut Text)>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
@@ -94,7 +95,7 @@ fn update(
     let t = &player.now;
     for (hud, mut text) in &mut texts {
         let wanted = match (hud, session.phase) {
-            (Hud::Gauges, _) => format!(
+            (Hud::Gauges, _) if !cockpit.0 => format!(
                 "{:.0} mph    {:.0} rpm    {}",
                 t.vel.length() / 0.44704,
                 t.rpm,

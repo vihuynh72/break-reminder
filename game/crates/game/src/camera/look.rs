@@ -48,13 +48,8 @@ const LEAN_FROM: f64 = 60f64.to_radians();
 const LEAN_OUT: f64 = 0.08;
 const LEAN_IN: f64 = 0.12;
 const LEAN_FORWARD: f64 = 0.05;
-/// The head stays within this far of the eye, m, short of the door and
-/// pillar, the middle of the cabin, the windscreen and the headrest. It
-/// never rises toward the roof.
-const BOX_OUT: f64 = 0.1;
-const BOX_IN: f64 = 0.15;
-const BOX_FORWARD: f64 = 0.1;
-const BOX_BACK: f64 = 0.06;
+/// The head turns about the neck, this far behind the eyes, m.
+const NECK: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Gaze {
@@ -105,20 +100,17 @@ impl Gaze {
     }
 }
 
-/// Where the driver's head sits off the eye, in the car's frame (x right,
+/// Where the driver's eye sits off its rest, in the car's frame (x right,
 /// y up, z back), for a look `yaw` rad round and `give` from the car's pull:
-/// leaning into a shoulder check, and never out of its box.
+/// swung about the neck and leaning into a shoulder check. The car keeps
+/// it inside the cabin.
 pub fn head(yaw: f64, give: DVec3) -> DVec3 {
     let most = SEAT.yaw.unwrap_or(std::f64::consts::PI);
     let t = ((yaw.abs() - LEAN_FROM) / (most - LEAN_FROM)).clamp(0.0, 1.0);
     let s = t * t * (3.0 - 2.0 * t);
     let side = if yaw > 0.0 { -LEAN_OUT } else { LEAN_IN };
-    let at = give + DVec3::new(side * s, 0.0, -LEAN_FORWARD * s);
-    DVec3::new(
-        at.x.clamp(-BOX_OUT, BOX_IN),
-        0.0,
-        at.z.clamp(-BOX_FORWARD, BOX_BACK),
-    )
+    let neck = DVec3::new(-yaw.sin(), 0.0, 1.0 - yaw.cos()) * NECK;
+    give + neck + DVec3::new(side * s, 0.0, -LEAN_FORWARD * s)
 }
 
 #[cfg(test)]
@@ -199,21 +191,21 @@ mod tests {
     }
 
     #[test]
-    fn head_leans_into_a_shoulder_check_inside_its_box() {
-        assert_eq!(head(0.3, DVec3::ZERO), DVec3::ZERO);
-        let left = head(SEAT.yaw.unwrap(), DVec3::ZERO);
-        let right = head(-SEAT.yaw.unwrap(), DVec3::ZERO);
-        assert!(left.x < -0.07 && right.x > 0.1 && left.z < -0.04 && right.z < -0.04);
-        for k in -20..=20 {
-            let yaw = f64::from(k) * 0.15;
-            for give in [-0.06, 0.0, 0.06] {
-                let h = head(yaw, DVec3::new(give, 0.0, give));
-                assert!((-BOX_OUT..=BOX_IN).contains(&h.x), "{h}");
-                assert!(
-                    (-BOX_FORWARD..=BOX_BACK).contains(&h.z) && h.y == 0.0,
-                    "{h}"
-                );
-            }
-        }
+    fn head_swings_about_the_neck_and_leans_into_a_shoulder_check() {
+        assert_eq!(head(0.0, DVec3::ZERO), DVec3::ZERO);
+        // Glancing left the eyes move left and a little back.
+        let glance = head(0.3, DVec3::ZERO);
+        assert!(
+            glance.x < -0.02 && glance.z > 0.0 && glance.z < 0.01,
+            "{glance}"
+        );
+        // Over a shoulder, further out to that side than the neck alone takes them.
+        let (most, alone) = (SEAT.yaw.unwrap(), NECK * SEAT.yaw.unwrap().sin());
+        let (left, right) = (head(most, DVec3::ZERO), head(-most, DVec3::ZERO));
+        assert!(
+            left.x < -alone - 0.07 && right.x > alone + 0.1,
+            "{left} {right}"
+        );
+        assert!(left.y == 0.0 && right.y == 0.0);
     }
 }
