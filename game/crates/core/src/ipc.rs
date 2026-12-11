@@ -20,6 +20,16 @@ pub enum TrafficLevel {
     Heavy,
 }
 
+/// How much the picture costs to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub traffic: TrafficLevel,
@@ -28,6 +38,9 @@ pub struct GameSettings {
     pub traction_control: bool,
     pub steer_assist: bool,
     pub auto_clutch: bool,
+    /// Missing from apps that predate it.
+    #[serde(default)]
+    pub quality: Quality,
 }
 
 impl Default for GameSettings {
@@ -39,6 +52,7 @@ impl Default for GameSettings {
             traction_control: true,
             steer_assist: true,
             auto_clutch: true,
+            quality: Quality::default(),
         }
     }
 }
@@ -100,6 +114,20 @@ mod tests {
         let line = serde_json::to_string(&message).unwrap();
         assert!(line.starts_with(r#"{"type":"settings","traffic":"real""#));
         assert_eq!(serde_json::from_str::<ToGame>(&line).unwrap(), message);
+    }
+
+    #[test]
+    fn settings_without_quality_still_parse() {
+        let line = r#"{"type":"settings","traffic":"light","volume":0.5,"abs":true,"traction_control":false,"steer_assist":true,"auto_clutch":true}"#;
+        let ToGame::Settings(s) = serde_json::from_str::<ToGame>(line).unwrap() else {
+            panic!("not settings");
+        };
+        assert_eq!((s.traffic, s.quality), (TrafficLevel::Light, Quality::High));
+        let line = line.replace('}', r#","quality":"low"}"#);
+        let ToGame::Settings(s) = serde_json::from_str::<ToGame>(&line).unwrap() else {
+            panic!("not settings");
+        };
+        assert_eq!(s.quality, Quality::Low);
     }
 
     #[test]

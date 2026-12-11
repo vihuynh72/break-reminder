@@ -4,7 +4,7 @@
 
 mod cockpit;
 mod lights;
-mod mirrors;
+pub mod mirrors;
 mod model;
 
 pub use cockpit::CockpitView;

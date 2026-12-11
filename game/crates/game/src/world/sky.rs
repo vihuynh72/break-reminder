@@ -1,24 +1,39 @@
 //! Afternoon light: a low, warm sun from the south-west with soft shadows, a
-//! physical sky, sunlight thrown back into the shade, ambient occlusion, a
-//! little bloom, filmic tone mapping, and haze that thickens with distance
-//! over plain ground out to the horizon.
+//! physical sky that also lights the shade, sunlight thrown back from the
+//! ground, ambient occlusion, a little bloom, filmic tone mapping, an
+//! exposure that follows the eye between shade and sun, and haze the color
+//! of the horizon that thickens with distance over plain ground. The
+//! quality level decides which of the costly parts are drawn.
 
-use crate::origin::WorldPos;
+use crate::car::mirrors::MirrorQuality;
+use crate::ipc::Received;
+use crate::origin::{OriginFocus, WorldPos};
 use bevy::{
     anti_alias::smaa::{Smaa, SmaaPreset},
+    asset::RenderAssetUsages,
     camera::Exposure,
+    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    curve::cubic_splines::LinearSpline,
     light::{
         atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, AtmosphereEnvironmentMapLight,
-        CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
+        CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight,
+        NotShadowCaster,
     },
-    math::DVec3,
+    math::{vec2, DVec3},
     pbr::{
         AtmosphereSettings, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
     },
-    post_process::bloom::Bloom,
+    post_process::{
+        auto_exposure::{AutoExposure, AutoExposureCompensationCurve},
+        bloom::Bloom,
+    },
     prelude::*,
-    render::view::{Msaa, Tonemapping},
+    render::{
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        view::{Msaa, Tonemapping},
+    },
 };
+use pitstop_core::ipc::{Quality, ToGame};
 
 /// The sun: this many degrees above the horizon, from this compass bearing.
 /// Across the downtown grid, so every street gets long shadows.
@@ -29,11 +44,22 @@ const SUN_BEARING: f32 = 215.0;
 const FAR_GROUND: f32 = 60_000.0;
 const FAR_GROUND_HEIGHT: f64 = 8.0;
 
+/// The quality the picture is drawn at: from `--quality` until the app's
+/// settings say otherwise.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Graphics(pub Quality);
+
+/// How the exposure follows the scene, made once.
+#[derive(Resource)]
+pub struct Metering(AutoExposure);
+
 pub fn setup(
     mut commands: Commands,
     mut media: ResMut<Assets<ScatteringMedium>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
 ) {
     commands.spawn(Atmosphere::earth(
         media.add(ScatteringMedium::earth(256, 256)),
@@ -51,7 +77,6 @@ pub fn setup(
         Transform::default(),
         NotShadowCaster,
     ));
-    commands.insert_resource(DirectionalLightShadowMap { size: 4096 });
     commands.spawn((
         DirectionalLight {
             // Unfiltered sunlight: the atmosphere dims and warms it.
@@ -67,57 +92,235 @@ pub fn setup(
             -SUN_HEIGHT.to_radians(),
             0.0,
         )),
-        CascadeShadowConfigBuilder {
-            num_cascades: 4,
-            first_cascade_far_bound: 18.0,
-            maximum_distance: 450.0,
-            overlap_proportion: 0.3,
-            ..default()
-        }
-        .build(),
     ));
+    // The eye adapts two thirds of the way beyond a middle scene, so a
+    // shaded street stays darker than a sunlit one.
+    let curve = LinearSpline::new([vec2(-8.0, -3.8), vec2(-2.5, -2.0), vec2(8.0, 1.5)]);
+    commands.insert_resource(Metering(AutoExposure {
+        speed_brighten: 1.5,
+        speed_darken: 1.0,
+        metering_mask: images.add(metering_mask()),
+        compensation_curve: curves.add(
+            AutoExposureCompensationCurve::from_curve(curve)
+                .expect("the exposure curve rises steadily"),
+        ),
+        ..default()
+    }));
 }
 
-/// The camera components that show the sky, light the shade, shade
-/// creases, and fade the distance where the loaded tiles end, 1,000 to
-/// 1,400 m out.
+/// A column weighting the rows of the view the exposure is metered on: the
+/// band the road ahead fills, seen through the windscreen from the seat,
+/// fully; the sky above a third; the dashboard or the car's own tail below
+/// hardly at all.
+fn metering_mask() -> Image {
+    const ROWS: u32 = 16;
+    let data = (0..ROWS)
+        .map(|y| match y {
+            0..3 => 85,
+            3..10 => 255,
+            _ => 16,
+        })
+        .collect();
+    Image::new(
+        Extent3d {
+            width: 1,
+            height: ROWS,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// The camera components that show the sky, light the shade and fade the
+/// distance where the loaded tiles end, 1,000 to 1,400 m out. [`apply`]
+/// adds the ones the quality level decides.
 pub fn view() -> impl Bundle {
     (
         AtmosphereSettings::default(),
-        // The sky alone leaves the shade dark and blue.
-        AtmosphereEnvironmentMapLight {
-            intensity: 0.7,
-            ..default()
-        },
-        // Sunlight thrown back by the ground and the facades into the shade.
+        // Sunlight thrown back by the ground and the facades into the shade;
+        // the sky's blue light comes from the environment map.
         AmbientLight {
-            color: Color::srgb(1.0, 0.94, 0.86),
-            brightness: 15_000.0,
+            color: Color::srgb(1.0, 0.92, 0.82),
+            brightness: 11_500.0,
             ..default()
         },
+        // Where the exposure starts; it then follows the scene.
         Exposure { ev100: 12.9 },
         Tonemapping::AcesFitted,
-        Bloom {
-            intensity: 0.06,
-            ..Bloom::NATURAL
-        },
         // Ambient occlusion needs multisampling off; SMAA smooths the edges.
         Msaa::Off,
-        Smaa {
-            preset: SmaaPreset::High,
-        },
-        ScreenSpaceAmbientOcclusion {
-            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
-            radius: 1.2,
-            ..default()
-        },
         DistanceFog {
-            color: Color::srgb(0.74, 0.79, 0.86),
+            // The sky's color at the horizon, so the far city fades into it.
+            color: Color::srgb(0.9, 0.93, 0.97),
             // Warm glow looking toward the sun.
             directional_light_color: Color::srgba(1.0, 0.86, 0.66, 0.5),
             directional_light_exponent: 12.0,
             // Squared, so the near city stays clear.
-            falloff: FogFalloff::from_visibility_squared(2_600.0),
+            falloff: FogFalloff::from_visibility_squared(3_200.0),
         },
     )
+}
+
+/// The light from the sky once it has formed, for every camera that shows
+/// the sky.
+#[derive(Resource)]
+pub struct KeptSky(EnvironmentMapLight);
+
+/// Frames the main camera has worked the sky's light out for since the
+/// world loaded.
+#[derive(Component)]
+pub struct Forming(u32);
+
+/// Frames the sky's light is worked out for once the world has loaded,
+/// enough for its map to fill.
+const FORMING: u32 = 30;
+/// How strongly the sky lights the shade and shows in reflections. Glossy
+/// paint takes most of its color in the shade from this, so stronger turns
+/// red cars pink.
+const SKY_LIGHT: f32 = 0.45;
+
+/// Keeps the main camera's light from the sky once it has formed, and lends
+/// it to the other cameras that show the sky, such as the mirrors'. The sky
+/// does not change while the sun stands still, and working its light out
+/// each frame costs more than any other effect. Removing the generator takes
+/// the light with it, so the kept light goes back on the frame after.
+#[allow(clippy::type_complexity)]
+pub fn keep_sky_light(
+    mut commands: Commands,
+    kept: Option<Res<KeptSky>>,
+    mut forming: Query<(Entity, &mut Forming, Option<&EnvironmentMapLight>)>,
+    bare: Query<
+        Entity,
+        (
+            With<AtmosphereSettings>,
+            Without<EnvironmentMapLight>,
+            Without<AtmosphereEnvironmentMapLight>,
+        ),
+    >,
+) {
+    let loaded = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    for (camera, mut frames, light) in &mut forming {
+        let Some(light) = light.filter(|_| loaded) else {
+            continue;
+        };
+        frames.0 += 1;
+        if frames.0 >= FORMING {
+            commands.insert_resource(KeptSky(light.clone()));
+            commands
+                .entity(camera)
+                .remove::<(AtmosphereEnvironmentMapLight, Forming)>();
+        }
+    }
+    if let Some(kept) = kept {
+        for camera in &bare {
+            commands.entity(camera).insert(kept.0.clone());
+        }
+    }
+}
+
+/// Takes the quality from the app's settings.
+pub fn settings(mut received: MessageReader<Received>, mut graphics: ResMut<Graphics>) {
+    for Received(message) in received.read() {
+        if let ToGame::Settings(s) = message {
+            graphics.set_if_neq(Graphics(s.quality));
+        }
+    }
+}
+
+/// Sets the shadows, the mirrors and the main camera's effects for the
+/// quality level, when it changes or a camera arrives. Every camera that
+/// shows the sky follows the scene's brightness; the main one works out the
+/// sky's light.
+#[allow(clippy::too_many_arguments)]
+pub fn apply(
+    mut commands: Commands,
+    graphics: Res<Graphics>,
+    metering: Res<Metering>,
+    main: Query<Entity, (With<AtmosphereSettings>, With<OriginFocus>)>,
+    added: Query<(Entity, Has<OriginFocus>), Added<AtmosphereSettings>>,
+    sun: Single<Entity, With<DirectionalLight>>,
+    mut shadow_map: ResMut<DirectionalLightShadowMap>,
+    mut mirrors: ResMut<MirrorQuality>,
+) {
+    if !graphics.is_changed() && added.is_empty() {
+        return;
+    }
+    let q = graphics.0;
+    // Shadow map size and cascades, and how far shadows reach, m.
+    let (size, cascades, reach) = match q {
+        Quality::Low => (1024, 2, 120.0),
+        Quality::Medium => (2048, 2, 200.0),
+        Quality::High => (4096, 4, 450.0),
+    };
+    shadow_map.size = size;
+    commands.entity(*sun).insert(
+        CascadeShadowConfigBuilder {
+            num_cascades: cascades,
+            first_cascade_far_bound: 18.0,
+            maximum_distance: reach,
+            overlap_proportion: 0.3,
+            ..default()
+        }
+        .build(),
+    );
+    mirrors.set_if_neq(match q {
+        Quality::Low => MirrorQuality::Low,
+        Quality::Medium => MirrorQuality::Medium,
+        Quality::High => MirrorQuality::High,
+    });
+    for (camera, is_main) in &added {
+        let mut camera = commands.entity(camera);
+        camera.insert(metering.0.clone());
+        if is_main {
+            camera.insert((
+                AtmosphereEnvironmentMapLight {
+                    intensity: SKY_LIGHT,
+                    ..default()
+                },
+                Forming(0),
+            ));
+        }
+    }
+    for camera in &main {
+        let mut camera = commands.entity(camera);
+        camera.insert(Smaa {
+            preset: match q {
+                Quality::Low => SmaaPreset::Low,
+                Quality::Medium => SmaaPreset::Medium,
+                Quality::High => SmaaPreset::High,
+            },
+        });
+        // Fewer samples than these leave grain on the car's paint and trim,
+        // which fill much of the driver's view.
+        let slice_count = match q {
+            Quality::Low => {
+                camera.remove::<(
+                    Bloom,
+                    ScreenSpaceAmbientOcclusion,
+                    DepthPrepass,
+                    NormalPrepass,
+                )>();
+                continue;
+            }
+            Quality::Medium => 4,
+            Quality::High => 6,
+        };
+        camera.insert((
+            Bloom {
+                intensity: 0.06,
+                ..Bloom::NATURAL
+            },
+            ScreenSpaceAmbientOcclusion {
+                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Custom {
+                    slice_count,
+                    samples_per_slice_side: 3,
+                },
+                radius: 1.2,
+                ..default()
+            },
+        ));
+    }
 }

@@ -9,6 +9,10 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+// The paints below are given as they look; buildings reflect this share of
+// it, so sunlit walls sit in the same range as the walks and roads.
+const ALBEDO: f32 = 0.75;
+
 // Building kinds, numbered as in buildings.rs.
 const HOUSE: u32 = 0u;
 const APARTMENT: u32 = 1u;
@@ -505,10 +509,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else {
         look = wall(id, in.uv, du, dv, in.color.g, in.color.b, in.color.a);
     }
-    pbr.material.base_color = vec4(look.color, 1.0);
+    pbr.material.base_color = vec4(look.color * ALBEDO, 1.0);
     pbr.material.perceptual_roughness = look.rough;
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
+    // The sky shows in a wall only where the street lets it: low on a wall,
+    // reflections aimed near the horizon meet the buildings across the way.
+    var skyline = -0.2;
+    if surface == 0 {
+        skyline = mix(0.3, -0.2, saturate(in.uv.y / 60.0));
+    }
+    let r = reflect(-pbr.V, pbr.N);
+    pbr.specular_occlusion *= mix(0.3, 1.0, smoothstep(skyline, skyline + 0.35, r.y));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);
     out.color = main_pass_post_lighting_processing(pbr, out.color);
