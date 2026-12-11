@@ -2,6 +2,9 @@
 //! a worker thread builds their meshes.
 
 pub mod demo;
+mod markings;
+mod roads;
+mod shape;
 pub mod sky;
 mod streaming;
 mod terrain;
@@ -14,11 +17,16 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use pitstop_map::tile::{Tile, TILE_SIZE};
+use pitstop_map::{
+    graph::{NodeId, RoadGraph, SegId},
+    tile::{tile_of, Tile, TILE_SIZE},
+};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Where the drawn world comes from: the demo city for now, a map pack later.
 pub trait WorldSource: Send + Sync + 'static {
+    fn graph(&self) -> Arc<RoadGraph>;
     /// `None` outside the mapped area.
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
 }
@@ -39,11 +47,15 @@ impl Plugin for WorldPlugin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Terrain,
+    Road,
+    Marking,
 }
 
 #[derive(Resource)]
 pub struct Palette {
     terrain: Handle<StandardMaterial>,
+    road: Handle<StandardMaterial>,
+    marking: Handle<StandardMaterial>,
 }
 
 impl Palette {
@@ -58,12 +70,17 @@ impl Palette {
         };
         commands.insert_resource(Palette {
             terrain: matte(Color::srgb(0.55, 0.54, 0.5)),
+            road: matte(Color::srgb(0.17, 0.17, 0.18)),
+            // Paint colors come from the vertices.
+            marking: matte(Color::WHITE),
         });
     }
 
     fn material(&self, part: Part) -> Handle<StandardMaterial> {
         match part {
             Part::Terrain => self.terrain.clone(),
+            Part::Road => self.road.clone(),
+            Part::Marking => self.marking.clone(),
         }
     }
 }
@@ -73,14 +90,49 @@ pub struct BuiltTile {
     meshes: Vec<(Part, Mesh)>,
 }
 
+/// The segments and nodes each tile draws: those that start in it.
+#[derive(Default)]
+pub struct TileIndex(HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>);
+
+impl TileIndex {
+    pub fn new(graph: &RoadGraph) -> Self {
+        let mut index = Self::default();
+        for (id, segment) in graph.segments.iter().enumerate() {
+            let p = segment.centerline[0];
+            index
+                .0
+                .entry(tile_of(p.x, p.z))
+                .or_default()
+                .0
+                .push(id as SegId);
+        }
+        for (id, node) in graph.nodes.iter().enumerate() {
+            let p = node.pos;
+            index
+                .0
+                .entry(tile_of(p.x, p.z))
+                .or_default()
+                .1
+                .push(id as NodeId);
+        }
+        index
+    }
+}
+
 pub fn corner((tx, tz): TileId) -> DVec3 {
     DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE
 }
 
 /// Builds one tile's meshes. Runs on the worker thread.
-fn build(source: &dyn WorldSource, id: TileId) -> Option<BuiltTile> {
+fn build(
+    source: &dyn WorldSource,
+    graph: &RoadGraph,
+    index: &TileIndex,
+    id: TileId,
+) -> Option<BuiltTile> {
     let tile = source.tile(id.0, id.1)?;
     let corner = corner(id);
+    let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
     let mut meshes = Vec::new();
     let mut add = |part, geometry: Geometry| {
         if let Some(mesh) = geometry.into_mesh() {
@@ -88,6 +140,12 @@ fn build(source: &dyn WorldSource, id: TileId) -> Option<BuiltTile> {
         }
     };
     add(Part::Terrain, terrain::build(&tile.terrain, corner));
+    let mut road = Geometry::new(corner);
+    roads::build(&mut road, graph, segments, nodes);
+    add(Part::Road, road);
+    let mut paint = Geometry::new(corner);
+    markings::build(&mut paint, graph, segments);
+    add(Part::Marking, paint);
     Some(BuiltTile { meshes })
 }
 
@@ -112,7 +170,8 @@ fn spawn(
             MeshMaterial3d(palette.material(part)),
             ChildOf(root),
         ));
-        if part == Part::Terrain {
+        // Flat on the ground: nothing to shade.
+        if matches!(part, Part::Terrain | Part::Road | Part::Marking) {
             entity.insert(NotShadowCaster);
         }
     }
@@ -148,6 +207,15 @@ impl Geometry {
         self.uvs.push(uv.to_array());
         self.colors.push(color.to_linear().to_f32_array());
         (self.positions.len() - 1) as u32
+    }
+
+    pub fn vertex_count(&self) -> u32 {
+        self.positions.len() as u32
+    }
+
+    /// The corners go counter-clockwise seen from the front.
+    pub fn triangle(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.extend([a, b, c]);
     }
 
     /// Two triangles; the corners go counter-clockwise seen from the front.

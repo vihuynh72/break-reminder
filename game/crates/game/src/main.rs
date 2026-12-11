@@ -89,7 +89,7 @@ fn main() -> AppExit {
     .insert_resource(winit)
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, origin::OriginPlugin, camera::CameraPlugin))
-    .add_plugins(world::WorldPlugin(Arc::new(world::demo::DemoWorld)))
+    .add_plugins(world::WorldPlugin(Arc::new(world::demo::DemoWorld::new())))
     .add_systems(Update, screenshot)
     .run()
 }

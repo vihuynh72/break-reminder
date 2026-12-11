@@ -70,8 +70,11 @@ impl Streaming {
         std::thread::Builder::new()
             .name("tile loader".into())
             .spawn(move || {
+                let graph = source.graph();
+                let index = super::TileIndex::new(&graph);
                 for id in jobs {
-                    if done.send((id, super::build(&*source, id))).is_err() {
+                    let built = super::build(&*source, &graph, &index, id);
+                    if done.send((id, built)).is_err() {
                         break;
                     }
                 }
