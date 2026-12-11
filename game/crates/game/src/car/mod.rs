@@ -269,6 +269,8 @@ mod tests {
                 },
                 trees: Vec::new(),
                 lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
             });
         }
         (graph, lanes, world)
@@ -317,6 +319,8 @@ mod tests {
             footprint: footprint.map(|(x, z)| DVec2::new(x, z)).to_vec(),
             base_y: 0.0,
             height: 20.0,
+            kind: Default::default(),
+            name: None,
         }]);
         let from_lane = |pos: DVec3, yaw: f64| {
             let mut player = Player::new(pos, yaw);

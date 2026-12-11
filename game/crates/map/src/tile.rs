@@ -43,19 +43,128 @@ impl HeightGrid {
     }
 }
 
+/// What a building is, for how it is drawn.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum BuildingKind {
+    #[default]
+    Unknown,
+    House,
+    Apartments,
+    Retail,
+    Office,
+    /// Over 40 m tall, unless it is a house, industrial, a parking garage or civic.
+    Tower,
+    Industrial,
+    ParkingGarage,
+    /// Schools, churches, hospitals, government and stations.
+    Civic,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Building {
     /// The outline on the ground plane, as `(x, z)` points in world meters.
     pub footprint: Vec<DVec2>,
     pub base_y: f32,
     pub height: f32,
+    pub kind: BuildingKind,
+    /// From OpenStreetMap, where it names the building.
+    pub name: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum TreeKind {
+    #[default]
+    Broadleaf,
+    Conifer,
+    Palm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tree {
     pub pos: DVec3,
     pub height: f32,
+    /// Crown diameter.
     pub crown: f32,
+    pub kind: TreeKind,
+}
+
+/// Ground cover, in drawing order: each kind goes over the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AreaKind {
+    /// Surface parking lots.
+    Parking,
+    /// Lawns, gardens, meadows, cemeteries and shrub beds.
+    Grass,
+    /// Parks, playgrounds and woods.
+    Park,
+    /// Sports pitches and running tracks.
+    Pitch,
+    /// Ponds, basins, and rivers and creeks widened from their center lines.
+    Water,
+    /// Squares, plazas and pedestrian streets.
+    Plaza,
+}
+
+/// A patch of ground cover, cut to its tile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub kind: AreaKind,
+    /// A simple polygon of `(x, z)` points in world meters, without holes and
+    /// without repeating the first point.
+    pub outline: Vec<DVec2>,
+    /// From OpenStreetMap; every piece of an area cut by tile edges has it.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RailKind {
+    /// Light rail and tram tracks.
+    LightRail,
+    /// Mainline, freight and yard tracks.
+    Railway,
+}
+
+/// The center line of a track, cut to its tile. Tracks on bridges or in
+/// tunnels are left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rail {
+    pub kind: RailKind,
+    /// `(x, z)` points in world meters.
+    pub path: Vec<DVec2>,
+}
+
+/// A named neighborhood. The pack holds them all in one list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Neighborhood {
+    pub name: String,
+    /// Outer rings and holes as `(x, z)` points in world meters.
+    pub rings: Vec<Vec<DVec2>>,
+}
+
+impl Neighborhood {
+    pub fn contains(&self, p: DVec2) -> bool {
+        inside(&self.rings, p)
+    }
+}
+
+/// Whether `p` is inside an odd number of `rings`, so holes and separate
+/// parts both count right. Rings may or may not repeat their first point.
+pub fn inside(rings: &[Vec<DVec2>], p: DVec2) -> bool {
+    let mut odd = false;
+    for ring in rings {
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +181,8 @@ pub struct Tile {
     pub buildings: Vec<Building>,
     pub trees: Vec<Tree>,
     pub lights: Vec<LightPole>,
+    pub areas: Vec<Area>,
+    pub rails: Vec<Rail>,
 }
 
 #[cfg(test)]
@@ -94,5 +205,25 @@ mod tests {
         assert_eq!(grid.sample(5.0, 5.0), 15.0);
         assert_eq!(grid.sample(10.0, 0.0), 10.0);
         assert_eq!(grid.sample(-50.0, 99.0), 20.0);
+    }
+
+    #[test]
+    fn inside_counts_holes_and_parts() {
+        let square = |c: f64, h: f64| {
+            vec![
+                DVec2::new(c - h, c - h),
+                DVec2::new(c + h, c - h),
+                DVec2::new(c + h, c + h),
+                DVec2::new(c - h, c + h),
+            ]
+        };
+        let place = Neighborhood {
+            name: "Ring".into(),
+            rings: vec![square(0.0, 10.0), square(0.0, 2.0), square(50.0, 5.0)],
+        };
+        assert!(place.contains(DVec2::new(5.0, 0.0)));
+        assert!(!place.contains(DVec2::ZERO), "in the hole");
+        assert!(place.contains(DVec2::new(52.0, 48.0)), "in the second part");
+        assert!(!place.contains(DVec2::new(20.0, 0.0)));
     }
 }

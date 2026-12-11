@@ -171,6 +171,8 @@ mod tests {
             footprint: outline.iter().map(|&(x, z)| DVec2::new(x, z)).collect(),
             base_y: 15.0,
             height: 12.0,
+            kind: Default::default(),
+            name: None,
         }
     }
 

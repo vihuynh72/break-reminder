@@ -3,13 +3,15 @@
 //! ```text
 //! manifest.json
 //! osm/roads.bin
+//! osm/areas_<tx>_<tz>.bin
 //! usgs/terrain_<tx>_<tz>.bin
 //! county/buildings_<tx>_<tz>.bin
 //! city/props_<tx>_<tz>.bin
+//! city/neighborhoods.bin
 //! ```
 
 use crate::graph::RoadGraph;
-use crate::tile::{Building, HeightGrid, LightPole, Tile, Tree};
+use crate::tile::{Area, Building, HeightGrid, LightPole, Neighborhood, Rail, Tile, Tree};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
@@ -18,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-pub const PACK_VERSION: u32 = 1;
+pub const PACK_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -29,10 +31,12 @@ pub struct Manifest {
 pub struct Pack {
     dir: PathBuf,
     graph: Arc<RoadGraph>,
+    neighborhoods: Arc<Vec<Neighborhood>>,
 }
 
 impl Pack {
-    /// Reads the manifest and the road graph; tiles are read on demand.
+    /// Reads the manifest, the road graph and the neighborhoods; tiles are
+    /// read on demand.
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Pack> {
         let dir = dir.as_ref().to_path_buf();
         let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join("manifest.json"))?)
@@ -44,16 +48,25 @@ impl Pack {
             ));
         }
         let graph = Arc::new(read(&dir.join("osm/roads.bin"))?);
-        Ok(Pack { dir, graph })
+        let neighborhoods = Arc::new(read(&dir.join(NEIGHBORHOODS))?);
+        Ok(Pack {
+            dir,
+            graph,
+            neighborhoods,
+        })
     }
 
     pub fn graph(&self) -> Arc<RoadGraph> {
         self.graph.clone()
     }
 
+    pub fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
+        self.neighborhoods.clone()
+    }
+
     /// `None` when the pack has no such tile or one of its files is missing or damaged.
     pub fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-        let [terrain, buildings, props] = tile_paths(&self.dir, tx, tz);
+        let [terrain, buildings, props, areas] = tile_paths(&self.dir, tx, tz);
         let terrain: HeightGrid = read(&terrain).ok()?;
         let n = usize::from(terrain.n);
         if n < 2 || terrain.heights.len() != n * n {
@@ -61,6 +74,7 @@ impl Pack {
         }
         let buildings: Vec<Building> = read(&buildings).ok()?;
         let (trees, lights): (Vec<Tree>, Vec<LightPole>) = read(&props).ok()?;
+        let (areas, rails): (Vec<Area>, Vec<Rail>) = read(&areas).ok()?;
         Some(Tile {
             tx,
             tz,
@@ -68,6 +82,8 @@ impl Pack {
             buildings,
             trees,
             lights,
+            areas,
+            rails,
         })
     }
 }
@@ -81,19 +97,27 @@ pub fn write_graph(dir: &Path, graph: &RoadGraph) -> io::Result<()> {
     write_bin(&dir.join("osm/roads.bin"), graph)
 }
 
-/// Splits the tile into its terrain, buildings and props files.
-pub fn write_tile(dir: &Path, tile: &Tile) -> io::Result<()> {
-    let [terrain, buildings, props] = tile_paths(dir, tile.tx, tile.tz);
-    write_bin(&terrain, &tile.terrain)?;
-    write_bin(&buildings, &tile.buildings)?;
-    write_bin(&props, &(&tile.trees, &tile.lights))
+pub fn write_neighborhoods(dir: &Path, neighborhoods: &[Neighborhood]) -> io::Result<()> {
+    write_bin(&dir.join(NEIGHBORHOODS), neighborhoods)
 }
 
-fn tile_paths(dir: &Path, tx: i32, tz: i32) -> [PathBuf; 3] {
+const NEIGHBORHOODS: &str = "city/neighborhoods.bin";
+
+/// Splits the tile into its terrain, buildings, props and areas files.
+pub fn write_tile(dir: &Path, tile: &Tile) -> io::Result<()> {
+    let [terrain, buildings, props, areas] = tile_paths(dir, tile.tx, tile.tz);
+    write_bin(&terrain, &tile.terrain)?;
+    write_bin(&buildings, &tile.buildings)?;
+    write_bin(&props, &(&tile.trees, &tile.lights))?;
+    write_bin(&areas, &(&tile.areas, &tile.rails))
+}
+
+fn tile_paths(dir: &Path, tx: i32, tz: i32) -> [PathBuf; 4] {
     [
         dir.join(format!("usgs/terrain_{tx}_{tz}.bin")),
         dir.join(format!("county/buildings_{tx}_{tz}.bin")),
         dir.join(format!("city/props_{tx}_{tz}.bin")),
+        dir.join(format!("osm/areas_{tx}_{tz}.bin")),
     ]
 }
 
@@ -121,6 +145,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::fixtures::grid_city;
+    use crate::tile::{AreaKind, BuildingKind, RailKind, TreeKind};
     use glam::{DVec2, DVec3};
 
     #[test]
@@ -143,17 +168,33 @@ mod tests {
                 ],
                 base_y: 1.5,
                 height: 20.0,
+                kind: BuildingKind::Civic,
+                name: Some("Hall".into()),
             }],
             trees: vec![Tree {
                 pos: DVec3::new(-100.0, 2.0, 30.0),
                 height: 8.0,
                 crown: 3.0,
+                kind: TreeKind::Palm,
             }],
             lights: vec![LightPole {
                 pos: DVec3::new(-200.0, 2.5, 40.0),
                 height: 9.0,
             }],
+            areas: vec![Area {
+                kind: AreaKind::Water,
+                outline: vec![DVec2::new(-50.0, 5.0), DVec2::new(-40.0, 5.0), DVec2::ZERO],
+                name: None,
+            }],
+            rails: vec![Rail {
+                kind: RailKind::LightRail,
+                path: vec![DVec2::new(-500.0, 0.0), DVec2::new(-10.0, 400.0)],
+            }],
         };
+        let neighborhoods = vec![Neighborhood {
+            name: "Downtown".into(),
+            rings: vec![vec![DVec2::ZERO, DVec2::X, DVec2::Y]],
+        }];
         write_manifest(
             &dir,
             &Manifest {
@@ -164,9 +205,11 @@ mod tests {
         .unwrap();
         write_graph(&dir, &graph).unwrap();
         write_tile(&dir, &tile).unwrap();
+        write_neighborhoods(&dir, &neighborhoods).unwrap();
 
         let pack = Pack::open(&dir).unwrap();
         assert_eq!(*pack.graph(), graph);
+        assert_eq!(*pack.neighborhoods(), neighborhoods);
         assert_eq!(pack.tile(-1, 0), Some(tile));
         assert_eq!(pack.tile(0, 0), None);
         fs::remove_dir_all(dir).unwrap();

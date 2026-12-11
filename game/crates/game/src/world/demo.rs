@@ -77,6 +77,8 @@ impl DemoWorld {
                             footprint: vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)],
                             base_y: GROUND as f32,
                             height,
+                            kind: Default::default(),
+                            name: None,
                         });
                     }
                 }
@@ -107,6 +109,7 @@ impl DemoWorld {
                             pos,
                             height: height as f32,
                             crown: crown as f32,
+                            kind: Default::default(),
                         });
                     }
                     s += 12.0 + 4.0 * rng.f64();
@@ -147,6 +150,8 @@ impl WorldSource for DemoWorld {
             buildings: self.buildings((tx, tz)),
             trees,
             lights,
+            areas: Vec::new(),
+            rails: Vec::new(),
         })
     }
 }
