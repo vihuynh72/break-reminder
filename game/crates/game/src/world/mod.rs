@@ -60,13 +60,18 @@ impl WorldSource for Pack {
 }
 
 /// The pack in `dir` if given, else the installed downtown pack if there is
-/// one, else the demo city.
+/// one, else the one in the app bundle's Contents/Resources, else the demo
+/// city.
 pub fn source(dir: Option<&Path>) -> Result<Arc<dyn WorldSource>, String> {
     let installed = std::env::var_os("HOME")
         .map(|home| Path::new(&home).join("Library/Application Support/Pit Stop/packs/downtown"));
+    let bundled = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("../Resources/packs/downtown"));
     let Some(dir) = dir
         .map(Path::to_path_buf)
         .or(installed.filter(|d| d.is_dir()))
+        .or(bundled.filter(|d| d.is_dir()))
     else {
         return Ok(Arc::new(demo::DemoWorld::new()));
     };

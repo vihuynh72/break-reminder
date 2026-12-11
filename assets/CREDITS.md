@@ -15,3 +15,16 @@
   <https://github.com/jpt/barlow>, from the Google Fonts repository
   (<https://github.com/google/fonts/tree/main/ofl/barlowsemicondensed>).
   Licensed under the SIL Open Font License 1.1 (see `fonts/OFL.txt`).
+
+## Map data
+
+Map packs are baked from open data and keep each source's terms:
+
+- Roads, ground cover, rails and names: © OpenStreetMap contributors,
+  <https://www.openstreetmap.org/copyright>, under the Open Database License
+  (ODbL) 1.0. The files derived from it are under `osm/` in a pack.
+- Streets, signals, light poles, street trees, land use and neighborhoods:
+  City of San José open data, <https://data.sanjoseca.gov>. The files derived
+  from it are under `city/` in a pack.
+- Building footprints and heights: County of Santa Clara open data.
+- Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
