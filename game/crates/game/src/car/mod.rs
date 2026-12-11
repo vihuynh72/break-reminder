@@ -58,6 +58,7 @@ impl Plugin for CarPlugin {
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
             .init_resource::<CockpitView>()
+            .init_resource::<mirrors::MirrorQuality>()
             .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
             .add_systems(

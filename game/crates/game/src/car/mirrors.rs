@@ -1,14 +1,45 @@
 //! Live mirrors. One camera behind the car draws the road behind into an
 //! image, and each mirror's glass shows, mirrored, the part of it the glass
 //! reflects to the driver's eye. A view costs nearly as much as the main
-//! view, shadows and all, so the three mirrors share one.
+//! view, shadows and all, so the three mirrors share one, and the quality
+//! level sets how sharp and how far it sees.
 
 use super::model::EYE;
 use crate::world::sky;
 use bevy::{
-    camera::RenderTarget, math::Affine2, mesh::VertexAttributeValues, prelude::*,
-    render::render_resource::TextureFormat, world_serialization::WorldInstanceReady,
+    anti_alias::smaa::Smaa,
+    camera::RenderTarget,
+    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    math::Affine2,
+    mesh::VertexAttributeValues,
+    pbr::ScreenSpaceAmbientOcclusion,
+    post_process::bloom::Bloom,
+    prelude::*,
+    render::render_resource::TextureFormat,
+    world_serialization::WorldInstanceReady,
 };
+
+/// How much the mirrors may cost. Off leaves the glass a plain mirror finish.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)] // The other levels come with the quality settings.
+pub enum MirrorQuality {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+/// The mirrors' camera at a quality level: pixels per degree of its view,
+/// where the main view at 1080 lines has about 25, and how far it sees, m.
+fn settings(quality: MirrorQuality) -> Option<(f32, f32)> {
+    match quality {
+        MirrorQuality::Off => None,
+        MirrorQuality::Low => Some((6.0, 100.0)),
+        MirrorQuality::Medium => Some((12.0, 150.0)),
+        MirrorQuality::High => Some((24.0, 300.0)),
+    }
+}
 
 /// Mirror nodes and how many times wider than a flat mirror's each one
 /// shows, the passenger side being convex.
@@ -18,12 +49,12 @@ const MIRRORS: [(&str, f32); 3] = [
     ("mirror_right", 3.5),
 ];
 /// The camera in the model's frame: behind the tail at the driver's eye
-/// height, looking back. Its image, pixels, and vertical field of view,
-/// which just takes in what the three mirrors show; the less it sees, the
-/// less it costs.
-const REAR: Vec3 = Vec3::new(0.0, 1.1, 2.4);
-const SIZE: UVec2 = UVec2::new(480, 230);
+/// height, looking back. Its vertical field of view, rad, and width over
+/// height, which just take in what the three mirrors show; the less it
+/// sees, the less it costs.
+const REAR: Vec3 = Vec3::new(0.0, EYE.y, 2.4);
 const FOV: f32 = 0.30;
+const ASPECT: f32 = 2.1;
 
 #[allow(clippy::too_many_arguments)]
 pub fn fit(
@@ -34,11 +65,16 @@ pub fn fit(
     meshes: Res<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    quality: Res<MirrorQuality>,
     mut commands: Commands,
 ) {
+    let Some((density, far)) = settings(*quality) else {
+        return;
+    };
+    let height = (FOV.to_degrees() * density).round();
     let image = images.add(Image::new_target_texture(
-        SIZE.x,
-        SIZE.y,
+        (height * ASPECT) as u32,
+        height as u32,
         TextureFormat::Rgba8UnormSrgb,
         None,
     ));
@@ -87,35 +123,41 @@ pub fn fit(
                 ..default()
             })));
     }
-    commands.spawn((
-        Camera3d::default(),
-        Camera {
-            order: -1,
-            ..default()
-        },
-        RenderTarget::Image(image.into()),
-        Projection::from(PerspectiveProjection {
-            fov: FOV,
-            aspect_ratio: SIZE.x as f32 / SIZE.y as f32,
-            near: 0.05,
-            far: 300.0,
-            ..default()
-        }),
-        sky::view(),
-        rear,
-        ChildOf(ready.entity),
-    ));
+    // The main view's light and haze, without the effects too fine to see
+    // in a mirror.
+    commands
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                order: -1,
+                ..default()
+            },
+            RenderTarget::Image(image.into()),
+            Projection::from(PerspectiveProjection {
+                fov: FOV,
+                aspect_ratio: ASPECT,
+                near: 0.05,
+                far,
+                ..default()
+            }),
+            sky::view(),
+            rear,
+            ChildOf(ready.entity),
+        ))
+        .remove::<(
+            Bloom,
+            Smaa,
+            ScreenSpaceAmbientOcclusion,
+            DepthPrepass,
+            NormalPrepass,
+        )>();
 }
 
 /// The part of the rear camera's image, as texture coordinates from its top
 /// left, that a view turned `mirror`, `fov` high and `aspect` times as wide,
 /// takes in. The rear camera is turned `rear`.
 fn window(rear: Quat, mirror: Quat, fov: f32, aspect: f32) -> (Vec2, Vec2) {
-    let (t, a, s) = (
-        (FOV / 2.0).tan(),
-        SIZE.x as f32 / SIZE.y as f32,
-        (fov / 2.0).tan(),
-    );
+    let (t, a, s) = ((FOV / 2.0).tan(), ASPECT, (fov / 2.0).tan());
     let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| {
         let d = rear.inverse() * (mirror * Vec3::new(x * s * aspect, y * s, -1.0));
         Vec2::new(
@@ -155,7 +197,7 @@ mod tests {
     #[test]
     fn mirrors_see_their_part_of_the_rear_view() {
         let rear = Transform::default().looking_to(Vec3::Z, Vec3::Y).rotation;
-        let (lo, hi) = window(rear, rear, FOV, SIZE.x as f32 / SIZE.y as f32);
+        let (lo, hi) = window(rear, rear, FOV, ASPECT);
         assert!(lo.abs().max_element() < 1e-5 && (hi - Vec2::ONE).abs().max_element() < 1e-5);
         // Half as tall, in the middle; turned to the car's right, on the left of the image.
         let (lo, hi) = window(rear, rear, FOV / 2.0, 1.0);
