@@ -34,6 +34,11 @@ use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.
 const STEP: f64 = 10.0;
+/// Lanes added or dropped along a road open or close over this, where the
+/// road is long enough.
+const TAPER: f64 = 20.0;
+/// What a taper leaves of a lane at least, for a car to wait on.
+const KEEP: f64 = 6.0;
 /// Meters each way road heights are averaged over, so roads follow the ground
 /// without its bumps.
 const SMOOTHING: f64 = 20.0;
@@ -175,35 +180,89 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         }
     }
 
+    // A road's lanes line up along it: where only two pieces meet, and
+    // straight on through a junction; where they change between two pieces,
+    // the node is long enough to taper over.
+    let mut next = vec![Vec::new(); graph.segments.len()];
+    let mut taper = vec![false; graph.nodes.len()];
+    for (n, node) in graph.nodes.iter().enumerate() {
+        let ends = ends_at(&graph.segments, n as u32, &node.segments);
+        let leave = |(s, at_to): (u32, bool)| {
+            let l = &lines[s as usize];
+            let d = if at_to {
+                l[l.len() - 2] - l[l.len() - 1]
+            } else {
+                l[1] - l[0]
+            };
+            d.normalize_or_zero()
+        };
+        for (i, &(a, a_to)) in ends.iter().enumerate() {
+            for &(b, b_to) in &ends[i + 1..] {
+                let (sa, sb) = (&graph.segments[a as usize], &graph.segments[b as usize]);
+                // Running the same way when one arrives where the other leaves.
+                let same = a_to != b_to;
+                let on = ends.len() == 2
+                    || !sa.name.is_empty()
+                        && sa.name == sb.name
+                        && leave((a, a_to)).dot(leave((b, b_to))) < -0.87;
+                if a != b
+                    && on
+                    && node.control != Control::Closure
+                    && sa.oneway == sb.oneway
+                    && (same || !sa.oneway)
+                {
+                    next[a as usize].push((b as usize, same));
+                    next[b as usize].push((a as usize, same));
+                }
+            }
+        }
+        let [(a, a_to), (b, b_to)] = ends[..] else {
+            continue;
+        };
+        let same = a_to != b_to;
+        if !next[a as usize].contains(&(b as usize, same)) {
+            continue;
+        }
+        let drive = |s: u32, flip: bool| {
+            let mut v: Vec<(i32, bool)> = layouts[s as usize]
+                .drive(graph.segments[s as usize].oneway)
+                .into_iter()
+                .map(|(x, f)| if flip { (-x, !f) } else { (x, f) })
+                .map(|(x, f)| ((x * 10.0).round() as i32, f))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        taper[n] = drive(a, false) != drive(b, !same);
+    }
+    let oneway: Vec<bool> = graph.segments.iter().map(|s| s.oneway).collect();
+    let lens: Vec<f64> = lines.iter().map(|l| geom::length(l)).collect();
+    for (line, shift) in lines
+        .iter_mut()
+        .zip(lanes::shifts(&layouts, &oneway, &lens, &next))
+    {
+        if shift.abs() > 1e-3 {
+            *line = geom::offset(line, shift);
+        }
+    }
+
     // Cut each road end back to its intersection.
     let mut trims = vec![[0.0f64; 2]; graph.segments.len()];
-    for (n, node) in graph.nodes.iter_mut().enumerate() {
-        let ends = ends_at(&graph.segments, n as u32, &node.segments);
-        let reversed: Vec<Vec<DVec2>> = ends
-            .iter()
-            .map(|&(s, at_to)| {
-                if at_to {
-                    lines[s as usize].iter().rev().copied().collect()
-                } else {
-                    lines[s as usize].clone()
-                }
-            })
-            .collect();
-        let arms: Vec<intersections::Arm> = ends
-            .iter()
-            .zip(&reversed)
-            .map(|(&(s, _), line)| intersections::Arm {
-                line,
-                half_width: f64::from(graph.segments[s as usize].width) / 2.0,
-            })
-            .collect();
-        let (cut, outline) = intersections::shape(&arms);
-        for (&(s, at_to), t) in ends.iter().zip(cut) {
-            trims[s as usize][usize::from(at_to)] = t;
-        }
-        if node.control != Control::Closure {
-            node.outline = outline;
-        }
+    for n in 0..graph.nodes.len() {
+        cut(&mut graph, &lines, &mut trims, n, &[]);
+    }
+    // Where lanes change, both pieces give up to `TAPER` between them,
+    // each keeping room for a car beyond what its other end took.
+    for n in (0..graph.nodes.len()).filter(|&n| taper[n]) {
+        let ends = ends_at(&graph.segments, n as u32, &graph.nodes[n].segments);
+        let room = |(s, at_to): (u32, bool)| {
+            let s = s as usize;
+            (lens[s] - trims[s][usize::from(!at_to)] - KEEP).max(0.5)
+        };
+        let (ra, rb) = (room(ends[0]), room(ends[1]));
+        let a = ra.min((TAPER / 2.0).max(TAPER - rb));
+        let b = rb.min((TAPER / 2.0).max(TAPER - a));
+        cut(&mut graph, &lines, &mut trims, n, &[a, b]);
     }
 
     // Heights along each trimmed centerline: the smoothed ground, then
@@ -329,6 +388,44 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     connections::connect(&mut graph, &ctx, &raw.osm);
     controls::assign(&mut graph, &ctx, &raw.osm);
     (graph, stats)
+}
+
+/// Cuts the road ends at node `n` back to its outline, each at least
+/// `least` meters where it is long enough, and sets the outline.
+fn cut(
+    graph: &mut RoadGraph,
+    lines: &[Vec<DVec2>],
+    trims: &mut [[f64; 2]],
+    n: usize,
+    least: &[f64],
+) {
+    let node = &graph.nodes[n];
+    let ends = ends_at(&graph.segments, n as u32, &node.segments);
+    let reversed: Vec<Vec<DVec2>> = ends
+        .iter()
+        .map(|&(s, at_to)| {
+            if at_to {
+                lines[s as usize].iter().rev().copied().collect()
+            } else {
+                lines[s as usize].clone()
+            }
+        })
+        .collect();
+    let arms: Vec<intersections::Arm> = ends
+        .iter()
+        .zip(&reversed)
+        .map(|(&(s, _), line)| intersections::Arm {
+            line,
+            half_width: f64::from(graph.segments[s as usize].width) / 2.0,
+        })
+        .collect();
+    let (cut, outline) = intersections::shape(&arms, least);
+    for (&(s, at_to), t) in ends.iter().zip(cut) {
+        trims[s as usize][usize::from(at_to)] = t;
+    }
+    if node.control != Control::Closure {
+        graph.nodes[n].outline = outline;
+    }
 }
 
 /// The segment ends at node `n`: each segment, and whether it is its `to` end.

@@ -598,6 +598,47 @@ fn a_junction_mapped_as_several_nodes_is_one() {
     assert!(nodes_near(&g, 100.0, -150.0, 2.0).is_empty());
 }
 
+/// A one-way road going from three lanes to four at x = 0, and a two-way
+/// road going from one lane each way to two lanes one way at x = 0.
+fn lane_changes() -> Raw {
+    let one = |lanes| {
+        [
+            ("highway", "secondary"),
+            ("oneway", "yes"),
+            ("lanes", lanes),
+        ]
+    };
+    let two = |lanes| [("highway", "secondary"), ("lanes", lanes)];
+    map(
+        &[
+            (&one("3"), &[(1, -300.0, -100.0), (2, 0.0, -100.0)]),
+            (&one("4"), &[(2, 0.0, -100.0), (3, 300.0, -100.0)]),
+            (&two("2"), &[(4, -300.0, 100.0), (5, 0.0, 100.0)]),
+            (&two("3"), &[(5, 0.0, 100.0), (6, 300.0, 100.0)]),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn lanes_stay_in_line_where_their_count_changes() {
+    let g = build_graph(&lane_changes());
+    assert_eq!(check::lane_jumps(&g), Vec::<u32>::new());
+    for z in [-100.0, 100.0] {
+        let node = nodes_near(&g, 0.0, z, 1.0)[0] as u32;
+        for c in g.connections.iter().filter(|c| c.node == node) {
+            let (p, q) = (&g.lanes[c.from as usize], &g.lanes[c.to as usize]);
+            let (a, b) = (p.path[p.path.len() - 1], q.path[0]);
+            // The lane nearest the middle of the road runs straight on.
+            if p.index == 0 && q.index == 0 {
+                assert!((a.z - b.z).abs() < 0.05, "{a} to {b}");
+            }
+            // An added lane opens over at least 20 m.
+            assert!(c.length >= 20.0, "{} m at {z}", c.length);
+        }
+    }
+}
+
 /// Builds the real downtown graph from the cache and reports on it. Set
 /// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
 /// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
