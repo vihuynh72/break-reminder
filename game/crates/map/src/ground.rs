@@ -1,46 +1,150 @@
-//! The ground under the wheels: terrain from the loaded tiles, plus bridge decks.
+//! The ground under the wheels. On a road or in an intersection it is the
+//! road surface; just past the road edge it blends into the terrain of the
+//! loaded tiles. Bridge decks are levels of their own above that ground.
 
-use crate::graph::{RoadGraph, Segment};
+use crate::graph::RoadGraph;
 use crate::index::{flat, Grid};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
 use glam::{DVec2, DVec3};
 use pitstop_core::ground::{Contact, Ground, Surface};
 use std::{collections::HashMap, sync::Arc};
 
+/// Meters past a road edge over which the road surface blends into the terrain.
+pub const SKIRT: f64 = 3.0;
+/// The farthest past a road edge that [`MapGround::road_near`] looks.
+pub const REACH: f64 = 10.0;
+/// Meters between the points used to measure a slope.
+const PROBE: f64 = 0.5;
+/// Road surfaces closer in height than this are one level, not stacked roads.
+const SAME_LEVEL: f64 = 1.0;
+
 pub struct MapGround {
     graph: Arc<RoadGraph>,
     terrain: HashMap<(i32, i32), HeightGrid>,
-    /// Segments, by their centerline pieces widened to the road edges.
+    pieces: Vec<Piece>,
+    /// Pieces, by their boxes widened by half the road width and `REACH`.
     roads: Grid,
-    /// Nodes, by their intersection outlines.
-    junctions: Grid,
+    /// One per node; the arms of node `n` are `arms[junctions[n].arms]`.
+    junctions: Vec<Junction>,
+    arms: Vec<Arm>,
+    /// Nodes with an outline, by its box widened by `REACH`.
+    junction_grid: Grid,
 }
 
-enum Level {
-    Terrain(f64),
-    Deck(f64, DVec3),
+/// One straight piece of a segment's centerline. The road is level across.
+struct Piece {
+    a: DVec3,
+    b: DVec3,
+    half: f64,
+    bridge: bool,
+}
+
+impl Piece {
+    /// The road height beside `p`, and how far `p` lies from the centerline.
+    fn at(&self, p: DVec2) -> (f64, f64) {
+        let (a, d) = (flat(self.a), flat(self.b) - flat(self.a));
+        let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+        (self.a.y + (self.b.y - self.a.y) * t, p.distance(a + d * t))
+    }
+
+    fn normal(&self) -> DVec3 {
+        let along = self.b - self.a;
+        DVec3::new(-along.z, 0.0, along.x)
+            .cross(along)
+            .normalize_or(DVec3::Y)
+    }
+}
+
+/// The end of a road where it meets an intersection: the middle of the cut,
+/// the vector from there to the road edge, and the road height.
+struct Arm {
+    end: DVec2,
+    edge: DVec2,
+    y: f64,
+}
+
+struct Junction {
+    arms: (usize, usize),
+    /// Every road meeting here is a bridge, so this is a deck too.
+    elevated: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Road {
+    Piece(u32),
+    Junction(u32),
+}
+
+/// A ground-level road surface near a point.
+#[derive(Clone, Copy)]
+struct Near {
+    road: Road,
+    height: f64,
+    /// Meters past its edge; 0 inside.
+    outside: f64,
+    /// Meters from its centerline; 0 for an intersection.
+    center: f64,
 }
 
 impl MapGround {
     /// Ground with no tiles loaded yet, so no height anywhere.
     pub fn new(graph: Arc<RoadGraph>) -> MapGround {
-        let mut roads = Vec::new();
-        for (id, segment) in graph.segments.iter().enumerate() {
-            let half = DVec2::splat(f64::from(segment.width) / 2.0);
+        let mut pieces = Vec::new();
+        for segment in &graph.segments {
             for w in segment.centerline.windows(2) {
-                roads.push((
-                    id as u32,
-                    flat(w[0].min(w[1])) - half,
-                    flat(w[0].max(w[1])) + half,
-                ));
+                pieces.push(Piece {
+                    a: w[0],
+                    b: w[1],
+                    half: f64::from(segment.width) / 2.0,
+                    bridge: segment.bridge,
+                });
             }
         }
-        let junctions: Vec<_> = graph
-            .nodes
+        let boxes: Vec<_> = pieces
             .iter()
             .enumerate()
-            .filter(|(_, node)| !node.outline.is_empty())
-            .map(|(id, node)| {
+            .map(|(i, p)| {
+                let grow = DVec2::splat(p.half + REACH);
+                (
+                    i as u32,
+                    flat(p.a.min(p.b)) - grow,
+                    flat(p.a.max(p.b)) + grow,
+                )
+            })
+            .collect();
+
+        let (mut junctions, mut arms, mut outlines) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, node) in graph.nodes.iter().enumerate() {
+            let first = arms.len();
+            let mut bridges = 0;
+            for (k, &s) in node.segments.iter().enumerate() {
+                let segment = &graph.segments[s as usize];
+                let c = &segment.centerline;
+                if node.segments[..k].contains(&s) || c.len() < 2 {
+                    continue;
+                }
+                let ends = [
+                    (segment.from, c[0], c[1]),
+                    (segment.to, c[c.len() - 1], c[c.len() - 2]),
+                ];
+                for (at, end, next) in ends {
+                    if at as usize == n {
+                        let along = (flat(next) - flat(end)).normalize_or_zero();
+                        arms.push(Arm {
+                            end: flat(end),
+                            edge: along.perp() * f64::from(segment.width) / 2.0,
+                            y: end.y,
+                        });
+                        bridges += usize::from(segment.bridge);
+                    }
+                }
+            }
+            let count = arms.len() - first;
+            junctions.push(Junction {
+                arms: (first, arms.len()),
+                elevated: count > 0 && bridges == count,
+            });
+            if !node.outline.is_empty() {
                 let lo = node
                     .outline
                     .iter()
@@ -49,12 +153,15 @@ impl MapGround {
                     .outline
                     .iter()
                     .fold(DVec2::NEG_INFINITY, |hi, &p| hi.max(p));
-                (id as u32, lo, hi)
-            })
-            .collect();
+                outlines.push((n as u32, lo - REACH, hi + REACH));
+            }
+        }
         MapGround {
-            roads: Grid::new(32.0, &roads),
-            junctions: Grid::new(32.0, &junctions),
+            roads: Grid::new(16.0, &boxes),
+            junction_grid: Grid::new(32.0, &outlines),
+            pieces,
+            junctions,
+            arms,
             graph,
             terrain: HashMap::new(),
         }
@@ -69,90 +176,189 @@ impl MapGround {
         self.terrain.remove(&(tx, tz));
     }
 
+    /// The ground-level road or intersection surface at or near `(x, z)`,
+    /// leaving out bridges: among the surfaces covering the point, the one
+    /// with height nearest `near_y`, otherwise the one whose edge is nearest,
+    /// within `reach` meters (at most [`REACH`]). Returns its height there and
+    /// how many meters past its edge the point lies, 0 inside.
+    pub fn road_near(&self, x: f64, z: f64, near_y: f64, reach: f64) -> Option<(f64, f64)> {
+        self.near(x, z, near_y, reach)
+            .map(|near| (near.height, near.outside))
+    }
+
+    fn near(&self, x: f64, z: f64, near_y: f64, reach: f64) -> Option<Near> {
+        let p = DVec2::new(x, z);
+        let mut best: Option<Near> = None;
+        let mut consider = |c: Near| {
+            let better = best.is_none_or(|b| match (c.outside <= 0.0, b.outside <= 0.0) {
+                // On one level, such as where a piece's end overlaps the next
+                // piece or an intersection, the nearest centerline wins.
+                (true, true) if (c.height - b.height).abs() < SAME_LEVEL => c.center < b.center,
+                (true, true) => (c.height - near_y).abs() < (b.height - near_y).abs(),
+                _ => c.outside < b.outside,
+            });
+            if better {
+                best = Some(c);
+            }
+        };
+        for &i in self.roads.at(x, z) {
+            let piece = &self.pieces[i as usize];
+            let (height, center) = piece.at(p);
+            if !piece.bridge && center - piece.half < reach {
+                consider(Near {
+                    road: Road::Piece(i),
+                    height,
+                    outside: (center - piece.half).max(0.0),
+                    center,
+                });
+            }
+        }
+        for &n in self.junction_grid.at(x, z) {
+            if self.junctions[n as usize].elevated {
+                continue;
+            }
+            let outside = outline_distance(&self.graph.nodes[n as usize].outline, p);
+            if outside < reach {
+                consider(Near {
+                    road: Road::Junction(n),
+                    height: self.junction_height(n, p),
+                    outside,
+                    center: 0.0,
+                });
+            }
+        }
+        best
+    }
+
+    /// Heights blended from the roads meeting at node `n`, each weighted by
+    /// the inverse square of the distance to its cut end, so the surface
+    /// meets every road exactly.
+    fn junction_height(&self, n: u32, p: DVec2) -> f64 {
+        let (first, end) = self.junctions[n as usize].arms;
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for arm in &self.arms[first..end] {
+            let d = segment_distance(arm.end - arm.edge, arm.end + arm.edge, p);
+            if d < 1e-6 {
+                return arm.y;
+            }
+            let w = 1.0 / (d * d);
+            (sum, weight) = (sum + w * arm.y, weight + w);
+        }
+        if weight > 0.0 {
+            sum / weight
+        } else {
+            self.graph.nodes[n as usize].pos.y
+        }
+    }
+
     fn terrain(&self, x: f64, z: f64) -> Option<f64> {
         let (tx, tz) = tile_of(x, z);
         let grid = self.terrain.get(&(tx, tz))?;
         Some(grid.sample(x - f64::from(tx) * TILE_SIZE, z - f64::from(tz) * TILE_SIZE))
     }
 
-    /// The terrain or bridge deck closest to `near_y`.
-    fn level(&self, x: f64, z: f64, near_y: f64) -> Option<Level> {
-        let y = self.terrain(x, z)?;
-        let (mut best, mut gap) = (Level::Terrain(y), (y - near_y).abs());
-        for &s in self.roads.at(x, z) {
-            let segment = &self.graph.segments[s as usize];
-            if !segment.bridge {
-                continue;
-            }
-            if let Some((a, b, t)) = nearest_piece(segment, DVec2::new(x, z)) {
-                let y = a.y + (b.y - a.y) * t;
-                if (y - near_y).abs() < gap {
-                    let along = b - a;
-                    let across = DVec3::new(-along.z, 0.0, along.x);
-                    (best, gap) = (
-                        Level::Deck(y, across.cross(along).normalize_or(DVec3::Y)),
-                        (y - near_y).abs(),
-                    );
-                }
-            }
-        }
-        Some(best)
-    }
-
-    /// On a road at ground level or inside an intersection.
-    fn on_road(&self, x: f64, z: f64) -> bool {
-        let p = DVec2::new(x, z);
-        self.roads.at(x, z).iter().any(|&s| {
-            let segment = &self.graph.segments[s as usize];
-            !segment.bridge && nearest_piece(segment, p).is_some()
-        }) || self
-            .junctions
-            .at(x, z)
-            .iter()
-            .any(|&n| inside(&self.graph.nodes[n as usize].outline, p))
-    }
-}
-
-impl Ground for MapGround {
-    fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
-        Some(match self.level(x, z, near_y)? {
-            Level::Deck(height, normal) => Contact {
-                height,
-                normal,
-                surface: Surface::Asphalt,
-            },
-            Level::Terrain(height) => {
-                const E: f64 = 0.5;
-                let h = |dx: f64, dz: f64| self.terrain(x + dx, z + dz).unwrap_or(height);
-                Contact {
-                    height,
-                    normal: DVec3::new(h(-E, 0.0) - h(E, 0.0), 2.0 * E, h(0.0, -E) - h(0.0, E))
-                        .normalize(),
-                    surface: if self.on_road(x, z) {
-                        Surface::Asphalt
-                    } else {
-                        Surface::Grass
-                    },
-                }
-            }
+    /// The height of the ground level: road surface, the blend past a road
+    /// edge, or terrain.
+    fn ground_height(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
+        let terrain = self.terrain(x, z)?;
+        Some(match self.near(x, z, near_y, SKIRT) {
+            Some(near) => near.height + (terrain - near.height) * near.outside / SKIRT,
+            None => terrain,
         })
     }
 }
 
-/// The centerline piece nearest `p`, if `p` is within half the road width of
-/// it: the piece's ends and the fraction of the way along it.
-fn nearest_piece(segment: &Segment, p: DVec2) -> Option<(DVec3, DVec3, f64)> {
-    let mut best = None;
-    let mut reach = f64::from(segment.width) / 2.0;
-    for w in segment.centerline.windows(2) {
-        let (a, d) = (flat(w[0]), flat(w[1]) - flat(w[0]));
-        let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-        let dist = p.distance(a + d * t);
-        if dist <= reach {
-            (best, reach) = (Some((w[0], w[1], t)), dist);
+/// The upward normal of a surface from its heights `PROBE` meters to each side.
+fn slope_normal(h: impl Fn(f64, f64) -> f64) -> DVec3 {
+    DVec3::new(
+        h(-PROBE, 0.0) - h(PROBE, 0.0),
+        2.0 * PROBE,
+        h(0.0, -PROBE) - h(0.0, PROBE),
+    )
+    .normalize()
+}
+
+impl Ground for MapGround {
+    fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
+        let terrain = self.terrain(x, z)?;
+        let p = DVec2::new(x, z);
+        let mut best = match self.near(x, z, near_y, SKIRT) {
+            Some(near) if near.outside <= 0.0 => Contact {
+                height: near.height,
+                normal: match near.road {
+                    Road::Piece(i) => self.pieces[i as usize].normal(),
+                    Road::Junction(n) => {
+                        slope_normal(|dx, dz| self.junction_height(n, p + DVec2::new(dx, dz)))
+                    }
+                },
+                surface: Surface::Asphalt,
+            },
+            Some(near) => {
+                let height = near.height + (terrain - near.height) * near.outside / SKIRT;
+                Contact {
+                    height,
+                    normal: slope_normal(|dx, dz| {
+                        self.ground_height(x + dx, z + dz, height).unwrap_or(height)
+                    }),
+                    surface: Surface::Grass,
+                }
+            }
+            None => Contact {
+                height: terrain,
+                normal: slope_normal(|dx, dz| self.terrain(x + dx, z + dz).unwrap_or(terrain)),
+                surface: Surface::Grass,
+            },
+        };
+        let mut gap = (best.height - near_y).abs();
+        for &i in self.roads.at(x, z) {
+            let piece = &self.pieces[i as usize];
+            if !piece.bridge {
+                continue;
+            }
+            let (height, center) = piece.at(p);
+            if center <= piece.half && (height - near_y).abs() < gap {
+                gap = (height - near_y).abs();
+                best = Contact {
+                    height,
+                    normal: piece.normal(),
+                    surface: Surface::Asphalt,
+                };
+            }
         }
+        for &n in self.junction_grid.at(x, z) {
+            if !self.junctions[n as usize].elevated
+                || !inside(&self.graph.nodes[n as usize].outline, p)
+            {
+                continue;
+            }
+            let height = self.junction_height(n, p);
+            if (height - near_y).abs() < gap {
+                gap = (height - near_y).abs();
+                best = Contact {
+                    height,
+                    normal: slope_normal(|dx, dz| self.junction_height(n, p + DVec2::new(dx, dz))),
+                    surface: Surface::Asphalt,
+                };
+            }
+        }
+        Some(best)
     }
-    best
+}
+
+fn segment_distance(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let d = b - a;
+    let t = ((p - a).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+    p.distance(a + d * t)
+}
+
+/// How far `p` lies outside the polygon; 0 inside.
+fn outline_distance(polygon: &[DVec2], p: DVec2) -> f64 {
+    if inside(polygon, p) {
+        return 0.0;
+    }
+    (0..polygon.len())
+        .map(|i| segment_distance(polygon[i], polygon[(i + 1) % polygon.len()], p))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Whether `p` lies inside the polygon, by counting edge crossings.
@@ -278,5 +484,91 @@ mod tests {
         ground.add_tile(&tile);
         let normal = ground.contact(100.0, 100.0, 0.0).unwrap().normal;
         assert!(normal.abs_diff_eq(DVec3::new(-1.0, 1.0, 0.0).normalize(), 1e-9));
+    }
+
+    /// The street's height at `x`: 5% up to the middle, then 2%.
+    fn climb(x: f64) -> f64 {
+        if x < 0.0 {
+            2.0 + 0.05 * (x + 52.0)
+        } else {
+            4.6 + 0.02 * x
+        }
+    }
+
+    /// A one-block city whose first street, along z = −60, climbs from 2 m to
+    /// 5.64 m over ground at 0 m, with its lanes at the same heights.
+    fn climbing_street() -> MapGround {
+        let mut graph = grid_city(1);
+        let lift = |p: &[DVec3]| -> Vec<DVec3> {
+            let (a, b) = (p[0], p[p.len() - 1]);
+            [a, a.lerp(b, 0.5), b]
+                .map(|q| DVec3::new(q.x, climb(q.x), q.z))
+                .to_vec()
+        };
+        graph.segments[0].centerline = lift(&graph.segments[0].centerline);
+        for lane in [
+            graph.segments[0].lanes_fwd[0],
+            graph.segments[0].lanes_back[0],
+        ] {
+            let lane = &mut graph.lanes[lane as usize];
+            lane.path = lift(&lane.path);
+        }
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        ground.add_tile(&flat_tile(-1, -1));
+        ground
+    }
+
+    #[test]
+    fn road_surface_carries_the_car() {
+        let ground = climbing_street();
+        // Car-sized grids of contact points, 4.5 m by 1.8 m, centred on the east lane.
+        let lane_z = -60.0 + 1.65;
+        for cx in [-40.0, -10.0, 0.0, 5.0, 30.0] {
+            for i in 0..7 {
+                for j in 0..7 {
+                    let (x, z) = (
+                        cx - 2.25 + 0.75 * f64::from(i),
+                        lane_z - 0.9 + 0.3 * f64::from(j),
+                    );
+                    let c = ground.contact(x, z, climb(cx)).unwrap();
+                    assert!(
+                        (c.height - climb(x)).abs() < 0.02,
+                        "{} at ({x}, {z})",
+                        c.height
+                    );
+                    assert_eq!(c.surface, Surface::Asphalt);
+                }
+            }
+        }
+        let slope = DVec3::new(-0.02, 1.0, 0.0).normalize();
+        assert!(ground
+            .contact(20.0, -60.0, 5.0)
+            .unwrap()
+            .normal
+            .abs_diff_eq(slope, 1e-9));
+    }
+
+    #[test]
+    fn road_edge_blends_into_terrain() {
+        let ground = climbing_street();
+        // Walk south from the middle of the street at x = 20, where it stands 5 m up.
+        let edge = -60.0 + 3.3;
+        let mut last = ground.contact(20.0, -60.0, 5.0).unwrap().height;
+        assert!((last - 5.0).abs() < 1e-9);
+        for k in 1..=200 {
+            let z = -60.0 + 0.05 * f64::from(k);
+            let h = ground.contact(20.0, z, last).unwrap().height;
+            assert!(
+                (h - last).abs() <= 5.0 / SKIRT * 0.05 + 1e-9,
+                "step at z = {z}"
+            );
+            last = h;
+        }
+        let at = |z: f64| ground.contact(20.0, z, 5.0).unwrap();
+        // Road widths are stored in single precision.
+        assert!((at(edge + SKIRT / 2.0).height - 2.5).abs() < 1e-6);
+        assert_eq!(at(edge + SKIRT / 2.0).surface, Surface::Grass);
+        assert_eq!(at(edge + SKIRT + 0.1).height, 0.0);
     }
 }
