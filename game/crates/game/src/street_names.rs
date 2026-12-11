@@ -7,7 +7,7 @@
 
 use crate::car::{Lanes, Player};
 use crate::hud::{tabular, BOLD};
-use crate::minimap::{Frame, BOTTOM_STRIP, HEIGHT, MARGIN, TOP_STRIP};
+use crate::minimap::{Above, Frame, BOTTOM_STRIP, TOP_STRIP};
 use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
 use crate::world::{Neighborhoods, Roads, TileId};
@@ -245,7 +245,11 @@ struct CrossStrip;
 
 /// The two strips on the mini-map: the cross street ahead along the top,
 /// and the heading, street and neighborhood along the bottom.
-fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
+fn strips(
+    mut commands: Commands,
+    frame: Single<Entity, With<Frame>>,
+    above: Single<Entity, With<Above>>,
+) {
     let px = Val::Px;
     let shade = BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.86));
     let strip = |top: bool, height: f32| Node {
@@ -331,7 +335,7 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
                     ));
             });
     });
-    commands.spawn((
+    commands.entity(*above).with_child((
         Banner::default(),
         Text::new(""),
         TextFont {
@@ -345,12 +349,6 @@ fn strips(mut commands: Commands, frame: Single<Entity, With<Frame>>) {
             color: Color::NONE,
         },
         TextLayout::no_wrap(),
-        Node {
-            position_type: PositionType::Absolute,
-            right: px(MARGIN),
-            bottom: px(MARGIN + HEIGHT + 10.0),
-            ..default()
-        },
     ));
 }
 

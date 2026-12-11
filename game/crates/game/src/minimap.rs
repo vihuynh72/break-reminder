@@ -6,9 +6,11 @@
 //!
 //! Roads come from the road graph once at startup. The rest comes from the
 //! map tiles the world has loaded near the car, turned into shapes on a
-//! worker thread.
+//! worker thread. A route shows as a bold blue line to a pin, and a pin on
+//! the frame's edge points the way when the destination is off the map.
 
 use crate::car::Player;
+use crate::gps::{Nav, GOAL, ROUTE};
 use crate::route;
 use crate::world::{Roads, TileId, Tiles};
 use bevy::{
@@ -66,10 +68,22 @@ const LAYER: usize = 1;
 const Z_BUILDING: f32 = 1.0;
 const Z_RAILWAY: f32 = 1.5;
 const Z_LIGHT_RAIL: f32 = 2.95;
+const Z_ROUTE: f32 = 5.0;
 const Z_SIGNAL: f32 = 6.0;
+const Z_GOAL: f32 = 7.0;
 const Z_ARROW: f32 = 8.0;
 /// Bridges lift this far above the roads they cross.
 const Z_BRIDGE: f32 = 1.0;
+
+/// The route's width on screen and its dark edge each side, and the
+/// destination pin's radius, UI pixels.
+const ROUTE_WIDTH: f32 = 9.0;
+const ROUTE_EDGE: f32 = 1.5;
+const PIN: f32 = 8.0;
+/// The route is drawn again when the car has come this far along it, m, or
+/// the map has zoomed by this share.
+const REDRAW_AFTER: f64 = 6.0;
+const REDRAW_ZOOM: f32 = 0.06;
 
 pub fn background() -> Color {
     Color::srgb(0.115, 0.125, 0.14)
@@ -128,13 +142,28 @@ struct SignalLayer;
 #[derive(Component)]
 struct North;
 
+/// The column above the frame, bottom up: overlays that sit on the map.
+#[derive(Component)]
+pub struct Above;
+
+#[derive(Component)]
+struct RouteLine;
+
+/// The destination pin on the map, and its size against `PIN`.
+#[derive(Component)]
+struct Goal(f32);
+
+/// The pin on the frame's edge toward a destination off the map.
+#[derive(Component)]
+struct EdgePin;
+
 pub struct MinimapPlugin;
 
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(MapTiles::new())
             .add_systems(Startup, (spawn, roads))
-            .add_systems(Update, (follow, load_tiles));
+            .add_systems(Update, ((follow, route).chain(), load_tiles));
     }
 }
 
@@ -189,7 +218,46 @@ pub fn spawn(
         ));
     }
 
+    // The route, and its pin: a dark disc, a red one and a white dot.
+    commands.spawn((
+        RouteLine,
+        Mesh2d::default(),
+        MeshMaterial2d(materials.add(Color::WHITE)),
+        Transform::default(),
+        Visibility::Hidden,
+        RenderLayers::layer(LAYER),
+    ));
+    for (color, scale, z) in [
+        (Color::srgb(0.05, 0.05, 0.06), 1.0, 0.0),
+        (GOAL, 0.75, 0.1),
+        (Color::WHITE, 0.3, 0.2),
+    ] {
+        let mut disc = Shapes::default();
+        disc.fan(Vec2::ZERO, &circle(Vec2::ZERO, 1.0), 0.0, color);
+        commands.spawn((
+            Goal(scale),
+            Mesh2d(meshes.add(disc.into_mesh().expect("a disc has triangles"))),
+            MeshMaterial2d(materials.add(Color::WHITE)),
+            Transform::from_xyz(0.0, 0.0, Z_GOAL + z),
+            Visibility::Hidden,
+            RenderLayers::layer(LAYER),
+        ));
+    }
+
     let px = Val::Px;
+    commands.spawn((
+        Above,
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(MARGIN),
+            bottom: px(MARGIN + HEIGHT + 8.0),
+            width: px(WIDTH),
+            flex_direction: FlexDirection::ColumnReverse,
+            align_items: AlignItems::FlexEnd,
+            row_gap: px(10.0),
+            ..default()
+        },
+    ));
     commands
         .spawn((
             Frame,
@@ -239,8 +307,25 @@ pub fn spawn(
                     },
                     TextColor(Color::srgb(1.0, 0.82, 0.3)),
                 ));
+            frame.spawn((
+                EdgePin,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(EDGE_PIN),
+                    height: px(EDGE_PIN),
+                    border: UiRect::all(px(2.5)),
+                    border_radius: BorderRadius::all(px(EDGE_PIN / 2.0)),
+                    display: Display::None,
+                    ..default()
+                },
+                BorderColor::all(Color::WHITE),
+                BackgroundColor(GOAL),
+            ));
         });
 }
+
+/// The edge pin's size, UI pixels.
+const EDGE_PIN: f32 = 18.0;
 
 /// Builds the road shapes, one mesh per tile so the map camera skips those
 /// out of view.
@@ -330,9 +415,95 @@ fn follow(
     for mut visibility in &mut signals {
         visibility.set_if_neq(shown);
     }
-    let [left, top] = north_marker(yaw, 22.0);
+    let [left, top] = edge(Vec2::new(yaw.sin(), -yaw.cos()), 22.0);
     north.left = Val::Px(left);
     north.top = Val::Px(top);
+}
+
+/// Draws the rest of the route and its pin, or the pin on the frame's edge
+/// when the destination lies off the map.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn route(
+    nav: Res<Nav>,
+    player: Res<Player>,
+    fixed: Res<Time<Fixed>>,
+    camera: Single<&Projection, With<MapCamera>>,
+    line: Single<(&mut Mesh2d, &mut Visibility), With<RouteLine>>,
+    mut goals: Query<(&Goal, &mut Transform, &mut Visibility), Without<RouteLine>>,
+    mut pin: Single<&mut Node, With<EdgePin>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut drawn: Local<Option<(u32, f64, f32)>>,
+) {
+    let Projection::Orthographic(OrthographicProjection {
+        scaling_mode: ScalingMode::FixedVertical { viewport_height },
+        ..
+    }) = **camera
+    else {
+        return;
+    };
+    let meters_per_pixel = viewport_height / HEIGHT;
+    let (mut mesh, mut shown) = line.into_inner();
+    let plan = nav
+        .trip
+        .as_ref()
+        .and_then(|t| t.plan.as_ref().map(|p| (t, p)));
+    let visible = if plan.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    shown.set_if_neq(visible);
+    for (_, _, mut v) in &mut goals {
+        v.set_if_neq(visible);
+    }
+    let Some((trip, plan)) = plan else {
+        pin.display = Display::None;
+        *drawn = None;
+        return;
+    };
+    let stale = drawn.is_none_or(|(version, done, height)| {
+        version != nav.version
+            || (plan.done - done).abs() > REDRAW_AFTER
+            || (viewport_height / height - 1.0).abs() > REDRAW_ZOOM
+    });
+    if stale {
+        *drawn = Some((nav.version, plan.done, viewport_height));
+        let mut points = vec![flat(plan.line.at(plan.done))];
+        let ahead = plan.line.s.iter().zip(&plan.line.points);
+        points.extend(
+            ahead
+                .filter(|(s, _)| **s > plan.done)
+                .map(|(_, &p)| flat(p)),
+        );
+        let mut shapes = Shapes::default();
+        let half = ROUTE_WIDTH / 2.0 * meters_per_pixel;
+        let edge = Color::srgb(0.02, 0.1, 0.25);
+        shapes.band(&points, half + ROUTE_EDGE * meters_per_pixel, Z_ROUTE, edge);
+        shapes.band(&points, half, Z_ROUTE + 0.1, ROUTE);
+        if let Some(m) = shapes.into_mesh() {
+            mesh.0 = meshes.add(m);
+        }
+    }
+    let goal = flat(trip.point);
+    for (&Goal(scale), mut t, _) in &mut goals {
+        t.translation = goal.extend(t.translation.z);
+        t.scale = Vec3::splat(scale * PIN * meters_per_pixel);
+    }
+    // Where the destination is on screen from the car, px: x right, y down.
+    let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
+    let yaw = route::yaw_of(rot * DVec3::NEG_Z) as f32;
+    let v = Vec2::from_angle(-yaw).rotate(goal - flat(pos)) / meters_per_pixel;
+    let offset = Vec2::new(v.x, -v.y);
+    let (inner_w, inner_h) = (WIDTH - 4.0, HEIGHT - 4.0);
+    let at = Vec2::new(inner_w / 2.0, inner_h * (1.0 - CAR_AT)) + offset;
+    let inside = at.x > PIN
+        && at.x < inner_w - PIN
+        && at.y > TOP_STRIP + PIN
+        && at.y < inner_h - BOTTOM_STRIP - PIN;
+    pin.display = if inside { Display::None } else { Display::Flex };
+    let [left, top] = edge(offset.normalize_or(Vec2::NEG_Y), EDGE_PIN);
+    pin.left = Val::Px(left);
+    pin.top = Val::Px(top);
 }
 
 /// Meters of map from top to bottom at a speed in m/s.
@@ -342,13 +513,12 @@ fn zoom(speed: f32) -> f32 {
 }
 
 /// Where a marker `size` pixels across goes so it sits on the edge of the
-/// map between the strips, in the direction of north from the car, as left
-/// and top inside the frame. Yaw 0 faces north; positive yaw turns left,
-/// which turns north to the right.
-fn north_marker(yaw: f32, size: f32) -> [f32; 2] {
+/// map between the strips, in direction `dir` from the car on screen (x
+/// right, y down), as left and top inside the frame. North lies at
+/// `(sin yaw, -cos yaw)`: yaw 0 faces north and positive yaw turns left.
+fn edge(dir: Vec2, size: f32) -> [f32; 2] {
     let (inner_w, inner_h) = (WIDTH - 4.0, HEIGHT - 4.0);
     let car = Vec2::new(inner_w / 2.0, inner_h * (1.0 - CAR_AT));
-    let dir = Vec2::new(yaw.sin(), -yaw.cos());
     let inset = size / 2.0 + 4.0;
     let reach = |d: f32, lo: f32, hi: f32| {
         if d > 1e-6 {
@@ -502,17 +672,24 @@ fn junction(shapes: &mut Shapes, graph: &RoadGraph, id: usize) {
     shapes.polygon(&node.outline, z, color);
 }
 
+/// Points round a circle.
+fn circle(at: Vec2, r: f32) -> Vec<Vec2> {
+    (0..16)
+        .map(|k| at + Vec2::from_angle(k as f32 / 16.0 * TAU) * r)
+        .collect()
+}
+
 /// A signal: a yellow dot in a dark ring.
 fn signal(shapes: &mut Shapes, at: Vec2) {
-    let circle = |r: f32| -> Vec<Vec2> {
-        (0..12)
-            .map(|k| at + Vec2::from_angle(k as f32 / 12.0 * TAU) * r)
-            .collect()
-    };
-    shapes.fan(at, &circle(4.2), Z_SIGNAL, Color::srgb(0.06, 0.06, 0.07));
     shapes.fan(
         at,
-        &circle(2.6),
+        &circle(at, 4.2),
+        Z_SIGNAL,
+        Color::srgb(0.06, 0.06, 0.07),
+    );
+    shapes.fan(
+        at,
+        &circle(at, 2.6),
         Z_SIGNAL + 0.1,
         Color::srgb(1.0, 0.8, 0.25),
     );
@@ -762,7 +939,8 @@ mod tests {
     #[test]
     fn north_marker_sits_on_the_edge_toward_north() {
         let size = 22.0;
-        let middle = |yaw: f32| Vec2::from(north_marker(yaw, size)) + size / 2.0;
+        let middle =
+            |yaw: f32| Vec2::from(edge(Vec2::new(yaw.sin(), -yaw.cos()), size)) + size / 2.0;
         // Facing north, north is straight up from the car, under the top strip.
         let up = middle(0.0);
         assert!((up.x - (WIDTH - 4.0) / 2.0).abs() < 0.01);
