@@ -201,9 +201,10 @@ fn main() -> AppExit {
         street_names::StreetNamesPlugin,
         gps::GpsPlugin(source),
     ))
+    .add_plugins(bench::BenchPlugin)
     .add_observer(car::mirrors::show_in_mirrors)
     .add_systems(PostStartup, screen::setup)
-    .add_systems(Update, (screen::fit, screenshot, bench::measure))
+    .add_systems(Update, (screen::fit, screenshot))
     .run()
 }
 
