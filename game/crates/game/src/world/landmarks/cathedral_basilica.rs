@@ -15,15 +15,10 @@
 //! on Wikimedia Commons, scaled by the portico's width in the outline: the
 //! cornice at 17 m, the pediment at 22 m and the towers' domes at 37 m.
 
-use super::kit::{arc, circle, dir, rect, Dome, Finish, Kit, Shapes};
+use super::kit::{arc, arch_curve, bearing, circle, dir, inset, rect, Dome, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
-use crate::world::facade::{tag, Surface};
-use crate::world::Geometry;
-use bevy::{
-    math::{DVec2, DVec3},
-    prelude::*,
-};
+use bevy::math::DVec2;
 
 pub const CATHEDRAL: Landmark = Landmark {
     name: "Cathedral Basilica of Saint Joseph",
@@ -80,15 +75,8 @@ fn block(u: f64, v: f64, size: [f64; 2]) -> Vec<[f64; 2]> {
     rect(at(u, v), size, FRONT)
 }
 
-/// The point `u`, `v` of the cross at `y` m up.
-fn point(u: f64, v: f64, y: f64) -> DVec3 {
-    let [x, z] = at(u, v);
-    DVec3::new(x, y, z)
-}
-
 fn build(kit: &mut Kit) {
-    let origin = origin(kit);
-    arms(kit, origin);
+    arms(kit);
     dome(kit);
     portico(kit);
     openings(kit);
@@ -98,70 +86,56 @@ fn build(kit: &mut Kit) {
             turret(kit, at(9.35 * end, 9.35 * side));
         }
     }
+    // The walls, the portico's floor and its top step; the columns stand
+    // on the floor and the lowest step is a curb.
+    kit.solid(&walls());
+    kit.solid(&block(28.825, 0.0, [4.95, 2.0 * ARM]));
+    kit.solid(&block(31.5, 0.0, [1.0, 18.4]));
 }
 
-/// The drum under the dome; [`origin`] draws it first.
-fn drum(shapes: &mut Shapes) {
-    shapes.cylinder([0.0, 0.0], 9.0, 0.0, 25.0, WALL, WHITE);
-}
-
-/// Where the kit's point stands, in world meters: the kit keeps it to
-/// itself, so draw the drum again from a known point and compare.
-fn origin(kit: &mut Kit) -> DVec3 {
-    let first = kit.body.geometry.vertex_count() as usize;
-    drum(&mut kit.body);
-    let mut alone = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
-    drum(&mut alone.body);
-    let corner = |g: &Geometry, k: usize| Vec3::from(g.positions[k]).as_dvec3();
-    let g = &kit.body.geometry;
-    corner(g, first) - corner(&alone.body.geometry, 0) + g.corner
-}
-
-/// The walls to the main cornice, and the arms' roofs with a pediment at
-/// each end.
-fn arms(kit: &mut Kit, origin: DVec3) {
+/// The walls to the main cornice, the drum under the dome, and the arms'
+/// roofs with a pediment at each end.
+fn arms(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&walls(), 0.0, 16.9, WALL, WHITE);
-    b.extrude(&grow(&OUTLINE, 0.2), 16.45, 16.8, DENTILS, DENTILS);
-    b.extrude(&grow(&OUTLINE, 0.5), 16.75, CORNICE, WHITE, WHITE);
+    b.extrude(&inset(&OUTLINE, -0.2), 16.45, 16.8, DENTILS, DENTILS);
+    b.extrude(&inset(&OUTLINE, -0.5), 16.75, CORNICE, WHITE, WHITE);
+    b.cylinder([0.0, 0.0], 9.0, 0.0, 25.0, WALL, WHITE);
 
     // The nave runs from the choir to the portico's pediment, the
     // transepts from end to end; each roof stops 0.1 m inside its walls.
-    let gable = |s: f64| if s == 0.0 { RIDGE } else { EAVE };
-    let nave = [-1.0, 1.0, 0.0].map(|s| point(31.2, ROOF_HALF * s, gable(s)));
-    prism(b, origin, nave, point(-52.25, 0.0, 0.0), [WHITE, ROOF]);
-    let transepts = [-1.0, 1.0, 0.0].map(|s| point(ROOF_HALF * s, 21.6, gable(s)));
-    prism(b, origin, transepts, point(0.0, -43.2, 0.0), [WHITE, ROOF]);
+    let (rise, across, finish) = ([EAVE, RIDGE], 2.0 * ROOF_HALF, [ROOF, WHITE]);
+    b.roof(at(5.075, 0.0), [52.25, across], FRONT, rise, false, finish);
+    b.roof(
+        [0.0, 0.0],
+        [43.2, across],
+        FRONT + 90.0,
+        rise,
+        false,
+        finish,
+    );
     for (u, v, facing) in [
         (31.2, 0.0, FRONT),
         (-21.05, 0.0, FRONT + 180.0),
         (0.0, 21.6, FRONT + 90.0),
         (0.0, -21.6, FRONT - 90.0),
     ] {
-        pediment(b, origin, [u, v], facing);
+        pediment(b, [u, v], facing);
     }
 }
 
 /// The dark course under a pediment's raking cornice, and the tympanum
 /// inside it, in front of a gable facing `facing` whose foot has its middle
 /// at `u`, `v` of the cross.
-fn pediment(shapes: &mut Shapes, origin: DVec3, [u, v]: [f64; 2], facing: f64) {
-    let (out, across) = (dir(facing), dir(facing + 90.0));
+fn pediment(shapes: &mut Shapes, [u, v]: [f64; 2], facing: f64) {
     let slope = ((RIDGE - EAVE) / ROOF_HALF).atan();
-    let base = point(u, v, CORNICE + 0.01);
-    for (k, (inset, finish)) in [(0.35, DENTILS), (0.6, WHITE)].into_iter().enumerate() {
-        let top = RIDGE - inset / slope.cos();
-        let half = (top - base.y) / slope.tan();
-        let side = |s: f64| base + (across * half * s).extend(0.0).xzy();
-        let face = (out * 0.05 * k as f64).extend(0.0).xzy();
-        let corners = [side(-1.0), side(1.0), base.with_y(top)].map(|p| p + face);
-        prism(
-            shapes,
-            origin,
-            corners,
-            (out * 0.05).extend(0.0).xzy(),
-            [finish, finish],
-        );
+    let base = CORNICE + 0.01;
+    for (k, (by, finish)) in [(0.35, DENTILS), (0.6, WHITE)].into_iter().enumerate() {
+        let rise = RIDGE - by / slope.cos() - base;
+        let half = rise / slope.tan();
+        let c = DVec2::from(at(u, v)) + dir(facing) * (0.025 + 0.05 * k as f64);
+        let triangle = [[-half, 0.0], [half, 0.0], [0.0, rise]];
+        shapes.upright(&triangle, [c.x, base, c.y], facing, 0.05, finish);
     }
 }
 
@@ -190,7 +164,7 @@ fn dome(kit: &mut Kit) {
     );
     b.cylinder([0.0, 0.0], 0.3, 36.9, 37.5, WHITE, WHITE);
     kit.fine.ribs(&DOME, 12, [0.45, 0.25], WHITE);
-    cross(&mut kit.fine, [0.0, 0.0], 37.45, 2.0, WHITE);
+    cross(&mut kit.signature, [0.0, 0.0], 37.45, 2.0, WHITE);
 }
 
 /// The portico: a floor up three steps, four giant columns across the
@@ -220,10 +194,11 @@ fn portico(kit: &mut Kit) {
         0.6,
         [WHITE, GOLD],
     );
+    // The cross on its pedestal, seen from afar with the others.
     let apex = at(30.9, 0.0);
-    kit.fine
-        .extrude(&rect(apex, [0.9, 0.9], FRONT), 21.2, 22.4, WHITE, WHITE);
-    cross(&mut kit.fine, apex, 22.35, 2.3, BRONZE);
+    let s = &mut kit.signature;
+    s.extrude(&rect(apex, [0.9, 0.9], FRONT), 21.2, 22.4, WHITE, WHITE);
+    cross(s, apex, 22.35, 2.3, BRONZE);
 }
 
 /// A bell tower, `side` 1 north and -1 south: rusticated up to the main
@@ -256,7 +231,7 @@ fn tower(kit: &mut Kit, side: f64) {
         f.extrude(&circle(p, 0.25, 6), 24.9, 31.3, WHITE, WHITE);
     }
     f.ribs(&dome, 8, [0.3, 0.15], WHITE);
-    cross(f, c, 38.6, 2.8, WHITE);
+    cross(&mut kit.signature, c, 38.6, 2.8, WHITE);
 }
 
 /// A small turret with a ribbed dome and a finial over a shrine in a
@@ -291,9 +266,9 @@ fn openings(kit: &mut Kit) {
     let walls = walls();
     let along = |edge: usize, ts: &[f64]| -> Vec<([f64; 2], f64)> {
         let (a, b) = (walls[edge], walls[(edge + 1) % walls.len()]);
+        // The outline runs with its outside on the left of each edge.
+        let facing = bearing(a, b) - 90.0;
         let (a, b) = (DVec2::from(a), DVec2::from(b));
-        let out = (b - a).perp() * -ring_sign(&walls);
-        let facing = out.x.atan2(-out.y).to_degrees();
         ts.iter()
             .map(|&t| (a.lerp(b, t).to_array(), facing))
             .collect()
@@ -307,8 +282,10 @@ fn openings(kit: &mut Kit) {
     for (c, facing) in along(17, &doors) {
         opening(f, c, facing, 2.7, [1.2, 8.8], DOORS);
     }
-    for (c, facing) in along(17, &[doors[0], doors[2]]) {
-        opening(f, c, facing, 2.6, [11.9, 14.5], GLASS);
+    for ([x, z], facing) in along(17, &[doors[0], doors[2]]) {
+        let c = DVec2::new(x, z) + dir(facing) * 0.04;
+        let round = circle([0.0, 13.2], 1.3, 10);
+        f.upright(&round, [c.x, 0.0, c.y], facing, 0.08, GLASS);
     }
     // Two windows up each face of the towers to the street and the side.
     for edge in [15, 16, 18, 19] {
@@ -347,18 +324,9 @@ fn openings(kit: &mut Kit) {
     }
 }
 
-/// 1 if an outline runs clockwise seen from above, north up; -1 if not.
-fn ring_sign(outline: &[[f64; 2]]) -> f64 {
-    let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
-    let n = p.len();
-    (0..n)
-        .map(|k| p[k].perp_dot(p[(k + 1) % n]))
-        .sum::<f64>()
-        .signum()
-}
-
 /// A dark opening `width` m wide from `sill` to the top of its round arch,
-/// its middle at `c` on a wall facing `facing`; the arch is stepped.
+/// its middle at `c` on a wall facing `facing`. The arch takes a piece for
+/// about every 0.7 m round it, which keeps the openings in the budget.
 fn opening(
     shapes: &mut Shapes,
     c: [f64; 2],
@@ -367,14 +335,17 @@ fn opening(
     [sill, top]: [f64; 2],
     finish: Finish,
 ) {
-    let c = (DVec2::from(c) + dir(facing) * 0.04).to_array();
-    let spring = top - width / 2.0;
-    for (w, from, to) in [
-        (width, sill, spring + 0.2 * width),
-        (0.62 * width, spring + 0.2 * width, top),
-    ] {
-        shapes.extrude(&rect(c, [0.08, w], facing), from, to, finish, finish);
-    }
+    let half = width / 2.0;
+    let steps = (width * 2.2).round().max(3.0) as usize;
+    let mut outline = vec![[half, sill]];
+    outline.extend(
+        arch_curve(width, [top - half, half], steps)
+            .into_iter()
+            .rev(),
+    );
+    outline.push([-half, sill]);
+    let c = DVec2::from(c) + dir(facing) * 0.04;
+    shapes.upright(&outline, [c.x, 0.0, c.y], facing, 0.08, finish);
 }
 
 /// A cross `height` m tall standing at `c` on `base`, its arms across the
@@ -395,79 +366,6 @@ fn cross(shapes: &mut Shapes, c: [f64; 2], base: f64, height: f64, finish: Finis
         finish,
         finish,
     );
-}
-
-/// A closed prism through the triangle `corners` and the same moved by
-/// `depth`: its ends take the first finish and its sides the second.
-/// Corners are in meters from the landmark's point, which is `origin`.
-fn prism(
-    shapes: &mut Shapes,
-    origin: DVec3,
-    [a, b, c]: [DVec3; 3],
-    depth: DVec3,
-    [ends, sides]: [Finish; 2],
-) {
-    let mut faces = vec![
-        (vec![a, b, c], ends),
-        (vec![c + depth, b + depth, a + depth], ends),
-    ];
-    for (p, q) in [(a, b), (b, c), (c, a)] {
-        faces.push((vec![q, p, p + depth, q + depth], sides));
-    }
-    // Whichever way the corners run, turn the faces to look out.
-    let volume: f64 = faces
-        .iter()
-        .flat_map(|(f, _)| (1..f.len() - 1).map(move |k| f[0].dot(f[k].cross(f[k + 1]))))
-        .sum();
-    let g = &mut shapes.geometry;
-    for (mut f, finish) in faces {
-        if volume < 0.0 {
-            f.reverse();
-        }
-        let normal = (f[1] - f[0])
-            .cross(f[2] - f[0])
-            .normalize_or_zero()
-            .as_vec3();
-        let first = g.vertex_count();
-        for p in &f {
-            g.vertex(origin + *p, normal, Vec2::ZERO, paint(finish));
-        }
-        for k in 1..f.len() as u32 - 1 {
-            g.triangle(first, first + k, first + k + 1);
-        }
-    }
-}
-
-/// The facade tag of a painted finish.
-fn paint(finish: Finish) -> Color {
-    let Finish::Paint(rgb, rough, metal) = finish else {
-        unreachable!("prisms are painted");
-    };
-    tag(
-        0,
-        0,
-        Surface::Paint {
-            rgb,
-            rough,
-            metal,
-            pattern: crate::world::facade::Pattern::Flat,
-        },
-    )
-}
-
-/// A closed outline moved `by` m out at every side, mitred at its corners.
-fn grow(outline: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
-    let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
-    let n = p.len();
-    let sign = ring_sign(outline);
-    let out = |k: usize| (p[(k + 1) % n] - p[k]).normalize().perp() * -sign;
-    (0..n)
-        .map(|k| {
-            let (a, b) = (out((k + n - 1) % n), out(k));
-            let mitre = (a + b).normalize();
-            (p[k] + mitre * by / mitre.dot(a)).to_array()
-        })
-        .collect()
 }
 
 /// Way 39018560 in meters from the middle of the crossing: round from the
@@ -515,47 +413,3 @@ const COLUMNS: [[f64; 2]; 6] = [
     [27.6, -8.88],
     [27.6, 8.88],
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn grows_a_square_outward_either_way_round() {
-        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let grown = [[-1.0, -1.0], [2.0, -1.0], [2.0, 2.0], [-1.0, 2.0]];
-        let near = |a: &[[f64; 2]], b: &[[f64; 2]]| {
-            a.iter()
-                .zip(b)
-                .all(|(p, q)| DVec2::from(*p).distance(DVec2::from(*q)) < 1e-9)
-        };
-        assert!(near(&grow(&square, 1.0), &grown));
-        let mut back = square;
-        back.reverse();
-        let mut expect = grown;
-        expect.reverse();
-        assert!(near(&grow(&back, 1.0), &expect));
-    }
-
-    #[test]
-    fn stands_where_the_kit_puts_it() {
-        let draw = |origin: DVec3, corner: DVec3| {
-            let mut kit = Kit::new(origin, corner, None);
-            build(&mut kit);
-            kit
-        };
-        let here = draw(DVec3::ZERO, DVec3::ZERO);
-        let there = draw(
-            DVec3::new(300.0, 25.0, -200.0),
-            DVec3::new(256.0, 0.0, -256.0),
-        );
-        let moved = Vec3::new(44.0, 25.0, 56.0);
-        for (a, b) in [(&here.body, &there.body), (&here.fine, &there.fine)] {
-            let (a, b) = (&a.geometry.positions, &b.geometry.positions);
-            assert_eq!(a.len(), b.len());
-            for (p, q) in a.iter().zip(b) {
-                assert!((Vec3::from(*p) + moved).distance(Vec3::from(*q)) < 1e-3);
-            }
-        }
-    }
-}
