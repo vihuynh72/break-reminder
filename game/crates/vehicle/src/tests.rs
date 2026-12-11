@@ -1,5 +1,7 @@
 //! Whole-car tests against published figures.
 
+use crate::engine::RPM;
+use crate::gearbox::Gearbox;
 use crate::{coupe90, Assists, Car, Controls, Telemetry};
 use glam::DVec3;
 use pitstop_core::ground::FlatGround;
@@ -156,6 +158,81 @@ fn auto_clutch_never_stalls() {
         t.gear
     );
     assert!((t.rpm - 750.0).abs() < 30.0, "{} rpm", t.rpm);
+}
+
+/// The speed the driven wheels turn the gearbox input at, rpm.
+fn gearbox_rpm(car: &Car) -> f64 {
+    let t = car.telemetry();
+    let ratio = Gearbox::ratio_of(&car.spec.gearbox, t.gear);
+    ratio * (t.wheels[2].omega + t.wheels[3].omega) / 2.0 / RPM
+}
+
+/// How far the engine runs from the gearbox input's speed, as a share.
+fn clutch_slip(car: &Car) -> f64 {
+    car.telemetry().rpm / gearbox_rpm(car) - 1.0
+}
+
+#[test]
+fn auto_clutch_locks_at_steady_speed() {
+    for throttle in [0.35, 0.7, 1.0] {
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        car.roll(23.0 * MPH, 3);
+        let part = Controls {
+            throttle,
+            ..Default::default()
+        };
+        for i in 0..120 {
+            car.step(DT, &part, &Assists::default(), &GROUND);
+            let slip = clutch_slip(&car);
+            assert!(
+                slip.abs() < 0.02,
+                "slipping {slip} at frame {i} with {throttle} throttle"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_clutch_locks_after_each_upshift() {
+    let assists = Assists::default();
+    let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+    let first = Controls {
+        gear: Some(1),
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        car.step(DT, &first, &assists, &GROUND);
+    }
+    // Time since the last shift finished, once there has been one.
+    let mut since: Option<f64> = None;
+    for _ in 0..(20.0 / DT) as usize {
+        let t = car.telemetry();
+        // Early, as a light foot does.
+        let shift_up = gearbox_rpm(&car) >= 2200.0 && t.shift_progress == 0.0 && t.gear < 4;
+        let half = Controls {
+            throttle: 0.5,
+            shift_up,
+            ..first
+        };
+        car.step(DT, &half, &assists, &GROUND);
+        let t = car.telemetry();
+        if t.shift_progress > 0.0 {
+            since = Some(0.0);
+            continue;
+        }
+        let Some(s) = since.as_mut() else { continue };
+        *s += DT;
+        let slip = clutch_slip(&car);
+        assert!(
+            *s < 0.6 || slip.abs() < 0.02,
+            "slipping {slip} {s:.2} s after the shift into {}",
+            t.gear
+        );
+        if t.gear == 4 && *s > 2.0 {
+            return;
+        }
+    }
+    panic!("never reached 4th, in {}", car.telemetry().gear);
 }
 
 #[test]

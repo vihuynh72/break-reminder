@@ -22,6 +22,9 @@ const SLIP_SHARE: f64 = 0.85;
 const HOLD_BAND: f64 = 100.0;
 /// After a shift the automatic clutch closes over this long, s.
 const CLOSE_TIME: f64 = 0.1;
+/// Pulling away ends once the engine turns no more than this much faster
+/// than the gearbox, rpm, so closing the clutch then does not jolt the car.
+const MEET: f64 = 20.0;
 
 /// Each helper switches on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,13 +74,16 @@ pub fn traction(total: f64, slip: f64, peak: f64, dt: f64) -> (f64, f64) {
     (total, (total + TC_PROPORTION * error).clamp(0.0, 1.0))
 }
 
-/// Automatic clutch: its engagement, and the throttle to use. Open near idle
-/// so the engine cannot stall, slipping to hold the revs up as the driver
-/// presses the throttle, closed once the engine pulls, and eased in for
-/// `since_shift` after a gear change. While it slips it carries at most
-/// `grip`, the share of its torque the driven tires can put down, and eases
-/// the throttle to hold the engine where it bites, as a launch control does.
-/// `gearbox_rpm` is the speed the engine would turn at with it closed.
+/// Automatic clutch: its engagement, and the throttle to use. Closed while
+/// the car moves in gear, whatever the throttle, and eased in for
+/// `since_shift` after a gear change. It slips only while `pulling_away`,
+/// which starts when road speed would drop the engine below idle and ends
+/// when the engine meets the gearbox: open near idle so the engine cannot
+/// stall, slipping to hold the revs up as the driver presses the throttle.
+/// While it slips it carries at most `grip`, the share of its torque the
+/// driven tires can put down, and eases the throttle to hold the engine
+/// where it bites, as a launch control does. `gearbox_rpm` is the speed the
+/// engine would turn at with it closed.
 pub fn auto_clutch(
     spec: &EngineSpec,
     rpm: f64,
@@ -85,11 +91,16 @@ pub fn auto_clutch(
     throttle: f64,
     since_shift: f64,
     grip: f64,
+    pulling_away: &mut bool,
 ) -> (f64, f64) {
     let throttle = throttle.clamp(0.0, 1.0);
+    let mut most = (since_shift / CLOSE_TIME).min(1.0);
+    *pulling_away = gearbox_rpm < spec.idle_rpm || *pulling_away && rpm > gearbox_rpm + MEET;
+    if !*pulling_away {
+        return (most, throttle);
+    }
     let lo = spec.idle_rpm + BITE + LAUNCH_BITE * throttle * throttle;
     let span = 500.0 + 2000.0 * throttle;
-    let mut most = (since_shift / CLOSE_TIME).min(1.0);
     let mut throttle = throttle;
     if rpm > gearbox_rpm + 100.0 {
         most = most.min(SLIP_SHARE).min(grip);
