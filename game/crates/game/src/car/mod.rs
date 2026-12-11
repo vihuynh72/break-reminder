@@ -3,11 +3,13 @@
 
 mod model;
 
+use crate::autodrive::{self, Autodrive};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::READY;
 use crate::route;
 use crate::world::Roads;
+use crate::Args;
 use bevy::{
     math::{DQuat, DVec3},
     prelude::*,
@@ -32,13 +34,15 @@ impl Plugin for CarPlugin {
         let graph = app.world().resource::<Roads>().0.clone();
         let lanes = LaneIndex::new(&graph);
         let (pos, yaw) = start(&graph, &lanes);
+        let auto = app.world().resource::<Args>().autodrive;
         app.insert_resource(Player::new(pos, yaw))
+            .insert_resource(Autodrive::new(auto))
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
             .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
-            .add_systems(Update, (switches, model::place));
+            .add_systems(Update, (switches, autodrive::toggle, model::place));
     }
 }
 
@@ -166,6 +170,7 @@ fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: ResMut<Player>,
+    mut auto: ResMut<Autodrive>,
     world: Res<WorldGround>,
     lanes: Res<Lanes>,
     roads: Res<Roads>,
@@ -176,7 +181,11 @@ fn drive(
     if !READY.load(Relaxed) {
         return;
     }
-    let controls = input::controls(&keys);
+    let controls = if auto.on {
+        auto.drive(&player, &roads.0, &lanes.0)
+    } else {
+        input::controls(&keys)
+    };
     player.step(time.delta_secs_f64(), controls, &world, &lanes.0, &roads.0);
     state.0 = player.observe(&switches);
 }
