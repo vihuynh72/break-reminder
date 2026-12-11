@@ -6,6 +6,7 @@ use crate::personality::Personality;
 use crate::vehicle::Edge;
 use crate::{Blinker, Event};
 use pitstop_map::fixtures::grid_city;
+use pitstop_map::graph::{Control, Turn};
 
 #[test]
 fn yields_at_stop_sign() {
@@ -213,4 +214,57 @@ fn bumped_car_recovers() {
         "at z {:.2}",
         v.pos.z
     );
+}
+
+#[test]
+fn two_way_stop_lets_the_major_road_flow() {
+    // The middle of the grid becomes a two-way stop: east-west runs on and
+    // north-south stops.
+    let mut g = grid_city(2);
+    let node = 4;
+    g.nodes[node].control = Control::Stop;
+    for k in 0..g.connections.len() {
+        let c = &g.connections[k];
+        let p = &g.lanes[c.from as usize].path;
+        let north_south = (p[1] - p[0]).x.abs() < 1.0;
+        g.connections[k].stop = c.node as usize == node && north_south;
+    }
+    let mut sim = manual(g);
+    let g = sim.net.g.clone();
+    let lanes = sim.net.node_in[node].clone();
+    let heading =
+        |l: LaneId| flat(g.lanes[l as usize].path[1] - g.lanes[l as usize].path[0]).normalize();
+    let straight = |l: LaneId| {
+        let out = &g.lanes[l as usize].outgoing;
+        *out.iter()
+            .find(|&&c| g.connections[c as usize].turn == Turn::Straight)
+            .unwrap()
+    };
+    let east = *lanes.iter().find(|&&l| heading(l).x > 0.9).unwrap();
+    let south = *lanes.iter().find(|&&l| heading(l).y > 0.9).unwrap();
+    let (major, minor) = (straight(east), straight(south));
+    let len = sim.net.len(Edge::Lane(east));
+    let waiting = place(&mut sim, south, len - 3.0, 0.0, calm(), Some(minor));
+    let flowing: Vec<u32> = [24.0, 54.0, 84.0]
+        .map(|ahead| place(&mut sim, east, len - ahead, 11.0, calm(), Some(major)))
+        .into();
+    let (mut slowest, mut crossed, mut waited) = (f64::INFINITY, Vec::new(), None);
+    run(&mut sim, 0.0, 25.0, &player_far(), |sim, t| {
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
+        for &id in &flowing {
+            let v = car(sim, id);
+            if v.d.edge == Edge::Lane(east) && sim.net.len(v.d.edge) - v.d.s < 40.0 {
+                slowest = slowest.min(v.speed);
+            }
+            if v.d.edge == Edge::Conn(major) && !crossed.contains(&id) {
+                crossed.push(id);
+            }
+        }
+        let v = car(sim, waiting);
+        if v.d.edge == Edge::Conn(minor) && waited.is_none() {
+            waited = Some((t, crossed.len()));
+        }
+    });
+    assert!(slowest > 9.0, "the major road slowed to {slowest:.2} m/s");
+    assert_eq!(waited.map(|(_, n)| n), Some(3), "crossed before the gap");
 }

@@ -1,30 +1,34 @@
-//! Who goes first: arrival order at all-way stops, and gaps in priority
-//! traffic everywhere else.
+//! Who goes first: arrival order among cars at stop signs, and gaps in
+//! traffic that has priority.
 
 use crate::idm::S0;
 use crate::sim::TrafficSim;
-use crate::vehicle::Edge;
-use pitstop_map::graph::{ConnId, Control, Light};
+use crate::vehicle::{Edge, Vehicle};
+use pitstop_map::graph::{ConnId, Control, LaneId, Light};
 
 /// Cars further than this from their line are not about to cross it.
 const NEAR: f64 = 80.0;
 
 impl TrafficSim {
-    /// Whether other drivers' right of way lets car `i` take connection `c` now.
+    /// Whether other drivers' right of way lets car `i` take connection `c`
+    /// now. From a stop sign, a car takes turns with the others that stopped
+    /// and needs a gap in all crossing traffic that does not stop.
     pub(crate) fn may_go(&self, i: usize, c: ConnId, t: f64) -> bool {
-        let conn = &self.net.g.connections[c as usize];
-        let control = self.net.g.nodes[conn.node as usize].control;
-        if control == Control::AllWayStop {
-            return self.first_to_stop(i, c);
-        }
+        let g = &self.net.g;
+        let conn = &g.connections[c as usize];
+        let control = g.nodes[conn.node as usize].control;
         let accept = self.vehicles[i].d.me.gap_accept;
-        conn.yields_to
-            .iter()
-            .all(|&p| self.gap_in(p, control, t, accept))
+        // Traffic that must stop itself waits its turn instead.
+        let gap =
+            |&p: &ConnId| g.connections[p as usize].stop || self.gap_in(p, control, t, accept);
+        if !conn.yields_to.iter().all(gap) {
+            return false;
+        }
+        !conn.stop || (self.first_to_stop(i, c) && self.net.conflicts[c as usize].iter().all(gap))
     }
 
-    /// At an all-way stop, a car that stopped earlier and is free to go goes
-    /// first when its path crosses this one.
+    /// Among cars stopped at a node, one that stopped earlier and is free to
+    /// go goes first when its path crosses this one.
     fn first_to_stop(&self, i: usize, c: ConnId) -> bool {
         let me = &self.vehicles[i];
         let Some((_, mine)) = me.d.stopped_at else {
@@ -60,20 +64,58 @@ impl TrafficSim {
         if self.holders[p as usize] > 0 {
             return false;
         }
-        let from = Edge::Lane(self.net.g.connections[p as usize].from);
-        let len = self.net.len(from);
         let signal = match control {
             Control::Signal(id) => Some(&self.net.g.signals[id as usize]),
             _ => None,
         };
-        self.range(from)
+        let from = self.net.g.connections[p as usize].from;
+        self.none_coming(p, from, 0.0, 0, &|dist, car| {
+            let eta = dist / car.speed.max(2.0);
+            let red = signal.is_some_and(|s| s.light(p, t + eta) == Light::Red);
+            red || eta > accept
+        })
+    }
+
+    /// Whether `ok` holds for every car heading for `p` on `lane`, which ends
+    /// `beyond` meters before `p`, and on the lanes and connections before it
+    /// within reach, given its distance to `p`. `depth` lanes are behind.
+    fn none_coming(
+        &self,
+        p: ConnId,
+        lane: LaneId,
+        beyond: f64,
+        depth: u32,
+        ok: &dyn Fn(f64, &Vehicle) -> bool,
+    ) -> bool {
+        let end = beyond + self.net.len(Edge::Lane(lane));
+        let heading = |car: &Vehicle| car.d.route.iter().take(16).any(|&c| c == p);
+        let cars = self
+            .range(Edge::Lane(lane))
             .iter()
-            .take_while(|e| len - e.s < NEAR)
-            .all(|e| {
-                let other = self.car(e);
-                let eta = (len - e.s) / other.speed.max(2.0);
-                let red = signal.is_some_and(|s| s.light(p, t + eta) == Light::Red);
-                other.d.next() != Some(p) || red || eta > accept
-            })
+            .map(|e| (end - e.s, self.car(e)));
+        if !cars
+            .take_while(|&(d, _)| d < NEAR)
+            .all(|(d, car)| !heading(car) || ok(d, car))
+        {
+            return false;
+        }
+        self.net.into[lane as usize].iter().all(|&k| {
+            let before = end + self.net.len(Edge::Conn(k));
+            let on = self
+                .range(Edge::Conn(k))
+                .iter()
+                .map(|e| (before - e.s, self.car(e)));
+            let far = before >= NEAR || depth >= 16;
+            on.take_while(|&(d, _)| d < NEAR)
+                .all(|(d, car)| !heading(car) || ok(d, car))
+                && (far
+                    || self.none_coming(
+                        p,
+                        self.net.g.connections[k as usize].from,
+                        before,
+                        depth + 1,
+                        ok,
+                    ))
+        })
     }
 }

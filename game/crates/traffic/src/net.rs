@@ -18,6 +18,8 @@ pub(crate) struct Net {
     pub v_turn: Vec<f64>,
     /// The lanes that end at each node.
     pub node_in: Vec<Vec<LaneId>>,
+    /// The connections that lead into each lane.
+    pub into: Vec<Vec<ConnId>>,
     /// Connections at the same node whose cars could touch.
     pub conflicts: Vec<Vec<ConnId>>,
     /// Connections from the same lane, with how far along them a car's rear
@@ -51,11 +53,16 @@ impl Net {
             let end = if lane.forward { seg.to } else { seg.from };
             node_in[end as usize].push(id as LaneId);
         }
+        let mut into = vec![Vec::new(); g.lanes.len()];
+        for (id, c) in g.connections.iter().enumerate() {
+            into[c.to as usize].push(id as ConnId);
+        }
         Self {
             g,
             cum,
             v_turn,
             node_in,
+            into,
             conflicts,
             siblings,
         }
