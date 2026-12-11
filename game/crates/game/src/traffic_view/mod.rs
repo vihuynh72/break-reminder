@@ -181,19 +181,20 @@ impl Looks {
                 perceptual_roughness: 0.15,
                 ..default()
             });
-            // Emissive ignores exposure; near 1.5 keeps its color on screen.
+            // Emissive ignores exposure: near 1.5 keeps its color on screen,
+            // and a pure red needs less to stay red rather than salmon.
             // A matte black base keeps the sky's reflection from paling it.
             let lit = materials.add(StandardMaterial {
                 base_color: Color::BLACK,
-                emissive: LinearRgba::rgb(glow[0], glow[1], glow[2]) * 1.5,
+                emissive: LinearRgba::rgb(glow[0], glow[1], glow[2]),
                 perceptual_roughness: 1.0,
                 ..default()
             });
             [unlit, lit]
         };
-        let head = lamp([0.7, 0.7, 0.68], [1.0, 0.97, 0.88]);
-        let tail = lamp([0.28, 0.02, 0.02], [1.0, 0.02, 0.01]);
-        let signal = lamp([0.45, 0.2, 0.02], [1.0, 0.42, 0.0]);
+        let head = lamp([0.7, 0.7, 0.68], [1.5, 1.45, 1.3]);
+        let tail = lamp([0.28, 0.02, 0.02], [0.8, 0.0, 0.0]);
+        let signal = lamp([0.45, 0.2, 0.02], [1.5, 0.6, 0.0]);
         let looks = Looks {
             meshes: STYLES
                 .iter()
@@ -385,7 +386,9 @@ fn step(
     let start = std::time::Instant::now();
     let events = traffic.sim.step(dt, t, HOUR, &me).to_vec();
     traffic.took += start.elapsed();
-    if drawn.stamp % 600 == 0 {
+    drawn.stamp += 1;
+    let stamp = drawn.stamp;
+    if stamp % 600 == 0 {
         let cars = traffic.sim.vehicles();
         let stopped = cars.iter().filter(|v| v.speed < 0.1).count();
         let each = traffic.took.as_secs_f64() * 1000.0 / 600.0;
@@ -396,8 +399,6 @@ fn step(
         traffic.took = Default::default();
     }
 
-    drawn.stamp += 1;
-    let stamp = drawn.stamp;
     for v in traffic.sim.vehicles() {
         let entry = drawn
             .cars
