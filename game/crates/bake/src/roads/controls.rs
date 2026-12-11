@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::DVec2;
-use pitstop_map::graph::{ConnId, Control, LaneId, NodeId, RoadGraph, SegId, Turn};
+use pitstop_map::graph::{path_length, ConnId, Control, LaneId, NodeId, RoadGraph, SegId, Turn};
+use pitstop_map::street;
 
 use super::connections::{approaches, Approach};
 use super::{geom, timing, ways, Context};
@@ -51,15 +52,25 @@ fn targets(
     out
 }
 
-pub fn assign(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
-    let mut signalized = HashSet::new();
-    let mut stops: HashSet<(SegId, bool)> = HashSet::new();
-    let mut all_way = HashSet::new();
+/// The map's signals, by the nodes they control, and its stop signs, by the
+/// approaches they stop or by their node and whether they stop every way.
+struct Signs {
+    signalized: HashSet<NodeId>,
+    stops: HashSet<(SegId, bool)>,
+    all_way: HashSet<(NodeId, bool)>,
+}
+
+fn signs(graph: &RoadGraph, ctx: &Context, osm: &Osm) -> Signs {
+    let mut signs = Signs {
+        signalized: HashSet::new(),
+        stops: HashSet::new(),
+        all_way: HashSet::new(),
+    };
     for (&id, node) in &osm.nodes {
         match node.tags.get("highway").map(String::as_str) {
             Some("traffic_signals") => {
                 for (n, _) in targets(graph, ctx, osm, id, "traffic_signals:direction") {
-                    signalized.insert(n);
+                    signs.signalized.insert(n);
                 }
             }
             Some("stop") => {
@@ -67,10 +78,10 @@ pub fn assign(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
                 for (n, approach) in targets(graph, ctx, osm, id, "direction") {
                     match approach {
                         Some(a) if !all => {
-                            stops.insert(a);
+                            signs.stops.insert(a);
                         }
                         _ => {
-                            all_way.insert((n, all));
+                            signs.all_way.insert((n, all));
                         }
                     }
                 }
@@ -78,7 +89,82 @@ pub fn assign(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
             _ => {}
         }
     }
+    signs
+}
 
+/// The approaches into node `n` that stop at a line: all of them at a
+/// signal, else those with a stop sign. The flag says it has a signal.
+fn stopped(
+    graph: &RoadGraph,
+    signs: &Signs,
+    n: NodeId,
+    apps: &[Approach],
+) -> (bool, Vec<(SegId, bool)>) {
+    let entering: Vec<&Approach> = apps.iter().filter(|a| !a.lanes_in.is_empty()).collect();
+    let every = || entering.iter().map(|a| (a.seg, a.at_to)).collect();
+    if signs.signalized.contains(&n) && apps.len() > 1 {
+        return (true, every());
+    }
+    let rank = |a: &Approach| ways::rank(graph.segments[a.seg as usize].class);
+    let top = apps.iter().map(rank).max().unwrap_or(0);
+    let alike = apps.iter().all(|a| rank(a) == top);
+    let all_way = &signs.all_way;
+    // A sign on the node itself: all-way when tagged so or when the roads are
+    // alike, else it stops the smaller roads.
+    if all_way.contains(&(n, true)) || all_way.contains(&(n, false)) && alike {
+        return (false, every());
+    }
+    let mut stopped: Vec<(SegId, bool)> = entering
+        .iter()
+        .map(|a| (a.seg, a.at_to))
+        .filter(|a| signs.stops.contains(a))
+        .collect();
+    if all_way.contains(&(n, false)) {
+        stopped.extend(
+            entering
+                .iter()
+                .filter(|a| rank(a) < top)
+                .map(|a| (a.seg, a.at_to)),
+        );
+    }
+    (false, stopped)
+}
+
+/// Meters a stop line stands back from where a road meets its intersection.
+const STOP_BACK: f64 = street::CROSSWALK + street::STOP_GAP;
+/// Lane a stop line leaves at least, for a car to wait on.
+const STOP_KEEP: f64 = 6.0;
+
+/// Ends the lanes into signals and stop signs at their stop line, short of
+/// the crosswalk, where they are long enough.
+pub fn stop_lines(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
+    let signs = signs(graph, ctx, osm);
+    for n in 0..graph.nodes.len() as NodeId {
+        if graph.nodes[n as usize].control == Control::Closure {
+            continue;
+        }
+        let apps = approaches(graph, ctx, n);
+        for (s, at_to) in stopped(graph, &signs, n, &apps).1 {
+            let segment = &graph.segments[s as usize];
+            let side = if at_to {
+                segment.lanes_fwd.clone()
+            } else {
+                segment.lanes_back.clone()
+            };
+            for l in side {
+                let lane = &mut graph.lanes[l as usize];
+                let back = STOP_BACK.min(f64::from(lane.length) - STOP_KEEP);
+                if back > 0.0 {
+                    lane.path = geom::shorten(&lane.path, back);
+                    lane.length = path_length(&lane.path);
+                }
+            }
+        }
+    }
+}
+
+pub fn assign(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
+    let signs = signs(graph, ctx, osm);
     let mut by_node: Vec<Vec<ConnId>> = vec![Vec::new(); graph.nodes.len()];
     for (c, conn) in graph.connections.iter().enumerate() {
         by_node[conn.node as usize].push(c as ConnId);
@@ -86,31 +172,12 @@ pub fn assign(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
     let mut signals_at = Vec::new();
     for n in 0..graph.nodes.len() as NodeId {
         let apps = approaches(graph, ctx, n);
-        if signalized.contains(&n) && apps.len() > 1 {
+        let (signal, stopped) = stopped(graph, &signs, n, &apps);
+        if signal {
             signals_at.push(n);
             continue;
         }
         let entering: Vec<&Approach> = apps.iter().filter(|a| !a.lanes_in.is_empty()).collect();
-        let rank = |a: &Approach| ways::rank(graph.segments[a.seg as usize].class);
-        let top = apps.iter().map(rank).max().unwrap_or(0);
-        let alike = apps.iter().all(|a| rank(a) == top);
-        let mut stopped: Vec<(SegId, bool)> = entering
-            .iter()
-            .map(|a| (a.seg, a.at_to))
-            .filter(|a| stops.contains(a))
-            .collect();
-        // A sign on the node itself: all-way when tagged so or when the roads are
-        // alike, else it stops the smaller roads.
-        if all_way.contains(&(n, true)) || all_way.contains(&(n, false)) && alike {
-            stopped = entering.iter().map(|a| (a.seg, a.at_to)).collect();
-        } else if all_way.contains(&(n, false)) {
-            stopped.extend(
-                entering
-                    .iter()
-                    .filter(|a| rank(a) < top)
-                    .map(|a| (a.seg, a.at_to)),
-            );
-        }
         let stuck = entering
             .iter()
             .flat_map(|a| &a.lanes_in)

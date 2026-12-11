@@ -308,6 +308,40 @@ pub fn crossing_node_pairs(g: &RoadGraph) -> usize {
     pairs.len()
 }
 
+/// Drive lanes that stop at a signal or stop sign, by where they end: at
+/// least `back` meters before their road meets the intersection, closer,
+/// or right at it.
+pub fn stop_lines(g: &RoadGraph, back: f64) -> [usize; 3] {
+    let mut out = [0; 3];
+    for lane in g.lanes.iter().filter(|l| l.kind == LaneKind::Drive) {
+        let segment = &g.segments[lane.segment as usize];
+        let (node, end) = match lane.forward {
+            true => (segment.to, segment.centerline[segment.centerline.len() - 1]),
+            false => (segment.from, segment.centerline[0]),
+        };
+        let signal = matches!(g.nodes[node as usize].control, Control::Signal(_));
+        if !signal
+            && !lane
+                .outgoing
+                .iter()
+                .any(|&c| g.connections[c as usize].stop)
+        {
+            continue;
+        }
+        let p = &lane.path;
+        let into = flat(p[p.len() - 1] - p[p.len() - 2]).normalize_or_zero();
+        let short = flat(end - p[p.len() - 1]).dot(into);
+        out[if short > back - 0.1 {
+            0
+        } else if short > 0.5 {
+            1
+        } else {
+            2
+        }] += 1;
+    }
+    out
+}
+
 /// Signal phases whose yellow is shorter than a car at its road's limit
 /// needs to stop, whose all red is shorter than it needs to clear a path
 /// straight across, or whose green is under 8 s, as (signal, phase).
