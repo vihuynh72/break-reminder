@@ -2,14 +2,22 @@
 //! intersection, lit from `Signal::light` at the current time.
 
 use super::{Palette, Roads};
-use bevy::{math::DVec3, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use pitstop_map::graph::{
     ConnId, Control, LaneId, Light, NodeId, RoadGraph, SegId, SignalId, Turn,
 };
+use pitstop_map::street;
 
 const POLE: f32 = 6.5;
 const HEAD: f32 = 5.6;
 const LAMP_SPACING: f32 = 0.38;
+/// A pole stands this far behind the curb, at least this far from the
+/// middle of a turning car's path.
+const BEHIND_CURB: f64 = 0.6;
+const TURNING: f64 = 2.5;
 
 /// A head over the arriving lanes, on a pole at the far right corner.
 pub struct Head {
@@ -68,14 +76,60 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
     let (last, before) = (path[path.len() - 1], path[path.len() - 2]);
     let ahead = (last - before).with_y(0.0).normalize();
     let right = DVec3::new(-ahead.z, 0.0, ahead.x);
+    // On the walk round the corner past the intersection on the drivers'
+    // right, as the street rule lays the curbs, a little behind the curb and
+    // clear of the roads there and of cars turning.
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let near = |p: DVec2, line: &[DVec3]| {
+        line.windows(2)
+            .map(|w| {
+                let (a, b) = (flat(w[0]), flat(w[1]));
+                let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+                p.distance(a + (b - a) * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let turns: Vec<&[DVec3]> = node
+        .segments
+        .iter()
+        .map(|&s| &graph.segments[s as usize])
+        .flat_map(|s| s.lanes_fwd.iter().chain(&s.lanes_back))
+        .flat_map(|&l| &graph.lanes[l as usize].outgoing)
+        .map(|&c| &graph.connections[c as usize])
+        .filter(|c| c.node == id)
+        .map(|c| c.path.as_slice())
+        .collect();
+    let clear = |p: DVec2| {
+        node.segments.iter().all(|&s| {
+            let s = &graph.segments[s as usize];
+            near(p, &s.centerline) > f64::from(s.width) / 2.0 + BEHIND_CURB / 2.0
+        }) && turns.iter().all(|path| near(p, path) > TURNING)
+    };
+    let corner = ahead + right;
+    let mut best: Option<(f64, DVec3)> = None;
+    for (curb, width) in street::corners(graph, id, &street::Walks::new(graph)) {
+        let Some(stations) = street::stations(&curb) else {
+            continue;
+        };
+        for (p, out) in stations {
+            let foot = p + out * BEHIND_CURB.min(width / 2.0);
+            let past = foot - end;
+            let score = (foot - node.pos).with_y(0.0).dot(corner);
+            let ahead_right = past.dot(ahead) > 0.0 && past.dot(right) > 0.0;
+            if ahead_right && best.is_none_or(|b| score > b.0) && clear(flat(foot)) {
+                best = Some((score, foot));
+            }
+        }
+    }
+    // Where no walk turns that corner, just past the road's edge.
     let across = 2.0 * (node.pos - end).dot(ahead);
-    let pole =
-        (end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0)).with_y(node.pos.y);
+    let edge = end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0);
+    let pole = best.map_or(edge, |b| b.1).with_y(node.pos.y);
     Some(Mast {
         pole,
         ahead,
         right,
-        reach: (pole - (last + ahead * across)).dot(right),
+        reach: (pole - last).dot(right),
         lane,
     })
 }
@@ -189,5 +243,53 @@ pub fn light(
         if material.0 != *wanted {
             material.0 = wanted.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use pitstop_map::fixtures::shaped_city;
+
+    #[test]
+    fn poles_stand_on_the_walk_with_arms_over_their_lanes() {
+        let graph = shaped_city(2);
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        let mut masts = 0;
+        for (id, node) in graph.nodes.iter().enumerate() {
+            if !matches!(node.control, Control::Signal(_)) {
+                continue;
+            }
+            for &s in &node.segments {
+                let Some(m) = mast(&graph, id as NodeId, s) else {
+                    continue;
+                };
+                masts += 1;
+                let p = flat(m.pole);
+                // Off every road, behind its curb.
+                for segment in &graph.segments {
+                    let d = segment
+                        .centerline
+                        .windows(2)
+                        .map(|w| {
+                            let (a, b) = (flat(w[0]), flat(w[1]));
+                            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                            p.distance(a + (b - a) * t)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    let half = f64::from(segment.width) / 2.0;
+                    assert!(d > half + 0.3, "pole {p} {d:.2} m from a road");
+                }
+                // Past the intersection on the drivers' right, the arm
+                // reaching left out over their lane.
+                let lane = &graph.lanes[m.lane as usize].path;
+                let end = lane[lane.len() - 1];
+                assert!((m.pole - end).dot(m.ahead) > 0.0 && m.reach > 0.0, "{p}");
+                let head = m.pole - m.right * m.reach;
+                assert!((head - end).dot(m.right).abs() < 0.01);
+            }
+        }
+        assert_eq!(masts, 4);
     }
 }
