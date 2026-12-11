@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod fetch;
+pub mod roads;
 pub mod sources;
 pub mod terrain;
 pub mod tiles;
