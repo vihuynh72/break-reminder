@@ -1,7 +1,7 @@
 //! The road graph with the lookups drivers need: lengths along paths,
 //! points on them, speed limits, and where a car's box sits.
 
-use crate::vehicle::{Blinker, Edge, Vehicle};
+use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{path_length, ConnId, Control, LaneId, RoadGraph, Turn};
 use std::sync::Arc;
@@ -108,28 +108,58 @@ impl Net {
         }
     }
 
+    pub fn to(&self, c: ConnId) -> LaneId {
+        self.g.connections[c as usize].to
+    }
+
+    /// The edges after a car's current one along its route.
+    pub fn upcoming<'a>(&'a self, d: &'a Driver) -> impl Iterator<Item = Edge> + 'a {
+        let first = match d.edge {
+            Edge::Conn(c) => Some(Edge::Lane(self.to(c))),
+            Edge::Lane(_) => None,
+        };
+        let rest = d.route.iter();
+        first
+            .into_iter()
+            .chain(rest.flat_map(|&c| [Edge::Conn(c), Edge::Lane(self.to(c))]))
+    }
+
     /// Places a car's box from its spot on the graph: the front on the path
     /// at `s`, the rear on the path a car's length behind.
     pub fn pose(&self, v: &mut Vehicle) {
         let d = &v.d;
         let (front, _) = self.at(d.edge, d.s);
-        let rear_s = d.s - f64::from(v.length);
-        let rear = match d.prev {
-            Some(p) if rear_s < 0.0 => self.at(p, self.len(p) + rear_s).0,
-            _ => self.at(d.edge, rear_s).0,
-        };
+        let (mut edge, mut rear_s) = (d.edge, d.s - f64::from(v.length));
+        for &past in d.trail.iter().map_while(|e| e.as_ref()) {
+            if rear_s >= 0.0 {
+                break;
+            }
+            edge = past;
+            rear_s += self.len(past);
+        }
+        let rear = self.at(edge, rear_s).0;
         v.pos = (front + rear) / 2.0 + d.offset;
         v.yaw = yaw_of(front - rear);
         v.braking = d.acc < -0.5 || v.speed < 0.2;
-        let turn = match d.edge {
-            Edge::Lane(_) if self.len(d.edge) - d.s < 40.0 => d.next,
-            Edge::Conn(c) => Some(c),
-            Edge::Lane(_) => None,
+        // Signal the first turn within 40 m.
+        let mut turn = match d.edge {
+            Edge::Conn(c) => self.g.connections[c as usize].turn,
+            Edge::Lane(_) => Turn::Straight,
         };
-        v.signal = match turn.map(|c| self.g.connections[c as usize].turn) {
-            Some(Turn::Left | Turn::UTurn) => Blinker::Left,
-            Some(Turn::Right) => Blinker::Right,
-            _ => Blinker::Off,
+        let mut dist = self.len(d.edge) - d.s;
+        for e in self.upcoming(d) {
+            if turn != Turn::Straight || dist > 40.0 {
+                break;
+            }
+            if let Edge::Conn(c) = e {
+                turn = self.g.connections[c as usize].turn;
+            }
+            dist += self.len(e);
+        }
+        v.signal = match turn {
+            Turn::Left | Turn::UTurn => Blinker::Left,
+            Turn::Right => Blinker::Right,
+            Turn::Straight => Blinker::Off,
         };
         if d.from_lane.is_some() {
             let right = DVec3::new(rear.z - front.z, 0.0, front.x - rear.x);

@@ -35,7 +35,7 @@ impl TrafficSim {
                 return true;
             };
             let other = self.car(e);
-            let (Some(theirs), Some(k)) = (other.d.stopped_at, other.d.next) else {
+            let (Some(theirs), Some(k)) = (other.d.stopped_at, other.d.next()) else {
                 return true;
             };
             let earlier = (theirs, other.id) < (mine, me.id);
@@ -73,7 +73,7 @@ impl TrafficSim {
                 let other = self.car(e);
                 let eta = (len - e.s) / other.speed.max(2.0);
                 let red = signal.is_some_and(|s| s.light(p, t + eta) == Light::Red);
-                other.d.next != Some(p) || red || eta > accept
+                other.d.next() != Some(p) || red || eta > accept
             })
     }
 }

@@ -3,6 +3,7 @@
 use crate::personality::Personality;
 use glam::DVec3;
 use pitstop_map::graph::{ConnId, LaneId};
+use std::collections::VecDeque;
 
 /// The body style, which sets the size of the box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +66,11 @@ pub(crate) struct Driver {
     pub edge: Edge,
     /// How far the front bumper is along the edge's path.
     pub s: f64,
-    /// The edge before, where the rear may still be.
-    pub prev: Option<Edge>,
-    /// The connection to take at the end of the lane.
-    pub next: Option<ConnId>,
+    /// The edges just driven, latest first, where the rear may still be.
+    pub trail: [Option<Edge>; 4],
+    /// The connections ahead in order. The first is at the end of the lane
+    /// the car is on, or of the lane it is heading for.
+    pub route: VecDeque<ConnId>,
     /// The connection this car has reserved through an intersection.
     pub held: Option<ConnId>,
     /// When the car came to a stop at its stop line.
@@ -87,4 +89,11 @@ pub(crate) struct Driver {
     pub from_lane: Option<LaneId>,
     /// Sliding after a bump: its velocity, then seconds left to wait once stopped.
     pub bumped: Option<(DVec3, f64)>,
+}
+
+impl Driver {
+    /// The connection at the end of the lane the car is on.
+    pub fn next(&self) -> Option<ConnId> {
+        self.route.front().copied()
+    }
 }

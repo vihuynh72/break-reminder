@@ -35,7 +35,7 @@ pub(crate) fn place(
     next: Option<ConnId>,
 ) -> u32 {
     let id = sim.add(lane, s, speed, Kind::Sedan, me);
-    sim.vehicles.last_mut().unwrap().d.next = next;
+    sim.vehicles.last_mut().unwrap().d.route = next.into_iter().collect();
     id
 }
 

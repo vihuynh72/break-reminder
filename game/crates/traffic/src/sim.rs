@@ -1,7 +1,7 @@
 //! The simulation: who is on which edge, car following, and moving every
 //! car one step.
 
-use crate::idm::{self, S0};
+use crate::idm::{self, B_COMF, S0};
 use crate::net::{pick_next, Net};
 use crate::personality::Personality;
 use crate::spawn::Spawner;
@@ -9,10 +9,17 @@ use crate::vehicle::{Blinker, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
 use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// How far ahead a driver looks for other cars, in meters.
 const LOOK: f64 = 150.0;
+
+/// How far ahead a car at `v` m/s must see: twice its comfortable stopping
+/// distance and then some.
+pub(crate) fn horizon(v: f64) -> f64 {
+    50.0 + v * v / B_COMF
+}
 
 /// Marks an index entry that stands for a car still leaving its old lane.
 const GHOST: u32 = 1 << 31;
@@ -82,6 +89,7 @@ impl TrafficSim {
         self.events.clear();
         self.steps += 1;
         self.maintain(player, hour);
+        self.plan();
         self.build_index();
         for i in 0..self.vehicles.len() {
             self.decide(i, t, player);
@@ -102,15 +110,16 @@ impl TrafficSim {
         me: Personality,
     ) -> u32 {
         let (length, width) = kind.size();
-        let next = pick_next(&self.net, &mut self.rng, lane);
+        let mut route = VecDeque::with_capacity(8);
+        route.extend(pick_next(&self.net, &mut self.rng, lane));
         let id = self.next_id;
         self.next_id += 1;
         let d = Driver {
             me,
             edge: Edge::Lane(lane),
             s,
-            prev: None,
-            next,
+            trail: [None; 4],
+            route,
             held: None,
             stopped_at: None,
             acc: 0.0,
@@ -143,6 +152,37 @@ impl TrafficSim {
             self.holders[c as usize] -= 1;
         }
         self.vehicles.swap_remove(i);
+    }
+
+    /// Picks connections ahead until every car's route reaches past all it
+    /// must see.
+    fn plan(&mut self) {
+        let Self {
+            vehicles, net, rng, ..
+        } = self;
+        for v in vehicles.iter_mut() {
+            let want = horizon(v.speed) + 30.0;
+            let d = &mut v.d;
+            let (mut dist, mut last) = match d.edge {
+                Edge::Lane(l) => (net.len(d.edge) - d.s, l),
+                Edge::Conn(c) => (
+                    net.len(d.edge) - d.s + net.len(Edge::Lane(net.to(c))),
+                    net.to(c),
+                ),
+            };
+            for &c in &d.route {
+                last = net.to(c);
+                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
+            }
+            while dist < want && d.route.len() < 64 {
+                let Some(c) = pick_next(net, rng, last) else {
+                    break;
+                };
+                d.route.push_back(c);
+                last = net.to(c);
+                dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
+            }
+        }
     }
 
     fn build_index(&mut self) {
@@ -227,7 +267,7 @@ impl TrafficSim {
                 break;
             }
             edge = match edge {
-                Edge::Lane(_) => match d.next {
+                Edge::Lane(_) => match d.next() {
                     Some(c) => Edge::Conn(c),
                     None => break,
                 },
@@ -264,7 +304,7 @@ impl TrafficSim {
     pub(crate) fn desired(&self, v: &Vehicle) -> f64 {
         let d = &v.d;
         let v0 = self.net.limit(d.edge) * d.me.speed;
-        match (d.edge, d.next) {
+        match (d.edge, d.next()) {
             (Edge::Conn(c), _) => v0.min(self.net.v_turn[c as usize]),
             (Edge::Lane(_), Some(c)) => {
                 let to_end = (self.net.len(d.edge) - d.s).max(0.0);
@@ -327,7 +367,6 @@ impl TrafficSim {
         let Self {
             vehicles,
             net,
-            rng,
             holders,
             ..
         } = self;
@@ -347,23 +386,22 @@ impl TrafficSim {
         d.s += ds;
         while d.s > net.len(d.edge) {
             let over = d.s - net.len(d.edge);
-            match d.edge {
-                Edge::Lane(_) => {
-                    let Some(c) = d.next.take() else {
+            let next = match d.edge {
+                Edge::Lane(_) => match d.route.pop_front() {
+                    Some(c) => Edge::Conn(c),
+                    None => {
                         d.s = net.len(d.edge);
                         break;
-                    };
-                    d.prev = Some(d.edge);
-                    d.edge = Edge::Conn(c);
-                    d.stopped_at = None;
-                }
-                Edge::Conn(c) => {
-                    let to = net.g.connections[c as usize].to;
-                    d.prev = Some(d.edge);
-                    d.edge = Edge::Lane(to);
-                    d.next = pick_next(net, rng, to);
-                }
+                    }
+                },
+                Edge::Conn(c) => Edge::Lane(net.to(c)),
+            };
+            if let Edge::Conn(_) = next {
+                d.stopped_at = None;
             }
+            d.trail.rotate_right(1);
+            d.trail[0] = Some(d.edge);
+            d.edge = next;
             d.s = over;
         }
         // Ease back onto the path after a lane change or a bump.
