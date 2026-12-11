@@ -4,6 +4,8 @@ pub mod cache;
 pub mod cover;
 pub mod fetch;
 pub mod kinds;
+#[cfg(test)]
+mod picture;
 pub mod roads;
 pub mod sources;
 pub mod terrain;
