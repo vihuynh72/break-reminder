@@ -15,6 +15,7 @@ mod terrain;
 use crate::origin::WorldPos;
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::VisibilityRange,
     light::NotShadowCaster,
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
@@ -84,10 +85,28 @@ pub struct Roads(pub Arc<RoadGraph>);
 /// The materials of each part of a tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
+    /// The ground from every height sample, near the camera.
     Terrain,
+    /// The ground from fewer samples, further out.
+    FarTerrain,
     Road,
     Marking,
     Building,
+}
+
+/// Tiles whose middle is nearer the camera than this draw their near
+/// terrain, so the ground within about 350 m always has every sample.
+const NEAR_TERRAIN: f32 = 700.0;
+
+impl Part {
+    /// How far from the camera this part shows, measured to the tile's middle.
+    fn range(self) -> Option<VisibilityRange> {
+        match self {
+            Part::Terrain => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
+            Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -164,7 +183,7 @@ impl Palette {
 
     fn material(&self, part: Part) -> Handle<StandardMaterial> {
         match part {
-            Part::Terrain => self.terrain.clone(),
+            Part::Terrain | Part::FarTerrain => self.terrain.clone(),
             Part::Road => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Building => self.building.clone(),
@@ -172,7 +191,9 @@ impl Palette {
     }
 }
 
-/// A tile's meshes, built on the worker thread, relative to its north-west corner.
+/// A tile's meshes, built on the worker thread. Its meshes are relative to
+/// its middle, where their distance from the camera is measured; its props
+/// and signals to its north-west corner.
 pub struct BuiltTile {
     meshes: Vec<(Part, Mesh)>,
     props: props::Props,
@@ -212,6 +233,9 @@ pub fn corner((tx, tz): TileId) -> DVec3 {
     DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE
 }
 
+/// From a tile's north-west corner to its middle.
+const MIDDLE: DVec3 = DVec3::new(TILE_SIZE / 2.0, 0.0, TILE_SIZE / 2.0);
+
 /// Builds one tile's meshes. Runs on the worker thread.
 fn build(
     source: &dyn WorldSource,
@@ -228,14 +252,19 @@ fn build(
             meshes.push((part, mesh));
         }
     };
-    add(Part::Terrain, terrain::build(&tile.terrain, corner));
-    let mut road = Geometry::new(corner);
+    let middle = corner + MIDDLE;
+    for (part, step) in [(Part::Terrain, 1), (Part::FarTerrain, terrain::FAR_STEP)] {
+        let mut ground = Geometry::new(middle);
+        terrain::build(&mut ground, &tile.terrain, corner, step);
+        add(part, ground);
+    }
+    let mut road = Geometry::new(middle);
     roads::build(&mut road, graph, segments, nodes);
     add(Part::Road, road);
-    let mut paint = Geometry::new(corner);
+    let mut paint = Geometry::new(middle);
     markings::build(&mut paint, graph, segments);
     add(Part::Marking, paint);
-    let mut walls = Geometry::new(corner);
+    let mut walls = Geometry::new(middle);
     buildings::build(&mut walls, &tile.buildings);
     add(Part::Building, walls);
     Some(BuiltTile {
@@ -264,10 +293,17 @@ fn spawn(
         let mut entity = commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(palette.material(part)),
+            Transform::from_translation(MIDDLE.as_vec3()),
             ChildOf(root),
         ));
+        if let Some(range) = part.range() {
+            entity.insert(range);
+        }
         // Flat on the ground: nothing to shade.
-        if matches!(part, Part::Terrain | Part::Road | Part::Marking) {
+        if matches!(
+            part,
+            Part::Terrain | Part::FarTerrain | Part::Road | Part::Marking
+        ) {
             entity.insert(NotShadowCaster);
         }
     }
@@ -276,7 +312,7 @@ fn spawn(
     root
 }
 
-/// Triangles under construction, stored relative to a tile corner.
+/// Triangles under construction, stored relative to a point of the tile.
 pub struct Geometry {
     corner: DVec3,
     positions: Vec<[f32; 3]>,
