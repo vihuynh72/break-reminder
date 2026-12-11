@@ -5,6 +5,7 @@
 //! takes its look from a [`Finish`] through the facade material, so a
 //! landmark stands in the same light as the buildings around it.
 
+use crate::street_names::signs;
 use crate::world::buildings::{self, Kind, Wall};
 use crate::world::facade::{tag, Surface};
 use crate::world::shape::triangulate;
@@ -18,6 +19,10 @@ use std::f64::consts::TAU;
 /// Solids that start at the ground reach this far below it, to meet
 /// sloping ground.
 pub const SINK: f64 = 1.0;
+/// Width of a letter's strokes, in letter heights: cut letters are finer
+/// than a street sign's.
+const STROKE: f64 = 0.12;
+
 /// How a surface looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Finish {
@@ -230,10 +235,277 @@ impl Shapes {
         }
     }
 
+    /// A dome over its circle, closed underneath.
+    pub fn dome(&mut self, dome: &Dome, finish: Finish) {
+        let n = sides(dome.radius);
+        let rings = (n / 4).max(3);
+        let sphere = Sphere::new(self.origin, dome);
+        let color = finish.tag(dome.base + dome.rise);
+        let crown = self.vertex(sphere.at(0.0, 0.0), Vec3::Y, color);
+        let mut above: Vec<u32> = Vec::new();
+        for k in 1..=rings {
+            let polar = sphere.lowest * k as f64 / rings as f64;
+            let row: Vec<u32> = (0..n)
+                .map(|j| {
+                    let p = sphere.at(polar, TAU * j as f64 / n as f64);
+                    let normal = (p - sphere.center).normalize().as_vec3();
+                    self.vertex(p, normal, color)
+                })
+                .collect();
+            for j in 0..n {
+                let next = (j + 1) % n;
+                if k == 1 {
+                    self.geometry.triangle(crown, row[next], row[j]);
+                } else {
+                    self.geometry
+                        .quad([row[next], row[j], above[j], above[next]]);
+                }
+            }
+            above = row;
+        }
+        self.disk(dome.center, dome.radius, dome.base, n, finish.plain());
+    }
+
+    /// `count` ribs `width` m wide standing `depth` m proud of a dome, from
+    /// its foot to near its crown.
+    pub fn ribs(&mut self, dome: &Dome, count: usize, [width, depth]: [f64; 2], finish: Finish) {
+        let sphere = Sphere::new(self.origin, dome);
+        let rings = (sides(dome.radius) / 4).max(3);
+        // Ribs stop where they would crowd each other at the crown.
+        let top = (width * count as f64 / TAU / sphere.radius).min(sphere.lowest / 2.0);
+        for r in 0..count {
+            let bearing = TAU * r as f64 / count as f64;
+            let sections: Vec<[DVec3; 4]> = (0..=rings)
+                .map(|k| {
+                    let polar = top + (sphere.lowest - top) * k as f64 / rings as f64;
+                    let half = width / 2.0 / (sphere.radius * polar.sin());
+                    let p = |d: f64, b: f64| {
+                        let q = sphere.at(polar, bearing + b);
+                        sphere.center + (q - sphere.center) * (1.0 + d / sphere.radius)
+                    };
+                    [
+                        p(-0.05, -half),
+                        p(depth, -half),
+                        p(depth, half),
+                        p(-0.05, half),
+                    ]
+                })
+                .collect();
+            self.loft(&sections, finish.tag(dome.base + dome.rise));
+        }
+    }
+
+    /// A cone or a spire of `sides` faces on a circle at `base` m, rising
+    /// `rise` m to a point.
+    pub fn cone(
+        &mut self,
+        center: [f64; 2],
+        radius: f64,
+        base: f64,
+        rise: f64,
+        sides: usize,
+        finish: Finish,
+    ) {
+        let (sides, o) = (sides.max(3), self.origin);
+        let apex = o + DVec3::new(center[0], base + rise, center[1]);
+        let rim = |j: usize| {
+            let [x, z] = point(center, radius, 360.0 * j as f64 / sides as f64);
+            o + DVec3::new(x, base, z)
+        };
+        let color = finish.tag(base + rise);
+        for j in 0..sides {
+            self.face(&[apex, rim(j + 1), rim(j)], color);
+        }
+        self.disk(center, radius, base, sides, finish.plain());
+    }
+
+    /// A block `size` = [length, width] m centered on `center` with its
+    /// length along `bearing`, walls up to `eave` m under a roof whose ridge
+    /// runs its length at `ridge` m, with gables at its ends.
+    pub fn gabled(
+        &mut self,
+        center: [f64; 2],
+        size: [f64; 2],
+        bearing: f64,
+        [eave, ridge]: [f64; 2],
+        walls: Finish,
+        roof: Finish,
+    ) {
+        self.pitched(center, size, bearing, [eave, ridge], [walls, roof], false);
+    }
+
+    /// As [`Shapes::gabled`], with the roof also sloping down to the ends.
+    pub fn hipped(
+        &mut self,
+        center: [f64; 2],
+        size: [f64; 2],
+        bearing: f64,
+        [eave, ridge]: [f64; 2],
+        walls: Finish,
+        roof: Finish,
+    ) {
+        self.pitched(center, size, bearing, [eave, ridge], [walls, roof], true);
+    }
+
+    fn pitched(
+        &mut self,
+        center: [f64; 2],
+        [length, width]: [f64; 2],
+        bearing: f64,
+        [eave, ridge]: [f64; 2],
+        [walls, roof]: [Finish; 2],
+        hipped: bool,
+    ) {
+        let o = self.origin;
+        let (length, width, bearing) = if length >= width {
+            (length, width, bearing)
+        } else {
+            (width, length, bearing + 90.0)
+        };
+        let corners: Vec<DVec2> = rect(center, [length, width], bearing)
+            .iter()
+            .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
+            .collect();
+        let corners = buildings::clean(&corners);
+        let bottom = o.y - SINK;
+        let wall = Wall {
+            bottom,
+            base: o.y,
+            bay: walls.bay(),
+            color: walls.tag(eave),
+            plain: walls.plain(),
+        };
+        buildings::walls(
+            &mut self.geometry,
+            &corners,
+            &wall,
+            |_| o.y + eave,
+            |_, _| Vec::new(),
+        );
+        // Each eave rises to the nearer end of the ridge, or to both; a gable
+        // end is wall up to the ridge.
+        let run = if hipped { length - width } else { length } / 2.0;
+        let ridge_ends = [-run, run].map(|s| {
+            let p = DVec2::from(center) + dir(bearing) * s;
+            o + DVec3::new(p.x, ridge, p.y)
+        });
+        let near = |p: DVec2| {
+            *ridge_ends
+                .iter()
+                .min_by(|a, b| a.xz().distance(p).total_cmp(&b.xz().distance(p)))
+                .expect("two ends")
+        };
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let (ra, rb) = (near(a), near(b));
+            let at = |p: DVec2| DVec3::new(p.x, o.y + eave, p.y);
+            if ra != rb {
+                self.face(&[at(a), at(b), rb, ra], roof.tag(ridge));
+            } else {
+                let finish = if hipped { roof } else { walls };
+                self.face(&[at(a), at(b), ra], finish.tag(eave));
+            }
+        }
+        self.cap(&corners, bottom, walls.plain(), false);
+    }
+
+    /// A tower of stacked blocks centered on `center` with sides along
+    /// `bearing`: each tier, [length, width, top], rises from the last.
+    pub fn setback(
+        &mut self,
+        center: [f64; 2],
+        bearing: f64,
+        tiers: &[[f64; 3]],
+        walls: Finish,
+        top: Finish,
+    ) {
+        let mut from = 0.0;
+        for &[length, width, to] in tiers {
+            self.extrude(
+                &rect(center, [length, width], bearing),
+                from,
+                to,
+                walls,
+                top,
+            );
+            from = to;
+        }
+    }
+
     /// Round columns `size` m across at each point, from `from` to `to` m up.
     pub fn columns(&mut self, points: &[[f64; 2]], size: f64, from: f64, to: f64, finish: Finish) {
         for &p in points {
             self.extrude(&circle(p, size / 2.0, 8), from, to, finish, finish);
+        }
+    }
+
+    /// Columns `size` m across about `spacing` m apart along an open
+    /// `path`, carrying a beam `beam` m deep whose top is `height` m up.
+    pub fn colonnade(
+        &mut self,
+        path: &[[f64; 2]],
+        spacing: f64,
+        size: f64,
+        [height, beam]: [f64; 2],
+        finish: Finish,
+    ) {
+        self.columns(&stations(path, spacing), size, 0.0, height - beam, finish);
+        self.extrude(&band(path, size), height - beam, height, finish, finish);
+    }
+
+    /// A panel `size` = [width, height, depth] m standing on its bottom
+    /// middle `at` = [x, y, z], its face toward `facing`, with `text` in
+    /// capitals `letter` m tall across its middle.
+    pub fn sign(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        [width, height, depth]: [f64; 3],
+        text: &str,
+        letter: f64,
+        [panel, ink]: [Finish; 2],
+    ) {
+        let [x, y, z] = at;
+        let outline = rect([x, z], [width, depth], facing + 90.0);
+        self.extrude(&outline, y, y + height, panel, panel);
+        let out = dir(facing);
+        let right = dir(facing - 90.0);
+        let normal = Vec3::new(out.x as f32, 0.0, out.y as f32);
+        let face =
+            self.origin + DVec3::new(x, y, z) + (out * (depth / 2.0 + 0.01)).extend(0.0).xzy();
+        let place = |u: f64, v: f64| face + (right * u).extend(0.0).xzy() + DVec3::Y * v;
+        let total: f64 = text
+            .chars()
+            .map(|c| f64::from(signs::advance(c)))
+            .sum::<f64>()
+            * letter;
+        let (mut u, base) = (-total / 2.0, (height - letter) / 2.0);
+        let color = ink.tag(0.0);
+        let half = STROKE * letter / 2.0;
+        for c in text.chars() {
+            let (stroke_width, lines) = signs::strokes(c.to_ascii_uppercase());
+            let advance = f64::from(signs::advance(c));
+            let left = u + (advance - f64::from(stroke_width)) / 2.0 * letter;
+            for line in &lines {
+                let points: Vec<DVec2> = line
+                    .iter()
+                    .map(|p| {
+                        let v = STROKE / 2.0 + f64::from(p.y) * (1.0 - STROKE);
+                        DVec2::new(left + f64::from(p.x) * letter, base + v * letter)
+                    })
+                    .collect();
+                for w in points.windows(2) {
+                    let d = (w[1] - w[0]).normalize_or(DVec2::X) * half;
+                    let n = d.perp();
+                    let corners = [w[0] - d - n, w[1] + d - n, w[1] + d + n, w[0] - d + n];
+                    let quad = corners.map(|q| {
+                        let p = place(q.x, q.y);
+                        self.geometry.vertex(p, normal, Vec2::ZERO, color)
+                    });
+                    self.geometry.quad(quad);
+                }
+            }
+            u += advance * letter;
         }
     }
 
@@ -280,6 +552,91 @@ impl Shapes {
                 self.geometry.triangle(a, c, b);
             }
         }
+    }
+
+    /// The flat foot of a dome or cone of `n` sides, facing down.
+    fn disk(&mut self, center: [f64; 2], radius: f64, base: f64, n: usize, color: Color) {
+        let o = self.origin;
+        let m = self.vertex(
+            o + DVec3::new(center[0], base, center[1]),
+            Vec3::NEG_Y,
+            color,
+        );
+        let rim: Vec<u32> = circle(center, radius, n)
+            .into_iter()
+            .map(|[x, z]| self.vertex(o + DVec3::new(x, base, z), Vec3::NEG_Y, color))
+            .collect();
+        for j in 0..n {
+            self.geometry.triangle(m, rim[j], rim[(j + 1) % n]);
+        }
+    }
+
+    /// A closed tube through cross sections of four corners each, all
+    /// running the same way round, shaded flat.
+    fn loft(&mut self, sections: &[[DVec3; 4]], color: Color) {
+        let mut faces: Vec<Vec<DVec3>> = Vec::new();
+        for w in sections.windows(2) {
+            for k in 0..4 {
+                let j = (k + 1) % 4;
+                faces.push(vec![w[0][k], w[0][j], w[1][j], w[1][k]]);
+            }
+        }
+        let (first, last) = (sections[0], sections[sections.len() - 1]);
+        faces.push(first.iter().rev().copied().collect());
+        faces.push(last.to_vec());
+        // Whichever way the sections run, turn the faces to look out.
+        let volume: f64 = faces
+            .iter()
+            .flat_map(|f| (1..f.len() - 1).map(move |k| f[0].dot(f[k].cross(f[k + 1]))))
+            .sum();
+        for mut f in faces {
+            if volume < 0.0 {
+                f.reverse();
+            }
+            self.face(&f, color);
+        }
+    }
+}
+
+/// A dome: part of a sphere standing on a circle of `radius` m at `base` m
+/// up, rising `rise` m above it. Rising more than its radius, it bulges
+/// past the circle.
+#[derive(Clone, Copy, Debug)]
+pub struct Dome {
+    pub center: [f64; 2],
+    pub radius: f64,
+    pub base: f64,
+    pub rise: f64,
+}
+
+/// A dome's sphere in world meters: its middle, its radius and the angle
+/// from straight up to the dome's foot.
+struct Sphere {
+    center: DVec3,
+    radius: f64,
+    lowest: f64,
+}
+
+impl Sphere {
+    fn new(origin: DVec3, dome: &Dome) -> Self {
+        let Dome {
+            center,
+            radius,
+            base,
+            rise,
+        } = *dome;
+        let big = (radius * radius + rise * rise) / (2.0 * rise);
+        Self {
+            center: origin + DVec3::new(center[0], base + rise - big, center[1]),
+            radius: big,
+            lowest: ((big - rise) / big).clamp(-1.0, 1.0).acos(),
+        }
+    }
+
+    /// The point `polar` radians from the top at a bearing in radians.
+    fn at(&self, polar: f64, bearing: f64) -> DVec3 {
+        let flat = DVec2::new(bearing.sin(), -bearing.cos()) * self.radius * polar.sin();
+        self.center + DVec3::new(flat.x, self.radius * polar.cos(), flat.y)
     }
 }
 
@@ -427,7 +784,18 @@ pub(super) mod tests {
         ];
         let reversed: Vec<[f64; 2]> = l.iter().rev().copied().collect();
         let arch = arc([0.0, 0.0], 30.0, [200.0, 340.0], 7);
-        let o = [0.0, 0.0];
+        let (o, roof) = ([0.0, 0.0], Finish::Roof(0));
+        let shallow = Dome {
+            center: o,
+            radius: 15.0,
+            base: 10.0,
+            rise: 5.0,
+        };
+        let bulging = Dome {
+            rise: 16.0,
+            ..shallow
+        };
+        let tiers = [[30.0, 20.0, 40.0], [20.0, 14.0, 60.0], [8.0, 8.0, 70.0]];
         let check = |name: &str, build: &dyn Fn(&mut Shapes)| {
             let mut s = shapes();
             build(&mut s);
@@ -441,9 +809,57 @@ pub(super) mod tests {
             s.cylinder(o, 15.0, 0.0, 12.0, WINDOWS, PAINT)
         });
         check("ring", &|s| s.ring(o, [16.0, 17.5], 10.0, 12.0, PAINT));
+        check("shallow dome", &|s| s.dome(&shallow, PAINT));
+        check("bulging dome", &|s| s.dome(&bulging, PAINT));
+        check("ribs", &|s| s.ribs(&bulging, 12, [0.4, 0.3], PAINT));
+        check("spire", &|s| s.cone(o, 3.0, 40.0, 20.0, 4, PAINT));
+        check("cone", &|s| s.cone(o, 8.0, 10.0, 6.0, 24, PAINT));
+        check("gabled", &|s| {
+            s.gabled([5.0, 5.0], [12.0, 8.0], 30.0, [6.0, 9.0], WINDOWS, roof)
+        });
+        check("gabled across", &|s| {
+            s.gabled(o, [6.0, 14.0], 0.0, [5.0, 8.0], PAINT, roof)
+        });
+        check("hipped", &|s| {
+            s.hipped(o, [20.0, 10.0], 75.0, [8.0, 11.0], PAINT, roof)
+        });
+        check("pyramid", &|s| {
+            s.hipped(o, [10.0, 10.0], 0.0, [8.0, 11.0], PAINT, roof)
+        });
+        check("setback", &|s| s.setback(o, 20.0, &tiers, WINDOWS, PAINT));
+        check("colonnade", &|s| {
+            s.colonnade(&arch, 4.0, 0.6, [8.0, 1.0], PAINT)
+        });
         check("fin", &|s| {
             s.extrude(&band(&arch, 0.3), 20.0, 20.25, PAINT, PAINT)
         });
+    }
+
+    #[test]
+    fn letters_lie_on_the_face_of_the_sign() {
+        let mut s = shapes();
+        s.sign(
+            [0.0, 0.0, 0.0],
+            90.0,
+            [6.0, 1.0, 0.8],
+            "CITY HALL",
+            0.4,
+            [PAINT, PAINT],
+        );
+        let g = &s.geometry;
+        // The panel's four walls and two caps take 24 corners; the rest is
+        // lettering.
+        let panel = 24;
+        let letters = &g.positions[panel..];
+        assert!(letters.len() > 4 * 20, "{}", letters.len());
+        let corner = Vec3::new(256.0, 0.0, -256.0);
+        for (p, n) in letters.iter().zip(&g.normals[panel..]) {
+            let p = Vec3::from(*p) + corner - Vec3::new(300.0, 25.0, -200.0);
+            // Facing east, just proud of the panel's east face, within it.
+            assert!(Vec3::from(*n).distance(Vec3::X) < 1e-6, "{n:?}");
+            assert!((p.x - 0.41).abs() < 1e-3, "{p}");
+            assert!(p.z.abs() < 3.0 && p.y > 0.2 && p.y < 0.8, "{p}");
+        }
     }
 
     #[test]
