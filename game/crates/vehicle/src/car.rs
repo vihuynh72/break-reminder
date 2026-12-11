@@ -115,6 +115,8 @@ pub struct Car {
     cut: f64,
     /// Time since the lever last settled in a gear, s.
     since_shift: f64,
+    /// Whether the automatic clutch is letting the car pull away.
+    pulling_away: bool,
     /// Center of mass when the last step began, for telling which side of a wall the car came from.
     pub(crate) start: DVec3,
 }
@@ -148,6 +150,7 @@ impl Car {
             smoothed: Controls::default(),
             cut: 0.0,
             since_shift: 1.0,
+            pulling_away: false,
             spec,
         }
     }
@@ -313,6 +316,7 @@ impl Car {
         } else if gearbox.shifting_from().is_some() {
             throttle = assists::rev_match(rpm, gearbox_rpm);
             self.since_shift = 0.0;
+            self.pulling_away = false;
             0.0
         } else {
             self.since_shift += h;
@@ -322,12 +326,18 @@ impl Car {
             let grip = road * tire.mu_x * tire.radius
                 / (ratio * spec.gearbox.efficiency * spec.clutch_torque).max(1e-9);
             let since = self.since_shift;
+            let away = &mut self.pulling_away;
             let (e, t) =
-                assists::auto_clutch(&spec.engine, rpm, gearbox_rpm, throttle, since, grip);
+                assists::auto_clutch(&spec.engine, rpm, gearbox_rpm, throttle, since, grip, away);
             throttle = t;
-            // Traction control eases the clutch too, or a slipping clutch
-            // would keep spinning the wheels whatever the engine makes.
-            e * (1.0 - cut)
+            // Traction control eases the clutch too while pulling away, or a
+            // slipping clutch would keep spinning the wheels whatever the
+            // engine makes.
+            if *away {
+                e * (1.0 - cut)
+            } else {
+                e
+            }
         };
         let t = self.drivetrain.step(h, throttle, engagement, rear);
         self.wheels[2].omega += t.left / self.spec.rear.wheel_inertia * h;
