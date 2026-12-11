@@ -43,6 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
+        if Self.startsBreakNow(CommandLine.arguments) { act(.startNow) }
+    }
+
+    /// `--start-break-now` starts a break as soon as the app has launched, so a script can start one.
+    nonisolated static func startsBreakNow(_ arguments: [String]) -> Bool {
+        arguments.dropFirst().contains("--start-break-now")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
