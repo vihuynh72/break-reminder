@@ -10,13 +10,20 @@
 //!    `replaces`; `bounds`, the box its parts stay in; and `build`.
 //! 2. Add `mod <file>;` below and the landmark to [`LANDMARKS`].
 //! 3. Write `build` with the shapes in [`kit`]: meters from `at`, x east, y
-//!    up, z south, bearings in degrees clockwise from north. Put parts
-//!    under a meter or so thick (fins, ribs, columns, lettering) on
-//!    `kit.fine`, which shows only within [`DETAIL`]; the rest on
-//!    `kit.body`. Name the finishes at the top of the file, as City Hall
-//!    does.
-//! 4. Run `cargo test -p pitstop-game landmarks`: it checks that the body
-//!    is closed, the box and a budget of 6,000 triangles.
+//!    up, z south, bearings in degrees clockwise from north. Arches, round
+//!    windows and panels stand upright in a wall with `upright`, roofs sit
+//!    alone on walls with `roof`, braces and frames are `bar`s, lettering
+//!    needs no panel; if a shape is missing, add it to the kit rather than
+//!    to the landmark. Put parts under a meter or so thick (fins, ribs,
+//!    columns, lettering) on `kit.fine`, which shows only within
+//!    [`DETAIL`]; the few the building is known by from afar, such as a
+//!    rooftop sign, on `kit.signature`, which shows as far as the body; the
+//!    rest on `kit.body`. Name the finishes at the top of the file, as City
+//!    Hall does.
+//! 4. Declare what stops the car (below).
+//! 5. Run `cargo test -p pitstop-game landmarks`: it checks that the body
+//!    is closed, the box, a budget of 6,000 triangles and 1,500 for the
+//!    signature parts.
 //!
 //! # Finding what it replaces
 //!
@@ -42,7 +49,9 @@
 //! replaced map outlines. Leave out what stands above the ground (canopies,
 //! bridges, roofs), walls hidden inside others, and paving or steps lower
 //! than a curb. A landmark that declares no outline stops the car at the
-//! map's.
+//! map's. To check, add a line to `landmark_fronts` in `car/mod.rs` and run
+//! it on the pack: `PITSTOP_PACK=<pack> cargo test -p pitstop-game
+//! landmark_fronts -- --ignored --nocapture`.
 //!
 //! # Checking it
 //!
@@ -76,6 +85,10 @@
 //!   between.
 //! - Frame rates are noisy while the machine is busy; compare the same
 //!   camera before and after, back to back, more than once.
+//! - Ground under a landmark slopes: solids that start at the ground reach
+//!   below the lowest ground under them, so put `at` where it reads best,
+//!   not at the lowest corner.
+//! - The kit's point is `kit.origin()`; never read it back from the meshes.
 
 mod arena;
 mod bank_of_italy;
