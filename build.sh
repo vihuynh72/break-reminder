@@ -12,17 +12,44 @@ TARGET=aarch64-apple-darwin
 SWIFT_BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/PitStop"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
+# The game is an agent app of its own inside the bundle, so macOS gives it no
+# Dock icon or menu bar while it loads out of sight, yet lets it be active.
+GAME="$APP/Contents/Helpers/pitstop-game.app"
+mkdir -p "$APP/Contents/MacOS" "$GAME/Contents/MacOS" "$GAME/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
-cp "game/target/$TARGET/release/pitstop-game" "$APP/Contents/Helpers/pitstop-game"
+cp "game/target/$TARGET/release/pitstop-game" "$GAME/Contents/MacOS/pitstop-game"
 # The game finds these at ../Resources/assets from its own folder.
-cp -R assets "$APP/Contents/Resources/assets"
+cp -R assets "$GAME/Contents/Resources/assets"
 # A baked map pack, when there is one, goes in too; without it the game draws
 # its demo city. The game finds it at ../Resources/packs/downtown.
 if [ -d data/packs/downtown ]; then
-	mkdir -p "$APP/Contents/Resources/packs"
-	cp -R data/packs/downtown "$APP/Contents/Resources/packs/downtown"
+	mkdir -p "$GAME/Contents/Resources/packs"
+	cp -R data/packs/downtown "$GAME/Contents/Resources/packs/downtown"
 fi
+cat > "$GAME/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>pitstop-game</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.pitstop.PitStop.game</string>
+	<key>CFBundleName</key>
+	<string>Pit Stop</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>
+PLIST
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -58,5 +58,5 @@ jobs:
         if: github.event_name == 'push'
         run: |
           ./build.sh
-          test -f "build/Pit Stop.app/Contents/Helpers/pitstop-game"
+          test -f "build/Pit Stop.app/Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game"
           codesign --verify --deep --verbose=2 "build/Pit Stop.app"
