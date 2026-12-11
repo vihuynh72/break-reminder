@@ -148,6 +148,8 @@ fn connect(graph: &mut RoadGraph, node: NodeId) {
                 length: path_length(&path),
                 path,
                 yields_to: Vec::new(),
+                // Four-way nodes get a signal below; the rest are all-way stops.
+                stop: graph.nodes[node as usize].segments.len() != 4,
             });
             headings.push(heading);
         }
