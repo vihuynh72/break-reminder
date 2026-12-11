@@ -17,8 +17,8 @@ RIM_R = 17 * 0.0254 / 2
 TIRE_F = dict(half_track=0.760, width=0.235, radius=RIM_R + 0.235 * 0.45)
 TIRE_R = dict(half_track=0.7625, width=0.255, radius=RIM_R + 0.255 * 0.40)
 
-# Driver's eye, left seat.
-EYE = Vector((-0.37, -0.70, 1.10))
+# Driver's eye, left seat, low enough that the windscreen fills the view ahead.
+EYE = Vector((-0.37, -0.70, 1.07))
 
 
 def srgb(h):

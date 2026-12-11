@@ -9,7 +9,7 @@ use pitstop_vehicle::CarSpec;
 
 pub const PATH: &str = "cars/coupe90/coupe90.glb";
 /// The model's `driver_eye` node: x right, y up, z back from its origin.
-pub const EYE: Vec3 = Vec3::new(-0.37, 1.1, 0.7);
+pub const EYE: Vec3 = Vec3::new(-0.37, 1.07, 0.7);
 /// The box the eye can move in, corners in the model's frame: at least 5 cm
 /// clear of the seats, roof lining and glass.
 pub const HEAD_ROOM: [Vec3; 2] = [Vec3::new(-0.52, 1.0, 0.45), Vec3::new(0.25, 1.13, 0.82)];
