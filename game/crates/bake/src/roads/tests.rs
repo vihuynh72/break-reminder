@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
+use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, RoadGraph, Turn};
+use pitstop_map::{ground::MapGround, pack::Pack};
 
 use super::{build_graph, check, lanes, ways};
 use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
@@ -231,23 +233,25 @@ fn every_lane_leads_somewhere() {
         .any(|c| c.turn == Turn::UTurn && closures.contains(&(c.node as usize))));
 }
 
-#[test]
-fn lanes_lie_on_terrain() {
-    use pitstop_core::{geo::to_latlon, ground::Ground};
-    use pitstop_map::{ground::MapGround, pack::Pack};
-
-    // The town on ground rising 1 m per 100 m east and 0.5 m per 100 m south.
+/// The town on ground rising 1 m per 100 m east and 0.5 m per 100 m south.
+fn sloped_town() -> Raw {
     let mut raw = town();
     let dem = &mut raw.dem;
     for (k, h) in dem.heights.iter_mut().enumerate() {
         let p = dem.origin + DVec2::new((k % dem.cols) as f64, (k / dem.cols) as f64) * dem.spacing;
         *h = (20.0 + 0.01 * p.x + 0.005 * p.y) as f32;
     }
+    raw
+}
+
+/// Bakes `raw` into a pack and opens it again: the ground with all four
+/// tiles loaded, and what the bake wrote.
+fn bake(raw: &Raw, test: &str) -> (MapGround, crate::Baked) {
     let ((n, w), (s, e)) = (
         to_latlon(DVec2::splat(-250.0)),
         to_latlon(DVec2::splat(250.0)),
     );
-    let out = std::env::temp_dir().join(format!("pitstop-bake-lanes-{}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("pitstop-bake-{test}-{}", std::process::id()));
     let args = crate::Args {
         area: "downtown".into(),
         out: out.clone(),
@@ -255,29 +259,77 @@ fn lanes_lie_on_terrain() {
         cache: std::path::PathBuf::new(),
         offline: true,
     };
-    crate::write_pack(&raw, &args).unwrap();
-
+    let baked = crate::write_pack(raw, &args).unwrap();
     let pack = Pack::open(&out).unwrap();
-    let graph = pack.graph();
-    let mut ground = MapGround::new(graph.clone());
+    let mut ground = MapGround::new(pack.graph());
     for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
         ground.add_tile(&pack.tile(tx, tz).unwrap());
     }
-    let points: Vec<_> = graph
+    std::fs::remove_dir_all(out).unwrap();
+    (ground, baked)
+}
+
+#[test]
+fn lanes_lie_on_terrain() {
+    let (ground, baked) = bake(&sloped_town(), "lanes");
+    let points: Vec<_> = baked
+        .graph
         .lanes
         .iter()
         .flat_map(|l| l.path.iter().step_by(3))
         .collect();
     assert!(points.len() > 100);
     for p in points {
-        let terrain = ground.contact(p.x, p.z, p.y).unwrap().height;
+        let ground = ground.contact(p.x, p.z, p.y).unwrap().height;
         assert!(
-            (p.y - terrain).abs() < 0.3,
+            (p.y - ground).abs() < 0.3,
             "lane at {p} is {} m off",
-            p.y - terrain
+            p.y - ground
         );
     }
-    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn bridge_over_a_street_gives_two_levels() {
+    // A bridge from (75, -100) to (75, 100), over avenue A at (75, 0).
+    let mut raw = sloped_town();
+    for (id, z) in [(40, -100.0), (41, 100.0)] {
+        let pos = DVec2::new(75.0, z);
+        raw.osm.nodes.insert(
+            id,
+            OsmNode {
+                pos,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    raw.osm.ways.push(OsmWay {
+        id: 105,
+        nodes: vec![40, 41],
+        tags: tags(&[
+            ("highway", "residential"),
+            ("bridge", "yes"),
+            ("layer", "1"),
+        ]),
+    });
+    let (ground, baked) = bake(&raw, "bridge");
+    let b = baked.bridges;
+    assert_eq!((b.chains, b.crossings, b.raised), (1, 1, 1));
+
+    let road = ground.contact(75.0, 0.0, 20.0).unwrap();
+    assert!(
+        (road.height - 20.75).abs() < 0.3,
+        "avenue at {}",
+        road.height
+    );
+    let deck = ground.contact(75.0, 0.0, road.height + 10.0).unwrap();
+    assert!(
+        deck.height - road.height >= 5.0 - 1e-6,
+        "deck at {}",
+        deck.height
+    );
+    let on_deck = ground.contact(75.0, 0.0, deck.height + 0.2).unwrap();
+    assert_eq!(on_deck.height, deck.height);
 }
 
 #[test]

@@ -129,14 +129,20 @@ pub fn load(args: &Args) -> Result<Raw, String> {
     })
 }
 
-/// Writes the pack for `raw` to `args.out` and returns its road graph and
-/// tiles. A failure leaves `args.out` as it was.
-pub fn write_pack(raw: &Raw, args: &Args) -> Result<(RoadGraph, Vec<Tile>), String> {
+/// What a bake wrote.
+pub struct Baked {
+    pub graph: RoadGraph,
+    pub tiles: Vec<Tile>,
+    pub bridges: roads::BridgeStats,
+}
+
+/// Writes the pack for `raw` to `args.out`. A failure leaves `args.out` as it was.
+pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     if raw.dem.cols < 2 || raw.dem.rows < 2 {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
     let tiles = tiles::build(raw, &args.bbox);
-    let graph = roads::build_graph(raw);
+    let (graph, bridges) = roads::build(raw);
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),
@@ -147,7 +153,11 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<(RoadGraph, Vec<Tile>), Stri
         tiles.iter().try_for_each(|tile| write_tile(dir, tile))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;
-    Ok((graph, tiles))
+    Ok(Baked {
+        graph,
+        tiles,
+        bridges,
+    })
 }
 
 /// Runs `build` on an empty folder beside `out`, then puts that folder in
