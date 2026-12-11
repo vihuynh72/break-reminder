@@ -364,6 +364,34 @@ fn signals(graph: &mut RoadGraph, ctx: &Context, by_node: &[Vec<ConnId>], mut no
                 load,
             });
         }
+        // A left that gives way in its phase goes on into the phase after,
+        // or starts in the one before, where it crosses nothing, so a turn
+        // that found no gap in the oncoming traffic still gets its turn.
+        let n = drafts.len();
+        let at = |c: &ConnId| &graph.connections[*c as usize];
+        let waiting: Vec<(usize, ConnId)> = drafts
+            .iter()
+            .enumerate()
+            .flat_map(|(k, d)| d.connections.iter().map(move |&c| (k, c)))
+            .filter(|(_, c)| at(c).turn == Turn::Left && !at(c).yields_to.is_empty())
+            .collect();
+        for (k, c) in waiting {
+            let free = |j: &usize| {
+                *j != k
+                    && !drafts[*j].connections.contains(&c)
+                    && drafts[*j]
+                        .connections
+                        .iter()
+                        .all(|&o| !conflict(graph, c, o))
+            };
+            if let Some(j) = [(k + 1) % n, (k + n - 1) % n].into_iter().find(free) {
+                let lane = &graph.lanes[at(&c).from as usize];
+                let speed = graph.segments[lane.segment as usize].speed_limit;
+                // It ends with that phase, so that phase's yellow suits it.
+                drafts[j].yellow = drafts[j].yellow.max(timing::yellow(speed));
+                drafts[j].connections.push(c);
+            }
+        }
         // The crosswalk beside an axis stays lit through its phases going
         // straight on, one after another; the first adds what they lack.
         for axis in [true, false] {

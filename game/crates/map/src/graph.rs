@@ -153,19 +153,21 @@ impl Signal {
 
     /// The light a connection sees at world time `t` seconds. It depends on
     /// time alone, so traffic and drawing agree without sharing state.
-    /// A connection listed in no phase always sees red.
+    /// A connection listed in no phase always sees red, and one listed in
+    /// the next phase too stays green through the change between them.
     pub fn light(&self, conn: ConnId, t: f64) -> Light {
         let cycle = f64::from(self.cycle());
         if cycle <= 0.0 {
             return Light::Red;
         }
         let mut at = (t + f64::from(self.offset)).rem_euclid(cycle) as f32;
-        for phase in &self.phases {
+        for (k, phase) in self.phases.iter().enumerate() {
+            let next = &self.phases[(k + 1) % self.phases.len()];
             if at >= phase.duration() {
                 at -= phase.duration();
             } else if !phase.connections.contains(&conn) {
                 return Light::Red;
-            } else if at < phase.green {
+            } else if at < phase.green || next.connections.contains(&conn) {
                 return Light::Green;
             } else if at < phase.green + phase.yellow {
                 return Light::Yellow;
