@@ -7,11 +7,12 @@
 //! them share a few meshes and materials, so Bevy draws each kind as one
 //! instanced batch.
 
-use super::landcover::{on_ground, Cover};
+use super::landcover::{self, on_ground, Cover};
 use super::roads::hash;
-use super::{terrain, Palette, Roads};
+use super::{terrain, Geometry, Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
+    light::NotShadowCaster,
     math::{DVec2, DVec3},
     mesh::VertexAttributeValues,
     prelude::*,
@@ -106,13 +107,14 @@ impl Plant {
     }
 }
 
-/// Trees, poles as (base, height), and the ground's vertex colors for the
-/// near and far terrain meshes.
+/// Trees, poles as (base, height), the ground's vertex colors for the near
+/// and far terrain meshes, and the tracks, relative to the tile corner.
 pub struct Props {
     corner: DVec3,
     trees: Vec<Plant>,
     poles: Vec<(Vec3, f32)>,
     ground: [Vec<[f32; 4]>; 2],
+    rails: Option<Mesh>,
 }
 
 impl Props {
@@ -121,7 +123,10 @@ impl Props {
         let ground = [1, terrain::FAR_STEP].map(|step| {
             terrain::colors(&tile.terrain, corner, step, |p| on_ground(cover.color(p)))
         });
+        let mut rails = Geometry::new(corner);
+        landcover::rails(&mut rails, tile, corner);
         Self {
+            rails: rails.into_mesh(),
             corner,
             trees: tile.trees.iter().map(|t| Plant::new(t, corner)).collect(),
             poles: tile
@@ -150,6 +155,16 @@ impl Props {
     fn place(self, world: &mut World, root: Entity, palette: &Shared) {
         paint(world, root, &palette.terrain, &self.ground);
         let kit = Kit::get(world);
+        if let Some(rails) = self.rails {
+            let mesh = world.resource_mut::<Assets<Mesh>>().add(rails);
+            world.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(kit.painted.clone()),
+                Transform::default(),
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
         let arms: Vec<f32> = self
             .poles
             .iter()
