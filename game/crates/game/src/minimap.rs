@@ -5,7 +5,8 @@
 //! and zooms out as the car speeds up.
 //!
 //! Roads come from the road graph once at startup. The rest comes from the
-//! map tiles near the car, read on a worker thread of their own.
+//! map tiles near the car, read on a worker thread of their own, which also
+//! hands out the map's neighborhoods.
 
 use crate::car::Player;
 use crate::world::{Roads, TileId};
@@ -23,11 +24,11 @@ use bevy::{
 };
 use pitstop_map::{
     graph::{Control, RoadClass, RoadGraph, Segment},
-    tile::{tile_of, AreaKind, RailKind, Tile, TILE_SIZE},
+    tile::{tile_of, AreaKind, Neighborhood, RailKind, Tile, TILE_SIZE},
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 /// The frame on screen, in UI pixels, and its gap from the screen's corner.
 pub const WIDTH: f32 = 340.0;
@@ -35,7 +36,7 @@ pub const HEIGHT: f32 = 300.0;
 pub const MARGIN: f32 = 24.0;
 /// The strips along the top and bottom of the frame that carry street names.
 pub const TOP_STRIP: f32 = 32.0;
-pub const BOTTOM_STRIP: f32 = 38.0;
+pub const BOTTOM_STRIP: f32 = 44.0;
 /// The image is drawn at twice the frame's size, so edges stay smooth.
 const SHARPNESS: f32 = 2.0;
 /// The car sits this share of the height up from the bottom of the map.
@@ -132,7 +133,9 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         let pack = app.world().resource::<Args>().pack.clone();
-        app.insert_resource(MapTiles::new(pack))
+        let tiles = MapTiles::new(pack);
+        app.insert_resource(Neighborhoods(tiles.neighborhoods.clone()))
+            .insert_resource(tiles)
             .add_systems(Startup, (spawn, roads))
             .add_systems(Update, (follow, load_tiles));
     }
@@ -525,12 +528,18 @@ fn arrow_mesh() -> Mesh {
     shapes.into_mesh().expect("the arrow has triangles")
 }
 
+/// The map's neighborhoods, there once the mini-map's loader has opened the
+/// map.
+#[derive(Resource, Clone)]
+pub struct Neighborhoods(pub Arc<OnceLock<Arc<Vec<Neighborhood>>>>);
+
 /// The shapes of the map tiles near the car, read on a thread of their own
 /// and drawn one mesh per tile.
 #[derive(Resource)]
 struct MapTiles {
     requests: mpsc::Sender<TileId>,
     results: Mutex<mpsc::Receiver<(TileId, Option<Mesh>)>>,
+    neighborhoods: Arc<OnceLock<Arc<Vec<Neighborhood>>>>,
     wanted: HashSet<TileId>,
     spawned: HashMap<TileId, Entity>,
     material: Option<Handle<ColorMaterial>>,
@@ -540,6 +549,8 @@ impl MapTiles {
     fn new(pack: Option<std::path::PathBuf>) -> Self {
         let (requests, jobs) = mpsc::channel::<TileId>();
         let (done, results) = mpsc::channel();
+        let neighborhoods = Arc::new(OnceLock::new());
+        let found = neighborhoods.clone();
         std::thread::Builder::new()
             .name("minimap loader".into())
             .spawn(move || {
@@ -547,6 +558,7 @@ impl MapTiles {
                 let Ok(source) = crate::world::source(pack.as_deref()) else {
                     return;
                 };
+                let _ = found.set(source.neighborhoods());
                 for id in jobs {
                     let mesh = source.tile(id.0, id.1).and_then(|t| tile_mesh(&t));
                     if done.send((id, mesh)).is_err() {
@@ -558,6 +570,7 @@ impl MapTiles {
         Self {
             requests,
             results: Mutex::new(results),
+            neighborhoods,
             wanted: HashSet::new(),
             spawned: HashMap::new(),
             material: None,
@@ -601,6 +614,7 @@ fn load_tiles(
         wanted,
         spawned,
         material,
+        ..
     } = &mut *tiles;
     let (cx, cz) = tile_of(x, z);
     let reach = (LOAD / TILE_SIZE).ceil() as i32 + 1;

@@ -27,7 +27,7 @@ use bevy::{
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
     pack::Pack,
-    tile::{tile_of, Tile, TILE_SIZE},
+    tile::{tile_of, Neighborhood, Tile, TILE_SIZE},
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -38,6 +38,10 @@ pub trait WorldSource: Send + Sync + 'static {
     fn graph(&self) -> Arc<RoadGraph>;
     /// `None` outside the mapped area.
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
+    /// None unless the source has them, as the demo city does not.
+    fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
+        Arc::default()
+    }
 }
 
 impl WorldSource for Pack {
@@ -47,6 +51,10 @@ impl WorldSource for Pack {
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
         Pack::tile(self, tx, tz)
+    }
+
+    fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
+        Pack::neighborhoods(self)
     }
 }
 
