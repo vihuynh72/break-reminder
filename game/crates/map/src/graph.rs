@@ -112,6 +112,8 @@ pub struct Connection {
     pub length: f32,
     /// Connections that have priority over this one when both may go.
     pub yields_to: Vec<ConnId>,
+    /// The driver must come to a full stop before taking it.
+    pub stop: bool,
 }
 
 /// Seconds of green, yellow and all-red for one group of connections.
