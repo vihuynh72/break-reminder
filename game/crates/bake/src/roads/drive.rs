@@ -9,7 +9,7 @@ use glam::{DVec2, DVec3};
 use pitstop_map::graph::{ConnId, Control, LaneId, LaneKind, Light, RoadGraph, Turn};
 use pitstop_map::pack::Pack;
 
-use super::lanes::normalize;
+use super::timing::street;
 
 /// Streets across downtown, as `street` spells them.
 const STREETS: [&str; 8] = [
@@ -29,16 +29,6 @@ const REACH: f64 = 1600.0;
 const LOST: f64 = 1.0 / 6.0 + 1.0 / 4.0;
 
 type Route = Vec<(LaneId, Option<ConnId>)>;
-
-/// A street's name without its leading direction, so its north and south
-/// halves are one street.
-fn street(name: &str) -> String {
-    let n = normalize(name);
-    match n.split_once(' ') {
-        Some(("n" | "s" | "e" | "w", rest)) => rest.to_string(),
-        _ => n,
-    }
-}
 
 fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)

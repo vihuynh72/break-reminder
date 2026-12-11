@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
 use pitstop_core::{geo::to_latlon, ground::Ground};
-use pitstop_map::graph::{Control, LaneKind, RoadGraph, Turn};
+use pitstop_map::graph::{Control, LaneKind, Light, RoadGraph, Turn};
 use pitstop_map::{ground::MapGround, pack::Pack};
 
 use super::{build_graph, check, lanes, ways};
@@ -545,6 +545,89 @@ fn left_turns_get_a_phase_only_where_the_lanes_call_for_one() {
     assert!(phases.iter().all(|p| p.green >= 10.8), "{phases:?}");
     assert_eq!(check::signal_conflicts(&g), vec![]);
     assert_eq!(check::unsafe_timing(&g), vec![]);
+}
+
+/// A one-way avenue east along z = 0, crossed every 120 m by two-way
+/// streets at signals.
+fn avenue_with_signals() -> Raw {
+    let avenue = [
+        ("highway", "primary"),
+        ("oneway", "yes"),
+        ("lanes", "2"),
+        ("name", "Wave Avenue"),
+    ];
+    let street = [("highway", "secondary"), ("lanes", "2")];
+    let xs = [-180.0, -60.0, 60.0, 180.0];
+    let mut points: Vec<(i64, f64, f64)> = vec![(1, -240.0, 0.0)];
+    points.extend(xs.iter().enumerate().map(|(i, &x)| (10 + i as i64, x, 0.0)));
+    points.push((2, 240.0, 0.0));
+    let crossings: Vec<Vec<(i64, f64, f64)>> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let id = 20 + 2 * i as i64;
+            vec![(id, x, -200.0), (10 + i as i64, x, 0.0), (id + 1, x, 200.0)]
+        })
+        .collect();
+    let mut ways: Vec<Line> = vec![(&avenue, &points)];
+    ways.extend(crossings.iter().map(|c| (&street[..], &c[..])));
+    let signal = [("highway", "traffic_signals")];
+    let marks: Vec<(i64, Pairs)> = (0..xs.len())
+        .map(|i| (10 + i as i64, &signal[..]))
+        .collect();
+    map(&ways, &marks)
+}
+
+#[test]
+fn a_car_at_the_limit_meets_green_after_green() {
+    let g = build_graph(&avenue_with_signals());
+    assert_eq!(g.signals.len(), 4);
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+    assert_eq!(check::unsafe_timing(&g), vec![]);
+    // Along the avenue's first lane, straight on at each node.
+    let avenue = |l: u32| g.segments[g.lanes[l as usize].segment as usize].way_id == 1000;
+    let mut lane = (0..g.lanes.len() as u32)
+        .filter(|&l| avenue(l) && g.lanes[l as usize].kind == LaneKind::Drive)
+        .min_by(|&a, &b| {
+            g.lanes[a as usize].path[0]
+                .x
+                .total_cmp(&g.lanes[b as usize].path[0].x)
+        })
+        .unwrap();
+    // Each signal's connection and the seconds at the limit from the first
+    // signal's line to its line.
+    let (mut at, mut signals) = (None, Vec::new());
+    loop {
+        let l = &g.lanes[lane as usize];
+        let v = f64::from(g.segments[l.segment as usize].speed_limit);
+        let Some(&c) = l.outgoing.iter().find(|&&c| {
+            let c = &g.connections[c as usize];
+            c.turn == Turn::Straight && avenue(c.to)
+        }) else {
+            break;
+        };
+        let conn = &g.connections[c as usize];
+        if let Control::Signal(s) = g.nodes[conn.node as usize].control {
+            signals.push((s, c, *at.get_or_insert(0.0)));
+        }
+        let ahead = f64::from(conn.length + g.lanes[conn.to as usize].length);
+        at = at.map(|t| t + ahead / v);
+        lane = conn.to;
+    }
+    assert_eq!(signals.len(), 4);
+    // Cars leaving the first signal early, midway and late in its green.
+    let (s, c, _) = signals[0];
+    let first = &g.signals[s as usize];
+    let onset = (0..900)
+        .map(|k| f64::from(k) / 10.0)
+        .find(|&t| first.light(c, t) == Light::Red && first.light(c, t + 0.1) == Light::Green)
+        .unwrap();
+    for after in [1.0, 10.0, 20.0] {
+        for &(s, c, t) in &signals {
+            let light = g.signals[s as usize].light(c, onset + after + t);
+            assert_eq!(light, Light::Green, "{after} s into the green, at {t:.1} s");
+        }
+    }
 }
 
 #[test]
