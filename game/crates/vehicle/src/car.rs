@@ -21,6 +21,8 @@ const SLIP_FLOOR: f64 = 5.0;
 const LIMITER_BAND: f64 = 0.5;
 /// Below this speed, m/s, the throttle in neutral selects first.
 const CREEP: f64 = 1.0;
+/// Counter-steer and stability control work above this speed, m/s.
+const SLIDE_SPEED: f64 = 3.0;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -119,6 +121,8 @@ pub struct Car {
     since_shift: f64,
     /// Whether the automatic clutch is letting the car pull away.
     pulling_away: bool,
+    /// Stability control's share for this step, and the wheel it brakes.
+    stability: (f64, usize),
     /// Center of mass when the last step began, for telling which side of a wall the car came from.
     pub(crate) start: DVec3,
 }
@@ -153,6 +157,7 @@ impl Car {
             cut: 0.0,
             since_shift: 1.0,
             pulling_away: false,
+            stability: (0.0, 0),
             spec,
         }
     }
@@ -190,10 +195,23 @@ impl Car {
                 self.drivetrain.request(g, clutch_free);
             }
         }
+        let most = self.spec.steering.max_angle;
         self.steer = if assists.steering {
             c.steer * input::lock(&self.spec, ahead)
         } else {
-            c.steer.clamp(-1.0, 1.0) * self.spec.steering.max_angle
+            c.steer.clamp(-1.0, 1.0) * most
+        };
+        // Against a sliding rear, unless the driver asks for the slide.
+        let (rear, yaw_rate) = self.rear_travel();
+        let sliding = ahead > SLIDE_SPEED && !c.handbrake;
+        if assists.counter_steer && sliding {
+            self.steer = (self.steer + input::counter_steer(&self.spec, rear)).clamp(-most, most);
+        }
+        self.stability = if assists.stability && sliding {
+            let grip = self.spec.rear.tire.mu_y * GRAVITY;
+            assists::stability(yaw_rate, ahead, grip)
+        } else {
+            (0.0, 0)
         };
         let n = (dt / MAX_SUBSTEP).ceil();
         for _ in 0..n as usize {
@@ -201,6 +219,16 @@ impl Car {
         }
         self.last = *controls;
         self.smoothed = c;
+    }
+
+    /// The rear axle's direction of travel against the nose, rad, positive
+    /// left, and the yaw rate, rad/s, positive left.
+    fn rear_travel(&self) -> (f64, f64) {
+        let body = &self.body;
+        let local = body.rot.inverse() * body.vel;
+        let yaw_rate = body.spin.dot(body.rot * DVec3::Y);
+        let side = -local.x - yaw_rate * self.spec.rear.z;
+        (side.atan2(-local.z), yaw_rate)
     }
 
     fn shift(&mut self, c: &Controls, clutch_free: bool) {
@@ -327,7 +355,8 @@ impl Car {
         } else {
             self.cut = 0.0;
         }
-        let mut throttle = c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - cut);
+        let mut throttle =
+            c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - cut) * (1.0 - self.stability.0);
         let rpm = self.drivetrain.engine.rpm();
         let gearbox_rpm = Gearbox::ratio_of(&self.spec.gearbox, gearbox.gear()) * carrier / RPM;
         let engagement = if !assists.auto_clutch {
@@ -336,6 +365,10 @@ impl Car {
             throttle = assists::rev_match(rpm, gearbox_rpm);
             self.since_shift = 0.0;
             self.pulling_away = false;
+            0.0
+        } else if c.handbrake {
+            // Open, so the rear wheels can lock, and closing again after.
+            self.since_shift = 0.0;
             0.0
         } else {
             self.since_shift += h;
@@ -370,14 +403,20 @@ impl Car {
                 &self.spec.rear
             };
             let w = &mut self.wheels[i];
-            w.release = if assists.abs && c.brake > 0.0 && w.speed.abs() > ABS_MIN_SPEED {
+            let (esc, braked) = self.stability;
+            let pedal = c.brake.clamp(0.0, 1.0);
+            let pedal = if i == braked {
+                pedal.max(esc)
+            } else {
+                pedal * (1.0 - esc)
+            };
+            w.release = if assists.abs && pedal > 0.0 && w.speed.abs() > ABS_MIN_SPEED {
                 let slip = w.slip * w.speed.signum();
                 assists::abs(w.release, slip, axle.tire.peak_slip, h)
             } else {
                 0.0
             };
-            let mut hold =
-                c.brake.clamp(0.0, 1.0) * axle.brake_torque * (1.0 - w.release) + rolling[i];
+            let mut hold = pedal * axle.brake_torque * (1.0 - w.release) + rolling[i];
             if c.handbrake {
                 hold += axle.handbrake_torque;
             }
