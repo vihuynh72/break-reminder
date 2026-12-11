@@ -59,7 +59,7 @@ def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, co
 def materials():
     """Every material the car uses, by short name."""
     return dict(
-        paint=mat("paint", "#b01515", rough=0.25, coat=1.0),
+        paint=mat("paint", "#8a0a0a", rough=0.3, coat=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
         glass=mat("glass", "#0d1418", rough=0.03, alpha=0.32),
