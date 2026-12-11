@@ -18,6 +18,7 @@ mod input;
 mod ipc;
 mod origin;
 mod route;
+mod save;
 mod world;
 
 use bevy::{

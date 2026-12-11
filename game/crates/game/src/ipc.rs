@@ -90,7 +90,7 @@ fn receive(
 /// Exits the process as soon as anything asks to. Bevy's own teardown can
 /// deadlock on macOS: the main thread waits for the render thread, which waits
 /// for the main thread to release the window.
-fn exit_on_request(mut exits: MessageReader<AppExit>) {
+pub fn exit_on_request(mut exits: MessageReader<AppExit>) {
     if let Some(exit) = exits.read().last() {
         send(&FromGame::Exiting);
         std::process::exit(match exit {
