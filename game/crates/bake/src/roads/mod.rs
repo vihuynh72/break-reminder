@@ -179,11 +179,65 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     for (s, line) in lines.iter().enumerate() {
         let len = geom::length(line);
         let center = geom::cut(line, trims[s][0], len - trims[s][1]);
-        let mut h = geom::smooth_heights(dem, &center, SMOOTHING);
-        geom::limit_grade_change(&center, &mut h, grade_change(graph.segments[s].class));
+        heights.push(geom::smooth_heights(dem, &center, SMOOTHING));
         centers.push(center);
-        heights.push(h);
         lengths.push(len);
+    }
+    // Roads meeting at a node all end at the mean of their ends, eased in
+    // over their last `SMOOTHING` meters, so intersections are not tilted.
+    // Bridge ends count only where no other road meets them: their smoothed
+    // height is the ground under the deck, and the deck is graded later.
+    // Nodes joined by a road shorter than the smoothing are one junction with
+    // one height, or that short road would take the whole difference.
+    fn root(group: &mut [usize], mut n: usize) -> usize {
+        while group[n] != n {
+            group[n] = group[group[n]];
+            n = group[n];
+        }
+        n
+    }
+    let mut group: Vec<usize> = (0..graph.nodes.len()).collect();
+    for (s, segment) in graph.segments.iter().enumerate() {
+        if !segment.bridge && lengths[s] < SMOOTHING {
+            let a = root(&mut group, segment.from as usize);
+            let b = root(&mut group, segment.to as usize);
+            group[a] = b;
+        }
+    }
+    let group: Vec<usize> = (0..group.len()).map(|n| root(&mut group, n)).collect();
+    let mut meet = vec![[(0.0, 0.0); 2]; graph.nodes.len()];
+    for (segment, h) in graph.segments.iter().zip(&heights) {
+        if let (Some(&a), Some(&b)) = (h.first(), h.last()) {
+            for (n, y) in [(segment.from, a), (segment.to, b)] {
+                let m = &mut meet[group[n as usize]][usize::from(segment.bridge)];
+                *m = (m.0 + y, m.1 + 1.0);
+            }
+        }
+    }
+    let target = |n: u32| {
+        let [ground, bridge] = meet[group[n as usize]];
+        let (sum, count) = if ground.1 > 0.0 { ground } else { bridge };
+        sum / count
+    };
+    for (s, segment) in graph.segments.iter().enumerate() {
+        let (h, center) = (&mut heights[s], &centers[s]);
+        if h.len() < 2 {
+            continue;
+        }
+        let (start, end) = (
+            target(segment.from) - h[0],
+            target(segment.to) - h[h.len() - 1],
+        );
+        let mut u = vec![0.0];
+        for w in center.windows(2) {
+            u.push(u[u.len() - 1] + w[0].distance(w[1]));
+        }
+        let length = u[u.len() - 1];
+        let ease = SMOOTHING.min(length).max(1e-9);
+        for (y, &u) in h.iter_mut().zip(&u) {
+            *y += start * (1.0 - u / ease).max(0.0) + end * (1.0 - (length - u) / ease).max(0.0);
+        }
+        geom::limit_grade_change(center, h, grade_change(segment.class));
     }
     let starts: Vec<f64> = trims.iter().map(|t| t[0]).collect();
     let stats = bridges::grade(&mut graph, dem, &centers, &mut heights, &starts, &lengths);

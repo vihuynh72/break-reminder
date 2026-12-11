@@ -345,6 +345,27 @@ fn bumpy_town() -> Raw {
 }
 
 #[test]
+fn roads_meet_at_one_height() {
+    let g = build_graph(&bumpy_town());
+    for (n, node) in g.nodes.iter().enumerate() {
+        let ends: Vec<f64> = node
+            .segments
+            .iter()
+            .flat_map(|&s| {
+                let s = &g.segments[s as usize];
+                let c = &s.centerline;
+                [(s.from, c[0].y), (s.to, c[c.len() - 1].y)]
+            })
+            .filter(|&(end, _)| end as usize == n)
+            .map(|(_, y)| y)
+            .collect();
+        for y in &ends {
+            assert!((y - ends[0]).abs() < 1e-6, "ends {ends:?} at node {n}");
+        }
+    }
+}
+
+#[test]
 fn terrain_under_roads_matches_them() {
     let (ground, baked) = bake(&bumpy_town(), "under");
     let n = usize::from(crate::terrain::SAMPLES);
