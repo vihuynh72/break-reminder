@@ -62,6 +62,34 @@ final class GameSessionTests: XCTestCase {
                 + ToGame.show(mode: .break, breakSeconds: 300, graceSeconds: 300).line() + "\n")
     }
 
+    func testLoadsThenShowsWhereAsked() throws {
+        let received = folder.appendingPathComponent("received")
+        let session = GameSession(executable: try stub("""
+            sleep 1
+            echo '{"type":"ready"}'
+            read line
+            printf '%s\\n' "$line" > '\(received.path)'
+            echo '{"type":"parked","reason":"autopilot"}'
+            """), readyTimeout: 5)
+        XCTAssertFalse(session.loading)
+        session.preload()
+        XCTAssertTrue(session.loading)
+        XCTAssertNotNil(session.processIdentifier)
+        var shownWhileLoading: Bool?
+        session.willShow = { shownWhileLoading = session.loading }
+        let parked = expectation(description: "parked")
+        session.onEvent = { if $0 == .parked(reason: .autopilot) { parked.fulfill() } }
+        let place = GamePlace(frame: CGRect(x: 0, y: 0, width: 1512, height: 982), cover: true)
+        session.show(mode: .break, breakSeconds: 20, graceSeconds: 10, place: place)
+        XCTAssertNil(shownWhileLoading, "told to show before it was ready")
+        wait(for: [parked], timeout: 5)
+        XCTAssertEqual(shownWhileLoading, false)
+        XCTAssertFalse(session.loading)
+        XCTAssertEqual(
+            try String(contentsOf: received, encoding: .utf8),
+            try ToGame.show(mode: .break, breakSeconds: 20, graceSeconds: 10, place: place).line() + "\n")
+    }
+
     func testFallsBackWhenNotReady() throws {
         let session = GameSession(executable: try stub("exec sleep 30"), readyTimeout: 0.2)
         let failed = expectation(description: "failure")
@@ -79,7 +107,7 @@ final class GameSessionTests: XCTestCase {
         let scheduler = BreakScheduler(settings: Settings(), now: Date())
         XCTAssertEqual(scheduler.handle(.startNow, now: Date()), .onBreak)
         let failed = expectation(description: "failure")
-        // The app wires failure to `breakEnded` the same way.
+        // The app shows the fallback and ends the break when it is over.
         session.onFailure = {
             XCTAssertEqual(scheduler.handle(.breakEnded, now: Date()), .working(remaining: 50 * 60))
             failed.fulfill()

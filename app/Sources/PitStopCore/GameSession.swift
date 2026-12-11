@@ -6,6 +6,8 @@ public final class GameSession {
     public var onEvent: (FromGame) -> Void = { _ in }
     /// The game crashed during a break or was not ready in time. It has been stopped.
     public var onFailure: () -> Void = {}
+    /// Called just before the game is told to show, so the app can let it become the active app.
+    public var willShow: () -> Void = {}
 
     private let executable: URL
     private let readyTimeout: TimeInterval
@@ -37,6 +39,10 @@ public final class GameSession {
         let helper = bundleURL.appendingPathComponent("Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game")
         return FileManager.default.fileExists(atPath: helper.path) ? helper : nil
     }
+
+    /// It runs and has not said it is ready yet.
+    public var loading: Bool { process != nil && !ready }
+    public var processIdentifier: Int32? { process?.processIdentifier }
 
     /// Starts the game hidden, so it is ready when the break begins. Does nothing if it runs.
     public func preload() {
@@ -142,6 +148,7 @@ public final class GameSession {
         pendingShow = nil
         if let settings = pendingSettings { send(settings) }
         pendingSettings = nil
+        willShow()
         send(message)
     }
 
