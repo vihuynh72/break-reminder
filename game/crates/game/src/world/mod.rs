@@ -84,6 +84,7 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(streaming::Streaming::new(self.0.clone()))
             .insert_resource(Roads(self.0.graph()))
+            .add_plugins(facade::FacadePlugin)
             .add_systems(Startup, (Palette::setup, sky::setup))
             .add_systems(Update, (streaming::stream, signals::light));
     }
