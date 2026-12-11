@@ -1,21 +1,26 @@
 //! Draws the traffic simulation's vehicles in the world. The simulation steps
-//! in the fixed 60 Hz schedule around the player's car; the cars are drawn
-//! between its last two steps, with brake lamps, turn signals and head lamp
-//! flashes.
+//! in the fixed 60 Hz schedule around the player's car, which shoves the
+//! cars it hits; the cars are drawn between its last two steps, with brake
+//! lamps, turn signals and head lamp flashes.
 
 mod body;
 
-use crate::car::Player;
+use crate::car::{Player, PlayerState};
 use crate::clock::WorldClock;
 use crate::input::Switches;
-use crate::ipc::WORLD_LOADED;
+use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
 use crate::world::Roads;
-use bevy::{light::NotShadowCaster, math::DVec3, prelude::*};
+use bevy::{
+    light::NotShadowCaster,
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use body::{mix, Part, Style, STYLES};
-use pitstop_core::ipc::TrafficLevel;
+use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
-use pitstop_traffic::{Blinker, Event, TrafficConfig, TrafficSim, Vehicle};
+use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
+use pitstop_vehicle::collide::{self, OtherBox};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
@@ -39,7 +44,7 @@ impl Plugin for TrafficViewPlugin {
             .add_message::<TrafficEvent>()
             .add_systems(Startup, Looks::setup)
             .add_systems(FixedPostUpdate, step)
-            .add_systems(Update, (place, lamps));
+            .add_systems(Update, (settings, place, lamps));
     }
 }
 
@@ -54,7 +59,10 @@ pub struct TrafficEvent {
 #[derive(Resource)]
 pub struct Traffic {
     pub sim: TrafficSim,
+    pub level: TrafficLevel,
     warm: bool,
+    /// Time spent stepping since the last report.
+    took: std::time::Duration,
 }
 
 impl Traffic {
@@ -65,7 +73,9 @@ impl Traffic {
         };
         Self {
             sim: TrafficSim::new(graph, cfg),
+            level,
             warm: false,
+            took: Default::default(),
         }
     }
 }
@@ -277,15 +287,77 @@ impl Looks {
     }
 }
 
-/// One fixed step, after the player's car has moved: runs the traffic on
-/// with the world clock around it, then brings the drawn cars up to date and
-/// passes on what their drivers did.
+/// Mass by body, for sharing a shove with the player's car, kg.
+fn mass(kind: Kind) -> f64 {
+    match kind {
+        Kind::Sedan => 1450.0,
+        Kind::Suv => 2000.0,
+        Kind::Pickup => 2300.0,
+        Kind::Van => 2200.0,
+    }
+}
+
+/// Pushes the player's car out of every traffic car it overlaps and returns
+/// the push each of those cars takes, by id. A touch too light to change a
+/// car's speed is left out, so a car merely brushed keeps driving.
+fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
+    let at = player.now.pos;
+    let near = cars
+        .iter()
+        .filter(|v| v.pos.with_y(0.0).distance(at.with_y(0.0)) < 8.0);
+    let (mut hits, mut touched) = (Vec::new(), false);
+    for v in near {
+        let mut other = OtherBox {
+            center: v.pos,
+            yaw: v.yaw,
+            half_extents: DVec2::new(f64::from(v.width), f64::from(v.length)) / 2.0,
+            vel: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
+            mass: mass(v.kind),
+        };
+        if let Some(impulse) = collide::resolve_box(&mut player.car, &mut other) {
+            touched = true;
+            // About 0.1 m/s for a car.
+            if impulse.length() > 150.0 {
+                hits.push((v.id, impulse));
+            }
+        }
+    }
+    if touched {
+        player.now = player.car.telemetry();
+    }
+    hits
+}
+
+/// Starts the traffic again at the level the app's settings ask for.
+fn settings(
+    mut commands: Commands,
+    mut received: MessageReader<Received>,
+    roads: Res<Roads>,
+    mut traffic: ResMut<Traffic>,
+    mut drawn: ResMut<Drawn>,
+) {
+    for Received(message) in received.read() {
+        let ToGame::Settings(s) = message else {
+            continue;
+        };
+        if s.traffic != traffic.level {
+            *traffic = Traffic::new(roads.0.clone(), s.traffic);
+            for (_, (entity, _)) in drawn.cars.drain() {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+}
+
+/// One fixed step, after the player's car has moved: shoves the cars it hit,
+/// runs the traffic on with the world clock around it, then brings the
+/// drawn cars up to date and passes on what their drivers did.
 #[allow(clippy::too_many_arguments)]
 fn step(
     mut commands: Commands,
     time: Res<Time>,
     clock: Res<WorldClock>,
-    (player, switches): (Res<Player>, Res<Switches>),
+    (mut player, mut state, switches): (ResMut<Player>, ResMut<PlayerState>, Res<Switches>),
     looks: Res<Looks>,
     mut traffic: ResMut<Traffic>,
     mut drawn: ResMut<Drawn>,
@@ -297,7 +369,11 @@ fn step(
         return;
     }
     let (dt, t) = (time.delta_secs_f64(), clock.0);
-    let me = player.observe(&switches);
+    for (id, impulse) in contact(&mut player, traffic.sim.vehicles()) {
+        traffic.sim.bump(id, impulse);
+    }
+    state.0 = player.observe(&switches);
+    let me = state.0;
     if !traffic.warm {
         traffic.warm = true;
         let steps = (WARM_UP / dt) as u32;
@@ -306,11 +382,18 @@ fn step(
             traffic.sim.step(dt, t - before, HOUR, &me);
         }
     }
+    let start = std::time::Instant::now();
     let events = traffic.sim.step(dt, t, HOUR, &me).to_vec();
+    traffic.took += start.elapsed();
     if drawn.stamp % 600 == 0 {
         let cars = traffic.sim.vehicles();
         let stopped = cars.iter().filter(|v| v.speed < 0.1).count();
-        info!("traffic: {} cars, {stopped} stopped", cars.len());
+        let each = traffic.took.as_secs_f64() * 1000.0 / 600.0;
+        info!(
+            "traffic: {} cars, {stopped} stopped, {each:.2} ms a step",
+            cars.len()
+        );
+        traffic.took = Default::default();
     }
 
     drawn.stamp += 1;
@@ -413,5 +496,46 @@ mod tests {
         let pulses = head.windows(2).filter(|w| !w[0] && w[1]).count() + usize::from(head[0]);
         assert_eq!(pulses, 2, "{head:?}");
         assert!(!head[(FLASH * 100.0) as usize + 1..].iter().any(|&h| h));
+    }
+
+    #[test]
+    fn a_car_driving_into_the_player_is_shoved_back() {
+        let graph = Arc::new(pitstop_map::fixtures::grid_city(3));
+        let mut sim = TrafficSim::new(graph, TrafficConfig::default());
+        let aside = pitstop_traffic::PlayerObs {
+            // Inside a block, clear of the lanes.
+            pos: DVec3::new(60.0, 0.0, 60.0),
+            ..default()
+        };
+        let mut steps = 0;
+        let v = loop {
+            sim.step(1.0 / 60.0, f64::from(steps) / 60.0, HOUR, &aside);
+            steps += 1;
+            assert!(steps < 600, "no car got going");
+            if let Some(v) = sim.vehicles().iter().find(|v| v.speed > 3.0) {
+                break v.clone();
+            }
+        };
+        // The player's car stands just ahead, its rear inside the car's front.
+        let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
+        let start = v.pos + fwd * 4.0;
+        let mut player = Player::new(start, v.yaw);
+        let hits = contact(&mut player, sim.vehicles());
+        assert_eq!(hits.len(), 1);
+        let (id, impulse) = hits[0];
+        assert!(id == v.id && impulse.dot(fwd) < -150.0, "{impulse}");
+        assert!(
+            (player.now.pos - start).dot(fwd) > 0.0,
+            "the player was not pushed on"
+        );
+        sim.bump(id, impulse);
+        sim.step(1.0 / 60.0, f64::from(steps) / 60.0, HOUR, &aside);
+        let after = sim.vehicles().iter().find(|c| c.id == id).unwrap();
+        assert!(
+            after.speed < v.speed - 0.1,
+            "{} then {}",
+            v.speed,
+            after.speed
+        );
     }
 }
