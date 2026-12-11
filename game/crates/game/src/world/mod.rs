@@ -6,7 +6,7 @@ pub mod demo;
 mod facade;
 mod landcover;
 mod markings;
-mod props;
+pub(crate) mod props;
 mod roads;
 mod roofs;
 mod shape;

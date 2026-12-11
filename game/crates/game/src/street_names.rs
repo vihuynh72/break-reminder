@@ -456,7 +456,7 @@ fn banner(
     }
 }
 
-mod signs {
+pub(crate) mod signs {
     //! Street-name signs: lettering from a stroke font drawn into one texture
     //! in code, and per tile one mesh of every sign, blade and post in it.
 

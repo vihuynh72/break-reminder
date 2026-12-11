@@ -1,4 +1,4 @@
-//! Pushing the car out of building walls and other cars.
+//! Pushing the car out of building walls, posts and other cars.
 
 use crate::Car;
 use glam::{DVec2, DVec3};
@@ -8,6 +8,13 @@ use glam::{DVec2, DVec3};
 pub struct Wall {
     pub a: DVec2,
     pub b: DVec2,
+}
+
+/// A round post standing at `at` (x, z), such as a tree trunk or a pole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Post {
+    pub at: DVec2,
+    pub radius: f64,
 }
 
 /// Another car's footprint and motion, such as a traffic car.
@@ -22,7 +29,13 @@ pub struct OtherBox {
     pub mass: f64,
 }
 
-const RESTITUTION: f64 = 0.2;
+/// Share of the speed into a hit that springs back at a touch; harder hits
+/// crumple more and spring back less, half as much at `CRUMPLE` m/s.
+const RESTITUTION: f64 = 0.3;
+const CRUMPLE: f64 = 8.0;
+/// Seen from above, a car's corners are rounded this much, m, so a post
+/// at a corner turns it aside rather than catching it.
+const CORNER: f64 = 0.3;
 const FRICTION: f64 = 0.4;
 
 /// A box on the ground plane: center, right and forward axes, half extents.
@@ -77,6 +90,77 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
             impulse(car, dir, point, DVec3::ZERO, 0.0);
         }
     }
+}
+
+/// Pushes the car off each post it overlaps, out the side it came in by,
+/// and takes away the speed into it. Call after each `Car::step` with the
+/// posts near the car.
+pub fn resolve_posts(car: &mut Car, posts: &[Post]) {
+    for post in posts {
+        let shape = Footprint::of_car(car);
+        // The footprint's middle when the step began.
+        let start = shape.center + xz(car.start - car.body.pos);
+        if let Some((depth, dir, point)) = post_contact(&shape, post, start) {
+            car.body.pos += flat(dir) * depth;
+            impulse(car, dir, point, DVec3::ZERO, 0.0);
+        }
+    }
+}
+
+/// Depth, push direction and contact point of the car against one post.
+fn post_contact(shape: &Footprint, post: &Post, start: DVec2) -> Option<(f64, DVec2, DVec2)> {
+    // The post in the box's axes, now and when the step began.
+    let local = |center: DVec2| {
+        let d = post.at - center;
+        DVec2::new(d.dot(shape.axes[0]), d.dot(shape.axes[1]))
+    };
+    let (p, before) = (local(shape.center), local(start));
+    let (half, r) = (shape.half, post.radius);
+    let (gap, normal) = rounded(p, half, r);
+    if gap >= 0.0 {
+        return None;
+    }
+    // From the box toward the post: where the post came in this step, which
+    // a fast car can carry it well past, or else where it is nearest.
+    let toward = if rounded(before, half, r).0 > 0.0 {
+        let (mut clear, mut into) = (0.0, 1.0);
+        for _ in 0..20 {
+            let t = (clear + into) / 2.0;
+            if rounded(before.lerp(p, t), half, r).0 > 0.0 {
+                clear = t;
+            } else {
+                into = t;
+            }
+        }
+        rounded(before.lerp(p, clear), half, r).1
+    } else {
+        normal
+    };
+    // How far to push the car that way for the post to be clear.
+    let mut depth = 0.0;
+    for _ in 0..4 {
+        depth -= rounded(p + toward * depth, half, r).0;
+    }
+    let touch = (p - toward * r).clamp(-half, half);
+    let dir = -(shape.axes[0] * toward.x + shape.axes[1] * toward.y);
+    let point = shape.center + shape.axes[0] * touch.x + shape.axes[1] * touch.y;
+    Some((depth, dir, point))
+}
+
+/// How far `p`, in a footprint's axes, lies from the footprint with its
+/// corners rounded by `CORNER` and grown by `r`, negative inside, and the
+/// outward direction there.
+fn rounded(p: DVec2, half: DVec2, r: f64) -> (f64, DVec2) {
+    let q = p.abs() - (half - CORNER);
+    let out = q.max(DVec2::ZERO);
+    let (d, n) = if out != DVec2::ZERO {
+        (out.length(), out.normalize())
+    } else if q.x > q.y {
+        (q.x, DVec2::X)
+    } else {
+        (q.y, DVec2::Y)
+    };
+    (d - CORNER - r, n * p.signum())
 }
 
 /// Depth, push direction and contact point of the car against one wall.
@@ -187,7 +271,8 @@ fn impulse(
     if vn >= 0.0 {
         return DVec3::ZERO;
     }
-    let j = -(1.0 + RESTITUTION) * vn / (body.inverse_mass(p, n) + other_inv_mass);
+    let bounce = RESTITUTION / (1.0 - vn / CRUMPLE);
+    let j = -(1.0 + bounce) * vn / (body.inverse_mass(p, n) + other_inv_mass);
     let mut total = n * j;
     let slide = (v - n * vn).with_y(0.0);
     if slide.length() > 1e-9 {
@@ -275,6 +360,92 @@ mod tests {
         }
         let t = car.telemetry();
         assert!(touched && t.pos.z < -40.0, "{} {}", t.pos, t.vel);
+    }
+
+    /// Where `into_post` stands the post, a second's drive from the car's front.
+    fn post_z(speed: f64) -> f64 {
+        -(2.3 + 0.25 + speed)
+    }
+
+    /// Coasts at `speed` for two seconds toward a post 0.25 m round at
+    /// `post_z`, `offset` meters right of the car's middle line, checking
+    /// at every step that the post stays out of the car.
+    fn into_post(speed: f64, offset: f64) -> Car {
+        let post = Post {
+            at: DVec2::new(offset, post_z(speed)),
+            radius: 0.25,
+        };
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        car.roll(speed, (speed / 9.0).ceil().clamp(1.0, 5.0) as i8);
+        // Clutch down, so the engine does not drive the car on after the hit.
+        let coast = Controls {
+            clutch: 1.0,
+            ..Default::default()
+        };
+        for i in 0..120 {
+            car.step(DT, &coast, &Assists::OFF, &GROUND);
+            resolve_posts(&mut car, &[post]);
+            let shape = Footprint::of_car(&car);
+            let d = post.at - shape.center;
+            let local = DVec2::new(d.dot(shape.axes[0]), d.dot(shape.axes[1]));
+            let gap = rounded(local, shape.half, post.radius).0;
+            assert!(
+                gap > -1e-6,
+                "{speed} m/s, {offset} m: {gap} m in the post at step {i}"
+            );
+        }
+        car
+    }
+
+    #[test]
+    fn posts_stop_the_car_with_a_bounce_for_its_speed() {
+        // About 5, 20, 60 and 100 mph, square on and a little off the middle.
+        for speed in [2.0, 9.0, 27.0, 45.0] {
+            for offset in [0.0, 0.5] {
+                let t = into_post(speed, offset).telemetry();
+                // Held short of the post, slowed to a crawl, or spun round
+                // it sliding a little.
+                assert!(
+                    t.pos.z > post_z(speed) + 2.0,
+                    "{speed} m/s, {offset} m: at {}",
+                    t.pos
+                );
+                let crawl = 0.3 * speed.min(8.0) + offset * 0.15 * speed;
+                assert!(t.speed < crawl, "{speed} m/s, {offset} m: {}", t.vel);
+                // Square on, rolling back no faster than a light knock
+                // springs back; hit fast off the middle, turned by it.
+                let fwd = t.rot * DVec3::NEG_Z;
+                let turned = fwd.x.atan2(-fwd.z).abs();
+                if offset == 0.0 {
+                    assert!(
+                        t.vel.z > -0.05 && turned < 1e-3,
+                        "{speed} m/s: {} turned {turned}",
+                        t.vel
+                    );
+                } else if speed > 5.0 {
+                    assert!(turned > 0.05, "{speed} m/s: turned {turned} rad");
+                }
+            }
+        }
+        // Harder hits spring back more, but less for each m/s.
+        let back = |speed: f64| into_post(speed, 0.0).telemetry().vel.z;
+        assert!(back(27.0) > back(9.0) && back(27.0) / 27.0 < back(9.0) / 9.0);
+    }
+
+    #[test]
+    fn a_post_at_the_corner_turns_the_car_aside() {
+        // The post's middle is 0.1 m outside the car's right side.
+        for speed in [9.0, 27.0, 45.0] {
+            let car = into_post(speed, 1.0);
+            let t = car.telemetry();
+            assert!(t.pos.z < post_z(speed), "{speed} m/s: held at {}", t.pos);
+            assert!(
+                t.pos.x < -0.1,
+                "{speed} m/s: not pushed aside, at {}",
+                t.pos
+            );
+            assert!(t.speed > 0.3 * speed, "{speed} m/s: slowed to {}", t.speed);
+        }
     }
 
     #[test]
