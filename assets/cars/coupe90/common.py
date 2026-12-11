@@ -83,9 +83,9 @@ def materials():
         carpet=mat("interior_carpet", "#1a1a1b", rough=1.0),
         leather=mat("interior_leather", "#1b1b1c", rough=0.45),
         dial=mat("dial_face", "#0b0b0c", rough=0.5),
-        marking=mat("dial_marking", "#f2f2f2", rough=0.5, emit=("#f2f2f2", 0.0)),
+        marking=mat("dial_marking", "#f2f2f2", rough=0.5, emit=("#f2f2f2", 0.35)),
         redline=mat("dial_redline", "#e01010", rough=0.5),
-        needle=mat("needle", "#ff4a10", rough=0.4),
+        needle=mat("needle", "#ff4a10", rough=0.4, emit=("#ff4a10", 0.6)),
         metal=mat("metal", "#8a8c8f", metallic=1.0, rough=0.35),
     )
 
