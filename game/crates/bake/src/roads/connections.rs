@@ -303,8 +303,10 @@ fn movements(
             };
             pairs.push((a.lanes_in[i], b.lanes_out[out], *turn));
         }
-        // Lanes that open on the right are reached from the rightmost lane.
-        if *turn == Turn::Straight && c > 0 && c < m {
+        // Lanes that open on the right are reached from the rightmost lane,
+        // at a junction; along a road they open beside it over a taper, and
+        // cars change into them there rather than split off it.
+        if *turn == Turn::Straight && c > 0 && c < m && apps.len() > 2 {
             pairs.extend((c..m).map(|o| (a.lanes_in[cands[c - 1]], b.lanes_out[o], *turn)));
         }
     }

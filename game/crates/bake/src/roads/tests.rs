@@ -484,6 +484,16 @@ fn signal_phases_never_conflict() {
 }
 
 #[test]
+fn every_signal_phase_has_time_to_go() {
+    // The divided avenue's junction has more phases than one cycle fits.
+    let g = build_graph(&split_junctions());
+    let phases = g.signals.iter().flat_map(|s| &s.phases);
+    assert!(phases.clone().count() > 0 && phases.clone().all(|p| p.green >= 7.0));
+    // Paths at one node closer than a car's width are never green together.
+    assert_eq!(check::signal_conflicts(&g), vec![]);
+}
+
+#[test]
 fn turn_restrictions_and_stops_hold() {
     let g = build_graph(&town());
     let signal = g.signals[0].node;
@@ -737,8 +747,10 @@ fn lanes_stay_in_line_where_their_count_changes() {
             if p.index == 0 && q.index == 0 {
                 assert!((a.z - b.z).abs() < 0.05, "{a} to {b}");
             }
-            // An added lane opens over at least 20 m.
+            // An added lane opens over at least 20 m, beside the lane before
+            // it rather than split off it.
             assert!(c.length >= 20.0, "{} m at {z}", c.length);
+            assert_eq!(g.lanes[c.from as usize].outgoing.len(), 1);
         }
     }
 }
