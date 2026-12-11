@@ -28,6 +28,7 @@ mod minimap;
 mod origin;
 mod route;
 mod save;
+mod screen;
 mod session;
 mod sound;
 mod street_names;
@@ -194,7 +195,8 @@ fn main() -> AppExit {
         minimap::MinimapPlugin,
         street_names::StreetNamesPlugin,
     ))
-    .add_systems(Update, (screenshot, bench::measure))
+    .add_systems(PostStartup, screen::setup)
+    .add_systems(Update, (screen::fit, screenshot, bench::measure))
     .run()
 }
 
@@ -203,7 +205,7 @@ fn main() -> AppExit {
 fn screenshot(
     mut commands: Commands,
     args: Res<Args>,
-    offscreen: Option<Res<camera::Offscreen>>,
+    offscreen: Option<Res<screen::Offscreen>>,
     time: Res<Time<Real>>,
     mut since: Local<Option<(f64, u32)>>,
 ) {

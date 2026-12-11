@@ -3,7 +3,7 @@
 //! of the next `<seconds>` are timed. Then one line goes to the log with the
 //! frame times' median and worst percentiles, and the game exits.
 
-use crate::{ipc, world::sky::Graphics, Args};
+use crate::{ipc, screen::Drawn, world::sky::Graphics, Args};
 use bevy::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -15,6 +15,7 @@ pub fn measure(
     args: Res<Args>,
     time: Res<Time<Real>>,
     graphics: Res<Graphics>,
+    drawn: Res<Drawn>,
     mut start: Local<Option<f64>>,
     mut frames: Local<Vec<f64>>,
     mut exit: MessageWriter<AppExit>,
@@ -36,10 +37,12 @@ pub fn measure(
     }
     let [median, p95, p99, worst] = percentiles(&mut frames, [0.5, 0.95, 0.99, 1.0]);
     info!(
-        "bench {}x{} {:?} {}: {} frames, median {median:.1} ms, 95% {p95:.1} ms, \
+        "bench {}x{} drawn {}x{} {:?} {}: {} frames, median {median:.1} ms, 95% {p95:.1} ms, \
          99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps",
         args.size[0],
         args.size[1],
+        drawn.0.x,
+        drawn.0.y,
         graphics.0,
         if args.chase { "chase" } else { "seat" },
         frames.len(),
