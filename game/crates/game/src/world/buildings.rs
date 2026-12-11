@@ -197,6 +197,7 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
         let id = kind as u32;
         match pitched(kind, &frame, rectangular, area, base, top, hash) {
             Some(roof) => {
+                let outline = &simplify(outline, 0.3);
                 let (floor, ground) = floors(&style, roof.eave - base);
                 let surface = Surface::Wall {
                     floor: floor as f32,
@@ -416,6 +417,25 @@ fn walls(
     }
 }
 
+/// Drops corners that stray less than `by` meters from the line between
+/// their neighbours, for small buildings whose outlines trace every jog.
+fn simplify(outline: &[DVec2], by: f64) -> Vec<DVec2> {
+    let mut out = outline.to_vec();
+    let mut k = 0;
+    while out.len() > 3 && k < out.len() {
+        let n = out.len();
+        let (a, p, b) = (out[(k + n - 1) % n], out[k], out[(k + 1) % n]);
+        let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+        if p.distance(a + (b - a) * t) < by {
+            out.remove(k);
+            k = k.saturating_sub(1);
+        } else {
+            k += 1;
+        }
+    }
+    out
+}
+
 /// The footprint without repeated corners, counter-clockwise seen from
 /// above so the walls face out.
 fn clean(footprint: &[DVec2]) -> Vec<DVec2> {
@@ -571,17 +591,33 @@ mod tests {
         build(&mut g, &[b], &slope(), DVec3::ZERO);
         let top = g.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
         assert!((top - 21.0).abs() < 1e-4, "ridge at {top}");
-        // Every wall's top corner lies on a roof corner.
-        let roof: Vec<[f32; 3]> = (0..g.positions.len())
-            .filter(|&k| surface(&g, k as u32) == 1)
-            .map(|k| g.positions[k])
+        // Every wall's top corner lies on the roof above it.
+        let roof: Vec<[Vec3; 3]> = g
+            .indices
+            .chunks(3)
+            .filter(|t| surface(&g, t[0]) == 1)
+            .map(|t| [0, 1, 2].map(|k| Vec3::from(g.positions[t[k] as usize])))
+            .filter(|[a, b, c]| (*b - *a).cross(*c - *a).y > 0.0)
             .collect();
+        let height_at = |p: Vec2| {
+            roof.iter().find_map(|&[a, b, c]| {
+                let (a2, b2, c2) = (a.xz(), b.xz(), c.xz());
+                let d = (b2 - a2).perp_dot(c2 - a2);
+                let u = (p - a2).perp_dot(c2 - a2) / d;
+                let v = (b2 - a2).perp_dot(p - a2) / d;
+                (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4)
+                    .then(|| a.y + u * (b.y - a.y) + v * (c.y - a.y))
+            })
+        };
         let wall_tops = (0..g.positions.len())
             .filter(|&k| surface(&g, k as u32) == 0 && g.positions[k][1] > 16.0)
             .map(|k| Vec3::from(g.positions[k]));
         for p in wall_tops {
-            let on = roof.iter().any(|r| Vec3::from(*r).distance(p) < 1e-3);
-            assert!(on, "wall top {p} misses the roof");
+            let h = height_at(p.xz()).expect("a roof over every wall");
+            assert!(
+                (h - p.y).abs() < 1e-3,
+                "wall top {p} misses the roof at {h}"
+            );
         }
     }
 

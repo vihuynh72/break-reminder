@@ -140,7 +140,8 @@ const FASCIA: f64 = 0.2;
 
 /// Adds a pitched roof over `outline`, with eaves reaching past the walls,
 /// cut along its creases so each piece is flat. `trim` paints the eaves'
-/// underside and edge.
+/// underside and edge. A hip roof covers the whole bounding box, which the
+/// footprint nearly fills, so it takes a handful of triangles.
 pub fn pitched(
     geometry: &mut Geometry,
     roof: &Pitched,
@@ -148,29 +149,51 @@ pub fn pitched(
     color: Color,
     trim: Color,
 ) {
-    let n = outline.len();
-    let outer = inset(outline, -EAVES);
-    let over: Vec<Vec<DVec2>> = triangulate(outline)
-        .into_iter()
-        .map(|[a, b, c]| vec![outline[a], outline[b], outline[c]])
-        .collect();
-    let eaves: Vec<Vec<DVec2>> = (0..n)
-        .flat_map(|k| {
-            let j = (k + 1) % n;
-            [
-                vec![outline[k], outline[j], outer[j]],
-                vec![outline[k], outer[j], outer[k]],
-            ]
-        })
-        .collect();
     let center = roof.frame.center;
-    for piece in cut(roof, over) {
-        face(geometry, &piece, center, color, false);
-    }
-    for piece in cut(roof, eaves) {
-        face(geometry, &piece, center, color, false);
-        face(geometry, &piece, center, trim, true);
-    }
+    let outer = if roof.hipped {
+        let f = &roof.frame;
+        let (along, across) = (
+            f.along * (f.half_length + EAVES),
+            f.along.perp() * (f.half_width + EAVES),
+        );
+        // Counter-clockwise seen from above.
+        let corners = vec![
+            center - along + across,
+            center + along + across,
+            center + along - across,
+            center - along - across,
+        ];
+        for piece in cut(roof, vec![corners.clone()]) {
+            face(geometry, &piece, center, color, false);
+            face(geometry, &piece, center, trim, true);
+        }
+        corners
+    } else {
+        let n = outline.len();
+        let outer = inset(outline, -EAVES);
+        let over: Vec<Vec<DVec2>> = triangulate(outline)
+            .into_iter()
+            .map(|[a, b, c]| vec![outline[a], outline[b], outline[c]])
+            .collect();
+        let eaves: Vec<Vec<DVec2>> = (0..n)
+            .flat_map(|k| {
+                let j = (k + 1) % n;
+                [
+                    vec![outline[k], outline[j], outer[j]],
+                    vec![outline[k], outer[j], outer[k]],
+                ]
+            })
+            .collect();
+        for piece in cut(roof, over) {
+            face(geometry, &piece, center, color, false);
+        }
+        for piece in cut(roof, eaves) {
+            face(geometry, &piece, center, color, false);
+            face(geometry, &piece, center, trim, true);
+        }
+        outer
+    };
+    let n = outer.len();
     for k in 0..n {
         let (q0, q1) = (outer[k], outer[(k + 1) % n]);
         let d = (q1 - q0).normalize_or_zero();
@@ -503,7 +526,9 @@ mod tests {
             // The roof reaches past the walls, and the eaves have an underside.
             let wide = (20.0 + 2.0 * EAVES) * (8.0 + 2.0 * EAVES);
             assert!((up - wide).abs() < 1e-2, "covers {up}");
-            assert!((down - (wide - 160.0)).abs() < 1e-2, "underside {down}");
+            // A hip roof's underside spans its box; a gable's only the eaves.
+            let under = if hipped { wide } else { wide - 160.0 };
+            assert!((down - under).abs() < 1e-2, "underside {down}");
             // A gable has two faces; a hip roof four.
             let mut distinct: Vec<Vec3> = Vec::new();
             for n in g

@@ -433,7 +433,7 @@ fn wall(id: u32, uv: vec2<f32>, du: f32, dv: f32, floor_h: f32, ground_h: f32, t
 fn roof(id: u32, uv: vec2<f32>, du: f32, dv: f32) -> Look {
     let r = rnd(id * 29u + 3u);
     let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
-    if r < 0.22 {
+    if r < 0.15 {
         let color = srgb(vec3(0.62, 0.40, 0.30)) * (0.8 + 0.3 * rnd(id * 31u));
         let barrel = 0.5 + 0.5 * sin(uv.x * 6.2832 / 0.25);
         let course = smoothstep(0.85, 1.0, fract(uv.y / 0.35));
