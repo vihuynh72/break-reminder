@@ -9,6 +9,7 @@
 
 mod guide;
 pub mod places;
+mod search;
 
 use crate::car::{Lanes, Player};
 use crate::origin::WorldPos;
@@ -16,6 +17,7 @@ use crate::route::{self, Line, Route, WayId, Ways};
 use crate::world::{Roads, WorldSource};
 use crate::Args;
 use bevy::{
+    input::InputSystems,
     light::NotShadowCaster,
     math::{DVec2, DVec3},
     prelude::*,
@@ -25,6 +27,8 @@ use pitstop_map::{graph::RoadGraph, index::LaneIndex, tile::tile_of};
 use places::{Places, Target};
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
+
+use search::SearchBox;
 
 /// Off the route this far, m, for this long, s, plans a new one.
 const OFF_ROUTE: f64 = 12.0;
@@ -57,8 +61,21 @@ impl Plugin for GpsPlugin {
         app.insert_resource(RoadWays(ways))
             .insert_resource(Loading(Mutex::new(loaded)))
             .init_resource::<Nav>()
-            .add_systems(Startup, beam_setup)
-            .add_systems(Update, (receive, navigate, beam).chain());
+            .init_resource::<SearchBox>()
+            .add_systems(Startup, (search::spawn, beam_setup))
+            .add_systems(PreUpdate, search::keys.after(InputSystems))
+            .add_systems(
+                Update,
+                (
+                    receive,
+                    search::pick,
+                    navigate,
+                    search::refresh,
+                    search::show,
+                    beam,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -324,7 +341,8 @@ fn closest(path: &[DVec3], p: DVec2) -> (f64, f64, f64) {
     best
 }
 
-/// Takes the place index once it is built, then acts on `--goto`.
+/// Takes the place index once it is built, then acts on `--goto` and
+/// `--search`.
 #[allow(clippy::too_many_arguments)]
 fn receive(
     loading: Res<Loading>,
@@ -333,6 +351,7 @@ fn receive(
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     mut nav: ResMut<Nav>,
+    mut search: ResMut<SearchBox>,
 ) {
     if nav.places.is_some() {
         return;
@@ -357,6 +376,9 @@ fn receive(
             ),
             None => warn!("--goto found nothing for {query:?}"),
         }
+    }
+    if let Some(query) = &args.search {
+        search.show(query);
     }
 }
 
