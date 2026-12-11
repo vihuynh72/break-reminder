@@ -26,6 +26,7 @@ public struct SettingsStore {
         settings.grace = clamp(settings.grace, 1 * minute...10 * minute)
         settings.dimLead = clamp(settings.dimLead, 30...5 * minute)
         settings.dimDepth = clamp(settings.dimDepth, 0.1...0.6)
+        settings.volume = clamp(settings.volume, 0...1)
         return settings
     }
 

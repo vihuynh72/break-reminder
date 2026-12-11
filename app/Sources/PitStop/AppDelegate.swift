@@ -96,11 +96,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         breakEnd = Date() + settings.breakLength
         if settings.display != .window { blackouts.show(until: breakEnd, except: gameDisplay()) }
         if let game {
-            var forGame = GameSettings()
-            forGame.quality = settings.quality
             game.show(
                 mode: .break, breakSeconds: Int(settings.breakLength), graceSeconds: Int(settings.grace),
-                settings: forGame)
+                settings: settings.forGame)
         } else {
             showFallback()
         }

@@ -17,11 +17,27 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(store.load(), Settings())
     }
 
-    func testSettingsSavedWithoutQualityGetTheDefault() {
+    func testSettingsSavedByAnOlderVersionGetTheDefaults() {
         let suiteDefaults = UserDefaults(suiteName: suite)!
         suiteDefaults.set(Data(#"{"strict":true}"#.utf8), forKey: "settings")
-        XCTAssertEqual(store.load().quality, .medium)
-        XCTAssertTrue(store.load().strict)
+        var expected = Settings()
+        expected.strict = true
+        XCTAssertEqual(store.load(), expected)
+    }
+
+    func testGameDefaults() {
+        let game = Settings().forGame
+        XCTAssertEqual(game.quality, .medium)
+        XCTAssertEqual(game.traffic, .real)
+        XCTAssertEqual(game.volume, 1.0)
+        XCTAssertTrue(game.abs && game.tractionControl && game.steerAssist && game.autoClutch)
+    }
+
+    func testClampsVolume() {
+        var settings = Settings()
+        settings.volume = 3
+        store.store(settings)
+        XCTAssertEqual(store.load().volume, 1)
     }
 
     func testClampsOutOfRange() {
@@ -50,6 +66,12 @@ final class SettingsStoreTests: XCTestCase {
         settings.workingHours = WorkingHours(days: [2, 3, 4], start: 8 * 60, end: 18 * 60)
         settings.display = .fixed(id: 2)
         settings.quality = .low
+        settings.traffic = .heavy
+        settings.volume = 0.4
+        settings.abs = false
+        settings.tractionControl = false
+        settings.steerAssist = false
+        settings.autoClutch = false
         store.store(settings)
         XCTAssertEqual(store.load(), settings)
     }
