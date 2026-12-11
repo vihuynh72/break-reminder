@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pitstop_bake::sources::dem_grid;
+use pitstop_bake::sources::dem_raster;
 use pitstop_bake::Bbox;
 use tiff::encoder::{colortype::Gray32Float, TiffEncoder};
 
@@ -37,14 +37,15 @@ fn warm_cache(test: &str) -> (PathBuf, PathBuf) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"),
         &area,
     );
-    let (_, cols, rows) = dem_grid(&BBOX);
     fs::create_dir_all(area.join("usgs")).unwrap();
-    let file = fs::File::create(area.join("usgs/dem_0_0.tif")).unwrap();
-    let heights = vec![26.0f32; cols * rows];
-    TiffEncoder::new(file)
-        .unwrap()
-        .write_image::<Gray32Float>(cols as u32, rows as u32, &heights)
-        .unwrap();
+    for p in dem_raster(&BBOX).4 {
+        let file = fs::File::create(area.join(&p.key)).unwrap();
+        let heights = vec![26.0f32; p.w * p.h];
+        TiffEncoder::new(file)
+            .unwrap()
+            .write_image::<Gray32Float>(p.w as u32, p.h as u32, &heights)
+            .unwrap();
+    }
     (root.join("cache"), root.join("out"))
 }
 
