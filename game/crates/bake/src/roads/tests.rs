@@ -560,6 +560,68 @@ fn report(raw: &Raw, g: &RoadGraph, took: std::time::Duration) {
         "connections with a stop: {}",
         g.connections.iter().filter(|c| c.stop).count()
     );
+    println!(
+        "drive lanes under 3 m: {} (under 1 m: {})",
+        check::short_drive_lanes(g, 3.0),
+        check::short_drive_lanes(g, 1.0)
+    );
+    println!(
+        "node pairs under 12 m apart joined by a lane: {}",
+        check::close_joined_nodes(g, 12.0)
+    );
+    println!(
+        "node pairs with crossing connections: {}",
+        check::crossing_node_pairs(g)
+    );
+    let sample = |v: &[u32]| {
+        v.iter()
+            .take(4)
+            .map(|&c| format!("{c}@{}", g.connections[c as usize].node))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let hooks = check::hooks(g);
+    println!(
+        "connections that hook back: {} ({})",
+        hooks.len(),
+        sample(&hooks)
+    );
+    let bent = check::bent_straights(g, 45.0);
+    println!(
+        "straight connections turning over 45 degrees: {} ({})",
+        bent.len(),
+        sample(&bent)
+    );
+    let jumps = check::lane_jumps(g);
+    println!(
+        "straight connections jumping sideways: {} ({})",
+        jumps.len(),
+        sample(&jumps)
+    );
+    let cramped = check::cramped_stops(g, 5.0);
+    println!(
+        "stop connections on lanes under 5 m: {} ({})",
+        cramped.len(),
+        sample(&cramped)
+    );
+    let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
+    let (drive, parking) = check::inside_lanes(g, &trees, |_| true);
+    let first = check::inside_lanes(g, &trees, |s| {
+        lanes::normalize(&s.name).ends_with(" 1st st")
+    });
+    println!(
+        "city trees inside drive lanes: {}, inside parking lanes: {}; on 1st Street {} and {}",
+        drive.len(),
+        parking.len(),
+        first.0.len(),
+        first.1.len()
+    );
+    let (steep, steepest) = check::steep_bridges(g, 0.10);
+    println!(
+        "bridge pieces steeper than 10%: {steep} (steeper than 15%: {}, steepest {:.0}%)",
+        check::steep_bridges(g, 0.15).0,
+        100.0 * steepest
+    );
     let ys = g.lanes.iter().flat_map(|l| l.path.iter().map(|p| p.y));
     let (lo, hi) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let grade = g
