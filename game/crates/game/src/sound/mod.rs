@@ -1,6 +1,7 @@
 //! Engine, tire and wind sound.
 
 mod dsp;
+mod engine;
 
 use bevy::prelude::*;
 
