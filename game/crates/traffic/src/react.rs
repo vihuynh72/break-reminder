@@ -157,18 +157,16 @@ impl TrafficSim {
     /// along car `i`'s route ahead, until it returns true.
     fn walk(&self, i: usize, max: f64, mut f: impl FnMut(f64, DVec3, DVec3) -> bool) {
         let d = &self.vehicles[i].d;
-        let (mut edge, mut s, mut next, mut dist) = (d.edge, d.s, d.next, 0.0);
+        let (mut edge, mut s, mut dist) = (d.edge, d.s, 0.0);
+        let mut ahead = self.net.upcoming(d);
         while dist <= max {
             let len = self.net.len(edge);
             if s > len {
                 s -= len;
-                edge = match edge {
-                    Edge::Lane(_) => match next.take() {
-                        Some(c) => Edge::Conn(c),
-                        None => return,
-                    },
-                    Edge::Conn(c) => Edge::Lane(self.net.g.connections[c as usize].to),
-                };
+                match ahead.next() {
+                    Some(next) => edge = next,
+                    None => return,
+                }
                 continue;
             }
             let (q, dir) = self.net.at(edge, s);

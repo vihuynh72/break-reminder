@@ -105,9 +105,11 @@ impl TrafficSim {
         let d = &mut v.d;
         d.edge = Edge::Lane(target);
         d.s = s_t;
-        d.prev = None;
+        d.trail = [None; 4];
         d.from_lane = Some(lane);
-        d.next = pick_next(net, rng, target);
+        d.stopped_at = None;
+        d.route.clear();
+        d.route.extend(pick_next(net, rng, target));
         d.offset = DVec3::ZERO;
         net.pose(v);
         // Start where the car was and ease over.

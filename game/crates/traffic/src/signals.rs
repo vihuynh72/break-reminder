@@ -116,7 +116,7 @@ impl TrafficSim {
     /// holds cars on conflicting paths at their lines.
     pub(crate) fn gate(&mut self, i: usize, t: f64) -> bool {
         let v = &self.vehicles[i];
-        let (Edge::Lane(lane), Some(c)) = (v.d.edge, v.d.next) else {
+        let (Edge::Lane(lane), Some(c)) = (v.d.edge, v.d.next()) else {
             return false;
         };
         let (speed, held) = (v.speed, v.d.held == Some(c));
