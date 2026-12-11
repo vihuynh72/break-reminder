@@ -39,7 +39,8 @@ impl Layout {
         let mut x = -f64::from(self.width()) / 2.0;
         for s in &self.0 {
             let drive = s.kind == Some(LaneKind::Drive);
-            if !oneway && s.kind.is_none() {
+            // The middle strip runs forward; a bus lane on the far side does not.
+            if !oneway && s.kind.is_none() && s.forward {
                 return x + f64::from(s.width) / 2.0;
             }
             if drive && (oneway || s.forward) {
@@ -257,9 +258,20 @@ pub fn layout(way: &Way, city_width: Option<f32>) -> Layout {
         forward,
     };
     let (drive, park) = (Some(LaneKind::Drive), Some(LaneKind::Parking));
-    // Parking takes the right-hand curb first, then the left one.
+    // A side's parking tags win; untagged sides take what the width leaves,
+    // the right-hand curb first.
+    let tagged = [parking_tag(way, true), parking_tag(way, false)];
+    let mut spare = parking.saturating_sub(tagged.iter().filter(|t| **t == Some(true)).count());
+    let [park_right, park_left] = tagged.map(|t| {
+        parks
+            && t.unwrap_or_else(|| {
+                let take = spare > 0;
+                spare = spare.saturating_sub(1);
+                take
+            })
+    });
     let mut slots = Vec::new();
-    if parking == 2 {
+    if park_left {
         slots.push(slot(park, PARKING, way.oneway));
     }
     slots.extend((0..b).map(|_| slot(drive, w, false)));
@@ -267,41 +279,139 @@ pub fn layout(way: &Way, city_width: Option<f32>) -> Layout {
         slots.push(slot(None, middle as f32 * w, true));
     }
     slots.extend((0..f).map(|_| slot(drive, w, true)));
-    if parking >= 1 {
+    if park_right {
         slots.push(slot(park, PARKING, true));
+    }
+    // Bus lanes count among the tagged lanes but carry no cars.
+    let drives: Vec<usize> = (0..slots.len())
+        .filter(|&i| slots[i].kind == drive)
+        .collect();
+    for i in bus_lanes(way, b, f) {
+        slots[drives[i]].kind = None;
     }
     Layout(slots)
 }
 
+/// What a side's parking tags say: `Some(true)` for a parking lane in the
+/// roadway, `Some(false)` for none, `None` when untagged. `right` looks along
+/// the direction of travel, the way's points.
+fn parking_tag(way: &Way, right: bool) -> Option<bool> {
+    // Tags look along the way as drawn, which a reversed one-way runs against.
+    let side = if right != way.reversed {
+        "right"
+    } else {
+        "left"
+    };
+    let keys = [
+        format!("parking:{side}"),
+        "parking:both".into(),
+        format!("parking:lane:{side}"),
+        "parking:lane:both".into(),
+    ];
+    match keys.iter().find_map(|k| way.tag(k))? {
+        "lane" | "parallel" | "diagonal" | "perpendicular" | "half_on_kerb" | "on_kerb"
+        | "marked" | "yes" => Some(true),
+        "no" | "separate" | "street_side" | "no_parking" | "no_stopping" | "no_standing"
+        | "fire_lane" => Some(false),
+        _ => None,
+    }
+}
+
+/// Which of a road's drive lanes, counted from the left curb, are for buses:
+/// on a one-way road from a per-lane list, else a count or a bus lane tag
+/// taking the right curb; on a two-way road the outer lane of a side with a
+/// bus lane. Every direction keeps one lane for cars. `back` and `fwd` are
+/// the drive lanes each way.
+fn bus_lanes(way: &Way, back: usize, fwd: usize) -> Vec<usize> {
+    let lane = |k: &str| way.tag(k) == Some("lane");
+    if way.oneway {
+        let n = back + fwd;
+        let listed = ["bus:lanes", "psv:lanes"].iter().find_map(|k| {
+            let v: Vec<&str> = way.tag(k)?.split('|').collect();
+            (v.len() == n).then(|| (0..n).filter(|&i| v[i] == "designated").collect())
+        });
+        let count = ["lanes:bus", "lanes:psv"]
+            .iter()
+            .find_map(|k| way.tag(k)?.trim().parse::<usize>().ok())
+            .or_else(|| {
+                ["busway", "busway:right", "busway:both"]
+                    .iter()
+                    .any(|k| lane(k))
+                    .then_some(1)
+            });
+        let mut bus: Vec<usize> =
+            listed.unwrap_or_else(|| (n - count.unwrap_or(0).min(n)..n).collect());
+        // The lane nearest the left curb stays for cars.
+        if !bus.is_empty() && bus.len() >= n {
+            bus.remove(0);
+        }
+        bus
+    } else {
+        let both = lane("busway") || lane("busway:both");
+        let mut bus = Vec::new();
+        // Looking along the way: its left side runs backward, its right forward.
+        if (both
+            || lane(if way.reversed {
+                "busway:right"
+            } else {
+                "busway:left"
+            }))
+            && back > 1
+        {
+            bus.push(0);
+        }
+        if (both
+            || lane(if way.reversed {
+                "busway:left"
+            } else {
+                "busway:right"
+            }))
+            && fwd > 1
+        {
+            bus.push(back + fwd - 1);
+        }
+        bus
+    }
+}
+
 /// Street trees stand behind the curb, at least this far.
 const CLEAR: f64 = 0.5;
-/// Trees closer than this to a road's middle stand on an island in it.
-const ISLAND: f64 = 1.5;
+/// A track's middle stands this far from the nearest lane: half a
+/// light-rail car and a margin.
+const RAIL_CLEAR: f64 = 1.7;
+/// Trees closer than this to a road's middle stand on an island or median in it.
+pub const ISLAND: f64 = 1.5;
 /// A road with trees on one side only moves at most this far from them.
 const MOVE: f64 = 3.0;
 /// Lanes squeezed between tree rows get no narrower than this.
 const NARROWEST: f32 = 2.9;
 
-/// City street trees by grid cell.
-pub struct Trees(HashMap<(i32, i32), Vec<DVec2>>);
+/// City street trees and rail tracks by grid cell: what curbs stand back
+/// from. A track point carries the track's direction.
+pub struct Trees(HashMap<(i32, i32), Vec<(DVec2, Option<DVec2>)>>);
 
 impl Trees {
-    pub fn new(trees: &[DVec2]) -> Self {
-        let mut cells: HashMap<(i32, i32), Vec<DVec2>> = HashMap::new();
-        for &t in trees {
-            cells.entry(cell(t)).or_default().push(t);
+    pub fn new(trees: &[DVec2], rails: &[Vec<DVec2>]) -> Self {
+        let mut cells: HashMap<(i32, i32), Vec<(DVec2, Option<DVec2>)>> = HashMap::new();
+        let tracks = rails.iter().flat_map(|r| r.windows(2)).flat_map(|w| {
+            let d = (w[1] - w[0]).normalize_or_zero();
+            geom::resample(w, 2.0)
+                .into_iter()
+                .map(move |p| (p, Some(d)))
+        });
+        for (p, d) in trees.iter().map(|&t| (t, None)).chain(tracks) {
+            cells.entry(cell(p)).or_default().push((p, d));
         }
         Trees(cells)
     }
 
-    /// How far the curbs can lie left and right of a road along `points`
-    /// that is `half` wide each way: where a row of trees stands in or just
-    /// beside it, before the row. Trees near the ends belong to the cross
-    /// streets, and a row near the middle stands on an island the lanes go
-    /// around, so neither counts.
-    pub fn room(&self, points: &[DVec2], half: f64) -> [Option<f64>; 2] {
+    /// The trees, and the tracks running alongside, within `reach` of a road
+    /// along `points` and away from its ends, where they belong to the cross
+    /// streets: how far from the road's middle, whether on its right, and
+    /// whether a track.
+    fn near(&self, points: &[DVec2], reach: f64) -> Vec<(f64, bool, bool)> {
         let len = geom::length(points);
-        let mut sides: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for p in geom::resample(points, CELL / 2.0) {
             let (cx, cy) = cell(p);
@@ -310,33 +420,95 @@ impl Trees {
                     if !seen.insert((cx + dx, cy + dy)) {
                         continue;
                     }
-                    for &t in self.0.get(&(cx + dx, cy + dy)).into_iter().flatten() {
+                    for &(t, track) in self.0.get(&(cx + dx, cy + dy)).into_iter().flatten() {
                         let (along, dist) = geom::project(points, t);
-                        if dist > half + 2.0 || along < 8.0 || along > len - 8.0 {
+                        if dist > reach || along < 8.0 || along > len - 8.0 {
                             continue;
                         }
                         let (q, d) = geom::at(points, along);
+                        if track.is_some_and(|k| k.dot(d).abs() < 0.9) {
+                            continue;
+                        }
                         let right = (t - q).dot(geom::right(d)) > 0.0;
-                        sides[usize::from(right)].push(dist);
+                        out.push((dist, right, track.is_some()));
                     }
                 }
             }
         }
+        out
+    }
+
+    /// How far the curbs can lie left and right of a road along `points`
+    /// that is `half` wide each way: where a row of trees or a track stands
+    /// in or just beside it, before the row, and whether a track set it.
+    /// What stands within `middle` of the middle is on an island or median
+    /// the lanes go around, so it does not count.
+    pub fn room(&self, points: &[DVec2], half: f64, middle: f64) -> [Option<(f64, bool)>; 2] {
+        let mut sides: [Vec<(f64, bool)>; 2] = [Vec::new(), Vec::new()];
+        for (dist, right, track) in self.near(points, half + 2.0) {
+            if dist >= middle {
+                let clear = if track { RAIL_CLEAR } else { CLEAR };
+                sides[usize::from(right)].push((dist - clear, track));
+            }
+        }
         sides.map(|mut v| {
-            v.sort_by(f64::total_cmp);
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
             // The nearer of two rows on a side, but not one odd tree.
             let near = *v.get(v.len() / 4)?;
-            (v.len() >= 2 && near > ISLAND).then_some(near - CLEAR)
+            (v.len() >= 2).then_some(near)
         })
+    }
+
+    /// How wide a median a row of trees down the middle of a two-way road
+    /// along `points` needs, if one stands there: about one tree every 30 m.
+    pub fn median(&self, points: &[DVec2]) -> Option<f64> {
+        let mut d: Vec<f64> = self
+            .near(points, ISLAND)
+            .into_iter()
+            .filter(|m| !m.2)
+            .map(|m| m.0)
+            .collect();
+        if d.len() < 3 || (d.len() as f64) < geom::length(points) / 30.0 {
+            return None;
+        }
+        d.sort_by(f64::total_cmp);
+        Some((2.0 * (d[d.len() * 3 / 4] + CLEAR + 0.25)).clamp(1.5, 5.0))
     }
 }
 
 impl Layout {
+    /// The layout with a median at least `width` wide between its two
+    /// directions; one-way roads have none.
+    pub fn with_median(&self, width: f64, oneway: bool) -> Layout {
+        let mut slots = self.0.clone();
+        let at = slots.iter().position(|s| s.forward);
+        let (false, Some(at)) = (oneway, at) else {
+            return self.clone();
+        };
+        let width = width as f32;
+        match slots[at].kind {
+            None => slots[at].width = slots[at].width.max(width),
+            Some(_) => slots.insert(
+                at,
+                Slot {
+                    kind: None,
+                    width,
+                    forward: true,
+                },
+            ),
+        }
+        Layout(slots)
+    }
+
     /// The layout narrowed to fit between curbs `left` and `right` meters
     /// from the middle, where known: it moves away from a curb on one side
     /// only, up to `MOVE`, then parking on a squeezed side goes, then lanes
-    /// narrow; and how far right to move the road to sit between them.
-    pub fn fit(&self, left: Option<f64>, right: Option<f64>) -> (Layout, f64) {
+    /// narrow; and how far right to move the road to sit between them. A
+    /// curb a track sets holds, and a road too wide for both curbs spills
+    /// over the other one, since trees can move and tracks cannot.
+    pub fn fit(&self, left: Option<(f64, bool)>, right: Option<(f64, bool)>) -> (Layout, f64) {
+        let hard = [left, right].map(|s| s.is_some_and(|s| s.1));
+        let (left, right) = (left.map(|s| s.0), right.map(|s| s.0));
         let half = f64::from(self.width()) / 2.0;
         let away = |near: f64| (2.0 * half - near).min(half + MOVE);
         let (l, r) = match (left, right) {
@@ -373,7 +545,11 @@ impl Layout {
         }
         let w = width(&slots);
         let shift = if w > l + r - 1e-6 {
-            (r - l) / 2.0
+            match hard {
+                [true, false] => w / 2.0 - l,
+                [false, true] => r - w / 2.0,
+                _ => (r - l) / 2.0,
+            }
         } else {
             0.0f64.clamp(w / 2.0 - l, r - w / 2.0)
         };
@@ -487,6 +663,126 @@ mod tests {
     fn names_compare_across_spellings() {
         assert_eq!(normalize("South 1st Street"), normalize("S 1st St"));
         assert_ne!(normalize("North 1st Street"), normalize("S 1st St"));
+    }
+
+    fn osm(pairs: &[(&str, &str)]) -> crate::sources::OsmWay {
+        crate::sources::OsmWay {
+            id: 1,
+            nodes: vec![1, 2],
+            tags: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    fn way(osm: &crate::sources::OsmWay) -> Way<'_> {
+        Way {
+            osm,
+            class: RoadClass::Collector,
+            oneway: osm.tags.get("oneway").is_some_and(|v| v == "yes"),
+            reversed: false,
+            nodes: osm.nodes.clone(),
+        }
+    }
+
+    /// Each slot left to right: D drive, P parking, _ unused.
+    fn slots(l: &Layout) -> String {
+        l.0.iter()
+            .map(|s| match s.kind {
+                Some(LaneKind::Drive) => 'D',
+                Some(LaneKind::Parking) => 'P',
+                Some(LaneKind::Bike) => 'B',
+                None => '_',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bus_lanes_carry_no_cars() {
+        let mall = [
+            ("highway", "residential"),
+            ("oneway", "yes"),
+            ("lanes", "2"),
+        ];
+        let tagged = |extra: (&str, &str)| {
+            let mut t = mall.to_vec();
+            t.push(extra);
+            slots(&layout(&way(&osm(&t)), None))
+        };
+        assert_eq!(tagged(("busway", "lane")), "D_");
+        assert_eq!(tagged(("lanes:bus", "1")), "D_");
+        assert_eq!(tagged(("bus:lanes", "designated|")), "_D");
+        // A road is never all bus lanes.
+        assert_eq!(tagged(("lanes:bus", "2")), "D_");
+        let two_way = osm(&[
+            ("highway", "tertiary"),
+            ("lanes", "4"),
+            ("busway:right", "lane"),
+        ]);
+        assert_eq!(slots(&layout(&way(&two_way), None)), "DDD_");
+    }
+
+    #[test]
+    fn parking_tags_win_over_the_width() {
+        let base = [("highway", "tertiary"), ("oneway", "yes"), ("lanes", "2")];
+        let with = |extra: &[(&str, &str)], width| {
+            let mut t = base.to_vec();
+            t.extend_from_slice(extra);
+            slots(&layout(&way(&osm(&t)), width))
+        };
+        // Room for parking both sides, which the width alone fills.
+        assert_eq!(with(&[], Some(12.0)), "PDDP");
+        assert_eq!(with(&[("parking:both", "no")], Some(12.0)), "DD");
+        assert_eq!(with(&[("parking:right", "no")], Some(12.0)), "PDD");
+        // A tagged lane even where the width leaves no room.
+        assert_eq!(with(&[("parking:left", "lane")], Some(6.6)), "PDD");
+        assert_eq!(with(&[("parking:lane:both", "parallel")], None), "PDDP");
+    }
+
+    fn row(z: f64, step: f64) -> Vec<DVec2> {
+        (0..30)
+            .map(|i| DVec2::new(-150.0 + f64::from(i) * step, z))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_down_the_middle_is_a_median() {
+        let line = [DVec2::new(-150.0, 0.0), DVec2::new(150.0, 0.0)];
+        let mut middle = row(0.4, 10.0);
+        middle.extend(row(-0.3, 10.0));
+        assert!(Trees::new(&middle, &[])
+            .median(&line)
+            .is_some_and(|w| (1.5..=5.0).contains(&w)));
+        // Rows at both curbs of a narrow street are not a median.
+        let mut curbs = row(2.2, 10.0);
+        curbs.extend(row(-2.2, 10.0));
+        assert_eq!(Trees::new(&curbs, &[]).median(&line), None);
+        // A few stray trees are not a row.
+        assert_eq!(Trees::new(&row(0.2, 100.0)[..3], &[]).median(&line), None);
+
+        let two_way = osm(&[("highway", "tertiary"), ("lanes", "2")]);
+        let with = layout(&way(&two_way), None).with_median(3.0, false);
+        assert_eq!(slots(&with), "D_D");
+        assert!(with.anchor(false).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_track_holds_its_curb() {
+        // A one-way road whose OpenStreetMap line runs 3 m from a light-rail
+        // track on its left, with trees 3.5 m to its right: too narrow for
+        // two lanes, so the road keeps clear of the track.
+        let line = [DVec2::new(-150.0, 0.0), DVec2::new(150.0, 0.0)];
+        let track = vec![DVec2::new(-200.0, -3.0), DVec2::new(200.0, -3.0)];
+        let trees = Trees::new(&row(3.5, 10.0), &[track]);
+        let road = osm(&[("highway", "tertiary"), ("oneway", "yes"), ("lanes", "2")]);
+        let layout = layout(&way(&road), None);
+        let [left, right] = trees.room(&line, f64::from(layout.width()) / 2.0, ISLAND);
+        assert_eq!(left.map(|l| l.1), Some(true));
+        assert_eq!(right.map(|r| r.1), Some(false));
+        let (fitted, shift) = layout.fit(left, right);
+        let left_edge = shift - f64::from(fitted.width()) / 2.0;
+        assert!((left_edge + (3.0 - RAIL_CLEAR)).abs() < 1e-9, "{left_edge}");
     }
 
     #[test]

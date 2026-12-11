@@ -82,15 +82,27 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
     let edges = topology::edges(&raw.osm, &ways, lo, hi);
     let city = lanes::CityIndex::new(&raw.streets);
-    // Street trees stand behind the curbs: the road fits between their rows.
-    let trees = lanes::Trees::new(&raw.trees.iter().map(|t| t.pos).collect::<Vec<_>>());
+    // Street trees and rail tracks stand behind the curbs: the road fits
+    // between their rows, around a median where trees line its middle.
+    let rails: Vec<Vec<DVec2>> = crate::cover::cover(&raw.cover)
+        .1
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    let trees = lanes::Trees::new(&raw.trees.iter().map(|t| t.pos).collect::<Vec<_>>(), &rails);
     let (all_layouts, sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
         .iter()
         .map(|e| {
             let way = &ways[e.way];
             let width = city.width(&e.points, &ways::name(way.tags()), way.oneway);
-            let layout = lanes::layout(way, width);
-            let [left, right] = trees.room(&e.points, f64::from(layout.width()) / 2.0);
+            let mut layout = lanes::layout(way, width);
+            let median = trees.median(&e.points).filter(|_| !way.oneway);
+            if let Some(w) = median {
+                layout = layout.with_median(w, way.oneway);
+            }
+            let half = f64::from(layout.width()) / 2.0;
+            let middle = median.map_or(lanes::ISLAND, |w| w / 2.0);
+            let [left, right] = trees.room(&e.points, half, middle);
             let (layout, shift) = layout.fit(left, right);
             (layout, (left.is_some() || right.is_some()).then_some(shift))
         })
