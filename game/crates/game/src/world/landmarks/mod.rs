@@ -86,7 +86,7 @@ mod tower_hall;
 
 use super::{corner, Geometry, Part};
 use bevy::{camera::visibility::VisibilityRange, log::debug, math::DVec3};
-use kit::Kit;
+use kit::{Ground, Kit};
 use pitstop_core::geo::to_local;
 use pitstop_map::tile::{inside, tile_of, Building, Tile};
 
@@ -181,13 +181,29 @@ pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
             continue;
         }
         let corner = corner((tile.tx, tile.tz));
-        let ground = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
-        let mut kit = Kit::new(DVec3::new(p.x, ground, p.y), middle);
+        let height = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
+        let ground = Ground {
+            grid: tile.terrain.clone(),
+            corner,
+        };
+        let mut kit = Kit::new(DVec3::new(p.x, height, p.y), middle, Some(ground));
         (landmark.build)(&mut kit);
         debug!("{} stands in tile {:?}", landmark.name, (tile.tx, tile.tz));
-        add(Part::Building, kit.body.geometry);
+        let mut body = kit.body.geometry;
+        merge(&mut body, kit.signature.geometry);
+        add(Part::Building, body);
         add(Part::Detail, kit.fine.geometry);
     }
+}
+
+/// Adds `more`'s triangles to `into`, which measure from the same point.
+fn merge(into: &mut Geometry, more: Geometry) {
+    let first = into.vertex_count();
+    into.positions.extend(more.positions);
+    into.normals.extend(more.normals);
+    into.uvs.extend(more.uvs);
+    into.colors.extend(more.colors);
+    into.indices.extend(more.indices.iter().map(|i| i + first));
 }
 
 #[cfg(test)]
@@ -297,13 +313,19 @@ mod tests {
     #[test]
     fn every_landmark_is_closed_and_keeps_to_its_box_and_budget() {
         for landmark in LANDMARKS {
-            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO);
+            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
             (landmark.build)(&mut kit);
             // Small parts may be open, as lettering is.
             kit::tests::closed_and_outward(landmark.name, &kit.body);
+            let signature = kit.signature.geometry.indices.len() / 3;
+            assert!(
+                signature <= kit::SIGNATURE,
+                "{}: {signature}",
+                landmark.name
+            );
             let [lo, hi] = landmark.bounds;
             let mut triangles = 0;
-            for shapes in [&kit.body, &kit.fine] {
+            for shapes in [&kit.body, &kit.fine, &kit.signature] {
                 let g = &shapes.geometry;
                 triangles += g.indices.len() / 3;
                 for p in &g.positions {

@@ -16,10 +16,12 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use pitstop_map::tile::HeightGrid;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
-/// Solids that start at the ground reach this far below it, to meet
-/// sloping ground.
+/// Solids that start at the ground reach this far below the lowest ground
+/// under them, to meet sloping ground.
 pub const SINK: f64 = 1.0;
 /// Width of a letter's strokes, in letter heights: cut letters are finer
 /// than a street sign's.
@@ -108,24 +110,80 @@ impl Finish {
     }
 }
 
+/// The ground a landmark stands on: a tile's heights, from its north-west
+/// corner.
+pub(super) struct Ground {
+    pub grid: HeightGrid,
+    pub corner: DVec3,
+}
+
+impl Ground {
+    fn at(&self, p: DVec2) -> f64 {
+        self.grid.sample(p.x - self.corner.x, p.y - self.corner.z)
+    }
+}
+
+/// Where a landmark stops the car and the camera: outlines on the ground
+/// and posts, as `[x, z]` m from its point.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Solid {
+    pub outlines: Vec<Vec<[f64; 2]>>,
+    /// Each post's middle and radius.
+    pub posts: Vec<([f64; 2], f64)>,
+}
+
 /// What a landmark is built into: `body` shows as far as the buildings
-/// around it, `fine` only within [`super::DETAIL`] of the camera.
+/// around it, `fine` only within [`super::DETAIL`] of the camera, and
+/// `signature` as far as the body. Put on it the few small parts the
+/// building is known by from afar, such as a rooftop sign; the tests keep
+/// it within [`SIGNATURE`] triangles.
 pub struct Kit {
     pub body: Shapes,
     pub fine: Shapes,
+    pub signature: Shapes,
+    pub(super) solids: Solid,
 }
 
+/// The most triangles a landmark's signature parts may take.
+pub const SIGNATURE: usize = 1_500;
+
 impl Kit {
-    /// For a landmark whose point is `origin`, with meshes relative to `corner`.
-    pub(super) fn new(origin: DVec3, corner: DVec3) -> Self {
+    /// For a landmark whose point is `origin`, with meshes relative to
+    /// `corner`, standing on `ground` where it is known.
+    pub(super) fn new(origin: DVec3, corner: DVec3, ground: Option<Ground>) -> Self {
+        let ground = ground.map(Arc::new);
         let shapes = || Shapes {
             geometry: Geometry::new(corner),
             origin,
+            ground: ground.clone(),
         };
         Self {
             body: shapes(),
             fine: shapes(),
+            signature: shapes(),
+            solids: Solid::default(),
         }
+    }
+
+    /// Where the landmark's point is, in world meters: its latitude and
+    /// longitude, and the height of the ground there.
+    pub fn origin(&self) -> DVec3 {
+        self.body.origin
+    }
+
+    /// Makes an outline on the ground solid to the car and the camera.
+    /// Declare the ground floor's outlines; a landmark that declares none
+    /// stops the car at the outlines of the map buildings it replaces.
+    pub fn solid(&mut self, outline: &[[f64; 2]]) {
+        self.solids.outlines.push(outline.to_vec());
+    }
+
+    /// Makes posts of `radius` m at `points` solid to the car, such as
+    /// columns standing clear of the walls.
+    pub fn posts(&mut self, points: &[[f64; 2]], radius: f64) {
+        self.solids
+            .posts
+            .extend(points.iter().map(|&p| (p, radius)));
     }
 }
 
@@ -133,6 +191,7 @@ impl Kit {
 pub struct Shapes {
     pub(super) geometry: Geometry,
     origin: DVec3,
+    ground: Option<Arc<Ground>>,
 }
 
 impl Shapes {
@@ -157,10 +216,19 @@ impl Shapes {
         straight(buildings::clean(&world))
     }
 
-    /// The world height a solid starting `from` m up begins at: a little
-    /// below the ground when it starts there.
-    fn foot(&self, _outline: &[DVec2], from: f64) -> f64 {
-        self.origin.y + if from <= 0.0 { -SINK } else { from }
+    /// The world height a solid starting `from` m up begins at: below the
+    /// lowest ground under `outline` when it starts at the ground.
+    fn foot(&self, outline: &[DVec2], from: f64) -> f64 {
+        if from > 0.0 {
+            return self.origin.y + from;
+        }
+        let low = self.ground.as_ref().map_or(self.origin.y, |g| {
+            outline
+                .iter()
+                .map(|&p| g.at(p))
+                .fold(self.origin.y, f64::min)
+        });
+        low.min(self.origin.y + from) - SINK
     }
 
     /// A prism over `outline` from `from` to `to` m up, with walls in
@@ -1219,7 +1287,7 @@ pub(super) mod tests {
 
     fn shapes() -> Shapes {
         // Off the origin and above the ground, as in a tile.
-        Kit::new(ORIGIN, CORNER).body
+        Kit::new(ORIGIN, CORNER, None).body
     }
 
     /// The corners of a shape, in meters from the landmark's point.
@@ -1403,6 +1471,32 @@ pub(super) mod tests {
             }
         }
         assert!(roof > 0);
+    }
+
+    #[test]
+    fn solids_reach_the_lowest_ground_under_them() {
+        // Ground falling 8 m across a tile from west to east, below the
+        // point's 25 m at its east end.
+        let grid = HeightGrid {
+            n: 2,
+            cell: 512.0,
+            heights: vec![24.0, 16.0, 24.0, 16.0],
+        };
+        let ground = Ground {
+            grid,
+            corner: CORNER,
+        };
+        let mut s = Kit::new(ORIGIN, CORNER, Some(ground)).body;
+        s.extrude(
+            &rect([0.0, 0.0], [100.0, 10.0], 90.0),
+            0.0,
+            10.0,
+            PAINT,
+            PAINT,
+        );
+        let low = local(&s).iter().map(|p| p.y).fold(f64::MAX, f64::min);
+        let east = 24.0 - 8.0 * (350.0 - 256.0) / 512.0;
+        assert!((low - (east - 25.0 - SINK)).abs() < 1e-3, "{low}");
     }
 
     #[test]
