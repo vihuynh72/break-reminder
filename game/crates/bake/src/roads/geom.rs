@@ -3,6 +3,7 @@
 use glam::DVec2;
 
 use crate::sources::Dem;
+pub use crate::terrain::height;
 
 pub fn length(p: &[DVec2]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -126,20 +127,6 @@ pub fn first_crossing(a: &[DVec2], b: &[DVec2]) -> Option<(DVec2, f64, f64)> {
         sa += wa[0].distance(wa[1]);
     }
     None
-}
-
-/// Terrain height under `p`, held at the edge outside the grid.
-pub fn height(dem: &Dem, p: DVec2) -> f64 {
-    let g = (p - dem.origin) / dem.spacing;
-    let x = g.x.clamp(0.0, (dem.cols - 1) as f64);
-    let y = g.y.clamp(0.0, (dem.rows - 1) as f64);
-    let (x0, y0) = (x.floor() as usize, y.floor() as usize);
-    let (x1, y1) = ((x0 + 1).min(dem.cols - 1), (y0 + 1).min(dem.rows - 1));
-    let h = |c: usize, r: usize| f64::from(dem.heights[r * dem.cols + c]);
-    let (fx, fy) = (x - x0 as f64, y - y0 as f64);
-    let top = h(x0, y0) * (1.0 - fx) + h(x1, y0) * fx;
-    let bottom = h(x0, y1) * (1.0 - fx) + h(x1, y1) * fx;
-    top * (1.0 - fy) + bottom * fy
 }
 
 /// Terrain heights along `p`, averaged over `radius` meters each way so the
