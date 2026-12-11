@@ -16,7 +16,7 @@ public struct Settings: Codable, Equatable, Sendable {
     /// `nil` means always.
     public var workingHours: WorkingHours?
     public var display = GameDisplay.pointer
-    public var quality = Quality.medium
+    public var quality = GraphicsChoice.automatic
     public var traffic = TrafficLevel.real
     /// 0 to 1.
     public var volume = 1.0
@@ -31,7 +31,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public init() {}
 
     /// What the game is told before each break.
-    public var forGame: GameSettings {
+    public func forGame(chip: String = Chip.name) -> GameSettings {
         var game = GameSettings()
         game.traffic = traffic
         game.volume = volume
@@ -39,7 +39,7 @@ public struct Settings: Codable, Equatable, Sendable {
         game.tractionControl = tractionControl
         game.steerAssist = steerAssist
         game.autoClutch = autoClutch
-        game.quality = quality
+        game.quality = quality.resolved(chip: chip)
         return game
     }
 }

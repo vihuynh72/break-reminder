@@ -44,11 +44,12 @@ struct SettingsView: View {
             }
             Section("Driving") {
                 Picker("Graphics", selection: $settings.quality) {
-                    Text("Low").tag(Quality.low)
-                    Text("Medium").tag(Quality.medium)
-                    Text("High").tag(Quality.high)
+                    Text("Automatic").tag(GraphicsChoice.automatic)
+                    Text("Low").tag(GraphicsChoice.low)
+                    Text("Medium").tag(GraphicsChoice.medium)
+                    Text("High").tag(GraphicsChoice.high)
                 }
-                Text("Lower it if driving feels choppy.").font(.caption).foregroundStyle(.secondary)
+                Text("\(automaticCaption)Lower it if driving feels choppy.").font(.caption).foregroundStyle(.secondary)
                 Picker("Traffic", selection: $settings.traffic) {
                     Text("None").tag(TrafficLevel.none)
                     Text("Light").tag(TrafficLevel.light)
@@ -67,6 +68,11 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .onChange(of: settings) { _, new in onChange(new) }
+    }
+
+    private var automaticCaption: String {
+        guard settings.quality == .automatic else { return "" }
+        return "Automatic uses \(Quality.automatic(chip: Chip.name).rawValue.capitalized) on this Mac. "
     }
 
     private func minutes(_ key: WritableKeyPath<Settings, TimeInterval>) -> Binding<Int> {

@@ -23,10 +23,19 @@ final class SettingsStoreTests: XCTestCase {
         var expected = Settings()
         expected.strict = true
         XCTAssertEqual(store.load(), expected)
+        XCTAssertEqual(store.load().quality, .automatic)
+    }
+
+    func testSavedGraphicsKeepTheirValue() {
+        let suiteDefaults = UserDefaults(suiteName: suite)!
+        for choice in ["low", "medium", "high"] {
+            suiteDefaults.set(Data(#"{"quality":"\#(choice)"}"#.utf8), forKey: "settings")
+            XCTAssertEqual(store.load().quality.rawValue, choice)
+        }
     }
 
     func testGameDefaults() {
-        let game = Settings().forGame
+        let game = Settings().forGame(chip: "Apple M3")
         XCTAssertEqual(game.quality, .medium)
         XCTAssertEqual(game.traffic, .real)
         XCTAssertEqual(game.volume, 1.0)
@@ -65,7 +74,7 @@ final class SettingsStoreTests: XCTestCase {
         settings.waitDuringCalls = false
         settings.workingHours = WorkingHours(days: [2, 3, 4], start: 8 * 60, end: 18 * 60)
         settings.display = .fixed(id: 2)
-        settings.quality = .low
+        settings.quality = .high
         settings.traffic = .heavy
         settings.volume = 0.4
         settings.abs = false
