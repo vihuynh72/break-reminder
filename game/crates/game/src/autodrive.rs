@@ -33,7 +33,7 @@ pub struct Autodrive {
     /// The lane the path ends on, and whether it ends there for good.
     lane: LaneId,
     dead_end: bool,
-    /// Junctions planned, to vary the turns taken.
+    /// Junctions with a choice planned, to vary the turns taken.
     turns: usize,
     /// Whether the last step asked for a shift.
     shifted: bool,
@@ -151,7 +151,11 @@ impl Autodrive {
                 self.dead_end = true;
                 break;
             };
-            self.turns += 1;
+            // Only junctions with a choice of direction count, so the turns
+            // stay varied where the map splits a road without one.
+            if route::next(graph, self.lane, 1) != Some(conn) {
+                self.turns += 1;
+            }
             let lane = conn.to;
             let points = conn.path.iter().chain(&graph.lanes[lane as usize].path);
             for &p in points {
