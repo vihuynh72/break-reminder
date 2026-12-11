@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let blackouts = BlackoutWindows()
     private let fallback = FallbackBreak()
     private var breakEnd = Date()
+    /// Where this break's game shows, chosen as it starts.
+    private var breakScreen: DisplayFrame?
     private var scheduler: BreakScheduler!
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
@@ -94,11 +96,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startBreak() {
         let settings = scheduler.settings
         breakEnd = Date() + settings.breakLength
-        if settings.display != .window { blackouts.show(until: breakEnd, except: gameDisplay()) }
+        breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
+        if settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
         if let game {
             game.show(
                 mode: .break, breakSeconds: Int(settings.breakLength), graceSeconds: Int(settings.grace),
-                settings: settings.forGame())
+                place: breakScreen.map(settings.display.place(on:)), settings: settings.forGame())
         } else {
             showFallback()
         }
@@ -107,10 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The rest of the break without the game.
     private func showFallback() {
         guard breakEnd > Date() else { return }
-        let display = gameDisplay()
-        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: display) }
-        let frame = ScreenWindows.all().first { $0.id == display }?.frame ?? NSScreen.main?.frame ?? .zero
-        fallback.show(until: breakEnd, on: frame) { [unowned self] in
+        if scheduler.settings.display != .window { blackouts.show(until: breakEnd, except: breakScreen?.id) }
+        fallback.show(until: breakEnd, on: breakScreen?.frame ?? NSScreen.main?.frame ?? .zero) { [unowned self] in
             endBreakScreens()
             act(.breakEnded)
         }
@@ -121,11 +122,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         blackouts.hide()
     }
 
-    private func gameDisplay() -> CGDirectDisplayID? {
-        switch scheduler.settings.display {
-        case .pointer: ScreenWindows.all().first { $0.frame.contains(NSEvent.mouseLocation) }?.id
-        case let .fixed(id): id
-        case .window: nil
+    private static func displays() -> [DisplayFrame] {
+        NSScreen.screens.map {
+            let number = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            return DisplayFrame(id: number?.uint32Value ?? 0, frame: $0.frame, visibleFrame: $0.visibleFrame)
         }
     }
 

@@ -77,10 +77,17 @@ fn receive(
     for message in inbox.0.lock().unwrap().try_iter() {
         received.write(Received(message.clone()));
         match message {
-            ToGame::Show { .. } => {
+            ToGame::Show { place, .. } => {
                 for mut window in &mut windows {
                     window.visible = true;
                     window.focused = args.screenshot.is_none();
+                    if let Some(p) = place {
+                        // What `place` sets on the window itself, so Bevy keeps it.
+                        window.decorations = !p.cover;
+                        window.resizable = !p.cover;
+                        // A break is not quit by closing its window, as it is not by Esc.
+                        window.enabled_buttons.close = false;
+                    }
                 }
                 if args.screenshot.is_none() {
                     *winit = WinitSettings::game();

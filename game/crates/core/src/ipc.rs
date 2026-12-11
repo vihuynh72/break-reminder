@@ -57,6 +57,19 @@ impl Default for GameSettings {
     }
 }
 
+/// Where the window goes, in macOS global points: the origin is the bottom
+/// left of the main display and y grows up, as in `NSScreen.frame`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The frame is a whole display, to cover above its menu bar and Dock.
+    /// Otherwise it is an ordinary window's.
+    pub cover: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToGame {
@@ -64,6 +77,9 @@ pub enum ToGame {
         mode: Mode,
         break_seconds: u32,
         grace_seconds: u32,
+        /// Missing from apps that predate it: the window stays as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
     },
     Settings(GameSettings),
     Quit,
@@ -93,6 +109,7 @@ mod tests {
     fn lines_round_trip() {
         for line in [
             r#"{"type":"show","mode":"break","break_seconds":300,"grace_seconds":300}"#,
+            r#"{"type":"show","mode":"break","break_seconds":300,"grace_seconds":300,"place":{"x":-1512.0,"y":0.0,"width":1512.0,"height":982.0,"cover":true}}"#,
             r#"{"type":"quit"}"#,
         ] {
             let message: ToGame = serde_json::from_str(line).unwrap();
@@ -137,7 +154,19 @@ mod tests {
             mode: Mode::Free,
             break_seconds: 300,
             grace_seconds: 60,
+            place: None,
         };
         assert_eq!(serde_json::from_str::<ToGame>(line).unwrap(), expected);
+    }
+
+    #[test]
+    fn reads_the_place_as_the_app_writes_it() {
+        // Swift's JSONSerialization writes whole numbers without a point.
+        let line = r#"{"break_seconds":20,"grace_seconds":10,"mode":"break","place":{"cover":false,"height":800,"width":1280,"x":116,"y":91},"type":"show"}"#;
+        let ToGame::Show { place, .. } = serde_json::from_str::<ToGame>(line).unwrap() else {
+            panic!("not show");
+        };
+        let place = place.unwrap();
+        assert_eq!((place.x, place.width, place.cover), (116.0, 1280.0, false));
     }
 }

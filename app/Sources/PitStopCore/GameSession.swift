@@ -68,10 +68,12 @@ public final class GameSession {
     }
 
     /// With `settings`, the game gets them just before the show message.
-    public func show(mode: GameMode, breakSeconds: Int, graceSeconds: Int, settings: GameSettings? = nil) {
+    public func show(
+        mode: GameMode, breakSeconds: Int, graceSeconds: Int, place: GamePlace? = nil, settings: GameSettings? = nil
+    ) {
         onBreak = true
         pendingSettings = settings.map { .settings($0) }
-        pendingShow = .show(mode: mode, breakSeconds: breakSeconds, graceSeconds: graceSeconds)
+        pendingShow = .show(mode: mode, breakSeconds: breakSeconds, graceSeconds: graceSeconds, place: place)
         preload()
         guard onBreak else { return }
         if ready {
