@@ -5,9 +5,10 @@
 //! `--screenshot <path>` saves a frame a few seconds after `ready`, then exits.
 //! `--fly` lets the keys move the camera; `--at x,y,z,yaw,pitch` places it
 //! (meters, then degrees). `--pack <dir>` draws that map pack instead of the
-//! installed one. `--chase` starts with the chase camera. `--autodrive`
-//! lets the car drive itself. `--shot-after <seconds>` takes the screenshot
-//! that long after `ready` instead of 4 s.
+//! installed one. `--chase` and `--driver` start with the chase camera or the
+//! driver's view; `--look yaw,pitch` holds the look turned that far (degrees,
+//! left and up). `--autodrive` lets the car drive itself. `--shot-after
+//! <seconds>` takes the screenshot that long after `ready` instead of 4 s.
 
 mod autodrive;
 mod camera;
@@ -44,6 +45,8 @@ pub struct Args {
     pub at: Option<[f64; 5]>,
     pub pack: Option<std::path::PathBuf>,
     pub chase: bool,
+    pub driver: bool,
+    pub look: Option<[f64; 2]>,
     pub autodrive: bool,
     pub shot_after: Option<f64>,
 }
@@ -56,6 +59,13 @@ impl Args {
                 "--hidden" => parsed.hidden = true,
                 "--fly" => parsed.fly = true,
                 "--chase" => parsed.chase = true,
+                "--driver" => parsed.driver = true,
+                "--look" => {
+                    let look = args.next().unwrap_or_default();
+                    let numbers: Vec<f64> =
+                        look.split(',').filter_map(|n| n.parse().ok()).collect();
+                    parsed.look = Some(numbers.try_into().map_err(|_| "--look needs yaw,pitch")?);
+                }
                 "--autodrive" => parsed.autodrive = true,
                 "--shot-after" => {
                     let seconds = args.next().and_then(|s| s.parse().ok());
@@ -194,5 +204,9 @@ mod tests {
         assert_eq!(parsed.shot_after, Some(6.5));
         assert!(args("--shot-after soon").is_err());
         assert!(args("--fast").is_err());
+        let parsed = args("--driver --look 45,-20.5").unwrap();
+        assert!(parsed.driver && !parsed.chase);
+        assert_eq!(parsed.look, Some([45.0, -20.5]));
+        assert!(args("--look 45").is_err());
     }
 }
