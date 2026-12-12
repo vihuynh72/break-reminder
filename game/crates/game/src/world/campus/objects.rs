@@ -311,13 +311,11 @@ const PHONES: &[[f64; 2]] = &[
 /// The benches OpenStreetMap says are stone without a back, by Tower Hall.
 const STONE_BENCHES: &[[f32; 2]] = &[[617.8, -10.3], [612.8, -7.5]];
 
-/// shortcut: the plan keeps OpenStreetMap's tables inside the King Library
-/// and Engineering, mapped floor by floor; these boxes, [west, north] to
-/// [east, south], leave them out until `osm.py` skips indoor points.
-const INDOORS: [[[f32; 2]; 2]; 2] = [
-    [[380.0, -100.0], [480.0, 0.0]],
-    [[678.0, -276.0], [702.0, -254.0]],
-];
+/// shortcut: the plan keeps the tables OpenStreetMap maps on the ground
+/// floor of Engineering's room 135, untagged as indoors; this box, [west,
+/// north] to [east, south], leaves them out until `osm.py` skips points
+/// inside rooms.
+const INDOORS: [[f32; 2]; 2] = [[678.0, -276.0], [702.0, -254.0]];
 
 /// Calls `f` with every thing: its kind, where it stands and the bearing
 /// its front faces, in degrees.
@@ -351,10 +349,10 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
     }
     for p in POINTS {
         let at = point(p.at);
+        let [a, b] = INDOORS;
         let indoors = p.thing == Thing::Table
-            && INDOORS
-                .iter()
-                .any(|[a, b]| (a[0]..b[0]).contains(&p.at[0]) && (a[1]..b[1]).contains(&p.at[1]));
+            && (a[0]..b[0]).contains(&p.at[0])
+            && (a[1]..b[1]).contains(&p.at[1]);
         if indoors
             || buildings
                 .iter()
