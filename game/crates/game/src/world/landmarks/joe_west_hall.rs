@@ -1,0 +1,171 @@
+//! Joe West Hall (1968), San José State University's twelve-floor residence
+//! hall on East San Salvador Street at the foot of 9th Street: a pale
+//! concrete slab end-on to the street, its long sides studded with columns
+//! of box windows, its end on San Salvador a stack of salmon balconies, a
+//! thin roof slab cantilevered over the top, blank stair shafts at its
+//! corners standing above it, and a dark glass ground floor set back under
+//! the floors above.
+//!
+//! Sources: the outline and the heights of its parts are OpenStreetMap's
+//! (way 25774755, relation 13671325 and ways 1020998404 to 1020998411; ©
+//! OpenStreetMap contributors, ODbL), simplified to half a meter. The look
+//! is by eye from a photograph on Wikimedia Commons ("Joe West Hall, SJSU,
+//! SE corner 2024-02-28.jpg"), for shape and color only.
+
+use super::kit::{dir, inset, rect, Finish, Kit};
+use super::{Landmark, Replace};
+use crate::world::buildings::Kind;
+
+pub const JOE_WEST_HALL: Landmark = Landmark {
+    name: "Joe West Hall",
+    // Inside the slab, in the same map tile as the outline.
+    at: (37.334257, -121.878081),
+    // The map joins the hall to the Dining Commons under that name; the
+    // Dining Commons landmark replaces it too.
+    replaces: &[Replace::Named("Dining Commons")],
+    bounds: [[-36.0, -1.5, -38.0], [34.0, 39.0, 36.0]],
+    build,
+};
+
+/// The pale render of the slab, the boxes and the stair shafts.
+const PALE: Finish = Finish::Stucco(0xE8D9CB);
+/// The balconies' salmon render on the end to San Salvador.
+const SALMON: Finish = Finish::Stucco(0xD3A493);
+const GLASS: Finish = Finish::Paint(0x2B3238, 0.1, 0.6);
+/// The ground floor's dark glass.
+const LOBBY: Finish = Finish::Windows {
+    kind: Kind::Office,
+    look: 3,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const ROOF: Finish = Finish::Deck(4);
+
+const GROUND: f64 = 4.0;
+const FLOOR: f64 = 2.75;
+/// The roof, the stair shafts and the lift room on the roof.
+const TOP: f64 = GROUND + 11.0 * FLOOR;
+const SHAFTS: f64 = 36.2;
+const LIFT: f64 = 38.4;
+/// The bearing toward the village (east-north-east), and along 9th Street
+/// southward.
+const ACROSS: f64 = 59.5;
+const ALONG: f64 = ACROSS + 90.0;
+
+fn build(kit: &mut Kit) {
+    let slab = plan(&SLAB);
+    let ground = inset(&slab, 1.0);
+    kit.solid(&ground);
+    let b = &mut kit.body;
+    b.extrude(&ground, 0.0, GROUND, LOBBY, ROOF);
+    b.extrude(&slab, GROUND, TOP, PALE, ROOF);
+    b.extrude(&inset(&slab, -1.0), TOP, TOP + 0.6, PALE, ROOF);
+    for shaft in [&NW_SHAFT, &NE_SHAFT, &SW_SHAFT, &SE_SHAFT] {
+        b.extrude(&plan(shaft), TOP + 0.6, SHAFTS, PALE, ROOF);
+    }
+    b.extrude(&plan(&LIFT_ROOM), TOP + 0.6, LIFT, PALE, ROOF);
+    let west = plan(&WEST_WING);
+    b.extrude(&west, 0.0, GROUND + 1.0, PALE, ROOF);
+    kit.solid(&west);
+    boxes(kit);
+    balconies(kit);
+}
+
+/// The point `u` m toward the village and `v` m along 9th Street southward
+/// from the landmark's point.
+fn at(u: f64, v: f64) -> [f64; 2] {
+    (dir(ACROSS) * u + dir(ALONG) * v).to_array()
+}
+
+fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    points.iter().map(|&[u, v]| at(u, v)).collect()
+}
+
+/// Columns of box windows on both long sides, from the second floor to the
+/// top, each a pale box with its glass to the south.
+fn boxes(kit: &mut Kit) {
+    for (face, out) in [(12.4, ACROSS), (-9.0, ACROSS + 180.0)] {
+        let side = if out == ACROSS { 1.0 } else { -1.0 };
+        for v in [-12.0, -6.5, -1.0, 4.5, 8.5] {
+            for floor in 1..12 {
+                let sill = GROUND + FLOOR * f64::from(floor - 1) + 0.3;
+                let middle = at(face + side * 0.45, v);
+                let shell = rect(middle, [0.9, 2.0], out);
+                kit.body.extrude(&shell, sill, sill + 2.1, PALE, PALE);
+                let pane = rect(at(face + side * 0.46, v + 0.45), [0.9, 1.0], out);
+                kit.fine
+                    .extrude(&pane, sill + 0.35, sill + 1.75, GLASS, GLASS);
+            }
+        }
+    }
+}
+
+/// The stack of salmon balconies on the end to San Salvador, under white
+/// slabs a floor apart.
+fn balconies(kit: &mut Kit) {
+    let back = plan(&[[-6.6, 21.0], [3.3, 21.0], [3.3, 21.3], [-6.6, 21.3]]);
+    kit.body.extrude(&back, GROUND, TOP, SALMON, SALMON);
+    for floor in 1..12 {
+        let y = GROUND + FLOOR * f64::from(floor);
+        let slab = plan(&[[-6.6, 21.0], [3.3, 21.0], [3.3, 23.6], [-6.6, 23.6]]);
+        kit.fine.extrude(&slab, y - 0.25, y, PALE, PALE);
+    }
+}
+
+// Outlines in meters toward the village and along 9th Street southward from
+// the landmark's point (see [`at`]).
+
+/// Relation 13671325: the slab, its stair bays at the corners and the
+/// recess for the balconies on San Salvador.
+const SLAB: [[f64; 2]; 40] = [
+    [13.3, -23.5],
+    [9.1, -23.4],
+    [9.2, -19.1],
+    [12.3, -19.1],
+    [12.5, 14.7],
+    [9.3, 14.7],
+    [9.3, 19.1],
+    [13.5, 19.0],
+    [13.6, 23.4],
+    [11.8, 23.4],
+    [11.9, 28.0],
+    [7.7, 28.0],
+    [7.6, 23.7],
+    [3.3, 23.8],
+    [3.3, 21.1],
+    [-6.6, 21.1],
+    [-6.6, 23.8],
+    [-11.0, 23.9],
+    [-11.0, 19.3],
+    [-12.4, 19.3],
+    [-12.4, 15.0],
+    [-7.9, 14.9],
+    [-8.0, 10.0],
+    [-9.0, 10.0],
+    [-9.1, -13.9],
+    [-8.1, -13.9],
+    [-8.1, -19.0],
+    [-12.6, -19.0],
+    [-12.7, -23.4],
+    [-11.0, -23.4],
+    [-11.0, -27.9],
+    [-6.9, -27.9],
+    [-6.9, -25.2],
+    [3.0, -25.3],
+    [3.0, -28.0],
+    [7.4, -28.0],
+    [7.3, -32.3],
+    [11.5, -32.3],
+    [11.6, -27.7],
+    [13.3, -27.7],
+];
+/// Ways 1020998409, 1020998405, 1020998404 and 1020998407: the stair
+/// shafts.
+const NW_SHAFT: [[f64; 2]; 4] = [[-12.0, -19.0], [-8.1, -19.0], [-8.1, -13.9], [-12.0, -13.9]];
+const NE_SHAFT: [[f64; 2]; 4] = [[9.1, -23.4], [13.3, -23.5], [13.3, -19.1], [9.2, -19.1]];
+const SW_SHAFT: [[f64; 2]; 4] = [[-11.8, 10.0], [-8.0, 10.0], [-7.9, 14.9], [-11.8, 15.0]];
+const SE_SHAFT: [[f64; 2]; 4] = [[9.3, 14.7], [12.5, 14.7], [13.5, 19.0], [9.3, 19.1]];
+/// Way 1020998406, the lift room.
+const LIFT_ROOM: [[f64; 2]; 4] = [[-6.5, -6.0], [8.6, -6.1], [8.6, 1.6], [-6.5, 1.7]];
+/// Way 1020998411, the low wing toward the Dining Commons.
+const WEST_WING: [[f64; 2]; 4] = [[-22.1, -5.5], [-9.6, -5.5], [-9.5, 1.4], [-22.0, 1.4]];
