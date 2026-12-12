@@ -1,10 +1,10 @@
-//! Navigation. M opens a map of the whole area, and `/` opens a search box
-//! over the game: type a street, a corner such as "1st and Santa Clara", a
-//! building, a park or a neighborhood, or pick a suggestion. The quickest
-//! route there shows on the road ahead and on the mini-map, with the next
-//! turn over its intersection, across the top as it nears and above the
-//! map, and a beam of light over the place. Leaving the route plans a new
-//! one; Command-Delete ends it.
+//! Navigation. M opens a map of the whole area with places to drive to,
+//! and `/` opens a search box over the game: type a street, a corner such
+//! as "1st and Santa Clara", a building, a park or a neighborhood, or pick
+//! a suggestion. The quickest route there shows on the road ahead and on
+//! the mini-map, with the next turn over its intersection, across the top
+//! as it nears and above the map, and a beam of light over the place.
+//! Leaving the route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
