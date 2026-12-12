@@ -1003,6 +1003,39 @@ impl Shapes {
         self.letters([x - out.x, y, z - out.y], facing + 180.0, text, height, ink);
     }
 
+    /// Flat strokes `width` m wide in the plane through `at` [x, y, z]
+    /// facing `facing`, each from one `[u, v]` to another, u to the right
+    /// and v up from `at` as seen from in front: the muntins of a sash, the
+    /// joints between panels, a groove. Two triangles each, seen from in
+    /// front only, as letters are; set them a little out from the face
+    /// they lie on.
+    pub fn strokes(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        lines: &[[[f64; 2]; 2]],
+        width: f64,
+        ink: Finish,
+    ) {
+        let right = dir(facing - 90.0);
+        let out = dir(facing);
+        let normal = Vec3::new(out.x as f32, 0.0, out.y as f32);
+        let foot = self.world(at);
+        let color = ink.tag(0.0);
+        let half = width / 2.0;
+        for &[a, b] in lines {
+            let (a, b) = (DVec2::from(a), DVec2::from(b));
+            let d = (b - a).normalize_or(DVec2::X) * half;
+            let n = d.perp();
+            let corners = [a - d - n, b + d - n, b + d + n, a - d + n];
+            let quad = corners.map(|q| {
+                let p = foot + DVec3::new(right.x * q.x, q.y, right.y * q.x);
+                self.vertex(p, normal, color)
+            });
+            self.geometry.quad(quad);
+        }
+    }
+
     /// A corner whose uv is meters out from the landmark's point and up from
     /// its ground, as walls have them.
     fn vertex(&mut self, p: DVec3, normal: Vec3, color: Color) -> u32 {
@@ -1707,6 +1740,25 @@ pub(super) mod tests {
         assert!(p[0].x > 0.0 && p[half].x < 0.0, "{} {}", p[0], p[half]);
         // The comma has ink, below the foot of the letters.
         assert!(p.iter().any(|q| q.y < 10.0 - 0.05));
+    }
+
+    #[test]
+    fn strokes_lie_in_their_plane_and_face_out() {
+        let mut s = shapes();
+        let cross = [[[-0.5, 1.0], [0.5, 1.0]], [[0.0, 0.5], [0.0, 1.5]]];
+        s.strokes([2.0, 0.0, 3.0], 90.0, &cross, 0.04, PAINT);
+        let (g, p) = (&s.geometry, local(&s));
+        assert_eq!(g.indices.len(), 2 * 6);
+        for t in g.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| p[t[k] as usize]);
+            // Wound counter-clockwise seen from the east, which they face.
+            assert!((b - a).cross(c - a).x > 0.0);
+        }
+        for (q, n) in p.iter().zip(&g.normals) {
+            assert!(Vec3::from(*n).distance(Vec3::X) < 1e-6, "{n:?}");
+            assert!((q.x - 2.0).abs() < 1e-4 && (q.z - 3.0).abs() < 0.521, "{q}");
+            assert!(q.y > 0.47 && q.y < 1.53, "{q}");
+        }
     }
 
     #[test]
