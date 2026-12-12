@@ -316,7 +316,8 @@ fn holds(outline: &[[f32; 2]], p: DVec2) -> bool {
 fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Finish {
     let (paving, size) = match cover {
         Cover::Concrete => (Paving::Concrete, [1.5, across.unwrap_or(1.5)]),
-        Cover::Pavers => (Paving::Pavers, [0.4, 0.0]),
+        // Unit pavers 8 inches long.
+        Cover::Pavers => (Paving::Pavers, [0.2, 0.0]),
         // Courses 4 inches wide, as bricks laid flat.
         Cover::Brick | Cover::Gatepost => (Paving::Brick, [0.14, 0.0]),
         Cover::Asphalt => (Paving::Asphalt, [0.0; 2]),
