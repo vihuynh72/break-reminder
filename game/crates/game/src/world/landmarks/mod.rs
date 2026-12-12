@@ -107,8 +107,10 @@ mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
 mod dwight_bentel;
+mod engineering;
 mod event_center;
 mod hotel_de_anza;
+mod industrial_studies;
 mod joe_west_hall;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
@@ -210,6 +212,8 @@ const LANDMARKS: &[Landmark] = &[
     washington_square_hall::WASHINGTON_SQUARE_HALL,
     old_science_building::OLD_SCIENCE_BUILDING,
     event_center::EVENT_CENTER,
+    engineering::ENGINEERING,
+    industrial_studies::INDUSTRIAL_STUDIES,
 ];
 
 pub struct Landmark {
