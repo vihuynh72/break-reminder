@@ -43,6 +43,8 @@ WALL, RING = 2.0, (1.0, 2.5)
 # stays, m; an edge this near a walk, an area or a wall runs flush with
 # it, m. Smaller pieces are dropped, m².
 SMOOTH, NARROWEST, REACH = 0.5, 1.5, 1.5
+# Ground narrower than this between walls and walks is a strip, m.
+STRIP = 6.0
 SMALLEST = 12.0
 
 
@@ -201,6 +203,16 @@ def main():
     traced = ((green & ~crowns) | planted_crowns) & allowed
     # Smoothed, so no pixel steps show where a piece stands free.
     traced = ndimage.gaussian_filter(traced.astype(float), SMOOTH / R) > 0.5
+    # A strip along a wall or between two walks, ended by a crossing walk,
+    # a door or the open ground it meets, is planted whole where the
+    # imagery shows green along most of it, and not at all where less.
+    strips, n = ndimage.label(allowed & ~opening(allowed, STRIP / 2))
+    share = ndimage.mean(traced, strips, np.arange(1, n + 1))
+    whole = np.concatenate([[False], share >= 0.5])[strips]
+    none = np.concatenate([[False], share < 0.5])[strips]
+    print(f"{n} strips: {int((share >= 0.5).sum())} planted whole, "
+          f"{int((share < 0.5).sum())} cleared", file=sys.stderr)
+    traced = (traced | whole) & ~none
     # Pieces and necks narrower than a mower's pass are dropped.
     planted = opening(traced, NARROWEST / 2)
     # Within reach of a walk, an area, a wall or the grounds' edge, an

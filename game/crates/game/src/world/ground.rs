@@ -145,6 +145,8 @@ pub enum Paving {
     Softball = 18,
     /// A tennis complex's green acrylic round its courts.
     Surround = 19,
+    /// A bed's low leafy groundcover.
+    Groundcover = 20,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.
