@@ -239,6 +239,10 @@ impl MapGround {
         self.insert_tile(part);
     }
 
+    pub fn graph(&self) -> &RoadGraph {
+        &self.graph
+    }
+
     /// `tile`'s part of this ground, worked out without changing it.
     pub fn tile_part(&self, tile: &Tile) -> TilePart {
         part_of(&self.graph, self.paving.as_ref(), tile)

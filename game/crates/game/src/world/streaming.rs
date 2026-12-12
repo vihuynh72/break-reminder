@@ -1,12 +1,14 @@
 //! Tiles within 1,000 m of the camera load on worker threads, nearest
 //! first; tiles beyond 1,400 m are dropped. The gap keeps a tile on the
-//! border from flickering.
+//! border from flickering. A worker builds a tile's meshes and its ground,
+//! so the main thread only files them.
 
 use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
-use crate::ground::WorldGround;
+use crate::ground::{TileGround, WorldGround};
 use crate::ipc::{READY, WORLD_LOADED};
 use crate::origin::{OriginFocus, WorldPos};
 use bevy::prelude::*;
+use pitstop_map::ground::TilePlanner;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
@@ -61,11 +63,15 @@ fn distance((tx, tz): TileId, x: f64, z: f64) -> f64 {
     gap(x, tx).hypot(gap(z, tz))
 }
 
+/// A tile as a worker hands it over: its meshes and props, its ground, and
+/// the tile.
+type Loaded = (BuiltTile, TileGround, Arc<Tile>);
+
 #[derive(Resource)]
 pub struct Streaming {
     ring: Ring,
     requests: mpsc::Sender<TileId>,
-    results: Mutex<mpsc::Receiver<(TileId, Option<(BuiltTile, Arc<Tile>)>)>>,
+    results: Mutex<mpsc::Receiver<(TileId, Option<Loaded>)>>,
     pending: usize,
     spawned: HashMap<TileId, Entity>,
 }
@@ -82,15 +88,22 @@ impl Streaming {
             let (jobs, done) = (jobs.clone(), done.clone());
             std::thread::Builder::new()
                 .name(format!("tile loader {n}"))
-                .spawn(move || loop {
-                    let Ok(id) = jobs.lock().unwrap().recv() else {
-                        break;
-                    };
-                    let built = source
-                        .tile(id.0, id.1)
-                        .map(|tile| (super::build(&tile, &graph, &index, id), Arc::new(tile)));
-                    if done.send((id, built)).is_err() {
-                        break;
+                .spawn(move || {
+                    let planner = TilePlanner::new(graph.clone());
+                    loop {
+                        let Ok(id) = jobs.lock().unwrap().recv() else {
+                            break;
+                        };
+                        let loaded = source.tile(id.0, id.1).map(|tile| {
+                            let built = super::build(&tile, &graph, &index, id);
+                            let posts = built.props.posts();
+                            let ground =
+                                TileGround::build(planner.part(&tile), &graph, &tile, posts);
+                            (built, ground, Arc::new(tile))
+                        });
+                        if done.send((id, loaded)).is_err() {
+                            break;
+                        }
                     }
                 })
                 .expect("the tile loader threads start");
@@ -136,12 +149,11 @@ pub fn stream(
     // Until the game is ready every loaded tile goes in at once; then one a
     // frame, as each brings meshes to upload and props to place.
     let take = if READY.load(Relaxed) { 1 } else { usize::MAX };
-    for (id, built) in results.get_mut().unwrap().try_iter().take(take) {
+    for (id, loaded) in results.get_mut().unwrap().try_iter().take(take) {
         *pending -= 1;
         // Dropped while it loaded, or loaded twice after a quick return.
         let wanted = ring.wanted.contains(&id) && !spawned.contains_key(&id);
-        if let Some((built, tile)) = built.filter(|_| wanted) {
-            let part = ground.part(&tile, built.props.posts());
+        if let Some((built, part, tile)) = loaded.filter(|_| wanted) {
             ground.file(part);
             tiles.0.insert(id, tile);
             let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
