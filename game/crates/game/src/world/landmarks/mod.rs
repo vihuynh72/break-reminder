@@ -246,6 +246,7 @@ const LANDMARKS: &[Landmark] = &[
     south_campus::STADIUM_CENTER,
     south_campus::ATHLETIC_BUILDING,
     south_campus::EAST_FIELDHOUSE,
+    south_campus::PITCHING_FACILITY,
     south_sheds::PLAZA_SHED,
     south_sheds::ENCLOSURE,
     south_sheds::WASHBURN_SHED,
