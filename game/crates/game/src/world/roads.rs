@@ -1,17 +1,19 @@
 //! Road surfaces with raised walks. Each segment is a cross-section swept
-//! along its centerline: asphalt worn along the wheel paths, a concrete
-//! gutter, the curb and the walk. Each intersection is a patch of asphalt
-//! with the walk carried round its corners. Where the walks and curbs run
-//! is `pitstop_map::street`'s rule, which the car's ground follows too.
+//! along its centerline: asphalt, a concrete gutter, the curb and the walk.
+//! Each intersection is a patch of asphalt with the walk carried round its
+//! corners. Where the walks and curbs run is `pitstop_map::street`'s rule,
+//! which the car's ground follows too. The vertices tell the ground shader
+//! what each surface is and where in its street it lies (see `ground.rs`);
+//! the shader draws the wear on them.
 
-use super::landcover::{noise, shade, ASPHALT, CONCRETE, CURB_FACE, GRASS, GUTTER_PAN};
+use super::ground::{self, Surface};
 use super::shape::{hull, length, polygon, right_of};
 use super::Geometry;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use pitstop_map::graph::{LaneKind, NodeId, RoadGraph, SegId};
+use pitstop_map::graph::{Control, LaneKind, NodeId, RoadGraph, SegId};
 pub use pitstop_map::street::LIFT;
 use pitstop_map::street::{self, stations, Walks, WALK};
 
@@ -19,8 +21,8 @@ const GUTTER: f64 = 0.45;
 /// How far below the road the outer edge of a walk reaches, so no gap shows
 /// where the ground falls away.
 const FOOTING: f64 = 1.0;
-/// The worn wheel paths lie this far either side of a lane's middle.
-const WHEEL: f64 = 0.85;
+/// The distance to a lane's middle that stands for no lane at all.
+const NO_LANE: f32 = 99.0;
 
 pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) {
     let rule = Walks::new(graph);
@@ -30,16 +32,21 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nod
     for &id in nodes {
         let node = &graph.nodes[id as usize];
         let outline = outline(graph, id);
-        let tone = 0.92 + 0.1 * hash(u64::from(id) ^ 0x5eed);
+        let color = ground::road(Surface::Asphalt, 0, age(u64::from(id) ^ 0x5eed), 0.0, 0.0);
         polygon(
             geometry,
             &outline,
             node.pos.y + LIFT,
-            Vec2::ZERO,
-            shade(ASPHALT, tone),
+            Vec2::new(NO_LANE, 0.0),
+            color,
         );
     }
     walks(geometry, graph, segments, nodes);
+}
+
+/// How worn a surface is, from 0 for new to 1, fixed for `seed`.
+fn age(seed: u64) -> f64 {
+    0.1 + 0.9 * hash(seed)
 }
 
 /// One segment: the asphalt across, and a gutter each side before a walk.
@@ -53,10 +60,9 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
     let walk = walks.of(segment);
     let gutter = if walk.is_some() { GUTTER } else { 0.0 };
 
-    // Across the asphalt: its edges, and the middle and wheel paths of each
-    // drive lane, whose oil and wear shade it.
+    // The middle of each drive lane, right of the street's middle.
     let middle = at(line, length(line) / 2.0);
-    let lanes: Vec<f64> = segment
+    let mut lanes: Vec<f64> = segment
         .lanes_fwd
         .iter()
         .chain(&segment.lanes_back)
@@ -64,30 +70,30 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
         .filter(|l| l.kind == LaneKind::Drive)
         .map(|l| (at(&l.path, length(&l.path) / 2.0).0 - middle.0).dot(middle.1))
         .collect();
+    lanes.sort_by(f64::total_cmp);
+    // Across the asphalt: its edges, and each lane's middle and the line
+    // halfway to the next, where the distance to the nearest middle turns.
     let inner = edge - gutter;
     let mut across = vec![-inner, inner];
-    for &c in &lanes {
-        across.extend([c - WHEEL, c, c + WHEEL]);
-    }
+    across.extend(&lanes);
+    across.extend(lanes.windows(2).map(|w| (w[0] + w[1]) / 2.0));
     across.retain(|x| x.abs() <= inner);
     across.sort_by(f64::total_cmp);
-    across.dedup_by(|a, b| (*a - *b).abs() < 0.1);
-    let tone = 0.9 + 0.2 * hash(u64::from(id));
-    let wear = |x: f64| {
-        let d = lanes
+    across.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+    let nearest = |x: f64| {
+        lanes
             .iter()
-            .map(|c| (x - c).abs())
-            .fold(f64::INFINITY, f64::min);
-        if d < 0.1 {
-            0.86
-        } else if (d - WHEEL).abs() < 0.1 {
-            1.06
-        } else {
-            1.0
-        }
+            .map(|c| (x - c).abs() as f32)
+            .fold(NO_LANE, f32::min)
     };
-    surface(geometry, &stations, &across, LIFT, |p, x| {
-        shade(ASPHALT, tone * wear(x) * (0.92 + 0.16 * noise(p, 23.0)))
+    let controlled = |n: NodeId| graph.nodes[n as usize].control != Control::None;
+    let stops = u32::from(controlled(segment.from)) | u32::from(controlled(segment.to)) << 1;
+    let (age, len) = (age(u64::from(id)), length(line));
+    strip(geometry, &stations, &across, |x, s| {
+        (
+            Vec2::new(nearest(x), s as f32),
+            ground::road(Surface::Asphalt, stops, age, len, x),
+        )
     });
 
     if walk.is_none() {
@@ -100,8 +106,11 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
         } else {
             gutter
         };
-        surface(geometry, &stations, &gutter, LIFT, |p, _| {
-            shade(GUTTER_PAN, 0.95 + 0.1 * noise(p, 7.0))
+        strip(geometry, &stations, &gutter, |x, s| {
+            (
+                Vec2::new((x.abs() - (edge - GUTTER)) as f32, s as f32),
+                ground::road(Surface::Gutter, stops, age, len, x),
+            )
         });
     }
 }
@@ -109,7 +118,8 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
 /// The walks, each piece between two cross-sections: the curb's face, a
 /// planting strip, the paving and the walk's back falling to its footing,
 /// closed at each end where it was cut; and pavement where a curb was set
-/// back from the road's edge.
+/// back from the road's edge. Each vertex knows how far out from the curb
+/// and along the walk it is; curb faces know the road's height beside them.
 fn walks(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) {
     for walk in street::walks(graph, segments, nodes) {
         let n = walk.stations.len();
@@ -118,8 +128,24 @@ fn walks(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: 
             p + r * walk.side * x + DVec3::Y * y
         };
         let out = |k: usize| walk.stations[k].1 * walk.side;
+        let first = walk.stations[0].0;
+        let age =
+            age((first.x * 8.0) as i64 as u64 ^ ((first.z * 8.0) as i64 as u64).rotate_left(32));
+        // Round an intersection's corner rather than along a street.
+        let corner = u32::from(walk.edge == 0.0);
+        let mut along = vec![0.0];
+        for w in walk.stations.windows(2) {
+            along.push(along[along.len() - 1] + (w[1].0 - w[0].0).with_y(0.0).length());
+        }
+        let data = |surface: Surface, j: usize, x: f64, curb: f64| {
+            let road = walk.stations[j].0.y + LIFT;
+            (
+                Vec2::new((x - curb) as f32, along[j] as f32),
+                ground::road(surface, corner, age, 0.0, road),
+            )
+        };
         for k in 0..n - 1 {
-            let (a, b, p) = (walk.across[k], walk.across[k + 1], walk.stations[k].0);
+            let (a, b) = (walk.across[k], walk.across[k + 1]);
             let kept = walk.kept(k);
             let curb = |c: [f64; 3]| if kept { c[0] } else { c[2] };
             if curb(a).max(curb(b)) > walk.edge + 1e-6 {
@@ -129,67 +155,68 @@ fn walks(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: 
                     (k + 1, curb(b)),
                     (k, curb(a)),
                 ];
-                let tone = 0.95 + 0.1 * noise(p, 23.0);
+                let color = ground::road(Surface::Asphalt, 0, age, 0.0, 0.0);
                 face(
                     geometry,
-                    pavement.map(|(j, x)| at(j, x, LIFT)),
+                    pavement.map(|(j, x)| (at(j, x, LIFT), Vec2::new(NO_LANE, 0.0), color)),
                     DVec3::Y,
-                    shade(ASPHALT, tone),
                 );
             }
             if !kept {
                 continue;
             }
-            let concrete = |c: Color| shade(c, 0.96 + 0.08 * noise(p, 9.0));
             let rows = [
-                (0, LIFT, 0, WALK, -out(k), concrete(CURB_FACE)),
-                (
-                    0,
-                    WALK,
-                    1,
-                    WALK,
-                    DVec3::Y,
-                    shade(GRASS, 0.85 + 0.3 * noise(p, 5.0)),
-                ),
-                (1, WALK, 2, WALK, DVec3::Y, concrete(CONCRETE)),
-                (2, WALK, 2, -FOOTING, out(k), concrete(CURB_FACE)),
+                (0, LIFT, 0, WALK, -out(k), Surface::Curb),
+                (0, WALK, 1, WALK, DVec3::Y, Surface::Strip),
+                (1, WALK, 2, WALK, DVec3::Y, Surface::Walk),
+                (2, WALK, 2, -FOOTING, out(k), Surface::Curb),
             ];
-            for (x0, y0, x1, y1, toward, color) in rows {
+            for (x0, y0, x1, y1, toward, surface) in rows {
                 if x0 != x1 && a[x1] - a[x0] + b[x1] - b[x0] < 1e-6 {
                     continue;
                 }
-                let quad = [
-                    at(k, a[x0], y0),
-                    at(k + 1, b[x0], y0),
-                    at(k + 1, b[x1], y1),
-                    at(k, a[x1], y1),
+                let corners = [
+                    (k, a, x0, y0),
+                    (k + 1, b, x0, y0),
+                    (k + 1, b, x1, y1),
+                    (k, a, x1, y1),
                 ];
-                face(geometry, quad, toward, color);
+                face(
+                    geometry,
+                    corners.map(|(j, c, x, y)| {
+                        let (uv, color) = data(surface, j, c[x], c[0]);
+                        (at(j, c[x], y), uv, color)
+                    }),
+                    toward,
+                );
             }
             // Closed where the walk was cut, before and after.
-            let along = walk.stations[k + 1].0 - walk.stations[k].0;
+            let ahead = walk.stations[k + 1].0 - walk.stations[k].0;
             for (j, c, open, toward) in [
-                (k, a, k > 0 && !walk.kept(k.max(1) - 1), -along),
-                (k + 1, b, k + 2 < n && !walk.kept(k + 1), along),
+                (k, a, k > 0 && !walk.kept(k.max(1) - 1), -ahead),
+                (k + 1, b, k + 2 < n && !walk.kept(k + 1), ahead),
             ] {
                 if open {
-                    let quad = [
-                        at(j, c[0], LIFT),
-                        at(j, c[2], LIFT),
-                        at(j, c[2], WALK),
-                        at(j, c[0], WALK),
-                    ];
-                    face(geometry, quad, toward, concrete(CURB_FACE));
+                    let corners = [(c[0], LIFT), (c[2], LIFT), (c[2], WALK), (c[0], WALK)];
+                    face(
+                        geometry,
+                        corners.map(|(x, y)| {
+                            let (_, color) = data(Surface::Curb, j, x, c[0]);
+                            // Along the cut, so its texture runs across it.
+                            (at(j, x, y), Vec2::new(0.0, (x - c[0]) as f32), color)
+                        }),
+                        toward,
+                    );
                 }
             }
         }
     }
 }
 
-/// A flat-shaded four-sided face through `corners`, turned to show its lit
-/// side toward `toward`.
-fn face(geometry: &mut Geometry, corners: [DVec3; 4], toward: DVec3, color: Color) {
-    let [a, b, c, d] = corners;
+/// A flat-shaded four-sided face through the corners, each with its uv and
+/// color, turned to show its lit side toward `toward`.
+fn face(geometry: &mut Geometry, corners: [(DVec3, Vec2, Color); 4], toward: DVec3) {
+    let [a, b, c, d] = corners.map(|(p, _, _)| p);
     let mut normal = (b - a).cross(c - a) + (c - a).cross(d - a);
     if normal.length_squared() < 1e-18 {
         return;
@@ -200,13 +227,13 @@ fn face(geometry: &mut Geometry, corners: [DVec3; 4], toward: DVec3, color: Colo
     }
     let normal = normal.normalize().as_vec3();
     let first = geometry.vertex_count();
-    for p in corners {
-        geometry.vertex(p, normal, Vec2::ZERO, color);
+    for (p, uv, color) in corners {
+        geometry.vertex(p, normal, uv, color);
     }
     let order = if flip { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
     let [a, b, c, d] = order.map(|i| first + i);
     // Split a quad bent in at a corner across its other diagonal.
-    let [p, q, r, s] = order.map(|i| corners[i as usize]);
+    let [p, q, r, s] = order.map(|i| corners[i as usize].0);
     if (q - p).cross(r - p).dot((r - p).cross(s - p)) < 0.0 {
         geometry.triangle(a, b, d);
         geometry.triangle(b, c, d);
@@ -245,24 +272,28 @@ pub fn outline(graph: &RoadGraph, id: NodeId) -> Vec<DVec2> {
     hull(points)
 }
 
-/// A flat strip `height` above the stations through the offsets `across`,
-/// left to right, colored by position and offset.
-fn surface(
+/// A flat strip on the pavement through the offsets `across`, left to
+/// right, each vertex given its uv and color by its offset and how far
+/// along the stations it is, station by station.
+pub fn strip(
     geometry: &mut Geometry,
     stations: &[(DVec3, DVec3)],
     across: &[f64],
-    height: f64,
-    color: impl Fn(DVec3, f64) -> Color,
+    mut data: impl FnMut(f64, f64) -> (Vec2, Color),
 ) {
     if across.len() < 2 {
         return;
     }
     let first = geometry.vertex_count();
     let m = across.len() as u32;
+    let mut along = 0.0;
+    let mut last = stations[0].0;
     for &(p, right) in stations {
+        along += (p - last).with_y(0.0).length();
+        last = p;
         for &x in across {
-            let q = p + right * x + DVec3::Y * height;
-            geometry.vertex(q, Vec3::Y, Vec2::ZERO, color(q, x));
+            let (uv, color) = data(x, along);
+            geometry.vertex(p + right * x + DVec3::Y * LIFT, Vec3::Y, uv, color);
         }
     }
     for k in 0..stations.len() as u32 - 1 {

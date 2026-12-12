@@ -16,10 +16,6 @@ use pitstop_map::tile::{inside, Area, AreaKind, Building, RailKind, Tile, TILE_S
 
 /// Weathered asphalt reflects about a tenth of the light.
 pub const ASPHALT: Color = Color::srgb(0.32, 0.32, 0.33);
-pub const GUTTER_PAN: Color = Color::srgb(0.5, 0.49, 0.46);
-pub const CONCRETE: Color = Color::srgb(0.6, 0.59, 0.56);
-pub const CURB_FACE: Color = Color::srgb(0.68, 0.67, 0.64);
-pub const GRASS: Color = Color::srgb(0.3, 0.36, 0.19);
 
 /// `color` brightened by `tone`.
 pub fn shade(color: Color, tone: f64) -> Color {

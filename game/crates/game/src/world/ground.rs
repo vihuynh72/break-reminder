@@ -1,12 +1,17 @@
-//! The ground's material: one shader (`ground.wesl`) paints the terrain
-//! from photographed surfaces (`assets/textures/ground.*.jpg`) laid in
-//! world space.
+//! The ground's material: one shader (`ground.wesl`) paints the terrain,
+//! the roads and walks, and the paint on them from photographed surfaces
+//! (`assets/textures/ground.*.jpg`) laid in world space, with the wear,
+//! patches, joints and stains of a real street worked out per pixel.
 //!
-//! A terrain vertex's color and uv are not a color and a texture position
-//! but what the shader needs to know: its color holds how much of it is
-//! grass, bare soil, paving and asphalt (water where they sum short of
-//! one); uv.x how dry the grass is, uv.y how much of the paving is brick
-//! rather than concrete.
+//! A vertex's color and uv are not a color and a texture position but what
+//! the shader needs to know, by the kind of mesh:
+//! - terrain: color holds how much of it is grass, bare soil, paving and
+//!   asphalt (water where they sum short of one); uv.x how dry the grass
+//!   is, uv.y how much of the paving is brick rather than concrete;
+//! - road: color is [`road`]'s; uv.x is the distance to the middle of the
+//!   nearest drive lane on asphalt and the distance out from the asphalt or
+//!   curb on gutters and walks, uv.y the distance along the street or walk;
+//! - paint: color is the paint's.
 
 use super::{sky::Graphics, Palette};
 use crate::origin::RenderOrigin;
@@ -46,6 +51,36 @@ impl MaterialExtension for Ground {
 /// meters, a whole number of tiles, so it is the same whichever tile the
 /// render origin moves to.
 const PERIOD: f64 = 4096.0;
+
+/// What a road mesh's vertex color holds, in red the surface and two flags:
+/// on asphalt and gutters which of the street's ends traffic stops at (1
+/// its start, 2 its end), on curbs and walks 1 round a corner; in green how
+/// worn it is (0 to 1); in blue the street's length; in alpha, on asphalt
+/// how far right of the street's middle the vertex lies, on curbs the
+/// height of the road beside it.
+pub fn road(surface: Surface, flags: u32, age: f64, length: f64, alpha: f64) -> Color {
+    Color::LinearRgba(LinearRgba::new(
+        (surface as u32 * 4 + flags) as f32,
+        age as f32,
+        length as f32,
+        alpha as f32,
+    ))
+}
+
+/// The surfaces of a road mesh. The numbers are the shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Asphalt = 0,
+    /// The concrete strip between the asphalt and the curb; uv.x runs
+    /// across it from the asphalt.
+    Gutter = 1,
+    /// The faces of curbs and of the walks' backs; uv.y runs along them.
+    Curb = 2,
+    /// The top of a walk; uv.x runs across it from the curb.
+    Walk = 3,
+    /// The planting strip between the curb and the walk.
+    Strip = 4,
+}
 
 /// What a terrain vertex's color holds: the share of each cover.
 pub fn terrain(grass: f64, soil: f64, paved: f64, asphalt: f64) -> Color {
@@ -128,9 +163,9 @@ fn follow(
     }
 }
 
-/// Draws the palette's ground meshes with the ground shader. The world
-/// spawns them with the palette's material; this swaps it for the
-/// ground's.
+/// Draws the palette's ground, road and paint meshes with the ground
+/// shader. The world spawns them with the palette's materials; this swaps
+/// those for the ground's.
 fn swap(
     add: On<Add<MeshMaterial3d<StandardMaterial>>>,
     added: Query<&MeshMaterial3d<StandardMaterial>>,
@@ -144,7 +179,9 @@ fn swap(
     let Ok(material) = added.get(add.entity) else {
         return;
     };
-    let part = [&palette.terrain].iter().position(|&h| *h == material.0);
+    let part = [&palette.terrain, &palette.road, &palette.marking]
+        .iter()
+        .position(|&h| *h == material.0);
     if let Some(part) = part {
         commands
             .entity(add.entity)
