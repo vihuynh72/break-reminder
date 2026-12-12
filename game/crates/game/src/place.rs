@@ -55,7 +55,7 @@ struct Asking {
 /// seconds after `show` (or `ready`, if later). In a shown window they go
 /// through the game's own event queue, so they meet its menus as typed keys
 /// would without reaching any other app; off screen they go straight to the
-/// engine. Names: esc, return, up, down and space, held a tenth of a second;
+/// engine. Names: esc, return, up, down, left, right and space, held a tenth of a second;
 /// cmd-q, cmd-h and cmd-m, with Command held a little before and after the
 /// key; away and back, which give up being the active app and ask for it
 /// again, as Command-Tab there and back would; and in a shown window,
@@ -92,6 +92,8 @@ fn engine_key(name: &str) -> Option<(KeyCode, Key)> {
         "return" => (KeyCode::Enter, Key::Enter),
         "up" => (KeyCode::ArrowUp, Key::ArrowUp),
         "down" => (KeyCode::ArrowDown, Key::ArrowDown),
+        "left" => (KeyCode::ArrowLeft, Key::ArrowLeft),
+        "right" => (KeyCode::ArrowRight, Key::ArrowRight),
         "space" => (KeyCode::Space, Key::Space),
         _ => return None,
     })
@@ -241,6 +243,8 @@ mod mac {
             "return" => post(key, none, 36, "\r"),
             "up" => post(key, none, 126, "\u{f700}"),
             "down" => post(key, none, 125, "\u{f701}"),
+            "left" => post(key, none, 123, "\u{f702}"),
+            "right" => post(key, none, 124, "\u{f703}"),
             "space" => post(key, none, 49, " "),
             // The Command key itself, as macOS reports it.
             "command" => post(
