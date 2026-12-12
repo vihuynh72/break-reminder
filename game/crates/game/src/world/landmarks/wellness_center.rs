@@ -67,7 +67,9 @@ const DOOR: Finish = Finish::Glass {
     floor: 4.8,
     ground: 4.6,
 };
-const CRIMSON: Finish = Finish::Paint(0x8F1D2C, 0.75, 0.0);
+/// The maroon brick-red walls and bands, greyer than they look because
+/// the sun here warms them.
+const MAROON: Finish = Finish::Paint(0x965C50, 0.75, 0.0);
 /// Clear aluminium frames and mullions.
 const METAL: Finish = Finish::Paint(0xB9BEC2, 0.35, 0.7);
 const RAIL: Finish = Finish::Paint(0x9FB4BF, 0.05, 0.6);
@@ -250,14 +252,14 @@ fn glass_box(kit: &mut Kit, face: &Face, [s0, s1]: [f64; 2], wraps: [bool; 2]) {
     let b = &mut kit.body;
     for [from, to] in [[GROUND, GROUND + 0.7], [FIRST - 0.6, FIRST]] {
         let fascia = face.strip(reach(BOX, true), [0.0, BOX]);
-        b.extrude(&fascia, from, to, CRIMSON, CRIMSON);
+        b.extrude(&fascia, from, to, MAROON, MAROON);
     }
     b.extrude(
         &face.strip(reach(EAVE, true), [0.0, EAVE]),
         ROOF_TOP - 0.8,
         ROOF_TOP,
-        CRIMSON,
-        CRIMSON,
+        MAROON,
+        MAROON,
     );
     let f = &mut kit.fine;
     for (wrap, s) in wraps.into_iter().zip([s0, s1 - 0.35]) {
@@ -266,8 +268,8 @@ fn glass_box(kit: &mut Kit, face: &Face, [s0, s1]: [f64; 2], wraps: [bool; 2]) {
                 &face.strip([s, s + 0.35], [0.0, BOX]),
                 GROUND + 0.7,
                 FIRST - 0.6,
-                CRIMSON,
-                CRIMSON,
+                MAROON,
+                MAROON,
             );
         }
     }
@@ -344,7 +346,7 @@ fn storefront(kit: &mut Kit, face: &Face, span: [f64; 2]) {
     let top = GROUND - 0.15;
     f.extrude(&face.strip(span, [-0.03, 0.05]), 0.0, top, LOBBY, LOBBY);
     mullions(f, face, span, 0.05, [0.0, top]);
-    f.extrude(&face.strip(span, [0.05, 0.14]), 2.4, 2.6, CRIMSON, CRIMSON);
+    f.extrude(&face.strip(span, [0.05, 0.14]), 2.4, 2.6, MAROON, MAROON);
     f.extrude(&face.strip(span, [0.05, 0.12]), top, GROUND, METAL, METAL);
 }
 
@@ -391,15 +393,15 @@ fn flush(kit: &mut Kit, face: &Face) {
     }
     for [from, to] in [[GROUND - 0.1, GROUND + 0.6], [FIRST - 0.3, FIRST + 0.3]] {
         let band = face.strip([-0.2, face.length + 0.2], [-0.03, 0.16]);
-        f.extrude(&band, from, to, CRIMSON, CRIMSON);
+        f.extrude(&band, from, to, MAROON, MAROON);
     }
     for s in [[-0.2, 0.3], [face.length - 0.3, face.length + 0.2]] {
         f.extrude(
             &face.strip(s, [-0.03, 0.2]),
             GROUND,
             ROOF_TOP - 1.2,
-            CRIMSON,
-            CRIMSON,
+            MAROON,
+            MAROON,
         );
     }
     f.extrude(
@@ -424,20 +426,20 @@ fn portal(kit: &mut Kit, face: &Face) {
             &face.strip(s, [-0.03, 0.45]),
             0.0,
             PANEL_TOP,
-            CRIMSON,
-            CRIMSON,
+            MAROON,
+            MAROON,
         );
     }
     b.extrude(
         &face.strip(LEGS, [-0.03, 0.45]),
         ROOF_TOP,
         PANEL_TOP,
-        CRIMSON,
-        CRIMSON,
+        MAROON,
+        MAROON,
     );
     // The canopy, its front the name's band.
     let canopy = face.strip([LEGS[0] + 0.6, face.length - 0.8], [0.0, 1.6]);
-    b.extrude(&canopy, 3.6, 4.5, CRIMSON, CRIMSON);
+    b.extrude(&canopy, 3.6, 4.5, MAROON, MAROON);
     let inside = [LEGS[0] + 0.6, LEGS[1] - 0.6];
     let f = &mut kit.fine;
     f.extrude(
