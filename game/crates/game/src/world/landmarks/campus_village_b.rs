@@ -15,7 +15,7 @@
 //! from photographs on Wikimedia Commons (category "Campus Village Building
 //! B"), for shape and color only.
 
-use super::kit::{arch, dir, rect, Finish, Kit};
+use super::kit::{arch, dir, inset, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -31,7 +31,8 @@ pub const CAMPUS_VILLAGE_B: Landmark = Landmark {
 };
 
 /// Salmon render with a window to each bay, floors 3 m apart over a 4.5 m
-/// ground floor.
+/// ground floor. The real render is a pinker salmon, near 0xD39C8A, which
+/// the facade palette has not got yet.
 const SALMON: Finish = Finish::Windows {
     kind: Kind::Apartment,
     look: 82,
@@ -62,6 +63,8 @@ const GLASS: Finish = Finish::Windows {
 /// Cornices, bands and the pediment.
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
 const TILES: Finish = Finish::Tile(0x9A4230);
+/// The dark brown eaves of the blocks under their hip roofs.
+const EAVE: Finish = Finish::Paint(0x4D3B31, 0.7, 0.0);
 const ROOF: Finish = Finish::Deck(2);
 const FACE: Finish = Finish::Paint(0xF3F0E6, 0.5, 0.0);
 const DARK: Finish = Finish::Paint(0x2A2C2E, 0.5, 0.3);
@@ -168,15 +171,7 @@ fn tower(kit: &mut Kit) {
 /// band, salmon, a cream top floor, a cornice and a red tile hip roof
 /// `rise` m tall.
 fn block(kit: &mut Kit, points: &[[f64; 2]], walls: f64, rise: f64) {
-    let outline = plan(points);
-    kit.solid(&outline);
-    let b = &mut kit.body;
-    b.extrude(&outline, 0.0, BASE, BRICK, ROOF);
-    b.extrude(&proud(points, 0.15), BASE, BASE + 0.4, TRIM, TRIM);
-    b.extrude(&outline, BASE + 0.4, walls - FLOOR, SALMON, ROOF);
-    b.extrude(&outline, walls - FLOOR, walls, CREAM, ROOF);
-    b.extrude(&proud(points, 0.5), walls, walls + CORNICE, TRIM, TRIM);
-    // The roof over the block's box, less its slots.
+    // The roof covers the block's box, its slots too.
     let (lo, hi) = points
         .iter()
         .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), &[u, v]| {
@@ -184,15 +179,39 @@ fn block(kit: &mut Kit, points: &[[f64; 2]], walls: f64, rise: f64) {
         });
     let middle = at((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
     let size = [hi[1] - lo[1], hi[0] - lo[0]];
+    village(kit, &plan(points), walls, &[(middle, size, ALONG)], rise);
+}
+
+/// A block of Campus Village, whose buildings A, B and C are dressed
+/// alike: on `outline`, two floors of brick under a band, salmon render, a
+/// cream top floor under a dark eave whose top is `walls` m up, and over
+/// each of `roofs` (its middle, its [length along its bearing, width] and
+/// its bearing) a red tile hip roof `rise` m tall.
+pub(super) fn village(
+    kit: &mut Kit,
+    outline: &[[f64; 2]],
+    walls: f64,
+    roofs: &[([f64; 2], [f64; 2], f64)],
+    rise: f64,
+) {
+    kit.solid(outline);
+    let b = &mut kit.body;
+    b.extrude(outline, 0.0, BASE, BRICK, ROOF);
+    b.extrude(&inset(outline, -0.15), BASE, BASE + 0.4, TRIM, TRIM);
+    b.extrude(outline, BASE + 0.4, walls - FLOOR, SALMON, ROOF);
+    b.extrude(outline, walls - FLOOR, walls, CREAM, ROOF);
+    b.extrude(&inset(outline, -0.5), walls, walls + CORNICE, EAVE, EAVE);
     let eave = walls + CORNICE;
-    b.roof(
-        middle,
-        size,
-        ALONG,
-        [eave, eave + rise],
-        true,
-        [TILES, TRIM],
-    );
+    for &(middle, size, bearing) in roofs {
+        b.roof(
+            middle,
+            size,
+            bearing,
+            [eave, eave + rise],
+            true,
+            [TILES, EAVE],
+        );
+    }
 }
 
 /// The crown of the middle bay: a round pediment with the clock facing the
