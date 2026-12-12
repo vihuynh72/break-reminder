@@ -1,16 +1,21 @@
 //! The Interdisciplinary Science Building at San José State University
-//! (Flad Architects, 2023), at the west end of Paseo de San Carlos: eight
-//! floors wrapped in blue glass behind close-set aluminium fins, its north
-//! corner turned to the paseo in a wide curve whose top rises above the
-//! roof, over a glazed ground floor; toward MacQuarrie Hall white panels of
-//! different lengths stand between the fins, over an arcade on columns.
+//! (2023), at the west end of Paseo de San Carlos: eight floors wrapped in
+//! blue glass behind close-set aluminium fins, its north corner turned to
+//! the paseo in a wide curve whose top rises above the roof, over a glazed
+//! ground floor; toward MacQuarrie Hall, over an arcade on columns, white
+//! panels fill every other bay between the fins from the second floor to
+//! the seventh, every other one of those full on each floor and the rest
+//! full on some floors and a narrow strip on others, all glass at the top
+//! floor and near the curve.
 //!
 //! Sources: the outline is OpenStreetMap's (way 1078071070; © OpenStreetMap
 //! contributors, ODbL), which gives the eight floors; the height is the
 //! map's, 46 m to the top of the plant. The university's ISB pages and the
 //! architect's give the glass skin; the rest is by eye from photographs of
 //! the finished building (the builder's aerial views, 2025) and of its
-//! facade going up, for shape and color only. The ground floor's glass is
+//! facade going up, for shape and color only; the panels' pattern is read
+//! from a photograph of the east face going up and repeated where that
+//! photograph does not reach. The ground floor's glass is
 //! clear, onto a lit lobby and café; it is painted dark here until the
 //! facade shader can show glass from outside.
 
@@ -148,18 +153,34 @@ fn arcade(kit: &mut Kit) {
             .into_iter()
             .map(DVec2::from)
             .collect();
-        for w in points.windows(2) {
-            let (from, to) = BARCODE[n % BARCODE.len()];
+        let bays = points.len() - 1;
+        for (j, w) in points.windows(2).enumerate() {
+            let bay = n;
             n += 1;
-            let level = |floor: u8| GROUND + FLOOR * f64::from(floor);
-            let q = ((w[0] + w[1]) / 2.0 + out * 0.08).to_array();
-            kit.fine.extrude(
-                &rect(q, [0.06, 0.75], facing),
-                level(from) + 0.05,
-                level(to) - 0.3,
-                PANEL,
-                PANEL,
-            );
+            // White in every other bay, and none in the last bays before
+            // the curve.
+            if bay % 2 == 1 || (k == ARCADE[ARCADE.len() - 1] && j + PLAIN_BAYS >= bays) {
+                continue;
+            }
+            let white = bay / 2;
+            let along = (w[1] - w[0]).normalize();
+            for floor in 0..6 {
+                let full = white % 2 == 0 || NARROW[(white / 2) % NARROW.len()][floor] == 0;
+                let (middle, width) = if full {
+                    ((w[0] + w[1]) / 2.0, 1.3)
+                } else {
+                    (w[0] + along * 0.5, 0.5)
+                };
+                let q = (middle + out * 0.08).to_array();
+                let y = GROUND + FLOOR * floor as f64;
+                kit.fine.extrude(
+                    &rect(q, [0.06, width], facing),
+                    y + 0.06,
+                    y + FLOOR - 0.06,
+                    PANEL,
+                    PANEL,
+                );
+            }
         }
         // A column every 7 m or so, 0.6 m in from the face.
         let ends = [a + (b - a).normalize(), b - (b - a).normalize()];
@@ -202,22 +223,21 @@ fn ground_floor() -> Vec<[f64; 2]> {
 
 /// The entrances: a face of the outline and how far along it.
 const ENTRANCES: [(usize, f64); 3] = [(8, 0.6), (14, 0.5), (19, 0.5)];
-/// The faces whose ground floor stands back, how far, and which floors
-/// each panel between their fins runs between, in turn.
+/// The faces whose ground floor stands back, and how far.
 const ARCADE: [usize; 2] = [7, 8];
 const RECESS: f64 = 3.0;
-const BARCODE: [(u8, u8); 11] = [
-    (1, 4),
-    (2, 5),
-    (2, 6),
-    (1, 3),
-    (3, 6),
-    (2, 4),
-    (1, 5),
-    (3, 5),
-    (1, 2),
-    (2, 6),
-    (4, 6),
+/// The bays at the end of the panelled faces, by the curve, that are all
+/// glass.
+const PLAIN_BAYS: usize = 4;
+/// In the white bays between the full ones, in turn, the floors from the
+/// second up where the panel is a narrow strip (1) rather than full (0).
+const NARROW: [[u8; 6]; 6] = [
+    [1, 1, 0, 0, 1, 0],
+    [1, 1, 0, 1, 1, 1],
+    [1, 1, 1, 1, 0, 1],
+    [1, 1, 1, 0, 0, 1],
+    [1, 1, 0, 0, 1, 1],
+    [1, 1, 0, 0, 0, 1],
 ];
 
 /// Each face of the outline, from its first corner to its second, with
