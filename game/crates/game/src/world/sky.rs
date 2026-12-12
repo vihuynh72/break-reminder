@@ -1,6 +1,6 @@
 //! Afternoon light: a low, warm sun from the south-west with soft shadows, a
 //! physical sky that also lights the shade, sunlight thrown back from the
-//! ground, ambient occlusion and contact shadows, a little bloom, filmic tone mapping, an
+//! ground, ambient occlusion, a little bloom, filmic tone mapping, an
 //! exposure that follows the eye between shade and sun, and haze the color
 //! of the horizon that thickens with distance over plain ground. The
 //! quality level decides which of the costly parts are drawn.
@@ -21,8 +21,7 @@ use bevy::{
     },
     math::{vec2, DVec3},
     pbr::{
-        AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion,
-        ScreenSpaceAmbientOcclusionQualityLevel,
+        AtmosphereSettings, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
     },
     post_process::{
         auto_exposure::{AutoExposure, AutoExposureCompensationCurve},
@@ -53,7 +52,8 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 /// |---|---|---|---|
 /// | World's pixels a point of the window (`screen`) | 1 | 1.5 | 2 |
 /// | Sun's shadow map; cascades; reach, m | 1024; 2; 120 | 2048; 2; 200 | 4096; 4; 450 |
-/// | Ambient occlusion, contact shadows | off | lower preset | 6 slices |
+/// | Shadow edges | 5 by 5 Gaussian | 5 by 5 Gaussian | 5 by 5 Gaussian |
+/// | Ambient occlusion | off | lower preset | 6 slices |
 /// | Bloom | off | off | on |
 /// | Edge smoothing (SMAA) | low | medium | high |
 /// | Mirrors: pixels a degree; reach, m; shadows; drawn (`mirrors`) | 6; 100; none; every other frame | 12; 150; yes; every frame | 24; 300; yes; every frame |
@@ -106,9 +106,11 @@ pub fn setup(
         DirectionalLight {
             // Unfiltered sunlight: the atmosphere dims and warms it.
             illuminance: lux::RAW_SUNLIGHT,
+            // Edges by the engine's Gaussian filter, steady with no
+            // temporal pass. No screen-space contact shadows: their march is
+            // dithered by noise only a temporal pass would average, and
+            // without one it stipples the shade under corbels and sills.
             shadow_maps_enabled: true,
-            // Where the camera traces them (Medium and High).
-            contact_shadows_enabled: true,
             ..default()
         },
         // Yaw 0 faces north (−Z) and turns toward the west; the light
@@ -371,7 +373,6 @@ pub fn apply(
                 camera.remove::<(
                     Bloom,
                     ScreenSpaceAmbientOcclusion,
-                    ContactShadows,
                     DepthPrepass,
                     NormalPrepass,
                 )>();
@@ -392,20 +393,11 @@ pub fn apply(
                 }
             }
         };
-        camera.insert((
-            ScreenSpaceAmbientOcclusion {
-                quality_level,
-                radius: 1.2,
-                ..default()
-            },
-            // The thin dark line where a car, a pole or a curb meets the
-            // ground, finer than the shadow map can draw.
-            ContactShadows {
-                linear_steps: 12,
-                thickness: 0.15,
-                length: 0.5,
-            },
-        ));
+        camera.insert(ScreenSpaceAmbientOcclusion {
+            quality_level,
+            radius: 1.2,
+            ..default()
+        });
     }
 }
 
