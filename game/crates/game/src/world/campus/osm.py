@@ -155,11 +155,19 @@ def area_kind(tags):
     paved = tags.get("highway") == "pedestrian" and tags.get("area") == "yes"
     if paved or tags.get("leisure") == "outdoor_seating" or tags.get("historic") == "monument":
         return SURFACES.get(tags.get("surface", ""), "Concrete")
+    # Lots on the ground; garages are buildings.
+    if tags.get("amenity") == "parking" and tags.get("parking", "surface") in ("surface", "street_side"):
+        return "Asphalt"
     return None
 
 
 def line_kind(tags):
     if tags.get("indoor") or tags.get("tunnel") or tags.get("level", "0") not in ("0", ""):
+        return None
+    if tags.get("layer", "0") != "0" or tags.get("covered") == "yes":
+        return None
+    # Aisles lie in lots, drawn whole, or on garages' floors.
+    if tags.get("service") == "parking_aisle":
         return None
     barrier = tags.get("barrier")
     if barrier in ("wall", "retaining_wall"):
@@ -209,7 +217,8 @@ def main():
         kind = line_kind(tags)
         if kind and sum(on_grounds(p) for p in pts) * 2 >= len(pts):
             w = width(tags, WIDTHS.get(tags.get("highway"), 0.0))
-            surface = SURFACES.get(tags.get("surface", ""), "Concrete")
+            usual = "Asphalt" if tags.get("highway") == "service" else "Concrete"
+            surface = SURFACES.get(tags.get("surface", ""), usual)
             lines.append((kind, tags.get("name"), w, surface, simplify(pts), e["id"]))
     for e in els:
         if e["type"] != "node" or "tags" not in e:
