@@ -4,7 +4,8 @@
 
 The general helpers (materials, meshes, curves, the ambient occlusion bake)
 are coupe90's; see assets/cars/README.md for what the game reads. The
-body and wing carry baked ambient occlusion as vertex colors.
+body, wing, cabin and steering wheel carry baked ambient occlusion as
+vertex colors.
 """
 import os
 import sys
@@ -16,8 +17,11 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "coupe90")]
 sys.dont_write_bytecode = True
 
 import ao  # noqa: E402
+import cluster  # noqa: E402
 import common  # noqa: E402
+import dash  # noqa: E402
 import exterior  # noqa: E402
+import interior  # noqa: E402
 import lamps  # noqa: E402
 import layout  # noqa: E402
 import rims  # noqa: E402
@@ -36,8 +40,11 @@ def build():
     wing, stop, detail_parts = exterior.build(ref, M)
     common.join("lights_brake", [lamp_nodes["lights_brake"]] + stop)
     quads, mirror_out, mirror_in = views.build(M)
+    dials, needles = cluster.build(M)
+    dash_parts, steering, lever = dash.build(M)
+    trim = interior.build(ref, M)
     common.join("body", [body] + calipers + lamp_parts + detail_parts + mirror_out)
-    common.join("interior", mirror_in)
+    common.join("interior", mirror_in + dials + dash_parts + trim)
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))
     eye.location = layout.EYE
@@ -59,4 +66,5 @@ def export(path=os.path.join(HERE, "wedge91.glb")):
 if __name__ == "__main__":
     build()
     ao.bake(["body", "wing"], distance=0.3, floor=0.3)
+    ao.bake(["interior", "steering_wheel"], distance=10.0, floor=0.22)
     export()
