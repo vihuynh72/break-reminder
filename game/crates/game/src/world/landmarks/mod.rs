@@ -111,6 +111,7 @@ mod dwight_bentel;
 mod east_buildings;
 mod engineering;
 mod event_center;
+mod faculty_offices;
 mod gillis_hall;
 mod hotel_de_anza;
 mod industrial_studies;
@@ -234,6 +235,8 @@ const LANDMARKS: &[Landmark] = &[
     gillis_hall::GILLIS_HALL,
     technology_services::TECHNOLOGY_SERVICES,
     spartan_memorial::SPARTAN_MEMORIAL,
+    engineering::ENGINEERING_NORTH,
+    faculty_offices::FACULTY_OFFICES,
 ];
 
 pub struct Landmark {
