@@ -13,7 +13,7 @@
 //! No photograph of its walls was found: the windows follow the campus
 //! buildings of its decade.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -27,7 +27,13 @@ pub const GILLIS_HALL: Landmark = Landmark {
 };
 
 const WALL: Finish = Finish::Paint(0xDAD6CC, 0.85, 0.0);
-const GLASS: Finish = Finish::Paint(0x2E373C, 0.15, 0.6);
+/// The ribbon windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2E373C,
+    floor: 4.4,
+    ground: 4.2,
+};
 const FRAME: Finish = Finish::Paint(0x6C7177, 0.5, 0.4);
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
 

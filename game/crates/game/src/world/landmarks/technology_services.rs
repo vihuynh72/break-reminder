@@ -7,7 +7,7 @@
 //! flat roof is from the USGS National Agriculture Imagery Program's
 //! photograph (public domain). No photograph of its walls was found.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -21,7 +21,13 @@ pub const TECHNOLOGY_SERVICES: Landmark = Landmark {
 };
 
 const WALL: Finish = Finish::Paint(0xD4CFC4, 0.85, 0.0);
-const GLASS: Finish = Finish::Paint(0x2E373C, 0.15, 0.6);
+/// The windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2E373C,
+    floor: 4.2,
+    ground: 4.0,
+};
 const FRAME: Finish = Finish::Paint(0x6C7177, 0.5, 0.4);
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
 
