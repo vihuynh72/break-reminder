@@ -560,6 +560,11 @@ const C_BASKETBALL: u32 = 11u;
 const C_SOCCER: u32 = 12u;
 const C_FOOTBALL: u32 = 13u;
 const C_LOT: u32 = 14u;
+const C_WELL: u32 = 15u;
+const C_GRATE: u32 = 16u;
+// A tree well's half side, and its curb's width, m.
+const WELL: f32 = 0.75;
+const CURB: f32 = 0.1;
 
 // How much of a pixel a line `width` wide along x at y = `at` covers, from
 // x = `lo` to `hi`; and the same across, along y at x = `at`.
@@ -731,6 +736,28 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         let ripple = vec2(noise(p, 0.5, 151u), noise(p + 0.25, 0.5, 152u)) - 0.5;
         return Look(vec3(0.03, 0.12, 0.15), ripple * 0.12, 0.05, 0.0);
     }
+    if kind == C_WELL || kind == C_GRATE {
+        let a = abs(q);
+        let edge = max(a.x, a.y);
+        let wm = max(w.x, w.y);
+        // The curb: a band of fresher concrete, a joint at either side.
+        var curb = tex(CONCRETE, q.yx, dq.yx, dr.yx, CONCRETE_M);
+        curb.albedo *= 1.08;
+        curb.albedo *= 1.0 - TOOLED * max(line(abs(edge - WELL + CURB), TOOLED_W, wm), line(abs(edge - WELL), TOOLED_W, wm));
+        let inner = smoothstep(WELL - CURB + wm * 0.5, WELL - CURB - wm * 0.5, edge);
+        var bed = tex(SOIL, p, dx, dy, SOIL_M);
+        bed.albedo *= vec3(0.55, 0.42, 0.33) * (0.85 + 0.3 * noise(p, 0.3, 154u));
+        if kind == C_GRATE {
+            // Cast iron in rings of slots round an opening for the trunk,
+            // rust in its hollows; the slots fade to the iron's shade.
+            let r = length(q);
+            let slot = line(off_grid(edge, 0.06), 0.025, wm) * step(0.3, r);
+            let iron = vec3(0.045, 0.04, 0.035) * (0.8 + 0.4 * noise(p, 0.4, 155u)) + vec3(0.03, 0.012, 0.0) * noise(p, 0.2, 156u);
+            let grate = Look(mix(iron, iron * 0.3, slot), vec2(0.0), mix(0.45, 0.9, slot), 0.6 * (1.0 - slot));
+            bed = blend(grate, bed, 1.0 - step(0.3, r));
+        }
+        return blend(curb, bed, inner);
+    }
     if kind == C_SAND {
         // Pale sand: the soil's grain, lighter and yellower, scuffed.
         var s = tex(SOIL, p, dx, dy, SOIL_M);
@@ -751,6 +778,18 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         cell = vec2<i32>(floor(q / size));
         joint = max(line(off_grid(q.x, size.x), TOOLED_W, w.x), line(off_grid(q.y, size.y), TOOLED_W, w.y));
         spans = max(w.x, w.y) / min(size.x, size.y);
+        if size.x == size.y {
+            // A plaza's expansion bands, every fourth joint: a foot of
+            // darker, coarser exposed aggregate, jointed at its edges.
+            let d = vec2(off_grid(q.x, 4.0 * size.x), off_grid(q.y, 4.0 * size.y));
+            let band = max(line(d.x, 0.3, w.x), line(d.y, 0.3, w.y));
+            if band > 0.0 {
+                let stones = sample(GRAVEL, p, dx, dy, GRAVEL_M);
+                look.albedo *= 1.0 - band * (0.2 - 0.15 * luma(stones.albedo));
+                look.n = mix(look.n, stones.n, band);
+            }
+            joint = max(joint, max(line(abs(d.x - 0.15), TOOLED_W, w.x), line(abs(d.y - 0.15), TOOLED_W, w.y)));
+        }
     } else if kind != C_CONCRETE {
         // Rings `size.x` wide of pavers `size.y` long round them, buff and
         // a darker red-grey in turn.

@@ -8,7 +8,7 @@
 //! `world::trees`): trunks stop the car, while crowns and shrubs do not.
 
 #[rustfmt::skip]
-mod data;
+pub(super) mod data;
 
 use super::osm::LINES;
 use super::plan::Stroke;
