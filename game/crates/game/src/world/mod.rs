@@ -175,8 +175,8 @@ impl Part {
 #[derive(Resource)]
 pub struct Palette {
     terrain: Handle<StandardMaterial>,
-    /// The campus's ground, colored by its vertices, which the ground
-    /// shader would read as its own numbers.
+    /// The campus's ground, which the ground shader draws from what its
+    /// vertices hold (`ground::campus`).
     campus: Handle<StandardMaterial>,
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,

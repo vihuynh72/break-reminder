@@ -17,15 +17,6 @@ use pitstop_map::graph::RoadGraph;
 use pitstop_map::street::stations;
 use pitstop_map::tile::{inside, Area, AreaKind, Building, RailKind, Tile, TILE_SIZE};
 
-/// Weathered asphalt reflects about a tenth of the light.
-pub const ASPHALT: Color = Color::srgb(0.32, 0.32, 0.33);
-
-/// `color` brightened by `tone`.
-pub fn shade(color: Color, tone: f64) -> Color {
-    let c = color.to_linear() * tone as f32;
-    Color::linear_rgb(c.red, c.green, c.blue)
-}
-
 /// What the ground under one terrain vertex is: its shares as the vertex
 /// color; as uv, how dry the grass is and how much of the paving is brick,
 /// or in a car park where the vertex lies in it (see [`stalls`]).

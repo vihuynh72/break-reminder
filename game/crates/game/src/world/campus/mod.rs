@@ -26,7 +26,8 @@
 //!
 //! - Surfaces laid on the ground (`lot.lay`) show as far as the near
 //!   terrain, 700 m from the tile's middle; beyond, the map's own ground
-//!   cover stands in for them.
+//!   cover stands in for them. The ground shader (`world/ground.wesl`)
+//!   draws each in its [`Finish`]: the paving, and the slabs it is laid in.
 //! - Solid things (`lot.kit`, then `lot.keep`) show within 350 m, as a
 //!   landmark's small parts do, and cast shadows.
 //! - Trees and lamps (`lot.tree`, `lot.lamp`) join the map's.
@@ -68,6 +69,7 @@ mod steps;
 
 pub use objects::{placed, spawn, Placed};
 
+use super::ground::Paving;
 use super::landmarks::kit::Kit;
 use super::shape::triangulate;
 use super::{corner, Geometry, Part, WorldSource};
@@ -308,18 +310,9 @@ impl<'a> Lot<'a> {
     }
 
     /// Lays a surface over the polygon `outline` (either winding), `lift`
-    /// meters over the ground, in `color` mottled a little, cut to this
-    /// lot's tile. Later surfaces should lie higher than those they cover.
-    pub fn lay(&mut self, outline: &[DVec2], lift: f64, color: Color) {
-        self.surface(outline, lift, color, None);
-    }
-
-    /// Lays a surface as [`Lot::lay`] does, jointed into `slabs`.
-    pub fn pave(&mut self, outline: &[DVec2], lift: f64, color: Color, slabs: Slabs) {
-        self.surface(outline, lift, color, Some(slabs));
-    }
-
-    fn surface(&mut self, outline: &[DVec2], lift: f64, color: Color, slabs: Option<Slabs>) {
+    /// meters over the ground, in `finish`, cut to this lot's tile. Later
+    /// surfaces should lie higher than those they cover.
+    pub fn lay(&mut self, outline: &[DVec2], lift: f64, finish: Finish) {
         if !matches!(self.want, Want::Meshes(_)) || outline.len() < 3 {
             return;
         }
@@ -333,21 +326,11 @@ impl<'a> Lot<'a> {
             .into_iter()
             .map(|t| t.map(|i| outline[i]).to_vec())
             .collect();
-        // Slabs are small enough to lie flat between corners on the
-        // terrain; larger pieces follow its every triangle.
-        let pieces = match slabs {
-            Some(slabs) => slabs.pieces(outline, &triangles, [lo, hi], color),
-            None => self
-                .terrain_pieces(outline, &triangles)
-                .into_iter()
-                .map(|piece| (piece, [0, 0], color))
-                .collect::<Vec<_>>(),
-        };
         let mut shared = HashMap::new();
-        for (piece, slab, color) in pieces {
+        for piece in self.terrain_pieces(outline, &triangles) {
             for n in 1..piece.len().saturating_sub(1) {
                 let [p, q, r] = [piece[0], piece[n], piece[n + 1]]
-                    .map(|p| self.vertex(&mut shared, p, slab, lift, color));
+                    .map(|p| self.vertex(&mut shared, p, lift, finish));
                 self.ground.triangle(p, q, r);
             }
         }
@@ -446,152 +429,56 @@ impl<'a> Lot<'a> {
     }
 
     /// The vertex of a surface at `p`, `lift` m over the terrain, shared
-    /// with the surface's other triangles in the same slab.
+    /// with the surface's other triangles.
     fn vertex(
         &mut self,
-        shared: &mut HashMap<[i64; 4], u32>,
+        shared: &mut HashMap<[i64; 2], u32>,
         p: DVec2,
-        [si, sj]: [i64; 2],
         lift: f64,
-        color: Color,
+        finish: Finish,
     ) -> u32 {
-        let key = [
-            (p.x * 1e3).round() as i64,
-            (p.y * 1e3).round() as i64,
-            si,
-            sj,
-        ];
+        let key = [(p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64];
         if let Some(&v) = shared.get(&key) {
             return v;
         }
         let at = DVec3::new(p.x, self.mesh_height(p) + lift, p.y);
-        let tone = 0.93 + 0.14 * super::landcover::noise(at, 2.5);
-        let shaded = super::landcover::shade(color, tone);
-        let v = self.ground.vertex(at, Vec3::Y, p.as_vec2(), shaded);
+        let v = self
+            .ground
+            .vertex(at, Vec3::Y, finish.frame(p), finish.color());
         shared.insert(key, v);
         v
     }
 }
 
-/// Paving in slabs `size` m long and wide, their length along `bearing`
-/// (degrees clockwise from north) and their rows starting at `origin`,
-/// each a tone of its own up to `vary` lighter or darker. With `bond`,
-/// every other row is set half a slab along, as bricks are.
+/// How a surface is finished: in the ground shader's `paving`, laid in
+/// slabs `size` m long and wide (none at zero), their length along
+/// `bearing` (degrees clockwise from north), counted from `origin`; for
+/// rings, `origin` is the plaza's middle.
 #[derive(Clone, Copy, Debug)]
-pub struct Slabs {
+pub struct Finish {
+    pub paving: Paving,
     pub bearing: f64,
     pub origin: DVec2,
     pub size: [f64; 2],
-    pub vary: f64,
-    pub bond: bool,
 }
 
-impl Slabs {
-    /// The parts of the polygon `outline`, split into `triangles`, in each
-    /// slab and in the box from `lo` to `hi`, with the slab's place and
-    /// color. A slab wholly inside is laid whole; only slabs the outline's
-    /// edges cross are cut. Slabs are counted from `origin`, so they line
-    /// up across tiles.
-    fn pieces(
-        &self,
-        outline: &[DVec2],
-        triangles: &[Vec<DVec2>],
-        [lo, hi]: [DVec2; 2],
-        color: Color,
-    ) -> Vec<(Vec<DVec2>, [i64; 2], Color)> {
+impl Finish {
+    /// Meters from `origin` to `p`, along the slabs and across them, which
+    /// the shader lays the paving in.
+    fn frame(&self, p: DVec2) -> Vec2 {
         let b = self.bearing.to_radians();
         let along = DVec2::new(b.sin(), -b.cos());
-        let across = along.perp();
-        let [length, width] = self.size;
+        let d = p - self.origin;
+        DVec2::new(d.dot(along), d.dot(along.perp())).as_vec2()
+    }
+
+    /// What the shader reads from a vertex's color: the paving, the slabs'
+    /// size, and a number from `origin` that varies their tones.
+    fn color(&self) -> Color {
         let o = self.origin;
-        let salt =
+        let seed =
             (o.x.to_bits() ^ o.y.to_bits().rotate_left(29)).wrapping_mul(0x2545_f491_4f6c_dd1d);
-        let shift = |row: i64| if self.bond && row % 2 != 0 { 0.5 } else { 0.0 };
-        // Slab coordinates: along in slab lengths, across in rows.
-        let s = |p: DVec2| (p - o).dot(along) / length;
-        let t = |p: DVec2| (p - o).dot(across) / width;
-        let slab_of = |p: DVec2, row: i64| (s(p) - shift(row)).floor() as i64;
-        let mut edge = HashSet::new();
-        for k in 0..outline.len() {
-            let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
-            let steps = (a.distance(b) / (length.min(width) / 2.0)).ceil().max(1.0) as usize;
-            for n in 0..=steps {
-                let p = a.lerp(b, n as f64 / steps as f64);
-                let row = t(p).floor() as i64;
-                for r in row - 1..=row + 1 {
-                    let slab = slab_of(p, r);
-                    edge.extend((slab - 1..=slab + 1).map(|k| (k, r)));
-                }
-            }
-        }
-        let range = |f: &dyn Fn(DVec2) -> f64| {
-            let (a, b) = outline.iter().fold((f64::MAX, f64::MIN), |(a, b), &p| {
-                (a.min(f(p)), b.max(f(p)))
-            });
-            a.floor() as i64 - 1..=b.floor() as i64
-        };
-        let ring = [outline.to_vec()];
-        // A convex outline cuts a slab once, not once for each triangle.
-        let n = outline.len();
-        let turns: Vec<f64> = (0..n)
-            .map(|k| {
-                let (a, b, c) = (outline[k], outline[(k + 1) % n], outline[(k + 2) % n]);
-                (b - a).perp_dot(c - b)
-            })
-            .collect();
-        let convex = turns.iter().all(|&t| t <= 0.0) || turns.iter().all(|&t| t >= 0.0);
-        let winding = turns.iter().sum::<f64>().signum();
-        let whole = |mut p: Vec<DVec2>| {
-            for k in 0..n {
-                let (a, b) = (outline[k], outline[(k + 1) % n]);
-                p = cut(p, |q| winding * (b - a).perp_dot(q - a));
-            }
-            p
-        };
-        let mut pieces = Vec::new();
-        for row in range(&t) {
-            for k in range(&s) {
-                let u0 = (k as f64 + shift(row)) * length;
-                let v0 = row as f64 * width;
-                let at = |u: f64, v: f64| o + along * u + across * v;
-                let mut quad = vec![
-                    at(u0, v0),
-                    at(u0 + length, v0),
-                    at(u0 + length, v0 + width),
-                    at(u0, v0 + width),
-                ];
-                // Counter-clockwise seen from above, as triangles are.
-                if (quad[1] - quad[0]).perp_dot(quad[2] - quad[0]) > 0.0 {
-                    quad.reverse();
-                }
-                let parts: Vec<Vec<DVec2>> = if !edge.contains(&(k, row)) {
-                    if !inside(&ring, at(u0 + length / 2.0, v0 + width / 2.0)) {
-                        continue;
-                    }
-                    vec![quad]
-                } else if convex {
-                    vec![whole(quad)]
-                } else {
-                    let within = |p: Vec<DVec2>| {
-                        let p = cut(p, |q| (q - o).dot(along) - u0);
-                        let p = cut(p, |q| u0 + length - (q - o).dot(along));
-                        let p = cut(p, |q| (q - o).dot(across) - v0);
-                        cut(p, |q| v0 + width - (q - o).dot(across))
-                    };
-                    triangles.iter().map(|tri| within(tri.clone())).collect()
-                };
-                let seed = (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ row as u64 ^ salt;
-                let tone = 1.0 + self.vary * (2.0 * super::roads::hash(seed) - 1.0);
-                let color = super::landcover::shade(color, tone);
-                for part in parts {
-                    let part = clip(part, lo, hi);
-                    if !part.is_empty() {
-                        pieces.push((part, [k, row], color));
-                    }
-                }
-            }
-        }
-        pieces
+        super::ground::campus(self.paving, self.size, (seed >> 52) as f64)
     }
 }
 
@@ -678,6 +565,15 @@ mod tests {
         }
     }
 
+    fn plain() -> Finish {
+        Finish {
+            paving: Paving::Concrete,
+            bearing: 0.0,
+            origin: DVec2::ZERO,
+            size: [0.0; 2],
+        }
+    }
+
     /// The area of the ground's triangles seen from above.
     fn area(g: &Geometry) -> f64 {
         g.indices
@@ -705,7 +601,7 @@ mod tests {
         for (tx, inside) in [(1, 20.0 * 20.0), (2, 20.0 * 20.0)] {
             let tile = sloping(tx, 0);
             let mut lot = lot(&tile);
-            lot.lay(&square, 0.03, Color::WHITE);
+            lot.lay(&square, 0.03, plain());
             let g = &lot.ground;
             // Counter-clockwise seen from above, so facing up.
             assert!((area(g) - inside).abs() < 1e-3, "{}", area(g));
@@ -739,7 +635,7 @@ mod tests {
         let mut lot = lot(&tile);
         let square =
             [(3.0, 5.0), (61.0, 2.0), (55.0, 47.0), (1.0, 50.0)].map(|(x, z)| DVec2::new(x, z));
-        lot.lay(&square, 0.02, Color::WHITE);
+        lot.lay(&square, 0.02, plain());
         // Along the cells' edges the mesh is the samples blended.
         let on_edges = lot.ground.positions.iter().filter(|p| {
             [p[0], p[2]]
@@ -757,36 +653,27 @@ mod tests {
     }
 
     #[test]
-    fn slabs_pave_the_whole_area_each_in_a_tone_of_its_own() {
+    fn paving_is_laid_in_its_slabs_frame() {
         let tile = sloping(0, 0);
         let mut lot = lot(&tile);
         let square =
             [(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)].map(|(x, z)| DVec2::new(x, z));
-        let slabs = Slabs {
-            bearing: 30.0,
+        // Slabs running east from x = 3.
+        let finish = Finish {
+            paving: Paving::Brick,
+            bearing: 90.0,
             origin: DVec2::new(3.0, 1.0),
-            size: [1.5, 1.5],
-            vary: 0.05,
-            bond: true,
+            size: [0.2, 0.1],
         };
-        lot.pave(&square, 0.04, Color::WHITE, slabs);
-        assert!(
-            (area(&lot.ground) - 100.0).abs() < 1e-3,
-            "{}",
-            area(&lot.ground)
-        );
-        let mut tones: Vec<u32> = lot
-            .ground
-            .colors
-            .iter()
-            .map(|c| (c[0] * 1e4) as u32)
-            .collect();
-        tones.sort_unstable();
-        tones.dedup();
-        assert!(tones.len() > 40, "{}", tones.len());
-        for p in &lot.ground.positions {
-            let want = 25.04 + f64::from(p[0]) / 100.0;
-            assert!((f64::from(p[1]) - want).abs() < 1e-3);
+        lot.lay(&square, 0.04, finish);
+        let g = &lot.ground;
+        assert!((area(g) - 100.0).abs() < 1e-3, "{}", area(g));
+        for ((p, uv), color) in g.positions.iter().zip(&g.uvs).zip(&g.colors) {
+            // Along east, across south.
+            assert!((uv[0] - (p[0] - 3.0)).abs() < 1e-4, "{p:?} {uv:?}");
+            assert!((uv[1] - (p[2] - 1.0)).abs() < 1e-4, "{p:?} {uv:?}");
+            assert_eq!(color[..3], [2.0, 0.2, 0.1]);
+            assert!((f64::from(p[1]) - (25.04 + f64::from(p[0]) / 100.0)).abs() < 1e-3);
         }
     }
 

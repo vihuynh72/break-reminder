@@ -1,14 +1,12 @@
 //! The campus ground: paving over the whole of the grounds, and on it the
-//! lawns, beds, paved courts, water and paths of the ground plan.
-//!
-//! shortcut: plain colors on the vertices; switch to the ground textures
-//! once the world has a texture loader.
+//! lawns, beds, paved courts, water and paths of the ground plan, each in
+//! the ground shader's photographed surfaces.
 
 use super::osm::{AREAS, LINES, PRECINCT};
 use super::plan::{Cover, Stroke};
-use super::{point, Lot, Slabs};
+use super::{point, Finish, Lot, Paving};
 use crate::world::landmarks::kit::inset;
-use bevy::{math::DVec2, prelude::*};
+use bevy::math::DVec2;
 use std::f64::consts::TAU;
 
 /// Heights over the ground, so each surface covers those laid before it.
@@ -16,21 +14,6 @@ const BASE: f64 = 0.02;
 const PLANTED: f64 = 0.03;
 const PAVED: f64 = 0.04;
 const PATH: f64 = 0.05;
-
-fn color(cover: Cover) -> Color {
-    match cover {
-        Cover::Concrete => Color::srgb(0.51, 0.51, 0.5),
-        Cover::Pavers => Color::srgb(0.53, 0.5, 0.46),
-        Cover::Brick => Color::srgb(0.43, 0.28, 0.23),
-        Cover::Asphalt => super::super::landcover::ASPHALT,
-        Cover::Lawn => Color::srgb(0.25, 0.35, 0.15),
-        Cover::Bed => Color::srgb(0.27, 0.24, 0.17),
-        Cover::Court => Color::srgb(0.32, 0.42, 0.5),
-        Cover::Pool => Color::srgb(0.14, 0.42, 0.52),
-        Cover::Fountain => Color::srgb(0.53, 0.5, 0.46),
-        Cover::Gatepost => Color::srgb(0.55, 0.3, 0.23),
-    }
-}
 
 fn lift(cover: Cover) -> f64 {
     match cover {
@@ -49,7 +32,8 @@ const PAVED_BY_HAND: &[(Cover, [f32; 2], [f32; 2], f32)] = &[
 
 pub fn build(lot: &mut Lot) {
     let precinct: Vec<DVec2> = PRECINCT.iter().map(|&p| point(p)).collect();
-    lot.lay(&precinct, BASE, color(Cover::Concrete));
+    let base = finish(Cover::Concrete, bearing(&precinct), precinct[0], None);
+    lot.lay(&precinct, BASE, base);
     // Planted areas first, so paved ones over them show.
     let mut areas: Vec<_> = AREAS.iter().collect();
     areas.sort_by(|a, b| lift(a.cover).total_cmp(&lift(b.cover)));
@@ -59,8 +43,8 @@ pub fn build(lot: &mut Lot) {
             Cover::Fountain => fountain(lot, &outline),
             Cover::Pool => pool(lot, &outline),
             cover => {
-                let slabs = slabs(cover, bearing(&outline), outline[0], None);
-                surface(lot, &outline, lift(cover), cover, slabs);
+                let finish = finish(cover, bearing(&outline), outline[0], None);
+                lot.lay(&outline, lift(cover), finish);
             }
         }
     }
@@ -69,14 +53,8 @@ pub fn build(lot: &mut Lot) {
         let width = f64::from(line.width);
         // Walks are scored across their width; malls into squares.
         let across = (width < 3.0).then_some(width);
-        for (piece, along) in band(&path, width) {
-            match along {
-                Some(along) => {
-                    let slabs = slabs(line.cover, along, piece[0], across);
-                    surface(lot, &piece, PATH, line.cover, slabs);
-                }
-                None => lot.lay(&piece, PATH, color(line.cover)),
-            }
+        for (piece, along, origin) in band(&path, width) {
+            lot.lay(&piece, PATH, finish(line.cover, along, origin, across));
         }
     }
     for &(cover, middle, [length, width], along) in PAVED_BY_HAND {
@@ -87,36 +65,31 @@ pub fn build(lot: &mut Lot) {
         );
         let m = point(middle);
         let outline = [m - l - w, m + l - w, m + l + w, m - l + w];
-        let slabs = slabs(cover, f64::from(along), outline[0], None);
-        surface(lot, &outline, PATH + 0.01, cover, slabs);
+        let finish = finish(cover, f64::from(along), outline[0], None);
+        lot.lay(&outline, PATH + 0.01, finish);
     }
 }
 
-/// How each paved cover is jointed: laid along `bearing` from `origin`,
-/// `across` m wide if given.
-fn slabs(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Slabs {
-    let (size, vary, bond) = match cover {
-        Cover::Pavers => ([0.6, 0.3], 0.06, true),
-        Cover::Brick => ([0.4, 0.2], 0.08, true),
-        // Concrete scored into squares, as the malls are.
-        _ => ([1.5, across.unwrap_or(1.5)], 0.035, false),
+/// How each cover is finished, laid along `bearing` from `origin`: concrete
+/// scored into squares, as the malls are, or across a walk `across` m wide.
+fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Finish {
+    let (paving, size) = match cover {
+        Cover::Concrete => (Paving::Concrete, [1.5, across.unwrap_or(1.5)]),
+        Cover::Pavers => (Paving::Pavers, [0.6, 0.3]),
+        // Bricks 8 by 4 inches.
+        Cover::Brick | Cover::Gatepost => (Paving::Brick, [0.2, 0.1]),
+        Cover::Asphalt => (Paving::Asphalt, [0.0; 2]),
+        Cover::Lawn => (Paving::Lawn, [0.0; 2]),
+        Cover::Bed => (Paving::Bed, [0.0; 2]),
+        Cover::Court => (Paving::Court, [0.0; 2]),
+        Cover::Pool => (Paving::Water, [0.0; 2]),
+        Cover::Fountain => (Paving::Rings, [0.6, 0.3]),
     };
-    Slabs {
+    Finish {
+        paving,
         bearing,
         origin,
         size,
-        vary,
-        bond,
-    }
-}
-
-/// Lays an area of `cover`: paved ones in `slabs`.
-fn surface(lot: &mut Lot, outline: &[DVec2], lift: f64, cover: Cover, slabs: Slabs) {
-    match cover {
-        Cover::Concrete | Cover::Pavers | Cover::Brick => {
-            lot.pave(outline, lift, color(cover), slabs)
-        }
-        _ => lot.lay(outline, lift, color(cover)),
     }
 }
 
@@ -155,49 +128,35 @@ pub fn in_fountain(p: DVec2) -> bool {
 /// the path that rings it.
 fn fountain(lot: &mut Lot, outline: &[DVec2]) {
     const TO_PATH: f64 = 1.2;
-    const RING: f64 = 0.6;
     let (middle, radius) = round(outline);
-    let radius = radius + TO_PATH;
-    let sides = 32;
-    let at = |r: f64, k: usize| middle + DVec2::from_angle(k as f64 * TAU / sides as f64) * r;
-    let rings = (radius / RING).ceil() as usize;
-    for ring in 0..rings {
-        let (inner, outer) = (ring as f64 * RING, ((ring + 1) as f64 * RING).min(radius));
-        let tone = if ring % 2 == 0 { 1.04 } else { 0.95 };
-        let paver = super::super::landcover::shade(color(Cover::Pavers), tone);
-        for k in 0..sides {
-            let quad = [
-                at(inner, k),
-                at(outer, k),
-                at(outer, k + 1),
-                at(inner, k + 1),
-            ];
-            // The middle ring meets at a point.
-            let piece: Vec<DVec2> = if ring == 0 {
-                quad[1..].to_vec()
-            } else {
-                quad.to_vec()
-            };
-            lot.lay(&piece, PAVED, paver);
-        }
-    }
+    let sides = 48;
+    let circle: Vec<DVec2> = (0..sides)
+        .map(|k| middle + DVec2::from_angle(k as f64 * TAU / sides as f64) * (radius + TO_PATH))
+        .collect();
+    lot.lay(&circle, PAVED, finish(Cover::Fountain, 0.0, middle, None));
 }
 
-/// A pool: water inside a light coping half a meter wide.
+/// A pool: water inside a concrete coping half a meter wide.
 fn pool(lot: &mut Lot, outline: &[DVec2]) {
-    lot.lay(outline, PAVED, Color::srgb(0.72, 0.71, 0.68));
+    let coping = Finish {
+        size: [0.0; 2],
+        ..finish(Cover::Concrete, bearing(outline), outline[0], None)
+    };
+    lot.lay(outline, PAVED, coping);
     let plan: Vec<[f64; 2]> = outline.iter().map(|p| [p.x, p.y]).collect();
     let water: Vec<DVec2> = inset(&plan, 0.5)
         .iter()
         .map(|&[x, z]| DVec2::new(x, z))
         .collect();
-    lot.lay(&water, PAVED + 0.005, color(Cover::Pool));
+    let finish = finish(Cover::Pool, 0.0, outline[0], None);
+    lot.lay(&water, PAVED + 0.005, finish);
 }
 
 /// A path `width` wide along `path`: a rectangle along each piece, with its
-/// bearing, and at each bend a wedge rounding the gap the rectangles leave
-/// on its outside.
-fn band(path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, Option<f64>)> {
+/// bearing and the corner its slabs are counted from, and at each bend a
+/// wedge rounding the gap the rectangles leave on its outside, paved on
+/// from the piece before it.
+fn band(path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, f64, DVec2)> {
     let half = width / 2.0;
     let mut pieces = Vec::new();
     let mut sides = Vec::new();
@@ -206,12 +165,13 @@ fn band(path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, Option<f64>)> {
         if along != DVec2::ZERO {
             let side = along.perp() * half;
             let rectangle = vec![w[0] - side, w[1] - side, w[1] + side, w[0] + side];
-            pieces.push((rectangle, Some(along.x.atan2(-along.y).to_degrees())));
-            sides.push((w[1], side));
+            let bearing = along.x.atan2(-along.y).to_degrees();
+            pieces.push((rectangle, bearing, w[0] - side));
+            sides.push((w[1], side, bearing, w[0] - side));
         }
     }
     for pair in sides.windows(2) {
-        let ((p, a), (_, b)) = (pair[0], pair[1]);
+        let ((p, a, bearing, origin), (_, b, _, _)) = (pair[0], pair[1]);
         let turn = a.perp_dot(b);
         if turn.abs() < 1e-9 {
             continue;
@@ -219,7 +179,7 @@ fn band(path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, Option<f64>)> {
         // The outside of the bend is where the two sides part.
         let (a, b) = if turn > 0.0 { (-a, -b) } else { (a, b) };
         let middle = (a + b).normalize_or_zero() * half;
-        pieces.push((vec![p, p + a, p + middle, p + b], None));
+        pieces.push((vec![p, p + a, p + middle, p + b], bearing, origin));
     }
     pieces
 }
@@ -258,12 +218,14 @@ mod tests {
         let pieces = band(&path, 3.0);
         assert_eq!(pieces.len(), 3);
         // Along east, then south.
-        assert_eq!(pieces[0].1, Some(90.0));
-        assert_eq!(pieces[1].1, Some(180.0));
+        assert_eq!(pieces[0].1, 90.0);
+        assert_eq!(pieces[1].1, 180.0);
+        // The bend paved on from the piece before it.
+        assert_eq!((pieces[2].1, pieces[2].2), (pieces[0].1, pieces[0].2));
         let covered = |p: DVec2| {
             pieces
                 .iter()
-                .any(|(piece, _)| pitstop_map::tile::inside(std::slice::from_ref(piece), p))
+                .any(|(piece, _, _)| pitstop_map::tile::inside(std::slice::from_ref(piece), p))
         };
         for p in [
             (5.0, 1.4),
