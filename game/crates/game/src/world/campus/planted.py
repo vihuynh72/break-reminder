@@ -75,6 +75,11 @@ ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
 # which may run out at most this far before it turns along the wall, m;
 # it keeps this far from a trunk, half a tree well's side, m.
 WALK, TURN, WELL_HALF = 12.0, 6.0, 0.75
+# The mapped areas that are paving; with --landings-only, where the map's
+# own ground cover stands and not traced planting, a door is walked out to
+# those, or to a mapped path, this near, m.
+PAVED = ("Concrete", "Pavers", "Brick", "Asphalt", "Lot", "Court", "Tennis", "Basketball")
+MAPPED_WALK = 15.0
 # The paving kept round each kind of furniture the map places, m.
 UNDER = {"Table": 1.6, "Bench": 1.0, "BikeRack": 1.0, "Bin": 0.5}
 # A piece stands free in paving when this much of its edge meets open
@@ -476,8 +481,9 @@ def main():
         NX, NZ = int((X1 - X0) / R), int((Z1 - Z0) / R)
     green = greenness(args.red, args.nir) > GREEN
 
-    grounds, mapped, buildings, crowns, lawns, plazas, ways_through = (canvas() for _ in range(7))
-    g, m, b, c, ln, pz, cw = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns, lawns, plazas, ways_through))
+    grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard = (canvas() for _ in range(8))
+    g, m, b, c, ln, pz, cw, hd = (ImageDraw.Draw(i) for i in
+                                  (grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard))
     fill(g, precinct)
     # The walls drawn, not OpenStreetMap's outlines, which miss them by meters.
     walls = [o for outlines in json.load(open(args.walls)).values() for o in outlines]
@@ -496,10 +502,14 @@ def main():
                 fill(ln, pts)
             elif osm.area_kind(tags) in ("Concrete", "Pavers", "Brick"):
                 fill(pz, pts)
+            if osm.area_kind(tags) in PAVED:
+                fill(hd, pts)
         kind = osm.line_kind(tags)
         if kind in ("Path", "Steps"):
             width = osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0))
             stroke(m, pts, width + 2 * CLEAR)
+            if kind == "Path":
+                stroke(hd, pts, width)
             # The car's way along a walk; a flight of steps is solid.
             if kind == "Path":
                 stroke(cw, pts, max(width, CAR_WAY) + 0.5)
@@ -541,8 +551,8 @@ def main():
           file=sys.stderr)
     for p, crown in trees():
         disk(c, p, crown / 2)
-    grounds, mapped, buildings, crowns, lawns, plazas, ways_through = map(
-        mask, (grounds, mapped, buildings, crowns, lawns, plazas, ways_through))
+    grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard = map(
+        mask, (grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard))
 
     # A tree stands in planting where the ground just outside its crown,
     # and under no other's, is mostly green.
@@ -644,6 +654,11 @@ def main():
     # or out and then once along the wall, whichever is shorter, beside a
     # tree on its line rather than into its well.
     paved = grounds & ~buildings & ~planted & ~lawns
+    farthest = WALK
+    if args.landings_only:
+        # The map's own ground cover stands here: whatever is not mapped
+        # paving is planting, as the imagery may read dry grass as bare.
+        paved, farthest = hard & ~buildings, MAPPED_WALK
     walks, far, treed, trunks = [], [], [], trees()
     for middle, (length, depth), bearing, out in landings:
         along = (math.sin(math.radians(bearing)), -math.cos(math.radians(bearing)))
@@ -662,8 +677,8 @@ def main():
 
         def run(p, way, past):
             """How far from `p` along `way`, beyond `past`, paving lies
-            across the doors' width, before any wall and within WALK m."""
-            for s in np.arange(0.25, WALK, 0.25):
+            across the doors' width, before any wall and within `farthest` m."""
+            for s in np.arange(0.25, farthest, 0.25):
                 share, wall = across(at(p, way, s), way)
                 if wall:
                     return None
@@ -722,7 +737,7 @@ def main():
     planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
     shrubbery, bare = shrub_beds(others, green, allowed, clear)
     beds |= shrubbery
-    print(f"{len(walks)} pieces of walk laid out to landings; no way to paving within {WALK:.0f} m of "
+    print(f"{len(walks)} pieces of walk laid out to landings; no way to paving within {farthest:.0f} m of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
 
@@ -741,23 +756,24 @@ def main():
             layers["CLEARINGS"].append(("Lawn" if inner else "Grounds", r))
 
     out = sys.stdout
-    landed = ("pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &["
-              + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})"
-                          for (x, z), (l, d), b in [d[:3] for d in landings] + walks)
-              + "];\n")
+    rects = lambda pieces: ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})"
+                                     for (x, z), (l, d), b in pieces)
+    pieces = [d[:3] for d in landings]
     if args.landings_only:
         out.write(
             f"//! The landings before the doors of the buildings on the grounds within\n"
             f"//! way {args.precinct}, squared to their walls, and the walks out to\n"
-            "//! paving from those with planting before them, read from USGS NAIP\n"
-            "//! four-band aerial imagery (public domain) and OpenStreetMap (©\n"
-            "//! OpenStreetMap contributors, ODbL). Generated by `planted.py\n"
-            "//! --landings-only`; do not edit by hand. Its header says how to\n"
-            "//! regenerate it.\n\n"
-            "/// Each landing's and walk's middle, its length and width, and the\n"
-            "/// bearing of its length, m and degrees clockwise from north.\n"
-            + landed)
+            "//! the paving OpenStreetMap maps (© OpenStreetMap contributors, ODbL)\n"
+            "//! from those that face ground it does not pave. Generated by\n"
+            "//! `planted.py --landings-only`; do not edit by hand. Its header says\n"
+            "//! how to regenerate it.\n\n"
+            "/// Each landing's middle, its length and width, and the bearing of\n"
+            "/// its length, m and degrees clockwise from north.\n"
+            f"pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &[{rects(pieces)}];\n\n"
+            "/// The walks of plain concrete out to the paving, as the landings.\n"
+            f"pub const APRONS: &[([f32; 2], [f32; 2], f32)] = &[{rects(walks)}];\n")
         return
+    landed = f"pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &[{rects(pieces + walks)}];\n"
     out.write(
         "//! The main campus's planted ground that OpenStreetMap does not map,\n"
         "//! read from USGS NAIP four-band aerial imagery (public domain) and\n"
