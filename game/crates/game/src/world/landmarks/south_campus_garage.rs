@@ -2,10 +2,9 @@
 //! Street and East Alma Avenue: four open levels of concrete decks behind
 //! a skin of dark grey metal louvers, crossed along Tenth Street by a wave
 //! of blue panels with gold ones here and there; a tall blue portal over
-//! the Tenth Street entrance framing gold and blue zigzags over the
-//! letters "SJSU"; blue stair towers with a strip of glass at its corners;
-//! banners on Alma Avenue; light poles on the roof; and the ramp down its
-//! east side.
+//! the Tenth Street entrance, lettered "SJSU" over the entrance; blue
+//! stair towers with a strip of glass at its corners; banners on Alma
+//! Avenue; light poles on the roof; and the ramp down its east side.
 //!
 //! Sources: the outline is OpenStreetMap's (way 956530357; © OpenStreetMap
 //! contributors, ODbL), four levels and the external ramp also from the
@@ -192,8 +191,8 @@ fn skin(kit: &mut Kit) {
 }
 
 /// The portal over the Tenth Street entrance: a blue frame to above the
-/// roof, filled with a blue panel crossed by gold and blue zigzags, and
-/// "SJSU" over the entrance.
+/// roof filled with a plain blue panel, and "SJSU" over the entrance. The
+/// real panel's painted graphic is left off: only names are lettered.
 fn portal(kit: &mut Kit) {
     let [from, to] = [-82.0, -58.0];
     let top = DECKS[3] + 2.6;
@@ -209,30 +208,6 @@ fn portal(kit: &mut Kit) {
         top - 1.4,
         BLUE,
         BLUE,
-    );
-    // Zigzags across the panel, gold over blue.
-    let zig = |points: &[[f64; 2]], finish: Finish, f: &mut Shapes| {
-        for w in points.windows(2) {
-            let ([ba, ya], [bb, yb]) = (w[0], w[1]);
-            let (pa, pb) = (at(-0.8, ba), at(-0.8, bb));
-            f.bar([pa[0], ya, pa[1]], [pb[0], yb, pb[1]], 0.9, finish);
-        }
-    };
-    zig(
-        &[
-            [-80.0, 8.0],
-            [-74.5, 11.4],
-            [-69.0, 7.4],
-            [-63.5, 11.4],
-            [-60.0, 9.0],
-        ],
-        GOLD,
-        &mut kit.fine,
-    );
-    zig(
-        &[[-80.0, 11.0], [-75.0, 7.6], [-70.0, 10.8], [-64.0, 7.0]],
-        Finish::Paint(0x5E8FD0, 0.5, 0.3),
-        &mut kit.fine,
     );
     let [x, z] = at(-0.75, (from + to) / 2.0);
     kit.fine
