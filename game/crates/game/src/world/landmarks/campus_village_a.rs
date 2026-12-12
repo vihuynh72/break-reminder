@@ -11,7 +11,7 @@
 //! meter. The look is by eye from photographs on Wikimedia Commons
 //! (category "Campus Village Building A"), for shape and color only.
 
-use super::campus_village_b::{balcony, village, Arches};
+use super::campus_village_b::{balcony, corners, village, Arches, BASE, CREAM};
 use super::kit::{dir, Finish, Kit};
 use super::{Landmark, Replace};
 
@@ -58,6 +58,14 @@ fn build(kit: &mut Kit) {
     );
     let east = [(at(17.6, 20.45), [17.5, 9.8], ALONG)];
     village(kit, &plan(&EAST_END), 16.5, &east, 2.2, Arches::Ground, &[]);
+    // Cream bays at the main block's outer corners, windows and all.
+    corners(
+        &mut kit.body,
+        &plan(&MAIN),
+        [BASE + 0.4, 22.5],
+        [6.0, 7.0],
+        CREAM,
+    );
     // Columns of balconies on the faces to the 9th Street walk and to San
     // Salvador, from the third floor to the seventh.
     for (u, v, facing) in BALCONIES {
