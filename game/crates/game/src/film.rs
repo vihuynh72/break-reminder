@@ -63,7 +63,7 @@ fn script(keys: &str) -> Vec<(f64, f64, KeyCode)> {
         .collect()
 }
 
-fn key(name: &str) -> Option<KeyCode> {
+pub(crate) fn key(name: &str) -> Option<KeyCode> {
     use KeyCode::*;
     const LETTERS: [KeyCode; 26] = [
         KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,

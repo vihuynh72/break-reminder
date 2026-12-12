@@ -1,0 +1,51 @@
+#!/bin/bash
+# Plays whole breaks off screen with --strict and fails if any of them made a
+# pipeline after ready: a frame frozen the first time something is drawn.
+#
+#   ./first-use.sh [quality ...]      (medium if none is given)
+#
+# Each break starts from a saved seat: by the 4th Street gate with nobody in
+# view, facing a long wall on the South Campus, and on South 7th Street by the
+# stadium. After ready it does what a player can: the chase view and back,
+# glances, signals, hazards, lamps, wipers, horn and brakes, the map, the
+# search, the pause menu through every car and a paint; then the self-driving
+# until the break ends, the park prompt, the parking and the fade. Each break
+# that made a pipeline late lists it with what it was first made for.
+#
+# It runs the release build (cd game && cargo build --release -p pitstop-game,
+# or GAME=<path>) on the installed downtown pack, takes about four minutes a
+# seat and quality, and needs this Mac's GPU, so it is not part of check.sh.
+# Logs go to $OUT (/tmp/first-use by default).
+set -u
+cd "$(dirname "$0")"
+game=${GAME:-game/target/release/pitstop-game}
+out=${OUT:-/tmp/first-use}
+[ -x "$game" ] || { echo "no game at $game: build it first"; exit 2; }
+seats="gate:583.96,27.63,322.91,-2.7188 wall:2566.11,28,1971.34,0.7040 south:1785.7,28,1683.5,-2.6066"
+keys="7-9:left,9-11:right,11-12:up,12-13:down,13-14:k,14-15:j,15-16:l,16-17:h,17-18:s"
+keys="$keys,2:v,6:v,19:z,20:z,21:c,22:c,23:x,24:x,25:f,26:f,27:t,28:t,30:m,33:esc"
+keys="$keys,35:slash,36:a,36.5:n,37:down,38:esc"
+keys="$keys,40:esc,41:down,42:right,43.5:right,45:right,46.5:right,48:down,49:right,50:left,51:esc,53:p"
+show='{"type":"show","mode":"break","break_seconds":200,"grace_seconds":15}'
+failed=0
+for quality in "${@:-medium}"; do
+  for seat in $seats; do
+    name=${seat%%:*}-$quality
+    IFS=, read -r x y z yaw <<< "${seat#*:}"
+    dir=$out/$name
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    printf '{"version":1,"car":"coupe90","pos":[%s,%s,%s],"yaw":%s,"gear":0,"odometer_m":0.0}' \
+      "$x" "$y" "$z" "$yaw" > "$dir/save.json"
+    # Standard input stays open until the break ends, as the app keeps it.
+    PITSTOP_KEYS=$keys PITSTOP_SAVE=$dir/save.json timeout 600 "$game" --strict --car coupe90 \
+      --quality "$quality" --shots "$dir" --every 1000 --shot-after 1000 --size 1512x982@2 \
+      < <(echo "$show"; sleep 600) > "$dir/game.log" 2>&1
+    code=$?
+    late=$(grep -c "made after ready" "$dir/game.log")
+    echo "$name: exit $code, $late pipelines made after ready"
+    grep -E "made after ready|first made for" "$dir/game.log" | sed 's/^.*WARN [a-z_:]*: /  /'
+    [ "$code" = 0 ] || failed=1
+  done
+done
+exit $failed

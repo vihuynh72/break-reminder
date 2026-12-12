@@ -55,7 +55,8 @@ struct Asking {
 /// seconds after `show` (or `ready`, if later). In a shown window they go
 /// through the game's own event queue, so they meet its menus as typed keys
 /// would without reaching any other app; off screen they go straight to the
-/// engine. Names: esc, return, up, down, left, right and space, held a tenth of a second;
+/// engine. Names: esc, return, up, down, left, right and space, held a tenth of a second,
+/// and off screen also slash and the letters, which type their character;
 /// cmd-q, cmd-h and cmd-m, with Command held a little before and after the
 /// key; away and back, which give up being the active app and ask for it
 /// again, as Command-Tab there and back would; and in a shown window,
@@ -95,6 +96,10 @@ fn engine_key(name: &str) -> Option<(KeyCode, Key)> {
         "left" => (KeyCode::ArrowLeft, Key::ArrowLeft),
         "right" => (KeyCode::ArrowRight, Key::ArrowRight),
         "space" => (KeyCode::Space, Key::Space),
+        "slash" => (KeyCode::Slash, Key::Character("/".into())),
+        _ if name.len() == 1 && name.as_bytes()[0].is_ascii_lowercase() => {
+            (crate::film::key(name)?, Key::Character(name.into()))
+        }
         _ => return None,
     })
 }
@@ -155,6 +160,10 @@ fn place(
         info!("typing {name} {}", if down { "down" } else { "up" });
         if args.offscreen() {
             if let Some((key_code, logical_key)) = engine_key(&name) {
+                let text = match &logical_key {
+                    Key::Character(c) if down => Some(c.clone()),
+                    _ => None,
+                };
                 commands.write_message(KeyboardInput {
                     key_code,
                     logical_key,
@@ -163,7 +172,7 @@ fn place(
                     } else {
                         ButtonState::Released
                     },
-                    text: None,
+                    text,
                     repeat: false,
                     window: entity,
                 });
