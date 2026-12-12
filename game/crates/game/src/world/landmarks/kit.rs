@@ -854,6 +854,55 @@ impl Shapes {
         );
     }
 
+    /// A pair of glass doors `size` = [width, height] m standing on `at`
+    /// [x, y, z], the middle of their sill, in a wall facing `facing`: a
+    /// frame round them and down their middle in `frame`, leaves of
+    /// `glass` (the room behind, such as a lobby, shows through them) and a
+    /// push bar across each.
+    pub fn doors(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        [width, height]: [f64; 2],
+        [frame, glass]: [Finish; 2],
+    ) {
+        let [x, y, z] = at;
+        let (half, f) = (width / 2.0, 0.1);
+        self.extrude(
+            &rect([x, z], [0.04, width], facing),
+            y,
+            y + height,
+            glass,
+            glass,
+        );
+        let jambs = [
+            [-half - f, 0.0],
+            [-half, 0.0],
+            [-half, height],
+            [half, height],
+            [half, 0.0],
+            [half + f, 0.0],
+            [half + f, height + f],
+            [-half - f, height + f],
+        ];
+        self.upright(&jambs, at, facing, 0.12, frame);
+        self.extrude(
+            &rect([x, z], [0.12, 0.08], facing),
+            y,
+            y + height,
+            frame,
+            frame,
+        );
+        let (across, out) = (dir(facing + 90.0), dir(facing) * 0.06);
+        for side in [-1.0, 1.0] {
+            let end = |u: f64| {
+                let p = DVec2::new(x, z) + across * u * side + out;
+                [p.x, y + 1.0, p.y]
+            };
+            self.bar(end(0.12), end(half - 0.12), 0.04, frame);
+        }
+    }
+
     /// A panel `size` = [width, height, depth] m standing on its bottom
     /// middle `at` = [x, y, z], its face toward `facing`, with `text` in
     /// capitals `letter` m tall across its middle.
@@ -1499,6 +1548,15 @@ pub(super) mod tests {
         });
         check("stucco", &|s| {
             s.extrude(&l, 0.0, 5.0, Finish::Stucco(0xC9A09A), PAINT)
+        });
+        let glass = Finish::Glass {
+            room: Room::Lobby,
+            tint: 0x5D7F99,
+            floor: 4.0,
+            ground: 5.0,
+        };
+        check("doors", &|s| {
+            s.doors([2.0, 0.5, 3.0], 30.0, [2.4, 2.6], [PAINT, glass])
         });
     }
 
