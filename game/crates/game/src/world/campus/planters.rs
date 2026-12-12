@@ -51,7 +51,7 @@ mod tests {
     use super::*;
     use crate::world::campus::banks::BANKS;
     use crate::world::campus::plan::{Stroke, Thing};
-    use crate::world::campus::{entrances, planted::LANDINGS, point, PRECINCTS};
+    use crate::world::campus::{entrances, point, PRECINCTS};
     use bevy::math::DVec2;
     use pitstop_map::tile::inside;
 
@@ -136,28 +136,30 @@ mod tests {
         }
     }
 
-    /// The car's way along the middle of every mapped walk and mall,
-    /// through every gate, across every landing and walk to a door and
-    /// through every mouth, as wide as the car and a margin, meets no
-    /// planter or bank.
+    /// The car's way along the middle of every mapped walk and mall of
+    /// every precinct, through every gate, across every landing and walk to
+    /// a door and through every mouth, as wide as the car and a margin,
+    /// meets no planter or bank.
     #[test]
     fn the_cars_way_meets_no_planter() {
-        let main = &PRECINCTS[0];
         let mut bad = Vec::new();
-        for p in solids() {
+        for (p, plan) in solids()
+            .into_iter()
+            .flat_map(|p| PRECINCTS.iter().map(move |plan| (p.clone(), plan)))
+        {
             let middle = p.iter().sum::<DVec2>() / p.len() as f64;
-            for line in main.lines.iter().filter(|l| l.stroke == Stroke::Path) {
+            for line in plan.lines.iter().filter(|l| l.stroke == Stroke::Path) {
                 let path: Vec<DVec2> = line.path.iter().map(|&q| point(q)).collect();
                 if from_path(&p, &path) < CAR_WAY / 2.0 {
                     bad.push((middle, "walk"));
                 }
             }
-            for gate in main.points.iter().filter(|q| q.thing == Thing::Gate) {
+            for gate in plan.points.iter().filter(|q| q.thing == Thing::Gate) {
                 if from_path(&p, &[point(gate.at); 2]) < CAR_WAY {
                     bad.push((middle, "gate"));
                 }
             }
-            for &(m, [l, w], b) in LANDINGS {
+            for &(m, [l, w], b) in plan.landings {
                 let landing = outline(point(m), [l, w].map(f64::from), f64::from(b));
                 if apart(&p, &landing) == 0.0 {
                     bad.push((middle, "landing"));
@@ -174,11 +176,33 @@ mod tests {
         assert!(bad.is_empty(), "{} in the way: {bad:?}", bad.len());
     }
 
+    /// No landing before a door, or walk out to one, in any precinct runs
+    /// through a mapped fence, wall or hedge.
+    #[test]
+    fn the_landings_cross_no_fence_wall_or_hedge() {
+        let mut bad = Vec::new();
+        for plan in PRECINCTS {
+            let solid = plan
+                .lines
+                .iter()
+                .filter(|l| matches!(l.stroke, Stroke::Fence | Stroke::Wall | Stroke::Hedge));
+            for line in solid {
+                let path: Vec<DVec2> = line.path.iter().map(|&q| point(q)).collect();
+                for &(m, [l, w], b) in plan.landings {
+                    let landing = outline(point(m), [l, w].map(f64::from), f64::from(b));
+                    if from_path(&landing, &path) == 0.0 {
+                        bad.push(m);
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
     /// Between a planter or bank and another, a low wall or a flight of
     /// steps there is no gap a car could wedge in.
     #[test]
     fn planters_leave_no_gap_a_car_could_wedge_in() {
-        let main = &PRECINCTS[0];
         let all = solids();
         let mut bad = Vec::new();
         let pocket = |gap: f64| (POCKET[0]..POCKET[1]).contains(&gap);
@@ -188,7 +212,7 @@ mod tests {
                     bad.push((p[0], apart(p, q)));
                 }
             }
-            for line in main.lines {
+            for line in PRECINCTS.iter().flat_map(|plan| plan.lines) {
                 let half = match line.stroke {
                     Stroke::Wall => 0.15,
                     Stroke::Steps => f64::from(line.width) / 2.0,

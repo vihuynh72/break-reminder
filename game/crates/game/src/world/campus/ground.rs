@@ -4,7 +4,6 @@
 //! each in the ground shader's photographed surfaces.
 
 use super::plan::{Cover, Stroke};
-use super::planted::LANDINGS;
 use super::plants::Kind;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
@@ -178,7 +177,8 @@ pub fn build(lot: &mut Lot) {
     // Paving by hand, and a landing of pavers before each door, squared to
     // its wall, with a walk of them out to the nearest paving where
     // planting lies before it.
-    let landings = LANDINGS
+    let landings = plan
+        .landings
         .iter()
         .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along));
     for (cover, middle, [length, width], along) in PAVED_BY_HAND.iter().copied().chain(landings) {
@@ -228,8 +228,8 @@ fn rectangle(middle: DVec2, [length, width]: [f64; 2], bearing: f64) -> [DVec2; 
 fn wells() -> &'static [(DVec2, f64, Paving, f64)] {
     static WELLS: OnceLock<Vec<(DVec2, f64, Paving, f64)>> = OnceLock::new();
     // Not on the pavers of a landing or a walk to one.
-    let landed = |p: DVec2| {
-        LANDINGS.iter().any(|&(middle, [l, w], along)| {
+    let landed = |plan: &Precinct, p: DVec2| {
+        plan.landings.iter().any(|&(middle, [l, w], along)| {
             let r = rectangle(point(middle), [l, w].map(f64::from), f64::from(along));
             inside(&[r.to_vec()], p)
         })
@@ -238,9 +238,9 @@ fn wells() -> &'static [(DVec2, f64, Paving, f64)] {
         PRECINCTS
             .iter()
             .flat_map(|plan| {
-                plan.trees.iter().filter_map(|tree| {
+                plan.trees.iter().filter_map(move |tree| {
                     let p = point(tree.1);
-                    if landed(p) {
+                    if landed(plan, p) {
                         return None;
                     }
                     let (along, mall) = paved(plan, p)?;
@@ -598,41 +598,44 @@ mod tests {
     #[test]
     fn planting_seen_from_the_air_keeps_off_paths_gates_and_doors() {
         use super::super::plan::Thing;
-        let main = &PRECINCTS[0];
-        // Each landing before a door and walk out to one, its middle and a
-        // little in from its corners.
-        let mut clear: Vec<DVec2> = LANDINGS
-            .iter()
-            .flat_map(|&(middle, [l, w], along)| {
-                let m = point(middle);
-                let inner = rectangle(
-                    m,
-                    [f64::from(l) - 0.2, f64::from(w) - 0.2],
-                    f64::from(along),
-                );
-                std::iter::once(m).chain(inner)
-            })
-            .collect();
-        let gates = main.points.iter().filter(|p| p.thing == Thing::Gate);
-        clear.extend(gates.map(|p| point(p.at)));
-        for line in main.lines {
-            if matches!(line.stroke, Stroke::Path | Stroke::Steps) {
-                for w in line.path.windows(2) {
-                    let (a, b) = (point(w[0]), point(w[1]));
-                    clear.extend([a, (a + b) / 2.0]);
+        let mut bad = Vec::new();
+        for plan in PRECINCTS {
+            // Each landing before a door and walk out to one, its middle
+            // and a little in from its corners.
+            let mut clear: Vec<DVec2> = plan
+                .landings
+                .iter()
+                .flat_map(|&(middle, [l, w], along)| {
+                    let m = point(middle);
+                    let inner = rectangle(
+                        m,
+                        [f64::from(l) - 0.2, f64::from(w) - 0.2],
+                        f64::from(along),
+                    );
+                    std::iter::once(m).chain(inner)
+                })
+                .collect();
+            let gates = plan.points.iter().filter(|p| p.thing == Thing::Gate);
+            clear.extend(gates.map(|p| point(p.at)));
+            for line in plan.lines {
+                if matches!(line.stroke, Stroke::Path | Stroke::Steps) {
+                    for w in line.path.windows(2) {
+                        let (a, b) = (point(w[0]), point(w[1]));
+                        clear.extend([a, (a + b) / 2.0]);
+                    }
                 }
             }
+            let planted = |p: DVec2| {
+                let top = plan.seen.iter().rev().find_map(|layer| {
+                    layer.iter().find(|a| {
+                        let ring: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
+                        inside(&[ring], p)
+                    })
+                });
+                top.is_some_and(|a| matches!(a.cover, Cover::Lawn | Cover::Bed))
+            };
+            bad.extend(clear.into_iter().filter(|&p| planted(p)));
         }
-        let planted = |p: DVec2| {
-            let top = main.seen.iter().rev().find_map(|layer| {
-                layer.iter().find(|a| {
-                    let ring: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
-                    inside(&[ring], p)
-                })
-            });
-            top.is_some_and(|a| matches!(a.cover, Cover::Lawn | Cover::Bed))
-        };
-        let bad: Vec<DVec2> = clear.into_iter().filter(|&p| planted(p)).collect();
         assert!(
             bad.is_empty(),
             "{} planted: {:?}",

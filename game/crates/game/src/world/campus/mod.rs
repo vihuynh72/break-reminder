@@ -79,6 +79,8 @@ pub mod people;
 mod plan;
 #[rustfmt::skip]
 mod planted;
+#[rustfmt::skip]
+mod planted_south;
 mod planters;
 mod plants;
 #[rustfmt::skip]
@@ -116,6 +118,10 @@ pub struct Precinct {
     /// Planted ground seen from the air that the plan lacks, in layers
     /// laid each over the last and under the plan's own areas.
     pub seen: &'static [&'static [Area]],
+    /// The landings of pavers before its buildings' doors, and the walks of
+    /// them out to paving (`planted.py`): each one's middle, its length and
+    /// width, and the bearing of its length.
+    pub landings: &'static [([f32; 2], [f32; 2], f32)],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -131,6 +137,7 @@ const PRECINCTS: &[Precinct] = &[
         points: osm::POINTS,
         trees: plants::data::TREES,
         seen: planted::LAYERS,
+        landings: planted::LANDINGS,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -154,6 +161,7 @@ const PRECINCTS: &[Precinct] = &[
         points: south::POINTS,
         trees: plants::south::TREES,
         seen: &[],
+        landings: planted_south::LANDINGS,
         base: None,
         layers: &[
             ground::build,
@@ -914,8 +922,8 @@ mod tests {
         assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
     }
 
-    /// Writes, for `planted.py --doors`, the doors the main campus's
-    /// landmarks draw at ground level: a JSON list of `[x, z, facing,
+    /// Writes, for `planted.py --doors`, the doors the landmarks of every
+    /// precinct draw at ground level: a JSON list of `[x, z, facing,
     /// width]`, world meters and degrees. `PITSTOP_PACK=<pack>
     /// PITSTOP_DOORS=<file> cargo test -p pitstop-game write_the_doors --
     /// --ignored`.
@@ -924,10 +932,16 @@ mod tests {
     fn write_the_doors() {
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         let grounds = Grounds::new(pack);
-        let (lo, hi) = bounds(osm::PRECINCT.iter().map(|&p| point(p)));
-        let ((x0, z0), (x1, z1)) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
-        let doors: Vec<[f64; 4]> = (x0..=x1)
-            .flat_map(|x| (z0..=z1).map(move |z| (x, z)))
+        let tiles: std::collections::BTreeSet<(i32, i32)> = PRECINCTS
+            .iter()
+            .flat_map(|precinct| {
+                let (lo, hi) = bounds(precinct.outline.iter().map(|&p| point(p)));
+                let ((x0, z0), (x1, z1)) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
+                (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z)))
+            })
+            .collect();
+        let doors: Vec<[f64; 4]> = tiles
+            .into_iter()
             .filter_map(|(tx, tz)| grounds.tile(tx, tz))
             .flat_map(|tile| crate::world::landmarks::doors(&tile))
             .map(|(p, facing, width)| [p.x, p.y, facing, width])
