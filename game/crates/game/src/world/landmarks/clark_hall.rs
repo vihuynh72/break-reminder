@@ -32,7 +32,7 @@ pub const CLARK_HALL: Landmark = Landmark {
 /// shade of the window bays. Painted cooler than it is, as the warm sun
 /// turns it beige.
 const CONCRETE: Finish = Finish::Panels {
-    rgb: 0xCACAC6,
+    rgb: 0xCAD5D2,
     size: [2.4, 1.2],
     joint: 0.015,
     tone: 0.15,

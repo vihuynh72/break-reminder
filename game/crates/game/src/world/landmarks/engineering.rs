@@ -45,10 +45,10 @@ pub const ENGINEERING_NORTH: Landmark = Landmark {
     build: ranges,
 };
 
-/// Pinkish-beige square tile on a grid of joints, painted cooler than it
+/// Pale beige-grey square tile on a grid of joints, painted cooler than it
 /// is because the sun warms it.
 const TILE: Finish = Finish::Panels {
-    rgb: 0xD6C4BE,
+    rgb: 0xD6D4D0,
     size: [1.5, 1.5],
     joint: 0.025,
     tone: 0.25,
