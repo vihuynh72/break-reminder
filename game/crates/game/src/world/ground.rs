@@ -153,6 +153,9 @@ pub enum Paving {
     /// A tennis complex's green acrylic round its courts.
     Surround = 19,
     Granite = 20,
+    /// A bank too steep to mow: clumps of shrubs and groundcover in bark
+    /// mulch.
+    Bank = 21,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

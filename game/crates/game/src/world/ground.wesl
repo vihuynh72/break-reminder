@@ -567,6 +567,7 @@ const C_BASEBALL: u32 = 17u;
 const C_SOFTBALL: u32 = 18u;
 const C_SURROUND: u32 = 19u;
 const C_GRANITE: u32 = 20u;
+const C_BANK: u32 = 21u;
 
 // A bed's margin of bare mulch inside its edge, m (campus/margin.rs).
 const MARGIN: f32 = 0.3;
@@ -596,6 +597,19 @@ fn bed(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, l: vec2<f32>, e: vec3<f32>, p
     leaves.n *= 1.6;
     leaves.rough = 0.95;
     return blend(mulch, leaves, cover);
+}
+
+// A bank too steep to mow (campus/banks.rs): shrubs and groundcover in
+// clumps a meter or two across, darker than a bed's, bark mulch between.
+fn bank(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, pix: f32) -> Look {
+    var mulch = tex(SOIL, p, dx, dy, SOIL_M);
+    mulch.albedo *= vec3(0.62, 0.48, 0.38) * (0.85 + 0.3 * noise(p, 0.6, 149u));
+    var leaves = tex(GRASS, p, dx, dy, GRASS_M * 0.5);
+    leaves.albedo *= vec3(0.2, 0.29, 0.17) * (0.5 + 0.7 * noise(p, 0.5, 165u));
+    leaves.n *= 2.5;
+    leaves.rough = 0.95;
+    let clump = noise(p, 1.6, 163u) * 0.65 + noise(p, 0.45, 164u) * 0.35;
+    return blend(mulch, leaves, smoothstep(0.3 - pix, 0.36 + pix, clump));
 }
 
 // A lawn is mown in passes along the campus's grid, its stripes a whole
@@ -1012,6 +1026,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             look = bed(flat, fdx, fdy, in.uv, in.color.gba, pix);
         } else if kind == C_LAWN {
             look = lawn(flat, fdx, fdy, in.uv, in.color.gba, pix);
+        } else if kind == C_BANK {
+            look = bank(flat, fdx, fdy, pix);
         } else {
             let seed = u32(round(in.color.a));
             look = campus(flat, fdx, fdy, kind, in.color.gb, seed, in.uv, udx, udy, uvw, pix);
