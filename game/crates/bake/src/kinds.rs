@@ -180,7 +180,20 @@ const CONIFERS: &[&str] = &[
 pub fn tree_kind(species: &str) -> TreeKind {
     let genus = species.split_whitespace().next().unwrap_or("");
     let is = |list: &[&str]| list.iter().any(|g| g.eq_ignore_ascii_case(genus));
-    if is(PALMS) {
+    let named = |names: &[&str]| {
+        names.iter().any(|n| {
+            species
+                .to_ascii_lowercase()
+                .starts_with(&n.to_ascii_lowercase())
+        })
+    };
+    if named(&["Cupressus sempervirens"]) {
+        TreeKind::Cypress
+    } else if named(&["Schinus molle", "Salix babylonica"]) {
+        TreeKind::Weeping
+    } else if named(&["Chamaerops humilis"]) {
+        TreeKind::ClumpPalm
+    } else if is(PALMS) {
         TreeKind::Palm
     } else if is(CONIFERS) {
         TreeKind::Conifer
@@ -321,7 +334,10 @@ mod tests {
     fn trees_by_genus() {
         assert_eq!(tree_kind("Washingtonia robusta"), TreeKind::Palm);
         assert_eq!(tree_kind("Syagrus romanzoffiana"), TreeKind::Palm);
-        assert_eq!(tree_kind("Cupressus sempervirens"), TreeKind::Conifer);
+        assert_eq!(tree_kind("Cupressus sempervirens"), TreeKind::Cypress);
+        assert_eq!(tree_kind("Cupressus macrocarpa"), TreeKind::Conifer);
+        assert_eq!(tree_kind("Schinus molle"), TreeKind::Weeping);
+        assert_eq!(tree_kind("Chamaerops humilis"), TreeKind::ClumpPalm);
         assert_eq!(tree_kind("Platanus acerifolia"), TreeKind::Broadleaf);
         assert_eq!(tree_kind(""), TreeKind::Broadleaf);
     }
