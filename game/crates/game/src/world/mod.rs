@@ -320,6 +320,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     roads::piers(&mut decks, graph, segments, |x, z| {
         tile.terrain.sample(x - corner.x, z - corner.z)
     });
+    roads::parapets(&mut decks, graph, &crate::ground::deck_edges(graph, id));
     landcover::rails(&mut road, tile, corner, graph);
     add(Part::Road, road);
     add(Part::Deck, decks);
