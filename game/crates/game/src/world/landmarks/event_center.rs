@@ -37,17 +37,19 @@ const SAND: Finish = Finish::Stucco(0xCDBB9C);
 const TERRA: Finish = Finish::Stucco(0xA8644A);
 const TILE: Finish = Finish::Tile(0xB8603F);
 /// The arena's own walls, scored into panels.
+/// Their scored joints are wide, as stucco reveals are, to read along the
+/// paseo.
 const TERRA_PANELS: Finish = Finish::Panels {
     rgb: 0xA8644A,
     size: [3.0, 1.75],
-    joint: 0.02,
-    tone: 0.25,
+    joint: 0.04,
+    tone: 0.3,
 };
 const SAND_PANELS: Finish = Finish::Panels {
     rgb: 0xCDBB9C,
     size: [3.0, 1.75],
-    joint: 0.02,
-    tone: 0.2,
+    joint: 0.04,
+    tone: 0.25,
 };
 /// The dark openings in the truss band.
 const OPENING: Finish = Finish::Paint(0x3A3632, 0.9, 0.0);
