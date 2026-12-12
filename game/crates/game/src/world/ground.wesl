@@ -562,6 +562,34 @@ const C_FOOTBALL: u32 = 13u;
 const C_LOT: u32 = 14u;
 const C_WELL: u32 = 15u;
 const C_GRATE: u32 = 16u;
+const C_BASEBALL: u32 = 17u;
+const C_SOFTBALL: u32 = 18u;
+const C_SURROUND: u32 = 19u;
+
+// Of a ball diamond laid from home plate (q from it toward center
+// field, `base` its base path): how much is skinned infield clay, and how
+// much is painted foul line. Baseball's grass infield is the diamond of
+// the bases less a meter round, its skin the arc 95 ft from the mound, and
+// clay round home plate and the mound; softball's infield is all clay out
+// to 60 ft past the pitcher.
+fn diamond(q: vec2<f32>, base: f32, softball: bool, w: vec2<f32>) -> vec2<f32> {
+    let fair = abs(atan2(q.y, max(q.x, 1e-3))) < 0.84 && q.x > -4.0;
+    var clay = 0.0;
+    if softball {
+        clay = select(0.0, 1.0, fair && length(q - vec2(13.1, 0.0)) < 18.3);
+    } else {
+        let mound = vec2(18.44, 0.0);
+        // The diamond of the bases, turned 45° to the line to second.
+        let d = vec2(q.x - base * 0.7071, q.y);
+        let inside = abs(d.x) + abs(d.y) < base * 0.7071 - 1.0;
+        let skin = fair && length(q - mound) < 28.96;
+        clay = select(0.0, 1.0, (skin && !inside) || length(q - mound) < 2.74 || length(q) < 3.96);
+    }
+    // Foul lines from home along 45° either way, out past the infield.
+    let r = length(q);
+    let foul = line(abs(abs(q.y) - q.x) * 0.7071, 0.08, length(w)) * step(0.0, q.x) * step(r, 100.0);
+    return vec2(clay, foul);
+}
 // A tree well's half side, and its curb's width, m.
 const WELL: f32 = 0.75;
 const CURB: f32 = 0.1;
@@ -697,6 +725,15 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         }
         return cracks(a, p, 0.6, pix);
     }
+    if kind == C_BASEBALL || kind == C_SOFTBALL {
+        var g = tex(GRASS, p, dx, dy, GRASS_M);
+        g.albedo *= vec3(0.78, 1.0, 0.62) * (0.85 + 0.25 * noise(p, 6.0, 157u));
+        let marks = diamond(q, size.x, kind == C_SOFTBALL, w);
+        var clay = tex(SOIL, p, dx, dy, SOIL_M);
+        clay.albedo = vec3(luma(clay.albedo) / 0.1) * vec3(0.5, 0.3, 0.2) * (0.9 + 0.2 * noise(p, 1.0, 158u));
+        clay.rough = 0.95;
+        return painted(blend(g, clay, marks.x), marks.y);
+    }
     if kind == C_LAWN || kind == C_SOCCER || kind == C_FOOTBALL {
         var g = tex(GRASS, p, dx, dy, GRASS_M);
         // A watered, kept lawn: greener than the streets' grass, thicker
@@ -710,14 +747,17 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         }
         return g;
     }
-    if kind == C_TENNIS || kind == C_BASKETBALL {
+    if kind == C_TENNIS || kind == C_BASKETBALL || kind == C_SURROUND {
         var c = tex(ASPHALT, p, dx, dy, ASPHALT_M);
         // Acrylic: blue in the court, green round it.
         let court = select(vec2(14.4, 7.7), vec2(11.9, 5.5), kind == C_TENNIS);
-        let inside = step(abs(q.x), court.x) * step(abs(q.y), court.y);
+        let inside = step(abs(q.x), court.x) * step(abs(q.y), court.y) * select(1.0, 0.0, kind == C_SURROUND);
         let color = mix(vec3(0.13, 0.3, 0.18), vec3(0.12, 0.25, 0.36), inside);
         c.albedo = color * (0.8 + 0.4 * luma(c.albedo) / 0.1) * (0.92 + 0.16 * noise(p, 6.0, 150u));
         c.rough = 0.7;
+        if kind == C_SURROUND {
+            return c;
+        }
         return painted(c, markings(kind, q, size, w));
     }
     if kind == C_BED {

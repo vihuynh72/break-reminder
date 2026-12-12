@@ -39,6 +39,14 @@ pub enum Cover {
     Lot,
     /// The grounds' own paving, where it shows through planting.
     Grounds,
+    /// A sports complex's grounds under its courts and pitches: mown turf,
+    /// a tennis complex's green acrylic, a beach volleyball complex's sand.
+    Turf,
+    Surround,
+    Beach,
+    /// Ball diamonds, their infields and foul lines painted.
+    Baseball,
+    Softball,
     Pool,
     /// The basin of a fountain.
     Fountain,

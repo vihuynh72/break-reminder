@@ -139,6 +139,12 @@ pub enum Paving {
     /// round the trunk at its origin; and one covered by an iron grate.
     Well = 15,
     Grate = 16,
+    /// Ball diamonds, laid from home plate toward center field, the
+    /// slabs' length the base path.
+    Baseball = 17,
+    Softball = 18,
+    /// A tennis complex's green acrylic round its courts.
+    Surround = 19,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

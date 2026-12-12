@@ -25,10 +25,20 @@ fn seen_lift(k: usize) -> f64 {
 
 fn lift(cover: Cover) -> f64 {
     match cover {
-        Cover::Lawn | Cover::Bed | Cover::Field | Cover::Soccer | Cover::Football => PLANTED,
+        Cover::Turf | Cover::Surround | Cover::Beach => GROUNDS,
+        Cover::Lawn
+        | Cover::Bed
+        | Cover::Field
+        | Cover::Soccer
+        | Cover::Football
+        | Cover::Baseball
+        | Cover::Softball => PLANTED,
         _ => PAVED,
     }
 }
+
+/// A sports complex's grounds lie under its courts and pitches.
+const GROUNDS: f64 = 0.025;
 
 /// Paved areas placed by hand, measured on the aerial imagery: what
 /// OpenStreetMap does not map.
@@ -234,6 +244,12 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
         Cover::Football => (Paving::Football, [0.0; 2]),
         Cover::Lot => (Paving::Lot, [0.0; 2]),
         Cover::Grounds => (Paving::Concrete, [1.5, 1.5]),
+        Cover::Turf => (Paving::Lawn, [0.0; 2]),
+        Cover::Surround => (Paving::Surround, [0.0; 2]),
+        Cover::Beach => (Paving::Sand, [0.0; 2]),
+        // The base paths: 90 ft, and 60 ft.
+        Cover::Baseball => (Paving::Baseball, [27.43, 0.0]),
+        Cover::Softball => (Paving::Softball, [18.29, 0.0]),
         Cover::Pool => (Paving::Water, [0.0; 2]),
         Cover::Fountain => (Paving::Rings, [0.6, 0.3]),
     };
@@ -250,6 +266,10 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
 /// width, for the lines the shader paints on it; anything else from that
 /// side, along which a car park's stalls run.
 fn laid(cover: Cover, outline: &[DVec2]) -> Finish {
+    if matches!(cover, Cover::Baseball | Cover::Softball) {
+        let (home, out) = home_plate(outline);
+        return finish(cover, out.x.atan2(-out.y).to_degrees(), home, None);
+    }
     let (from, along) = longest(outline);
     let bearing = along.x.atan2(-along.y).to_degrees();
     if !matches!(
@@ -272,6 +292,32 @@ fn laid(cover: Cover, outline: &[DVec2]) -> Finish {
         size: [half.x, half.y],
         ..finish(cover, bearing, middle, None)
     }
+}
+
+/// A ball diamond's home plate, the corner of its fan from which every
+/// other corner lies in the narrowest wedge, and the way to center field,
+/// the middle of that wedge.
+fn home_plate(outline: &[DVec2]) -> (DVec2, DVec2) {
+    outline
+        .iter()
+        .map(|&home| {
+            let angles: Vec<f64> = outline
+                .iter()
+                .filter(|&&p| p.distance(home) > 1.0)
+                .map(|&p| (p - home).to_angle())
+                .collect();
+            // The wedge's middle, and how far the corners spread from it.
+            let middle = angles.iter().map(|&a| DVec2::from_angle(a)).sum::<DVec2>();
+            let mid = middle.to_angle();
+            let spread = angles
+                .iter()
+                .map(|&a| (DVec2::from_angle(a).angle_to(DVec2::from_angle(mid))).abs())
+                .fold(0.0, f64::max);
+            (spread, home, DVec2::from_angle(mid))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, home, out)| (home, out))
+        .unwrap_or((outline[0], DVec2::Y))
 }
 
 /// Where an outline's longest side starts, and which way it runs.

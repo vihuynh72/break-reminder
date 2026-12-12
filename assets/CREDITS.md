@@ -53,9 +53,10 @@ derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
 `osm.py` beside them. The main campus's planted ground that OpenStreetMap
 does not map, `planted.rs` beside them, is read by `planted.py` from USGS
 National Agriculture Imagery Program (NAIP) four-band imagery (public
-domain) and cleared of what OpenStreetMap maps. What the campus layers place by hand, such as its
-entrances and Boccardo Gate's forecourt, was measured on USGS National
-Agriculture Imagery Program (NAIP) aerial imagery (public domain).
+domain) and cleared of what OpenStreetMap maps. What the campus layers
+place by hand, such as its entrances and Boccardo Gate's forecourt, was
+measured on USGS National Agriculture Imagery Program (NAIP) aerial imagery
+(public domain).
 
 The campus's trees, `game/crates/game/src/world/campus/plants/data.rs` for
 the main campus and `plants/south.rs` for the South Campus, are made by
