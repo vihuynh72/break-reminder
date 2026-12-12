@@ -18,12 +18,14 @@ mod pointer;
 use crate::car::Player;
 use crate::ground::WorldGround;
 use crate::origin::{OriginFocus, WorldPos};
+use crate::traffic_view::{cabin, Traffic};
 use crate::{route, Args};
 use bevy::{
     math::{DQuat, DVec2, DVec3},
     prelude::*,
 };
 use pitstop_core::ground::Ground;
+use pitstop_traffic::Vehicle;
 use pitstop_vehicle::collide::Wall;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -196,7 +198,7 @@ fn follow(
     args: Res<Args>,
     pointer: Res<pointer::Pointer>,
     player: Res<Player>,
-    world: Res<WorldGround>,
+    (world, traffic): (Res<WorldGround>, Option<Res<Traffic>>),
     mut view: ResMut<View>,
     mut camera: Single<(&mut WorldPos, &mut Transform, &mut Projection), With<Camera3d>>,
 ) {
@@ -240,7 +242,24 @@ fn follow(
     let shot = if chase {
         let arm = BACK + PULL + MAX_SURGE + HIGH + LIFT;
         let walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
-        rig.chase(&m, look, &world.ground, &walls, dt)
+        let near = |v: &&Vehicle| v.pos.with_y(0.0).distance(m.pos.with_y(0.0)) < arm + 4.0;
+        // Their cabins: the arm passes over hoods, trunks and beds.
+        let cars: Vec<Solid> = traffic
+            .iter()
+            .flat_map(|t| t.sim.vehicles().iter().filter(near))
+            .map(|v| {
+                let [from, to, height] = cabin(v.kind);
+                let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
+                let middle = f64::from(v.length) / 2.0 - (from + to) / 2.0;
+                Solid {
+                    center: v.pos + fwd * middle,
+                    yaw: v.yaw,
+                    half: DVec2::new(f64::from(v.width) / 2.0, (to - from) / 2.0),
+                    height,
+                }
+            })
+            .collect();
+        rig.chase(&m, look, &world.ground, &walls, &cars, dt)
     } else {
         rig.driver(&m, player.eye(), player.head_room(), look, dt)
     };
@@ -398,6 +417,7 @@ impl Rig {
         look: (f64, f64),
         ground: &dyn Ground,
         walls: &[Wall],
+        cars: &[Solid],
         dt: f64,
     ) -> Shot {
         self.cut(true, m, chase_fov(m.speed));
@@ -417,11 +437,13 @@ impl Rig {
         let pivot = m.pos + DVec3::Y * AIM;
         let full = m.pos + arm;
 
-        // Walls pull the camera in at once and let it out slowly; drawn in
-        // close it rises to look over the roof.
+        // Walls and cars taller than the arm pull the camera in at once and
+        // let it out slowly; drawn in close it rises to look over the roof.
         let flat = |p: DVec3| DVec2::new(p.x, p.z);
         let length = flat(full).distance(flat(pivot)).max(1e-6);
-        let room = (room(flat(pivot), flat(full), walls) / length).min(1.0);
+        let room = (room(flat(pivot), flat(full), walls) / length)
+            .min(clear_of(pivot, full, cars))
+            .min(1.0);
         self.reach = if room < self.reach {
             room
         } else {
@@ -480,6 +502,50 @@ impl Rig {
             fov: self.fov.step(driver_fov(m.speed), WIDEN, dt),
         }
     }
+}
+
+/// A traffic car's cabin, which the chase camera keeps out of: its middle
+/// on the ground, its heading (0 faces -z), half width and half length, and
+/// the height of its roof, m.
+#[derive(Clone, Copy, Debug)]
+struct Solid {
+    center: DVec3,
+    yaw: f64,
+    half: DVec2,
+    height: f64,
+}
+
+/// The chase camera keeps this far above a cabin's roof, m: enough for the
+/// near plane, so the arm still passes over a sedan close behind.
+const ABOVE: f64 = 0.15;
+
+/// The share of the way from `from` to `to` the camera can go and stay
+/// `MARGIN` beside and `ABOVE` over every cabin: all of it if none is in
+/// the way.
+fn clear_of(from: DVec3, to: DVec3, cars: &[Solid]) -> f64 {
+    cars.iter().fold(1.0, |most: f64, c| {
+        // In the car's frame, its cabin grown by the margins.
+        let turn = DQuat::from_rotation_y(-c.yaw);
+        let (a, d) = (turn * (from - c.center), turn * (to - from));
+        let hi = DVec3::new(c.half.x + MARGIN, c.height + ABOVE, c.half.y + MARGIN);
+        let lo = DVec3::new(-hi.x, -1.0, -hi.z);
+        let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+        for i in 0..3 {
+            if d[i].abs() < 1e-12 {
+                if a[i] < lo[i] || a[i] > hi[i] {
+                    return most;
+                }
+                continue;
+            }
+            let (t0, t1) = ((lo[i] - a[i]) / d[i], (hi[i] - a[i]) / d[i]);
+            (enter, leave) = (enter.max(t0.min(t1)), leave.min(t0.max(t1)));
+        }
+        if enter <= leave {
+            most.min(enter)
+        } else {
+            most
+        }
+    })
 }
 
 /// How far the camera can go from `from` toward `to` and stay `MARGIN`
@@ -568,7 +634,7 @@ mod tests {
                 ..moving(pos, yaw, 12.0)
             };
             rig.feel(&m, DT);
-            let shot = rig.chase(&m, (0.0, 0.0), &ground, &[], DT);
+            let shot = rig.chase(&m, (0.0, 0.0), &ground, &[], &[], DT);
             // The camera sits behind and to the inside while turning, at most `MAX_LAG` round.
             let lag = wrap(rig.arm.x - yaw);
             assert!(lag.abs() <= MAX_LAG + 1e-9);
@@ -606,7 +672,7 @@ mod tests {
             for _ in 0..90 {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
                 let (f, range) = if k % 2 == 0 {
-                    let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], DT);
+                    let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
                     (shot.fov, 56.0..=70.0)
                 } else {
                     (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=50.0)
@@ -646,7 +712,7 @@ mod tests {
                 (DVec3::new(x, 0.0, -20.0), -FRAC_PI_2, PI)
             };
             let m = moving(pos.with_y(height(pos)), yaw, 10.0);
-            let at = rig.chase(&m, (look, 0.0), &Hill, &[], DT).at;
+            let at = rig.chase(&m, (look, 0.0), &Hill, &[], &[], DT).at;
             assert!(at.y >= height(at) + CLEAR - 1e-9, "{step}: {at}");
         }
     }
@@ -660,12 +726,12 @@ mod tests {
         };
         let (mut rig, ground) = (Rig::default(), FlatGround(0.0));
         let m = moving(DVec3::ZERO, 0.0, 0.0);
-        let at = rig.chase(&m, (0.0, 0.0), &ground, &[wall], DT).at;
+        let at = rig.chase(&m, (0.0, 0.0), &ground, &[wall], &[], DT).at;
         assert!(at.z <= 3.0 - MARGIN + 1e-9 && at.y > HIGH, "{at}");
         // Away from it, the camera slides back out to its place.
         let mut last = at.z;
         for _ in 0..300 {
-            let at = rig.chase(&m, (0.0, 0.0), &ground, &[], DT).at;
+            let at = rig.chase(&m, (0.0, 0.0), &ground, &[], &[], DT).at;
             assert!(at.z >= last - 1e-9);
             last = at.z;
         }
@@ -676,6 +742,51 @@ mod tests {
             b: DVec2::new(1.0, 10.0),
         };
         assert_eq!(room(DVec2::ZERO, DVec2::new(0.0, 6.0), &[side]), 6.0);
+    }
+
+    #[test]
+    fn chase_stays_out_of_tall_cars_and_over_low_ones() {
+        // Queued 1.5 m behind the car's tail, turned a little, as at a
+        // light: a cabin `from` to `to` back from that car's front.
+        let behind = |[from, to, height]: [f64; 3]| Solid {
+            center: DVec3::new(0.3, 0.0, 2.3 + 1.5 + (from + to) / 2.0),
+            yaw: 0.2,
+            half: DVec2::new(1.0, (to - from) / 2.0),
+            height,
+        };
+        let inside = |c: &Solid, p: DVec3| {
+            let q = DQuat::from_rotation_y(-c.yaw) * (p - c.center);
+            q.x.abs() < c.half.x && q.z.abs() < c.half.y && q.y < c.height
+        };
+        let m = moving(DVec3::ZERO, 0.0, 0.0);
+        // A van: the camera comes in ahead of it and rises over the roof.
+        let van = behind(cabin(pitstop_traffic::Kind::Van));
+        let mut rig = Rig::default();
+        let at = rig
+            .chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[van], DT)
+            .at;
+        assert!(
+            !inside(&van, at) && at.z < BACK - 0.5 && at.y > HIGH,
+            "{at}"
+        );
+        // Sweeping round, it never enters it.
+        for k in 0..=72 {
+            let yaw = f64::from(k) * 5f64.to_radians();
+            let at = rig
+                .chase(&m, (yaw, 0.0), &FlatGround(0.0), &[], &[van], DT)
+                .at;
+            assert!(!inside(&van, at), "{yaw}: {at}");
+        }
+        // A sedan's roof is below the arm, which stays where it was.
+        let sedan = behind(cabin(pitstop_traffic::Kind::Sedan));
+        let mut rig = Rig::default();
+        let at = rig
+            .chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[sedan], DT)
+            .at;
+        assert!(
+            (at.z - BACK).abs() < 1e-9 && (at.y - HIGH).abs() < 1e-9,
+            "{at}"
+        );
     }
 
     #[test]
@@ -691,7 +802,7 @@ mod tests {
         for k in 0..=72 {
             let yaw = f64::from(k) * 5f64.to_radians();
             for pitch in [-reach.down, 0.0, reach.up] {
-                let at = rig.chase(&m, (yaw, pitch), &Hill, &[wall], DT).at;
+                let at = rig.chase(&m, (yaw, pitch), &Hill, &[wall], &[], DT).at;
                 assert!(at.x < 2.5 - 0.15, "{yaw} {pitch}: {at}");
                 assert!(at.y >= height(at) + CLEAR - 1e-9, "{yaw} {pitch}: {at}");
             }
@@ -699,7 +810,11 @@ mod tests {
         // Looking down lifts it over the roof and looking up lowers it,
         // with no wall to hold it in.
         let mut rig = Rig::default();
-        let mut high = |pitch| rig.chase(&m, (0.0, pitch), &FlatGround(0.0), &[], DT).at.y;
+        let mut high = |pitch| {
+            rig.chase(&m, (0.0, pitch), &FlatGround(0.0), &[], &[], DT)
+                .at
+                .y
+        };
         assert!(high(-reach.down) > HIGH + 2.0);
         assert!(high(reach.up) < HIGH - 0.8);
         assert!((high(0.0) - HIGH).abs() < 1e-9);
