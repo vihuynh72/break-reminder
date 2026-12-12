@@ -526,6 +526,64 @@ mod tests {
         );
     }
 
+    /// Landmarks that have parts too thin to draw, and how many: a list
+    /// that may only shrink.
+    const DROPPED: &[(&str, usize)] = &[
+        ("San Jose Diridon Station", 1),
+        ("MacQuarrie Hall", 8),
+        ("Interdisciplinary Science Building", 3),
+        ("Spartan Recreation and Aquatic Center", 8),
+        ("Spartan Complex", 2),
+        ("Robert D. Clark Hall", 14),
+        ("Duncan Hall", 7),
+        ("Sweeney Hall", 5),
+        ("SJSU West Garage", 2),
+        ("South Parking Garage", 5),
+        ("Business Tower", 4),
+        ("Diaz Compean Student Union", 3),
+        ("Joe West Hall", 1),
+        ("Central Classroom Building", 2),
+        ("Student Wellness Center", 4),
+        ("Administration Building", 1),
+        ("Yoshihiro Uchida Hall", 3),
+        ("Charles W. Davidson College of Engineering", 2),
+        ("Industrial Studies Building", 1),
+        ("Music Building", 3),
+        ("Art Building", 1),
+        ("Student Health Center", 2),
+        ("Student Union West", 3),
+    ];
+
+    #[test]
+    fn no_landmark_has_a_part_too_thin_to_draw() {
+        let mut more = Vec::new();
+        for landmark in LANDMARKS {
+            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
+            (landmark.build)(&mut kit);
+            let dropped: Vec<&str> = [&kit.body, &kit.fine, &kit.signature]
+                .iter()
+                .flat_map(|s| s.dropped.iter().map(String::as_str))
+                .collect();
+            let known = DROPPED
+                .iter()
+                .find(|(name, _)| *name == landmark.name)
+                .map_or(0, |&(_, n)| n);
+            if dropped.len() > known {
+                more.push(format!(
+                    "{}: {} dropped, {known} known:\n  {}",
+                    landmark.name,
+                    dropped.len(),
+                    dropped.join("\n  ")
+                ));
+            }
+        }
+        assert!(
+            more.is_empty(),
+            "parts 5 cm thin or less are not drawn:\n{}",
+            more.join("\n")
+        );
+    }
+
     #[test]
     fn every_landmark_is_closed_and_keeps_to_its_box_and_budget() {
         for landmark in LANDMARKS {

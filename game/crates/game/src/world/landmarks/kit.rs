@@ -207,6 +207,7 @@ impl Kit {
             geometry: Geometry::new(corner),
             origin,
             ground: ground.clone(),
+            dropped: Vec::new(),
         };
         Self {
             body: shapes(),
@@ -243,6 +244,10 @@ pub struct Shapes {
     pub(in crate::world) geometry: Geometry,
     origin: DVec3,
     ground: Option<Arc<Ground>>,
+    /// The parts not drawn because cleaning their outlines, which merges
+    /// corners 5 cm apart or less, left fewer than three corners: which
+    /// shape, how long and thin, and where.
+    pub(in crate::world) dropped: Vec<String>,
 }
 
 impl Shapes {
@@ -265,6 +270,33 @@ impl Shapes {
             .map(|&[x, z]| DVec2::new(o.x + x, o.z + z))
             .collect();
         straight(buildings::clean(&world))
+    }
+
+    /// As [`Shapes::plan`] for a part `what` draws, noting the part in
+    /// `dropped` when its outline cleans to fewer than three corners.
+    fn drawn(&mut self, outline: &[[f64; 2]], what: &str) -> Vec<DVec2> {
+        let plan = self.plan(outline);
+        if plan.len() < 3 && outline.len() >= 3 {
+            let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
+            let n = p.len();
+            let (a, b) = (0..n)
+                .map(|k| (p[k], p[(k + 1) % n]))
+                .max_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))
+                .expect("three corners");
+            let along = (b - a).normalize_or_zero();
+            let thick = p
+                .iter()
+                .map(|&q| along.perp_dot(q - a).abs())
+                .fold(0.0, f64::max);
+            let middle = p.iter().sum::<DVec2>() / n as f64;
+            self.dropped.push(format!(
+                "{what} {:.2} m long, {thick:.3} m thin, at [{:.1}, {:.1}]",
+                a.distance(b),
+                middle.x,
+                middle.y
+            ));
+        }
+        plan
     }
 
     /// The world height a solid starting `from` m up begins at: below the
@@ -292,7 +324,7 @@ impl Shapes {
         walls: Finish,
         top: Finish,
     ) {
-        let outline = self.plan(outline);
+        let outline = self.drawn(outline, "extrude");
         if outline.len() < 3 || to <= from {
             return;
         }
@@ -330,7 +362,7 @@ impl Shapes {
         walls: Finish,
         top: Finish,
     ) {
-        let outline = self.plan(outline);
+        let outline = self.drawn(outline, "sloped");
         if outline.len() < 3 {
             return;
         }
@@ -362,7 +394,7 @@ impl Shapes {
         thickness: f64,
         finish: Finish,
     ) {
-        let outline = self.plan(outline);
+        let outline = self.drawn(outline, "slab");
         if outline.len() < 3 {
             return;
         }
@@ -650,7 +682,7 @@ impl Shapes {
         hipped: bool,
         [slopes, ends]: [Finish; 2],
     ) {
-        let corners = self.plan(&rect(center, size, bearing));
+        let corners = self.drawn(&rect(center, size, bearing), "roof");
         let o = self.origin;
         self.cap(&corners, |_| o.y + eave, ends.plain(), false);
         self.pitch(center, size, bearing, [eave, ridge], hipped, [slopes, ends]);
@@ -671,7 +703,7 @@ impl Shapes {
         } else {
             ([length, width], bearing)
         };
-        let corners = self.plan(&rect(center, size, bearing));
+        let corners = self.drawn(&rect(center, size, bearing), "pitched roof");
         let o = self.origin;
         let bottom = self.foot(&corners, 0.0);
         let wall = Wall {
@@ -1740,6 +1772,16 @@ pub(super) mod tests {
         assert!(p[0].x > 0.0 && p[half].x < 0.0, "{} {}", p[0], p[half]);
         // The comma has ink, below the foot of the letters.
         assert!(p.iter().any(|q| q.y < 10.0 - 0.05));
+    }
+
+    #[test]
+    fn parts_too_thin_to_draw_are_noted() {
+        let mut s = shapes();
+        s.extrude(&rect([1.0, 2.0], [2.0, 0.04], 30.0), 0.0, 2.0, PAINT, PAINT);
+        s.extrude(&rect([1.0, 2.0], [2.0, 0.1], 30.0), 0.0, 2.0, PAINT, PAINT);
+        assert_eq!(s.dropped.len(), 1, "{:?}", s.dropped);
+        let note = "extrude 2.00 m long, 0.040 m thin, at [1.0, 2.0]";
+        assert_eq!(s.dropped[0], note);
     }
 
     #[test]
