@@ -83,7 +83,7 @@ impl Shape {
             Shape::Upright => 1.35,
             Shape::Spreading => 0.6,
             Shape::Weeping => 0.75,
-            Shape::Conifer => 2.0,
+            Shape::Conifer => 4.0,
             Shape::Column => 5.0,
             Shape::Shrub | Shape::Blooming => 0.8,
             Shape::Hedge => 1.1,
@@ -233,6 +233,13 @@ impl Plant {
             .min(WIDEST_CROWN)
             .max(narrowest)
             * scale;
+        // The lidar misses a conifer's bough tips: none is narrower than a
+        // fifth of its height, as the campus's redwoods are in photographs.
+        let crown = if tree.kind == TreeKind::Conifer {
+            crown.max(0.2 * height)
+        } else {
+            crown
+        };
         Self {
             base: (tree.pos - corner).as_vec3(),
             height,
@@ -279,6 +286,9 @@ impl Plant {
         let clear = 2.8 + 2.0 * h(6);
         let crown_h = match self.shape {
             Shape::Column => self.height * 0.95,
+            // A conifer in the open keeps its boughs from a fifth of the
+            // way up.
+            Shape::Conifer => self.height * 0.8,
             _ => (self.crown * self.shape.depth())
                 .max((self.height - clear) * 0.8)
                 .min(self.height * 0.8),
@@ -1013,19 +1023,20 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     b.mesh()
 }
 
-/// A conifer's crown in a unit box twice as tall as it is wide, which
-/// [`Shape::depth`] stands it in: tiers of boughs round the leader, each a
-/// drooping arc of needle sprays reaching the cone of [`profile`], fewer
-/// and shorter up the tree so sky shows between the top tiers.
+/// A conifer's crown in a unit box about four times as tall as it is wide:
+/// close tiers of boughs round the leader, each a drooping arc of broad
+/// needle sprays reaching the cone of [`profile`], over a core of needle
+/// clusters, so the crown is a dark mass with a ragged edge; fewer and
+/// shorter up the tree so sky shows through its top.
 fn conifer_crown(cards: Cards) -> Mesh {
     let tall = Shape::Conifer.depth();
     let r = |k: u64| hash(0xc0f1 ^ k.wrapping_mul(0x9e37)) as f32;
     let middle = Vec3::Y * 0.45;
     let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.5;
-    let (tiers, most) = if cards.outer >= FULL.outer {
-        (12, 8.0)
+    let (tiers, most, core) = if cards.outer >= FULL.outer {
+        (14, 8.6, true)
     } else {
-        (8, 5.0)
+        (9, 6.0, false)
     };
     let steps = 2;
     let mut b = Build::default();
@@ -1034,6 +1045,27 @@ fn conifer_crown(cards: Cards) -> Mesh {
         let y = 0.05 + 0.88 * up.powf(0.9);
         let length = 1.15 * profile(Shape::Conifer, y);
         let boughs = (most - 4.0 * up).max(3.0).round() as u32;
+        // Needles round the leader, between the boughs' roots.
+        if core {
+            for j in 0..3u64 {
+                let a = i as f32 * 1.3 + j as f32 * PI / 3.0;
+                let across = Vec3::new(a.cos(), 0.0, a.sin()) * length * 0.75;
+                let up = Vec3::Y * (0.9 * length / tall);
+                let c = Vec3::Y * y;
+                let region = CLUSTERS[((i as u64) + j) as usize % 2];
+                b.quad(
+                    [
+                        c - across - up,
+                        c + across - up,
+                        c + across + up,
+                        c - across + up,
+                    ],
+                    region,
+                    normal,
+                    |_| 0.45,
+                );
+            }
+        }
         for k in 0..boughs {
             let key = u64::from(i * 16 + k);
             let a = k as f32 / boughs as f32 * TAU + i as f32 * 2.4 + 0.4 * r(key);
@@ -1051,11 +1083,11 @@ fn conifer_crown(cards: Cards) -> Mesh {
                 let (p0, p1) = (at(t0), at(t1));
                 // Its sprays hang from the bough either side, so it is a
                 // ridge of a needle cluster split down its middle.
-                let down = Vec3::Y * (-0.35 / tall);
+                let down = Vec3::Y * (-0.8 / tall);
                 let spray = CLUSTERS[((key + s) % 2) as usize];
                 for (u0, u1, dir) in [(0.0, 0.5, -1.0), (0.5, 1.0, 1.0)] {
-                    let w0 = length * (0.45 - 0.2 * t0);
-                    let w1 = length * (0.45 - 0.2 * t1);
+                    let w0 = length * (0.6 - 0.25 * t0);
+                    let w1 = length * (0.6 - 0.25 * t1);
                     let e0 = p0 + (side * dir + down) * w0;
                     let e1 = p1 + (side * dir + down) * w1;
                     let region = Region::sub(spray, u0, u1);
