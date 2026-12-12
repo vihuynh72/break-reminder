@@ -330,11 +330,18 @@ def kind(t):
     share = [((u >= a) & (u < a + 0.25)).mean() for a in (0.0, 0.25, 0.5, 0.75)]
     wide = [np.percentile(rs[(u >= a) & (u < a + 0.25)], 90) if ((u >= a) & (u < a + 0.25)).sum() > 3 else 0.0
             for a in (0.25, 0.5, 0.75)]
-    # A column leafy most of the way down and narrow all the way up.
-    if h >= 8 and d <= 3.2 and d < 0.3 * h and share[0] + share[1] >= 0.2 and max(wide) < 2.0:
+    # A column leafy most of the way down and narrow all the way up, and
+    # not top-heavy: a narrow piece of a London plane's crown holds well over
+    # a third of its returns in its top quarter.
+    if h >= 8 and d <= 3.2 and d < 0.3 * h and share[0] + share[1] >= 0.2 and share[3] < 0.4 and max(wide) < 2.0:
         return "Cypress"
+    # A cone: widest low and closing to its tip, holding under a fifth of its
+    # returns in its top quarter unless it is leafy nearly to the ground. A
+    # row of London planes with interlocking crowns reads as cones otherwise;
+    # the ones the city records hold more than that up there.
     cone = wide[0] >= 1.3 * max(wide[2], 0.5) and wide[0] >= wide[1] >= 0.95 * wide[2]
-    if h >= 10 and d < 0.9 * h and share[1] >= 0.12 and share[3] < 0.4 and cone:
+    tip = share[3] < 0.2 or depth >= 0.7
+    if h >= 10 and d < 0.9 * h and share[1] >= 0.12 and share[3] < 0.4 and cone and tip:
         return "Conifer"
     return "Broadleaf"
 
@@ -462,7 +469,8 @@ def main():
         # A trunk found from its crown's middle may stand anywhere under
         # the crown; one found at its top is within a meter.
         placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer", "Pepper") else 1.0)
-        if placed is None:
+        # Half a meter inside the outline, which the plan rounds.
+        if placed is None or not osm.inside(placed, ring) or osm.near(placed, ring, 0.5):
             dropped += 1
             continue
         moved += placed != at
@@ -499,7 +507,7 @@ def main():
     for f in found:
         counts[f[0]] = counts.get(f[0], 0) + 1
     print(f"{len(found)} trees: {counts}; {len(low)} shrubs", file=sys.stderr)
-    print(f"trunks moved off a path: {moved}; left out on a path or in a gate: {dropped}", file=sys.stderr)
+    print(f"trunks moved off a path: {moved}; left out on a path, in a gate or on the edge: {dropped}", file=sys.stderr)
 
 
 if __name__ == "__main__":
