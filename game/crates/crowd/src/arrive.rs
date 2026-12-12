@@ -1,7 +1,7 @@
 //! Where people appear and leave: walkers on their way out of a door or
 //! in from out of sight, friends standing talking, and people on seats.
 
-use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR};
+use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR, SIGHT};
 use crate::zone::Zone;
 use crate::Car;
 use glam::DVec2;
@@ -59,6 +59,7 @@ impl Crowd {
             until: f64::INFINITY,
             seat: None,
             side: if r.bool() { 1.0 } else { -1.0 },
+            away: None,
             done: false,
         }
     }
@@ -206,7 +207,11 @@ impl Crowd {
             let d = self.net.nodes[n as usize].distance(c);
             let (l, _) = self.net.next[n as usize][0];
             let link = &self.net.links[l as usize];
-            (d >= DOOR && d < self.cfg.radius).then_some(((n, link.width), link.busy + 0.15))
+            // Out of a door in sight of the car, but in from a street only
+            // out of it.
+            let street = self.net.streets[n as usize].is_some();
+            let seen = d < DOOR || (street && d < SIGHT * self.cfg.radius);
+            (!seen && d < self.cfg.radius).then_some(((n, link.width), link.busy + 0.15))
         });
         let (n, width) = pick(&mut self.rng, ends)?;
         Some((self.net.nodes[n as usize], n, width))

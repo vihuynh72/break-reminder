@@ -18,7 +18,8 @@ const MALLS: [&str; 3] = [
 
 /// The campus's paths and steps; the malls are the busiest.
 pub(super) fn walkways() -> Walkways {
-    Walkways::new(&ways())
+    let edge: Vec<DVec2> = PRECINCT.iter().map(|&p| super::super::point(p)).collect();
+    Walkways::new(&ways()).with_streets(&edge)
 }
 
 /// The campus's paths and steps on its grounds, so people come and go at
