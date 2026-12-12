@@ -122,6 +122,7 @@ mod rec_center;
 mod science_building;
 mod south_garage;
 mod spartan_complex;
+mod stadium;
 mod student_union;
 mod sweeney_hall;
 mod tech_museum;
@@ -194,6 +195,7 @@ const LANDMARKS: &[Landmark] = &[
     administration::ADMINISTRATION,
     uchida_hall::UCHIDA_HALL,
     moorhead_hall::MOORHEAD_HALL,
+    stadium::WEST_STAND,
 ];
 
 pub struct Landmark {
