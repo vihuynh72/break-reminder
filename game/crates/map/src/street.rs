@@ -294,6 +294,14 @@ pub fn walks(graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) -> Vec<Wal
                 stations.push(w[1]);
                 across.push(end);
             }
+            // Where a driveway cuts the walk, its paving lies at the road's
+            // height beside it, though a walk round a corner stands at its
+            // intersection's.
+            for station in &mut stations {
+                if let Some(y) = roads.driveway(*station, side, nominal) {
+                    station.0.y = y;
+                }
+            }
             Walk {
                 stations,
                 side,
@@ -314,8 +322,9 @@ const LEVEL: f64 = 3.0;
 /// Cars driving through a turn need this much room either side of its
 /// path, m.
 const ROOM: f64 = 1.2;
-/// Marks the corridors of turns and of driveways, which are nobody's own.
+/// Marks the corridors of turns, and of driveways, which are nobody's own.
 const TURN: u32 = u32::MAX;
+const DRIVEWAY: u32 = u32::MAX - 1;
 /// Side of the squares roads are filed by, m.
 const CELL: f64 = 8.0;
 /// Marks a node's id where segment and node ids mix.
@@ -356,7 +365,7 @@ impl<'a> Surfaces<'a> {
             let (a, b) = (flat(d.from.min(d.to)) - half, flat(d.from.max(d.to)) + half);
             if meets(a, b) {
                 boxes.push((pieces.len() as u32, a, b));
-                pieces.push((d.from, d.to, half, TURN));
+                pieces.push((d.from, d.to, half, DRIVEWAY));
             }
         }
         for (path, owner) in graph.connections.iter().map(|c| (&c.path, TURN)) {
@@ -449,6 +458,24 @@ impl<'a> Surfaces<'a> {
             .filter(|&&(lo, _)| lo > inner + 1e-6)
             .fold(to, |outer, &(lo, _)| outer.min(lo));
         [inner, strip.clamp(inner, outer), outer]
+    }
+
+    /// The road's height at the driveway crossing the cross-section
+    /// `nominal` out from `station` to its `side`, if one does.
+    fn driveway(&self, (s, v): (DVec3, DVec3), side: f64, nominal: [f64; 3]) -> Option<f64> {
+        let (o, d) = (flat(s), flat(v) * side);
+        self.pieces
+            .iter()
+            .filter(|piece| piece.3 == DRIVEWAY)
+            .find_map(|&(a, b, r, _)| {
+                let (lo, hi) = capsule(o, d, flat(a), flat(b), r)?;
+                (lo < nominal[2] && hi > nominal[0]).then(|| {
+                    let t = ((o - flat(a)).dot(flat(b - a))
+                        / flat(b - a).length_squared().max(1e-12))
+                    .clamp(0.0, 1.0);
+                    a.y + (b.y - a.y) * t
+                })
+            })
     }
 }
 
@@ -903,6 +930,46 @@ mod tests {
         assert!(near(at(26.0, 5.0).height, WALK));
         // The walk on the street's far side is untouched.
         assert!(near(at(20.0, -5.0).height, WALK));
+    }
+
+    #[test]
+    fn a_driveway_round_a_corner_is_paved_at_the_road_beside_it() {
+        let mut graph = shaped_city(1);
+        // The intersection, and so the walk round its corner, stands 10 cm
+        // above the roads meeting there.
+        graph.nodes[0].pos.y = 0.1;
+        let (n, out) = (
+            graph.nodes[0].pos.with_y(0.0),
+            DVec3::new(1.0, 0.0, 1.0).normalize(),
+        );
+        graph.driveways.push(crate::graph::Driveway {
+            from: n + out * 3.0,
+            to: n + out * 10.0,
+            width: 3.0,
+        });
+        let ground = paved(graph.clone());
+        // From the turning road out across the cut walk, no step.
+        let at = |d: f64| {
+            let p = n + out * d;
+            ground.contact(p.x, p.z, 0.2).unwrap().height
+        };
+        let mut last = at(4.0);
+        for k in 1..=60 {
+            let d = 4.0 + 3.0 * f64::from(k) / 60.0;
+            assert!(
+                (at(d) - last).abs() < 0.03,
+                "a step at {d}: {last} to {}",
+                at(d)
+            );
+            last = at(d);
+        }
+        // Without the drive, the corner's walk stands at the intersection's
+        // height, as before.
+        graph.driveways.clear();
+        let plain = paved(graph);
+        let p = n + out * 6.8;
+        let walk = plain.contact(p.x, p.z, 0.2).unwrap().height;
+        assert!((walk - (0.1 + WALK)).abs() < 1e-5, "{walk}");
     }
 
     #[test]

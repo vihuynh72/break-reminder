@@ -28,8 +28,6 @@ const DOORS: &[((f64, f64), [f64; 2], [f64; 2])] = &[
 /// it blends back to the map's over the next `BLEND` m.
 const HOLD: f64 = 3.0;
 const BLEND: f64 = 5.0;
-/// An intersection this near a mouth may own the walk there, m.
-const CORNER: f64 = 25.0;
 
 /// Shapes `tile`'s ground where the grounds meet the streets: up to the
 /// walk's back behind each of `graph`'s driveways, so a car does not drop
@@ -46,15 +44,7 @@ pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
             let ahead = if t < 0.0 { 0.0 } else { fade(t - length) };
             ahead * fade(s - d.width / 2.0 - HOLD)
         };
-        // A walk round an intersection's corner is paved at the height of
-        // the intersection, which can stand a little above the road.
-        let mouth = b - along * PAST;
-        let paved = graph
-            .nodes
-            .iter()
-            .filter(|n| DVec2::new(n.pos.x, n.pos.z).distance(mouth) < CORNER)
-            .fold(d.from.y, |y, n| y.max(n.pos.y));
-        level(tile, paved + LIFT - 0.01, weight, true);
+        level(tile, d.from.y + LIFT - 0.01, weight, true);
     }
     for &((lat, lon), on, out) in DOORS {
         let origin = to_local(lat, lon);
@@ -325,8 +315,8 @@ mod tests {
     }
 
     /// On the map pack at `PITSTOP_PACK`, how much the ground under a wheel
-    /// rises at most between samples 10 cm apart along each driveway, from
-    /// the street's middle onto the grounds. Run with `PITSTOP_PACK=<pack>
+    /// rises and drops at most between samples 10 cm apart along each
+    /// driveway, from the road's edge onto the grounds. Run with `PITSTOP_PACK=<pack>
     /// cargo test -p pitstop-game driveways_on_the_map -- --ignored
     /// --nocapture`.
     #[test]
@@ -366,9 +356,8 @@ mod tests {
                 "driveway at {:.0},{:.0}: rises {rise:.3} m, drops {drop:.3} m at most",
                 d.to.x, d.to.z
             );
-            // A curb is 0.15 m; a corner's walk stands at its intersection's
-            // height, which can be a few centimeters off the road beside it.
-            assert!(rise < 0.12, "a curb at {}", d.to);
+            // Nothing a driver feels: a curb is 0.15 m.
+            assert!(rise < 0.03 && drop < 0.03, "a step at {}", d.to);
         }
     }
 
