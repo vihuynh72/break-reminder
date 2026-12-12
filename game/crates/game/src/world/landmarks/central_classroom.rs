@@ -1,11 +1,12 @@
 //! The Central Classroom Building of San José State University, on the
 //! west side of Paseo de César Chávez: a long two-storey range of white
-//! stucco under a hipped roof of red tile, with rows of double-hung
-//! windows; on its west side a gabled pavilion with three tall arched
-//! windows framed in tile over panels of blue tile and a roundel in its
-//! gable, a north wing, and a square tower under a hipped tile cap with
-//! twin arched openings and a small balcony at the top, an arched door at
-//! its foot and a slim turret rising beside it.
+//! stucco under a hipped roof of red tile, with rows of tall white-framed
+//! double-hung windows; on its west side a gabled pavilion with three tall
+//! arched windows of white louvred sashes framed in tile, with tile insets
+//! where they spring, over panels of blue tile and a roundel in its gable,
+//! a north wing, and a square tower under a hipped tile cap with twin
+//! arched openings and a small balcony at the top, a glass door deep in a
+//! round-arched recess at its foot and a slim turret rising beside it.
 //!
 //! Sources: the outline and the height of the roof, 12.01 m, are
 //! OpenStreetMap's way 25774674 (© OpenStreetMap contributors, ODbL),
@@ -34,8 +35,12 @@ const TILE: Finish = Finish::Tile(0xA85C42);
 /// them.
 const TRIM: Finish = Finish::Paint(0xA65A3E, 0.8, 0.0);
 const BLUE: Finish = Finish::Paint(0x3E5E86, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x252B30, 0.2, 0.6);
+/// Glass that gives back the sky, the white of the sashes and frames, the
+/// pavilion's white louvred sashes and the shadow in the door's recess.
+const GLASS: Finish = Finish::Paint(0x46525C, 0.1, 0.6);
 const SASH: Finish = Finish::Paint(0xF2F1EC, 0.6, 0.0);
+const LOUVRES: Finish = Finish::Slats(0xEEEDE8, 0.6, 0.0);
+const SHADE: Finish = Finish::Paint(0x6E6A62, 0.9, 0.0);
 const IRON: Finish = Finish::Paint(0x24272A, 0.5, 0.4);
 const ROOF: Finish = Finish::Deck(0);
 
@@ -144,20 +149,27 @@ fn range(kit: &mut Kit) {
     }
 }
 
-/// A double-hung window on each floor in the wall at `[u, v]` facing
-/// `facing`: dark glass with a white meeting rail.
+/// A tall double-hung window on each floor in the wall at `[u, v]` facing
+/// `facing`: a white frame round glass, crossed by the sashes' white
+/// meeting rail and a muntin down the middle. Each part stands a little
+/// further out than the one round it, so all of them show.
 fn window(kit: &mut Kit, [u, v]: [f64; 2], facing: f64) {
     let f = &mut kit.fine;
     let out = dir(facing);
     let c = at(u, v);
-    for sill in [1.0, 5.2] {
+    for sill in [0.9, 5.0] {
+        let rail = sill + 1.12;
         for (depth, [w, from, to], finish) in [
-            (0.05, [1.05, sill, sill + 1.8], GLASS),
-            (0.08, [1.05, sill + 0.86, sill + 0.94], SASH),
+            (0.06, [1.3, sill, sill + 2.25], SASH),
+            (0.08, [1.12, sill + 0.09, sill + 2.16], GLASS),
+            (0.1, [1.12, rail - 0.04, rail + 0.04], SASH),
+            (0.1, [0.07, sill + 0.09, sill + 2.16], SASH),
         ] {
-            let p = [c[0] + out.x * depth / 2.0, c[1] + out.y * depth / 2.0];
+            // From just inside the wall out to `depth`.
+            let mid = (depth - 0.03) / 2.0;
+            let p = [c[0] + out.x * mid, c[1] + out.y * mid];
             f.extrude(
-                &rect(p, [w, depth], facing + 90.0),
+                &rect(p, [w, depth + 0.03], facing + 90.0),
                 from,
                 to,
                 finish,
@@ -190,8 +202,20 @@ fn pavilion(kit: &mut Kit) {
         let [x, _, z] = p;
         f.upright(&arch(1.6, [1.0, 5.6], 0.8), [x, 0.0, z], WEST, 0.06, TRIM);
         let [x, _, z] = on(u[0] - 0.07, 0.0, mid + 1.95 * k);
-        f.upright(&arch(1.2, [1.6, 5.6], 0.6), [x, 0.0, z], WEST, 0.06, GLASS);
+        f.upright(
+            &arch(1.2, [1.6, 5.6], 0.6),
+            [x, 0.0, z],
+            WEST,
+            0.06,
+            LOUVRES,
+        );
         f.upright(&arch(1.2, [1.05, 1.55], 0.0), [x, 0.0, z], WEST, 0.06, BLUE);
+    }
+    // Tile insets beside the arches where they spring.
+    for k in [-1.5, -0.5, 0.5, 1.5] {
+        let [x, _, z] = on(u[0] - 0.05, 0.0, mid + 1.95 * k);
+        let square = [[-0.16, 5.45], [0.16, 5.45], [0.16, 5.77], [-0.16, 5.77]];
+        f.upright(&square, [x, 0.0, z], WEST, 0.06, TRIM);
     }
     let [x, _, z] = on(u[0] - 0.03, 9.4, mid);
     f.disc([x, 9.4, z], WEST, 0.45, 0.06, TRIM);
@@ -255,16 +279,22 @@ fn tower(kit: &mut Kit) {
         IRON,
         IRON,
     );
-    // The door, a window over it and a lattice vent.
-    let [x, _, z] = on(u[0] - 0.03, 0.0, mv);
-    f.upright(&arch(2.1, [0.0, 2.5], 1.05), [x, 0.0, z], WEST, 0.08, GLASS);
-    f.upright(
-        &arch(2.6, [0.0, 2.5], 1.3),
-        [x + dir(WEST).x * -0.02, 0.0, z + dir(WEST).y * -0.02],
-        WEST,
-        0.06,
-        TRIM,
-    );
+    // The door deep in a round-arched recess, shown by its shadow: a pair
+    // of glass leaves in white frames under a fanlight. Then a window over
+    // it and a lattice vent.
+    let door = |d: f64| {
+        let [x, _, z] = on(u[0] - d, 0.0, mv);
+        [x, 0.0, z]
+    };
+    f.upright(&arch(2.6, [0.0, 2.3], 1.3), door(0.03), WEST, 0.06, SHADE);
+    f.upright(&arch(1.8, [0.0, 2.25], 0.9), door(0.07), WEST, 0.06, SASH);
+    f.upright(&arch(1.6, [0.05, 2.25], 0.8), door(0.11), WEST, 0.06, GLASS);
+    for bar in [
+        [[-0.8, 2.2], [0.8, 2.2], [0.8, 2.29], [-0.8, 2.29]],
+        [[-0.03, 0.05], [0.03, 0.05], [0.03, 2.2], [-0.03, 2.2]],
+    ] {
+        f.upright(&bar, door(0.15), WEST, 0.06, SASH);
+    }
     f.extrude(
         &block([u[0] - 0.05, u[0]], [mv - 0.5, mv + 0.5]),
         6.2,
