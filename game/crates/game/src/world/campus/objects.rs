@@ -2,7 +2,8 @@
 //! phones, bollards, benches, bins, bike racks and tables. Each kind is one
 //! mesh, made once with the landmark kit and shared, so each draws as one
 //! instanced batch; each shows only near the camera, the small ones nearer.
-//! Lamps, phones and bollards stop the car; the rest are too small to.
+//! Lamps, phones, bollards and seat walls stop the car; the rest are too
+//! small to. What stands on Paseo de César Chávez by hand is `paseo.rs`'s.
 //! [`seats`] says where a person can sit on them.
 //!
 //! The paseo lamps are the campus's own: a black fluted post with a bell
@@ -65,6 +66,10 @@ const RED: Finish = Finish::Paint(0xA33228, 0.6, 0.2);
 /// The terrace's umbrellas, blue.
 const CANVAS: Finish = Finish::Paint(0x2F7FD0, 0.8, 0.0);
 const SILVER: Finish = Finish::Paint(0x8C9196, 0.4, 0.6);
+/// A steel bin's punched panels, darker than its frame.
+const PERFORATED: Finish = Finish::Paint(0x44474B, 0.6, 0.5);
+/// Seat walls' cast concrete, as the planters' walls.
+const CAST: Finish = Finish::Paint(0xA9A69F, 0.9, 0.0);
 
 /// How far a café chair stands from its table's middle, m.
 const CHAIR: f64 = 0.7;
@@ -92,9 +97,13 @@ pub enum Model {
     Pylon,
     /// A round café table with four chairs.
     Cafe,
+    /// A square steel bin, grey perforated panels under a dark lid.
+    SteelBin,
+    /// A concrete seat wall `SEAT_WALL` long, its long side to its front.
+    SeatWall,
 }
 
-const MODELS: [Model; 13] = [
+const MODELS: [Model; 15] = [
     Model::Lantern,
     Model::BlueLantern,
     Model::Globe,
@@ -108,7 +117,12 @@ const MODELS: [Model; 13] = [
     Model::Patio,
     Model::Pylon,
     Model::Cafe,
+    Model::SteelBin,
+    Model::SeatWall,
 ];
+
+/// A seat wall's length, depth and height, m.
+const SEAT_WALL: [f64; 3] = [2.2, 0.5, 0.45];
 
 /// The directory pylon on Paseo de San Carlos stands among the lamps on
 /// the lawn by the main walk's south edge, about this far east of Boccardo
@@ -203,7 +217,7 @@ impl Model {
         match self {
             Model::Lantern | Model::BlueLantern | Model::Globe => Band::Pole,
             // Tall and bright enough to be missed from across a lawn.
-            Model::Phone | Model::Pylon | Model::Patio => Band::Large,
+            Model::Phone | Model::Pylon | Model::Patio | Model::SeatWall => Band::Large,
             _ => Band::Small,
         }
     }
@@ -391,6 +405,9 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
             f(model, p, along);
         }
     }
+    for &(model, at, facing) in super::paseo::PLACED {
+        f(model, DVec2::from(at), facing);
+    }
 }
 
 /// Points `spacing` m apart in rows along `outline`'s first side, inside
@@ -547,16 +564,27 @@ pub fn build(lot: &mut Lot) {
     if lot.want != Want::Solids {
         return;
     }
-    let mut posts = Vec::new();
-    each(&buildings, |model, at, _| {
+    let (mut posts, mut walls) = (Vec::new(), Vec::new());
+    each(&buildings, |model, at, facing| {
+        let at32 = [at.x as f32, at.y as f32];
         if let Some(r) = model.post() {
-            posts.push(([at.x as f32, at.y as f32], r));
+            posts.push((at32, r));
+        } else if model == Model::SeatWall {
+            walls.push((at32, facing));
         }
     });
     for (at, r) in posts {
         if lot.owns(at) {
             let mut kit = lot.kit(at);
             kit.posts(&[[0.0, 0.0]], r);
+            lot.keep(kit);
+        }
+    }
+    for (at, facing) in walls {
+        if lot.owns(at) {
+            let mut kit = lot.kit(at);
+            let [length, depth, _] = SEAT_WALL;
+            kit.solid(&rect([0.0, 0.0], [length, depth], facing + 90.0));
             lot.keep(kit);
         }
     }
@@ -667,6 +695,12 @@ fn model(m: Model) -> Geometry {
         Model::Patio => cafe(&mut kit, true),
         Model::Cafe => cafe(&mut kit, false),
         Model::Pylon => pylon(&mut kit),
+        Model::SteelBin => steel_bin(&mut kit),
+        Model::SeatWall => {
+            let [length, depth, height] = SEAT_WALL;
+            let block = rect([0.0, 0.0], [length, depth], 90.0);
+            kit.body.extrude(&block, 0.0, height, CAST, CAST);
+        }
     }
     let mut g = Geometry::new(DVec3::ZERO);
     for shapes in [kit.body, kit.fine, kit.signature] {
@@ -781,6 +815,20 @@ fn bin(kit: &mut Kit) {
         let panel = [[-0.16, 0.2], [0.16, 0.2], [0.16, 0.72], [-0.16, 0.72]];
         kit.fine
             .upright(&panel, [at.x, 0.0, at.y], facing, 0.03, PANEL);
+    }
+}
+
+/// A square steel bin: grey perforated panels in a silver frame, under a
+/// dark round lid.
+fn steel_bin(kit: &mut Kit) {
+    let block = rect([0.0, 0.0], [0.5, 0.5], 0.0);
+    kit.body.extrude(&block, 0.0, 0.92, SILVER, SILVER);
+    kit.body.cylinder([0.0, 0.0], 0.21, 0.92, 0.99, DARK, DARK);
+    for facing in [0.0, 90.0, 180.0, 270.0] {
+        let at = dir(facing) * 0.25;
+        let panel = [[-0.17, 0.12], [0.17, 0.12], [0.17, 0.8], [-0.17, 0.8]];
+        kit.fine
+            .upright(&panel, [at.x, 0.0, at.y], facing, 0.02, PERFORATED);
     }
 }
 
