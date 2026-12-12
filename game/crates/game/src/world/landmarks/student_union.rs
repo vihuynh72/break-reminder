@@ -18,9 +18,8 @@
 //! shape and color only.
 
 use super::kit::{band, bearing, bow, dir, inset, rect, Finish, Kit, Shapes};
-use super::trim::{bands, bold, door};
+use super::trim::{bands, bold, door, mullions};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 use bevy::math::DVec2;
 
 /// The Kump building and the east wing.
@@ -49,12 +48,8 @@ const PANEL: Finish = Finish::Slats(0xB6BCC2, 0.4, 0.5);
 /// The dark joints between the panels and the frames of doors.
 const JOINT: Finish = Finish::Paint(0x50565C, 0.5, 0.5);
 /// The glass ground floor in a grid of mullions.
-const GLASS: Finish = Finish::Windows {
-    kind: Kind::Tower,
-    look: 5,
-    floor: 4.5,
-    ground: WING_GROUND as f32,
-};
+/// The glass of the ground floors, green-grey as it reflects the paseo.
+const GLASS: Finish = Finish::Paint(0x5D7F99, 0.08, 0.7);
 /// Kump's board-formed concrete.
 const CONCRETE: Finish = Finish::Paint(0xA9A59C, 0.9, 0.0);
 const DARK_GLASS: Finish = Finish::Paint(0x2A333B, 0.1, 0.7);
@@ -81,7 +76,7 @@ const CANOPY_AT: f64 = 4.2;
 const FASCIA: f64 = 0.8;
 const CANOPY_DEEP: f64 = 3.6;
 /// The panels' width, between joints.
-const PANEL_WIDTH: f64 = 3.0;
+const PANEL_WIDTH: f64 = 4.5;
 
 /// A point `u` m along the grid (east-north-east) and `v` m across it
 /// (south-south-east) from the landmark's point.
@@ -221,6 +216,13 @@ fn wing(kit: &mut Kit, outline: &[[f64; 2]]) {
     b.extrude(&glass, 0.0, WING_GROUND, GLASS, ROOF);
     b.extrude(&outline, WING_GROUND, WING_TOP, PANEL, ROOF);
     kit.solid(&glass);
+    // Mullions and a transom in the glass.
+    let n = glass.len();
+    for k in 0..n {
+        let side = [glass[k], glass[(k + 1) % n]];
+        mullions(&mut kit.fine, side, [0.0, WING_GROUND], 2.4, JOINT);
+    }
+    bands(&mut kit.fine, &glass, [3.2, 3.32], 0.14, 0.0, JOINT);
     // A joint at every floor and between panels, and a coping.
     for y in [WING_GROUND, 9.4, 13.7] {
         bands(&mut kit.body, &outline, [y, y + 0.12], 0.1, -0.05, JOINT);
