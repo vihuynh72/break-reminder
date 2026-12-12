@@ -111,6 +111,7 @@ mod dwight_bentel;
 mod east_buildings;
 mod engineering;
 mod event_center;
+mod gillis_hall;
 mod hotel_de_anza;
 mod industrial_studies;
 mod joe_west_hall;
@@ -131,12 +132,14 @@ mod science_building;
 mod south_campus_garage;
 mod south_garage;
 mod spartan_complex;
+mod spartan_memorial;
 mod stadium;
 mod stadium_ends;
 mod stadium_field;
 mod student_union;
 mod sweeney_hall;
 mod tech_museum;
+mod technology_services;
 mod ten_almaden;
 mod tower_hall;
 mod trim;
@@ -228,6 +231,9 @@ const LANDMARKS: &[Landmark] = &[
     east_buildings::PLANT_SHED,
     student_union::STUDENT_UNION_WEST,
     south_campus_garage::SOUTH_CAMPUS_GARAGE,
+    gillis_hall::GILLIS_HALL,
+    technology_services::TECHNOLOGY_SERVICES,
+    spartan_memorial::SPARTAN_MEMORIAL,
 ];
 
 pub struct Landmark {
