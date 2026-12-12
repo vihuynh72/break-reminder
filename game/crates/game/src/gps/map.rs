@@ -1,13 +1,17 @@
 //! The map of the whole area, on M: north up, the roads and the bigger
 //! streets' names, the neighborhoods, the route and its destination, and
-//! where the car is and which way it faces. M or Escape closes it. The
-//! drive waits while it is open, as the map covers the road.
+//! where the car is and which way it faces, with places to drive to listed
+//! beside it (see `list`). M or Escape closes it. The drive waits while it
+//! is open, as the map covers the road.
+
+mod list;
 
 use super::places::{Kind, Places};
 use super::search::font;
-use super::{Nav, SearchBox, GOAL, LANDMARK, ROUTE};
-use crate::car::Player;
+use super::{choose, Nav, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
+use crate::car::{Lanes, Player};
 use crate::minimap::{arrow_mesh, background, flat, Shapes, ROADS};
+use crate::world::Roads;
 use bevy::{
     camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
     math::DVec2,
@@ -30,7 +34,7 @@ const ROOM: f32 = 1.3;
 /// The route's width, the car arrow's length and a pin's width, points.
 const ROUTE_WIDTH: f32 = 8.0;
 const CAR: f32 = 30.0;
-const PIN: f32 = 26.0;
+pub(super) const PIN: f32 = 26.0;
 /// Streets at least this well known are named on the map.
 const STREET_FAME: f32 = 0.45;
 /// The map's own render layer, beside the roads it shares with the mini-map.
@@ -39,6 +43,9 @@ const LAYER: usize = 3;
 #[derive(Resource, Default)]
 pub struct FullMap {
     pub open: bool,
+    /// The places listed, by their index among all places.
+    rows: Vec<usize>,
+    pick: usize,
     /// Whether opening the map paused the drive, so closing it goes on.
     paused: bool,
     /// The middle of the view on the map plane, and meters top to bottom.
@@ -47,10 +54,10 @@ pub struct FullMap {
 }
 
 impl FullMap {
-    /// Opens on the landmarks near `from`, framing them with the car at
-    /// `car` and the destination, if any.
+    /// Opens on the landmarks and the places near `from`, framing them with
+    /// the car at `car` and the destination, if any.
     fn open(&mut self, places: &Places, from: DVec2, car: Vec2, goal: Option<Vec2>) {
-        let rows = places.landmarks(from);
+        let rows = list::listed(places, from);
         let at = |k: usize| {
             let p = places.list[k].nearest(from).0;
             Vec2::new(p.x as f32, -p.y as f32)
@@ -60,6 +67,8 @@ impl FullMap {
         let size = hi - lo;
         *self = FullMap {
             open: true,
+            rows,
+            pick: 0,
             paused: self.paused,
             middle: (lo + hi) / 2.0,
             span: (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST),
@@ -189,6 +198,7 @@ pub(super) fn spawn(
                         ..default()
                     },
                 ));
+                list::side(panel);
             });
         });
 }
@@ -203,8 +213,10 @@ pub(super) fn keys(
     mut map: ResMut<FullMap>,
     search: Res<SearchBox>,
     mut drive: ResMut<Time<Virtual>>,
+    time: Res<Time<Real>>,
     player: Res<Player>,
-    nav: Res<Nav>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    mut nav: ResMut<Nav>,
 ) {
     let mut tap = |key: KeyCode| {
         let (down, was) = (keys.pressed(key), held.contains(&key));
@@ -215,7 +227,14 @@ pub(super) fn keys(
         }
         down && !was
     };
-    let [m, escape] = [KeyCode::KeyM, KeyCode::Escape].map(&mut tap);
+    let [m, up, down, enter, escape] = [
+        KeyCode::KeyM,
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::Enter,
+        KeyCode::Escape,
+    ]
+    .map(&mut tap);
     // Command-M is the system's, not the map's.
     let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
     if !map.open {
@@ -233,7 +252,10 @@ pub(super) fn keys(
         }
         return;
     }
-    map.open &= !(escape || m);
+    if let Some(k) = map.press([up, down, enter, escape || m]) {
+        let now = time.elapsed_secs_f64();
+        choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
+    }
     if !map.open && std::mem::take(&mut map.paused) {
         drive.unpause();
     }
@@ -243,8 +265,8 @@ pub(super) fn keys(
     }
 }
 
-/// Draws the map while it is open: the view, the car, the route and the
-/// names.
+/// Draws the map while it is open: the view, the car, the route, the names
+/// and the places listed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn show(
     mut commands: Commands,
@@ -259,7 +281,8 @@ pub(super) fn show(
     mut line: Single<&mut Mesh2d, With<RouteMark>>,
     mut root: Single<&mut Node, With<Root>>,
     pins: Single<Entity, With<Pins>>,
-    mut drawn: Local<Option<u32>>,
+    rows: Single<Entity, With<list::Rows>>,
+    mut drawn: Local<Option<(u32, usize)>>,
 ) {
     let (mut camera, mut view, mut projection, target) = camera.into_inner();
     if !map.open {
@@ -306,10 +329,10 @@ pub(super) fn show(
         t.rotation = Quat::from_rotation_z(yaw);
         t.scale = Vec3::splat(scale * CAR * per);
     }
-    if *drawn == Some(nav.version) {
+    if *drawn == Some((nav.version, map.pick)) {
         return;
     }
-    *drawn = Some(nav.version);
+    *drawn = Some((nav.version, map.pick));
 
     let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
     let mut shapes = Shapes::default();
@@ -329,6 +352,7 @@ pub(super) fn show(
         .into_mesh()
         .map_or_else(Handle::default, |m| meshes.add(m));
 
+    let from = DVec2::new(player.now.pos.x, player.now.pos.z);
     let px = Val::Px;
     commands
         .entity(*pins)
@@ -432,11 +456,20 @@ pub(super) fn show(
                 let at = map.project(flat(trip.point));
                 pins.spawn(dot(at, PIN * 0.8, GOAL, Color::WHITE));
             }
+            list::pins(pins, &map, places, from);
+        });
+
+    commands
+        .entity(*rows)
+        .despawn_children()
+        .with_children(|list| {
+            let to = nav.trip.as_ref().map(|t| t.name.as_str());
+            list::rows(list, &map, places, from, to);
         });
 }
 
 /// A round pin `size` points across, centered on `at` in the frame.
-fn dot(at: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
+pub(super) fn dot(at: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
     (
         Node {
             position_type: PositionType::Absolute,
