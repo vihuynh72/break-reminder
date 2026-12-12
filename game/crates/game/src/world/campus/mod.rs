@@ -84,7 +84,7 @@ mod south;
 mod steps;
 
 pub use fences::chain_link;
-pub use objects::{placed, spawn, Placed};
+pub use objects::{lots, placed, spawn, Placed};
 
 use super::ground::Paving;
 use super::landmarks::kit::Kit;
