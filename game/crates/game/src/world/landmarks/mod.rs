@@ -243,6 +243,8 @@ const LANDMARKS: &[Landmark] = &[
     faculty_offices::FACULTY_OFFICES,
     south_campus::TRAINING_CENTER,
     south_campus::STADIUM_CENTER,
+    south_campus::ATHLETIC_BUILDING,
+    south_campus::EAST_FIELDHOUSE,
 ];
 
 pub struct Landmark {
