@@ -20,9 +20,9 @@ use pitstop_vehicle::Assists;
 pub const FADE: f64 = 1.5;
 /// The spot is marked this far down the road, m.
 const SPOT_AHEAD: f64 = 60.0;
-/// A car this close to the curb spot beside it is parked at the curb, m:
-/// the outer half of the outer lane, where the spot itself lies.
-const AT_CURB: f64 = 0.5;
+/// A car this close to the curb spot beside it is parked at the curb, m;
+/// one in the middle of the lane, about half a meter off, is moved to it.
+const AT_CURB: f64 = 0.2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
@@ -392,6 +392,9 @@ mod tests {
         assert_eq!(at(-120.0, -177.9, east), curb);
         let walk = at(-120.0, -174.0, 0.3);
         assert_eq!(walk.pos, DVec3::new(-120.0, 0.0, -174.0));
+        // In the middle of the street's one lane: over to its curb side.
+        let middle = at(-120.0, -178.35, east);
+        assert!(middle.pos.distance(curb.pos) < 1e-6 && middle.yaw == east);
         // The wrong way in the far lane: turned round to the curb.
         let wrong = at(-120.0, -181.65, east);
         assert!(wrong.pos.distance(curb.pos) < 1e-6 && wrong.yaw == east);

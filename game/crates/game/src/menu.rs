@@ -12,7 +12,7 @@ use crate::input::{CARD, KEYS};
 use crate::ipc::{Received, READY};
 use crate::session::{self, Phase, Session};
 use bevy::{
-    input::InputSystems,
+    input::{keyboard::KeyboardInput, ButtonState, InputSystems},
     picking::events::{PointerClick, PointerOver},
     prelude::*,
     window::WindowFocused,
@@ -87,10 +87,7 @@ impl Plugin for MenuPlugin {
         app.init_resource::<Menu>()
             .init_resource::<Card>()
             .add_systems(Startup, spawn)
-            .add_systems(
-                PreUpdate,
-                choose.after(InputSystems).after(session::command_keys),
-            )
+            .add_systems(PreUpdate, choose.before(InputSystems))
             // In `Update`, after the search box has had its Escape.
             .add_systems(Update, (open, show, card).chain())
             // After the session's step, which may have begun the fade.
@@ -98,9 +95,11 @@ impl Plugin for MenuPlugin {
     }
 }
 
-/// While the menu is open the keys move through it, and nothing else sees
-/// them: no key drives, and none is left held when it closes.
+/// While the menu is open it takes every key before anything else reads
+/// them: its own keys move through it, Command-Q still ends the drive, and
+/// no other key drives, types into the search box or is left held after.
 fn choose(
+    mut typed: ResMut<Messages<KeyboardInput>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
     mut session: ResMut<Session>,
@@ -108,20 +107,31 @@ fn choose(
     if !menu.open {
         return;
     }
-    let tap = |any: &[KeyCode]| keys.any_just_pressed(any.iter().copied());
-    if tap(&[KeyCode::ArrowUp, KeyCode::KeyW]) {
-        menu.pick = menu.pick.saturating_sub(1);
+    let mut passed = Vec::new();
+    for key in typed.drain() {
+        let down = key.state == ButtonState::Pressed;
+        match key.key_code {
+            _ if !menu.open => passed.push(key),
+            KeyCode::SuperLeft | KeyCode::SuperRight | KeyCode::KeyQ => passed.push(key),
+            KeyCode::ArrowUp | KeyCode::KeyW if down => menu.pick = menu.pick.saturating_sub(1),
+            KeyCode::ArrowDown | KeyCode::KeyS if down => {
+                menu.pick = (menu.pick + 1).min(ENTRIES.len() - 1);
+            }
+            KeyCode::Escape if down && !key.repeat => menu.open = false,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space if down && !key.repeat => {
+                let entry = ENTRIES[menu.pick];
+                menu.take(entry, &mut session);
+            }
+            _ => {}
+        }
     }
-    if tap(&[KeyCode::ArrowDown, KeyCode::KeyS]) {
-        menu.pick = (menu.pick + 1).min(ENTRIES.len() - 1);
+    // Command stays held, for Command-Q.
+    let command = [KeyCode::SuperLeft, KeyCode::SuperRight];
+    let held: Vec<KeyCode> = keys.get_pressed().copied().collect();
+    for key in held.into_iter().filter(|k| !command.contains(k)) {
+        keys.reset(key);
     }
-    if tap(&[KeyCode::Escape]) {
-        menu.open = false;
-    } else if tap(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
-        let entry = ENTRIES[menu.pick];
-        menu.take(entry, &mut session);
-    }
-    keys.reset_all();
+    typed.write_batch(passed);
 }
 
 fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut<Menu>) {
@@ -434,27 +444,58 @@ mod tests {
     use super::*;
     use pitstop_core::ipc::Mode;
 
+    use bevy::input::keyboard::{keyboard_input_system, Key, KeyboardFocusLost};
+
+    /// The menu with the engine's own keyboard step and a reader after it,
+    /// as the search box reads keys.
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<Key>>()
+            .add_message::<KeyboardInput>()
+            .add_message::<KeyboardFocusLost>()
             .init_resource::<Session>()
             .init_resource::<Menu>()
             .init_resource::<Time<Virtual>>()
+            .init_resource::<Seen>()
             .add_message::<WindowFocused>()
-            .add_systems(PreUpdate, choose)
-            .add_systems(Update, (open, pause).chain());
+            .add_systems(
+                PreUpdate,
+                (
+                    keyboard_input_system.in_set(InputSystems),
+                    choose.before(InputSystems),
+                    (session::command_keys, see).after(InputSystems),
+                ),
+            )
+            .add_systems(Update, open)
+            .add_systems(PostUpdate, pause);
         app
     }
 
-    fn tap(app: &mut App, key: KeyCode) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.clear();
-        keys.press(key);
+    /// The keys a reader after the menu saw pressed.
+    #[derive(Resource, Default)]
+    struct Seen(Vec<KeyCode>);
+
+    fn see(mut typed: MessageReader<KeyboardInput>, mut seen: ResMut<Seen>) {
+        let down = typed.read().filter(|k| k.state == ButtonState::Pressed);
+        seen.0.extend(down.map(|k| k.key_code));
+    }
+
+    fn key(app: &mut App, key_code: KeyCode, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
         app.update();
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.clear();
-        keys.release(key);
-        app.update();
+    }
+
+    fn tap(app: &mut App, code: KeyCode) {
+        key(app, code, ButtonState::Pressed);
+        key(app, code, ButtonState::Released);
     }
 
     fn paused(app: &App) -> bool {
@@ -467,17 +508,18 @@ mod tests {
         app.world_mut()
             .resource_mut::<Session>()
             .show(Mode::Break, 300, 300, 0.0);
+        // A key held as the menu opens is let go.
+        key(&mut app, KeyCode::KeyW, ButtonState::Pressed);
         tap(&mut app, KeyCode::Escape);
         assert!(app.world().resource::<Menu>().open && paused(&app));
-        // While it is open, keys held do not reach the car.
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyD);
-        app.update();
-        assert!(!app
-            .world()
-            .resource::<ButtonInput<KeyCode>>()
-            .pressed(KeyCode::KeyD));
+        let pressed = |app: &App, k| app.world().resource::<ButtonInput<KeyCode>>().pressed(k);
+        assert!(!pressed(&app, KeyCode::KeyW));
+        // While it is open no other key reaches the car or the search box.
+        app.world_mut().resource_mut::<Seen>().0.clear();
+        key(&mut app, KeyCode::KeyD, ButtonState::Pressed);
+        tap(&mut app, KeyCode::Slash);
+        assert!(!pressed(&app, KeyCode::KeyD));
+        assert!(app.world().resource::<Seen>().0.is_empty());
         // Esc again resumes.
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<Menu>().open && !paused(&app));
@@ -499,6 +541,21 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn command_q_still_ends_the_drive_from_the_menu() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<Session>()
+            .show(Mode::Break, 300, 300, 0.0);
+        tap(&mut app, KeyCode::Escape);
+        key(&mut app, KeyCode::SuperLeft, ButtonState::Pressed);
+        tap(&mut app, KeyCode::KeyQ);
+        assert_eq!(
+            app.world().resource::<Session>().phase,
+            Phase::Over(pitstop_core::ipc::ParkReason::Quit)
+        );
     }
 
     #[test]

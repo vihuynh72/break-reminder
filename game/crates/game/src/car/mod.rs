@@ -618,13 +618,15 @@ mod tests {
             }
             assert!(player.now.speed < 0.05, "{}", player.now.vel);
             let (lane, along) = lanes.nearest(player.now.pos, player.yaw()).unwrap();
-            let (on_lane, _) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
+            let half_width = player.spec.half_extents.x;
+            let (curb, _) = route::curb_spot(&graph, lane, f64::from(along), 0.0, half_width);
             (
                 player.now.pos,
-                player.now.pos.distance(on_lane + DVec3::Y * LIFT),
+                player.now.pos.distance(curb + DVec3::Y * LIFT),
             )
         };
-        // Inside the building and a meter under the ground: on the nearest lane.
+        // Inside the building and a meter under the ground: at the curb of
+        // the nearest lane.
         assert!(from_lane(DVec3::new(-120.0, -1.0, -120.0), 0.3).1 < 0.05);
         // Near the road but against the building's face: the same.
         assert!(from_lane(DVec3::new(-64.5, 0.5, -120.0), PI).1 < 0.05);
