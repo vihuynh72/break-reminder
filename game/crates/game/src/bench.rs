@@ -15,6 +15,10 @@
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
 //! car was, how long the main and render threads worked, and what arrived in
 //! it and the two frames before: tiles, meshes, images and mesh entities.
+//!
+//! Any run drawn off screen (`--bench`, `--screenshot`, `--shots`) ends with
+//! an error as soon as a shader fails to load or to be made into a
+//! pipeline, so a broken shader cannot pass as a picture.
 
 use crate::{
     autodrive::Autodrive,
@@ -28,6 +32,7 @@ use crate::{
 };
 use bevy::{
     app::MainScheduleOrder,
+    asset::AssetLoadFailedEvent,
     camera::visibility::{CascadesVisibleEntities, VisibilitySystems, VisibleEntities},
     core_pipeline::{
         core_3d::{AlphaMask3d, Opaque3d, Transparent3d},
@@ -40,10 +45,11 @@ use bevy::{
     prelude::*,
     render::{
         render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases},
-        render_resource::PipelineCache,
+        render_resource::{CachedPipelineState, PipelineCache},
         view::RetainedViewEntity,
         Render, RenderApp, RenderSystems,
     },
+    shader::{Shader, ShaderCacheError},
     transform::TransformSystems,
 };
 use std::any::TypeId;
@@ -130,6 +136,11 @@ pub struct BenchPlugin;
 impl Plugin for BenchPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>().clone();
+        if args.offscreen() {
+            app.add_systems(Update, shader_not_loaded);
+            app.sub_app_mut(RenderApp)
+                .add_systems(Render, shader_failed.in_set(RenderSystems::Cleanup));
+        }
         if args.bench.is_none() {
             return;
         }
@@ -201,6 +212,40 @@ impl Plugin for BenchPlugin {
                 render_census.after(S::PhaseSort).before(S::Prepare),
             ),
         );
+    }
+}
+
+/// A shader that failed in the render world, for the main thread to end the
+/// run with: ending the process from the render thread can hang.
+static SHADER_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ends the run with an error, for a picture or a timing in which whatever
+/// uses a failed shader would silently draw nothing.
+fn shader_not_loaded(
+    mut failed: MessageReader<AssetLoadFailedEvent<Shader>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let error = failed
+        .read()
+        .next()
+        .map(|failed| format!("{}: {}", failed.path, failed.error))
+        .or_else(|| SHADER_ERROR.lock().unwrap().take());
+    if let Some(error) = error {
+        eprintln!("pitstop-game: a shader failed, so nothing that uses it is drawn: {error}");
+        exit.write(AppExit::from_code(3));
+    }
+}
+
+/// A pipeline whose shader could not be made: the cache gives up on it.
+fn shader_failed(cache: Res<PipelineCache>) {
+    for pipeline in cache.pipelines() {
+        if let CachedPipelineState::Err(
+            err @ (ShaderCacheError::ProcessShaderError(_)
+            | ShaderCacheError::CreateShaderModule(_)),
+        ) = &pipeline.state
+        {
+            SHADER_ERROR.lock().unwrap().get_or_insert(err.to_string());
+        }
     }
 }
 
