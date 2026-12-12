@@ -28,9 +28,11 @@ pub const HEALTH_CENTER: Landmark = Landmark {
 
 pub const COGENERATION: Landmark = Landmark {
     name: "Cogeneration Plant",
-    at: (37.336154, -121.878276),
+    // Toward the plant's west side: the map reads its building in the tile
+    // west of x 1024 m, and a landmark draws in its point's tile.
+    at: (37.336151, -121.878458),
     replaces: &[Replace::Named("San Jose Cogeneration")],
-    bounds: [[-46.0, -1.5, -32.0], [29.0, 13.0, 38.0]],
+    bounds: [[-30.0, -1.5, -33.0], [46.0, 13.0, 38.0]],
     build: cogeneration,
 };
 
@@ -221,10 +223,10 @@ fn health_center(kit: &mut Kit) {
 /// door between them and louvres at each end, and a steel door and a
 /// louvre on the side toward Paseo de San Carlos.
 fn cogeneration(kit: &mut Kit) {
-    let corners = [[-37.9, 20.8], [-37.8, -23.6], [20.7, -23.5], [20.0, 20.4]];
+    let corners = [[-23.9, 28.8], [-23.8, -15.6], [34.7, -15.5], [34.0, 28.4]];
     let outline = map(&corners);
     block(kit, &outline, 9.9, [BRICK, PLANT_GLASS], &[[6.4, 8.4]]);
-    let unit = map(&[[-20.0, -8.0], [0.0, -8.0], [0.0, 6.0], [-20.0, 6.0]]);
+    let unit = map(&[[-6.0, 0.0], [14.0, 0.0], [14.0, 14.0], [-6.0, 14.0]]);
     kit.body.extrude(&unit, 9.9, 12.4, METAL, METAL);
     use Opening::{Louvre, Roll, Steel};
     let plaza = [Louvre, Roll, Steel, Roll, Louvre];

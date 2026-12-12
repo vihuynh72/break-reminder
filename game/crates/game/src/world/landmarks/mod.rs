@@ -655,4 +655,43 @@ mod tests {
             assert!(triangles <= BUDGET, "{}: {triangles}", landmark.name);
         }
     }
+
+    /// On the map pack at `PITSTOP_PACK`, every landmark that replaces a
+    /// map building stands in the tile the map reads that building in: one
+    /// whose point lies across a tile edge from it takes the building away
+    /// and draws nothing in its place. `PITSTOP_PACK=<pack> cargo test -p
+    /// pitstop-game every_landmark_that_replaces -- --ignored`.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn every_landmark_that_replaces_a_building_stands_in_its_tile() {
+        use crate::world::WorldSource;
+        use std::collections::BTreeMap;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = crate::world::campus::Grounds::new(pack);
+        let mut tiles = BTreeMap::new();
+        let mut stranded = Vec::new();
+        for landmark in LANDMARKS {
+            let p = landmark.point();
+            let (tx, tz) = tile_of(p.x, p.y);
+            // A landmark's buildings lie within its bounds, well inside the
+            // tiles round its point's.
+            let near: Vec<(i32, i32)> = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| (tx + dx, tz + dz)))
+                .collect();
+            for &(x, z) in &near {
+                tiles.entry((x, z)).or_insert_with(|| grounds.tile(x, z));
+            }
+            let near: Vec<&Tile> = near.iter().filter_map(|k| tiles[k].as_ref()).collect();
+            let replaces = near
+                .iter()
+                .any(|t| t.buildings.iter().any(|b| landmark.replaces(b)));
+            if replaces && !near.iter().any(|t| stands_in(landmark, t)) {
+                stranded.push(landmark.name);
+            }
+        }
+        assert!(
+            stranded.is_empty(),
+            "replace a building but draw nowhere: {stranded:?}"
+        );
+    }
 }
