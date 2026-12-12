@@ -136,6 +136,19 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
     Color::LinearRgba(LinearRgba::new(r, g, b, a))
 }
 
+/// A wall's tag with the width of its bays, in eighths of a meter beside
+/// the building's number: small enough to survive interpolation across a
+/// triangle. Tags of other surfaces come back as they are.
+pub fn with_bay(color: Color, bay: f64) -> Color {
+    let mut c = color.to_linear();
+    if c.green >= 0.0 {
+        let id = c.red.round() as u32 % 4096;
+        let eighths = (bay * 8.0).round().clamp(1.0, 127.0) as u32;
+        c.red = (id + 4096 * eighths) as f32;
+    }
+    Color::LinearRgba(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +176,16 @@ mod tests {
         };
         let c = tag(0, 0, paint).to_linear().to_f32_array();
         assert_eq!(c, [(63 * 4096 + 32 * 64 + 16) as f32, -6.0, 0.5, 0.25]);
+        let wall = Surface::Wall {
+            floor: 3.5,
+            ground: 4.5,
+            top: 40.0,
+        };
+        let bayed = with_bay(tag(5, 300, wall), 3.3).to_linear();
+        assert_eq!(bayed.red, (5 * 256 + 44 + 4096 * 26) as f32);
+        assert_eq!(
+            with_bay(tag(0, 1, Surface::Unit), 3.3),
+            tag(0, 1, Surface::Unit)
+        );
     }
 }

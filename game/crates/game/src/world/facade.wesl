@@ -1,6 +1,10 @@
 // The facade shader. It paints building walls and roofs from the numbers
 // each vertex carries (see facade.rs): uv.x counts bays along a facade and
 // uv.y meters up from the ground floor, so windows follow floors on any wall.
+// Openings are set into the wall: the view is traced into each recess, so
+// jambs, heads and sills show and catch the sun, and through glass into a
+// room behind it, so windows keep their depth as the car passes. Rooms glow
+// a little rather than take the sun, as rooms seen through glass do.
 // Detail too small to draw fades to the facade's average color.
 
 import bevy_pbr::render::{
@@ -19,6 +23,9 @@ import bevy_pbr::ssao::utils::ssao_multibounce;
 // The paints below are given as they look; buildings reflect this share of
 // it, so sunlit walls sit in the same range as the walks and roads.
 const ALBEDO: f32 = 0.75;
+// How bright a room behind glass shows, as emitted light that the camera's
+// exposure leaves alone.
+const INDOOR: f32 = 0.09;
 
 // Building kinds, numbered as in buildings.rs.
 const HOUSE: u32 = 0u;
@@ -41,8 +48,18 @@ const SLATS: i32 = 6;
 const TILE: i32 = 7;
 const STUCCO: i32 = 8;
 
+// Rooms behind glass.
+const HOME: u32 = 0u;
+const WORK: u32 = 1u;
+const STORE: u32 = 2u;
+const LOBBY: u32 = 3u;
+const PARKING: u32 = 4u;
+
 // Each facade's bays start at a multiple of this (buildings.rs).
 const FACADE: u32 = 100u;
+// A wall's number holds the building's below this, and its bays' width in
+// eighths of a meter times this.
+const BAYS: u32 = 4096u;
 
 struct Look {
     color: vec3<f32>,
@@ -50,6 +67,14 @@ struct Look {
     metal: f32,
     // Bevy's reflectance: 0.5 is the 4% of glass and most walls.
     refl: f32,
+}
+
+// A look with the way it faces, in facade space (x along the wall, y up,
+// z out of it), and the light a room behind glass gives off.
+struct Shade {
+    look: Look,
+    n: vec3<f32>,
+    glow: vec3<f32>,
 }
 
 fn matte(color: vec3<f32>, rough: f32) -> Look {
@@ -63,6 +88,14 @@ fn blend(a: Look, b: Look, t: f32) -> Look {
         mix(a.metal, b.metal, t),
         mix(a.refl, b.refl, t),
     );
+}
+
+fn solid(look: Look) -> Shade {
+    return Shade(look, vec3(0.0, 0.0, 1.0), vec3(0.0));
+}
+
+fn mixs(a: Shade, b: Shade, t: f32) -> Shade {
+    return Shade(blend(a.look, b.look, t), normalize(mix(a.n, b.n, t)), mix(a.glow, b.glow, t));
 }
 
 fn pcg(x: u32) -> u32 {
@@ -105,6 +138,11 @@ fn srgb(c: vec3<f32>) -> vec3<f32> {
 // 1 between a and b, 0 outside, with edges w wide.
 fn span(x: f32, a: f32, b: f32, w: f32) -> f32 {
     return clamp(smoothstep(a - w, a + w, x) - smoothstep(b - w, b + w, x), 0.0, 1.0);
+}
+
+// 1 inside the box from lo to hi, with edges w wide.
+fn inbox(p: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, w: vec2<f32>) -> f32 {
+    return span(p.x, lo.x, hi.x, w.x) * span(p.y, lo.y, hi.y, w.y);
 }
 
 fn house_paint(r: f32) -> vec3<f32> {
@@ -158,19 +196,43 @@ fn sign_paint(r: f32) -> vec3<f32> {
     return srgb(c[min(u32(r * 6.0), 5u)]);
 }
 
-// The nominal bay of a kind in meters, to give textures a scale.
+// Window and door frames: white, black, bronze or bare aluminum.
+fn frame_paint(r: f32) -> vec3<f32> {
+    var c = array<vec3<f32>, 4>(
+        vec3(0.92, 0.91, 0.88), vec3(0.13, 0.13, 0.14), vec3(0.30, 0.24, 0.18),
+        vec3(0.66, 0.67, 0.68),
+    );
+    return srgb(c[min(u32(r * 4.0), 3u)]);
+}
+
+// The paint of a room's walls.
+fn room_paint(r: f32) -> vec3<f32> {
+    var c = array<vec3<f32>, 6>(
+        vec3(0.92, 0.89, 0.82), vec3(0.95, 0.95, 0.93), vec3(0.85, 0.80, 0.70),
+        vec3(0.78, 0.84, 0.86), vec3(0.88, 0.78, 0.70), vec3(0.80, 0.82, 0.74),
+    );
+    return srgb(c[min(u32(r * 6.0), 5u)]);
+}
+
+// Goods on a shelf: any color, darkish.
+fn goods(r: f32) -> vec3<f32> {
+    return srgb(0.25 + 0.6 * vec3(fract(r * 7.1), fract(r * 3.7), fract(r * 5.3)));
+}
+
+// The nominal bay of a kind in meters, for walls too small to measure.
 fn bay_meters(kind: u32) -> f32 {
     var m = array<f32, 9>(3.2, 3.4, 3.6, 4.2, 3.0, 1.6, 8.0, 7.5, 3.0);
     return m[min(kind, 8u)];
 }
 
-// Brick in running bond; far away, its average.
-fn brick(p: vec2<f32>, color: vec3<f32>, seed: u32, dv: f32) -> vec3<f32> {
+// Brick in running bond; far away, its average. The tops of the bricks
+// catch the sky and their undersides shade, through the normal.
+fn brick(p: vec2<f32>, color: vec3<f32>, seed: u32, dv: f32) -> Shade {
     let mortar = srgb(vec3(0.62, 0.60, 0.56));
     let far = mix(color, mortar, 0.15);
     let near = 1.0 - smoothstep(0.008, 0.025, dv);
     if near <= 0.0 {
-        return far;
+        return solid(matte(far, 0.85));
     }
     let course = p.y / 0.077;
     let row = floor(course);
@@ -180,7 +242,13 @@ fn brick(p: vec2<f32>, color: vec3<f32>, seed: u32, dv: f32) -> vec3<f32> {
         1.0 - smoothstep(0.0, 0.05, fract(along)),
     );
     let each = color * (0.82 + 0.36 * cell(vec2(floor(along), row), seed));
-    return mix(far, mix(each, mortar, joint), near);
+    let f = fract(course);
+    let tilt = (smoothstep(0.75, 1.0, f) - smoothstep(0.14, 0.3, f)) * 0.5 * near;
+    return Shade(
+        matte(mix(far, mix(each, mortar, joint), near), 0.85),
+        normalize(vec3(0.0, tilt, 1.0)),
+        vec3(0.0),
+    );
 }
 
 // Stucco or render in a color, mottled and, close up, grained. p is in
@@ -195,9 +263,15 @@ fn stucco(color: vec3<f32>, p: vec2<f32>, seed: u32, dv: f32) -> Look {
     return matte(color * (1.0 + 0.08 * blotch + 0.06 * grain), 0.9);
 }
 
+// Whether a kind's walls are brick, as wall_material picks.
+fn is_brick(id: u32, kind: u32) -> bool {
+    let pick = rnd(id * 3u + 1u);
+    return ((kind == MIXED || kind == SHOP) && pick < 0.4) || (kind == OFFICE && pick < 0.3);
+}
+
 // The wall itself before any opening: siding, stucco, brick, concrete or
 // panels. p is in meters across and up the wall; dv is meters per pixel.
-fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Look {
+fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Shade {
     let pick = rnd(id * 3u + 1u);
     let paint = rnd(id * 5u + 2u);
     let fine = 1.0 - smoothstep(0.015, 0.05, dv);
@@ -212,128 +286,440 @@ fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Look {
             color = stucco_paint(paint);
         }
         if pick < 0.55 || kind == APARTMENT {
-            // Lap siding: a shadow under each board's lip.
+            // Lap siding: each board leans out at its foot, with a shadow
+            // under its lip.
+            let near = 1.0 - smoothstep(0.01, 0.03, dv);
             let board = fract(p.y / 0.2);
             let lip = (1.0 - smoothstep(0.0, 0.18, board)) * fine;
-            return matte(color * (1.0 - 0.25 * lip) * (1.0 + 0.04 * blotch), 0.8);
+            return Shade(
+                matte(color * (1.0 - 0.25 * lip) * (1.0 + 0.04 * blotch), 0.8),
+                normalize(vec3(0.0, -0.22 * near, 1.0)),
+                vec3(0.0),
+            );
         }
-        return stucco(color, p, id, dv);
+        return solid(stucco(color, p, id, dv));
     }
     if kind == APARTMENT {
-        return stucco(stucco_paint(paint), p, id, dv);
+        return solid(stucco(stucco_paint(paint), p, id, dv));
+    }
+    if is_brick(id, kind) {
+        var b = brick(p, brick_paint(paint), id, dv);
+        b.look.color *= 1.0 + 0.06 * blotch;
+        return b;
     }
     if kind == MIXED || kind == SHOP {
-        if pick < 0.4 {
-            return matte(brick(p, brick_paint(paint), id, dv) * (1.0 + 0.06 * blotch), 0.85);
-        }
-        return stucco(stucco_paint(paint), p, id, dv);
+        return solid(stucco(stucco_paint(paint), p, id, dv));
     }
     if kind == WAREHOUSE {
-        return matte(stucco_paint(paint) * (1.0 + 0.05 * blotch + 0.04 * grain), 0.85);
+        return solid(matte(stucco_paint(paint) * (1.0 + 0.05 * blotch + 0.04 * grain), 0.85));
     }
-    if kind == OFFICE && pick < 0.3 {
-        return matte(brick(p, brick_paint(paint), id, dv) * (1.0 + 0.06 * blotch), 0.85);
-    }
-    // Offices, towers and garages: concrete.
-    return matte(concrete_paint(paint) * (1.0 + 0.07 * blotch + 0.05 * grain), 0.85);
+    // Offices, towers and garages: concrete, cast in panels whose joints
+    // show close up.
+    let joints = (1.0 - span(fract(p.x / 1.5), 0.012, 0.988, 0.01)) * fine;
+    return solid(matte(concrete_paint(paint) * (1.0 + 0.07 * blotch + 0.05 * grain) * (1.0 - 0.25 * joints), 0.85));
 }
 
-// Glass seen from outside: dark, with blinds or curtains in some windows.
-// y is 0 at the window's sill and 1 at its head.
-fn glass(id: u32, pane: u32, y: f32) -> Look {
-    let r = rnd2(id, pane);
-    var color = srgb(vec3(0.09, 0.11, 0.13)) * (0.75 + 0.5 * r);
-    if r > 0.6 && y > 1.0 - (r - 0.6) * 2.2 {
-        color = srgb(vec3(0.62, 0.60, 0.55)) * (0.5 + 0.3 * r);
+// The trim of a wall: sills, casings, cornices and fascias, lighter than
+// brick, a shade off stucco and concrete.
+fn trim_color(id: u32, kind: u32) -> vec3<f32> {
+    let paint = rnd(id * 5u + 2u);
+    if is_brick(id, kind) {
+        return srgb(vec3(0.84, 0.80, 0.72));
     }
-    return Look(color, 0.06, 0.0, 0.6);
+    if kind == HOUSE || kind == SHED {
+        return srgb(vec3(0.93, 0.92, 0.88));
+    }
+    if kind == APARTMENT || kind == MIXED || kind == SHOP {
+        return stucco_paint(paint) * 1.12 + 0.02;
+    }
+    return concrete_paint(paint) * 1.08;
+}
+
+// What the view meets in a recess from lo to hi set `depth` meters into a
+// wall at p: the plane at the back, or first a jamb (1 left, 2 right), the
+// head (3) or the sill (4), with the depth it meets it at and where. drift
+// is how far the view moves across the wall per meter of depth.
+struct Trace {
+    q: vec2<f32>,
+    side: u32,
+    t: f32,
+}
+
+fn trace(p: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, depth: f32, drift: vec2<f32>) -> Trace {
+    var t = depth;
+    var side = 0u;
+    if drift.x < 0.0 {
+        let tx = (lo.x - p.x) / drift.x;
+        if tx < t {
+            t = tx;
+            side = 1u;
+        }
+    } else if drift.x > 0.0 {
+        let tx = (hi.x - p.x) / drift.x;
+        if tx < t {
+            t = tx;
+            side = 2u;
+        }
+    }
+    if drift.y > 0.0 {
+        let ty = (hi.y - p.y) / drift.y;
+        if ty < t {
+            t = ty;
+            side = 3u;
+        }
+    } else if drift.y < 0.0 {
+        let ty = (lo.y - p.y) / drift.y;
+        if ty < t {
+            t = ty;
+            side = 4u;
+        }
+    }
+    return Trace(p + drift * max(t, 0.0), side, max(t, 0.0));
+}
+
+// The way a side of a recess faces, in facade space.
+fn side_normal(side: u32) -> vec3<f32> {
+    var n = array<vec3<f32>, 5>(
+        vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0),
+        vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0),
+    );
+    return n[min(side, 4u)];
+}
+
+// A reveal: the wall's material turned into the recess, darker deeper in.
+fn reveal(base: Look, tr: Trace, depth: f32) -> Shade {
+    let shade = 1.0 - 0.45 * tr.t / max(depth, 0.01);
+    return Shade(Look(base.color * shade, base.rough, 0.0, 0.5), side_normal(tr.side), vec3(0.0));
+}
+
+// The light a room gives off where the view through glass at q meets it:
+// a room from lo to hi across and up, deep meters back, of a kind.
+fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
+    let tr = trace(q, lo, hi, deep, drift);
+    let h = tr.q;
+    let r = rnd(seed);
+    let lit = rnd(seed + 17u);
+    var light = 0.5 + 0.9 * step(0.6, lit);
+    var walls = room_paint(r);
+    var floor_c = srgb(vec3(0.45, 0.32, 0.22));
+    var ceiling = srgb(vec3(0.85, 0.85, 0.82));
+    if kind == WORK {
+        walls = srgb(vec3(0.86, 0.86, 0.84));
+        floor_c = srgb(vec3(0.30, 0.32, 0.36));
+        light = 1.2;
+    } else if kind == STORE {
+        floor_c = srgb(vec3(0.70, 0.68, 0.64));
+        light = 1.3;
+    } else if kind == LOBBY {
+        walls = srgb(mix(vec3(0.55, 0.40, 0.28), vec3(0.80, 0.78, 0.74), step(0.5, r)));
+        floor_c = srgb(vec3(0.75, 0.73, 0.70));
+        light = 1.6;
+    } else if kind == PARKING {
+        walls = srgb(vec3(0.42, 0.42, 0.41));
+        floor_c = srgb(vec3(0.20, 0.20, 0.21));
+        ceiling = srgb(vec3(0.50, 0.50, 0.49));
+        light = 1.0;
+    }
+    var c = walls;
+    var t = tr.t;
+    if tr.side == 0u {
+        // The back walls: furniture, shelves or parked cars against it.
+        if kind == HOME && h.y < lo.y + 0.85 && span(fract((h.x + r * 3.0) / 2.7), 0.1, 0.65, 0.01) > 0.5 {
+            c = srgb(mix(vec3(0.25, 0.20, 0.17), vec3(0.45, 0.42, 0.40), r));
+        } else if kind == STORE && h.y < lo.y + 2.2 {
+            let shelf = floor((h.y - lo.y) / 0.45);
+            let item = cell(vec2(h.x / 0.22, shelf), seed);
+            c = mix(goods(item), srgb(vec3(0.9)), step(0.82, fract((h.y - lo.y) / 0.45)));
+        } else if kind == PARKING && h.y < lo.y + 1.4 {
+            let car = cell(vec2(h.x / 2.6, 0.0), seed);
+            c = mix(c, goods(car) * 0.8, step(0.35, car) * step(lo.y + 0.3, h.y));
+        }
+    } else if tr.side == 1u || tr.side == 2u {
+        c = walls * 0.8;
+    } else if tr.side == 3u {
+        c = ceiling;
+        if kind == WORK || kind == STORE || kind == LOBBY || kind == PARKING {
+            // Light panels in rows, a lamp every few bays in a garage;
+            // deep in, too fine to draw, their average.
+            var pitch = vec2(1.5, 2.4);
+            if kind == PARKING {
+                pitch = vec2(5.0, 6.0);
+            }
+            let along = fract(h.x / pitch.x);
+            let back = fract(t / pitch.y);
+            let size = vec2(0.36, 0.25) / pitch;
+            var panel = span(along, 0.5 - size.x, 0.5 + size.x, 0.02) * span(back, 0.5 - size.y, 0.5 + size.y, 0.02);
+            panel = mix(panel, 4.0 * size.x * size.y, smoothstep(5.0, 12.0, t));
+            c = mix(c * 0.7, vec3(2.2), panel);
+        }
+    } else {
+        c = floor_c;
+    }
+    // Desks, counters and car roofs stand between the window and the back.
+    if kind == WORK || kind == STORE || kind == PARKING {
+        var top = 0.75;
+        if kind == STORE {
+            top = 0.95;
+        } else if kind == PARKING {
+            top = 1.35;
+        }
+        let y = lo.y + top;
+        if drift.y < 0.0 && q.y > y {
+            let td = (y - q.y) / drift.y;
+            let at = q + drift * td;
+            if td < t && td > 1.2 && span(fract(td / 3.0 + r), 0.2, 0.65, 0.02) > 0.5 && span(fract(at.x / 2.4 + r), 0.1, 0.8, 0.02) > 0.5 {
+                c = srgb(vec3(0.24, 0.24, 0.25));
+                if kind == PARKING {
+                    c = goods(cell(vec2(at.x / 2.4 + r, td / 3.0), seed));
+                }
+                t = td;
+            }
+        }
+    }
+    // Daylight from the window falls off toward the back.
+    let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
+    return c * light * fall * INDOOR;
+}
+
+// Glass at q in a pane from lo to hi with a room behind it: dark, smooth
+// and reflective, with blinds or curtains drawn in some.
+fn glazing(
+    id: u32, pane: u32, q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, drift: vec2<f32>,
+    room_lo: vec2<f32>, room_hi: vec2<f32>, deep: f32, kind: u32, blinds: bool,
+) -> Shade {
+    let r = rnd2(id, pane);
+    let y = (q.y - lo.y) / max(hi.y - lo.y, 0.01);
+    if blinds && r > 0.6 && y > 1.0 - (r - 0.6) * 2.2 {
+        let slat = 0.9 + 0.1 * step(0.5, fract(q.y / 0.08));
+        let color = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.62, 0.60, 0.55), fract(r * 7.0))) * slat;
+        return Shade(matte(color, 0.7), vec3(0.0, 0.0, 1.0), vec3(0.0));
+    }
+    let glow = room(q, room_lo, room_hi, deep, drift, kind, pane ^ (id * 7919u));
+    return Shade(Look(srgb(vec3(0.02, 0.025, 0.03)), 0.04, 0.0, 0.6), vec3(0.0, 0.0, 1.0), glow);
+}
+
+// A window or door set into the wall: the box from lo to hi in the cell,
+// `depth` back to a frame `frame` wide holding glass divided by mullions
+// `bars` apart (0 for none), with a room behind it.
+struct Opening {
+    lo: vec2<f32>,
+    hi: vec2<f32>,
+    depth: f32,
+    frame: f32,
+    bars: vec2<f32>,
+    frame_color: vec3<f32>,
+    room_lo: vec2<f32>,
+    room_hi: vec2<f32>,
+    deep: f32,
+    room: u32,
+    blinds: bool,
+}
+
+// The view at p (cell meters) into an opening: its reveal, or the frame,
+// or the glass and the room behind.
+fn look_in(id: u32, pane: u32, o: Opening, base: Look, p: vec2<f32>, drift: vec2<f32>, w: vec2<f32>) -> Shade {
+    let tr = trace(p, o.lo, o.hi, o.depth, drift);
+    if tr.side != 0u {
+        return reveal(base, tr, o.depth);
+    }
+    let q = tr.q;
+    let fr = vec2(o.frame);
+    let inner = inbox(q, o.lo + fr, o.hi - fr, w);
+    var bar = 0.0;
+    if o.bars.x > 0.0 {
+        let k = (q.x - o.lo.x) / o.bars.x;
+        bar = max(bar, 1.0 - span(fract(k), 0.5 * o.frame / o.bars.x, 1.0 - 0.5 * o.frame / o.bars.x, w.x / o.bars.x));
+    }
+    if o.bars.y > 0.0 {
+        let k = (q.y - o.lo.y) / o.bars.y;
+        bar = max(bar, 1.0 - span(fract(k), 0.5 * o.frame / o.bars.y, 1.0 - 0.5 * o.frame / o.bars.y, w.y / o.bars.y));
+    }
+    let frame = solid(matte(o.frame_color, 0.45));
+    let g = glazing(id, pane, q, o.lo, o.hi, drift, o.room_lo, o.room_hi, o.deep, o.room, o.blinds);
+    return mixs(frame, g, inner * (1.0 - bar));
 }
 
 // What a wall looks like near and far.
 struct Facade {
-    near: Look,
+    near: Shade,
     far: Look,
 }
 
-// A wall in cell (bay, fl), at x across the bay (0 to 1) and y meters up a
-// floor h meters tall. wx and wy are half a pixel in x and in meters.
+// The glass's look from afar: dark, with the room's glow in its color.
+fn far_glass(rough: f32) -> Look {
+    return Look(srgb(vec3(0.10, 0.11, 0.12)), rough, 0.0, 0.6);
+}
+
+// A wall in cell (bay, fl), at c meters across a bay `bay` meters wide and
+// up a floor h meters tall. w is half a pixel in meters; drift is how far
+// the view moves across the wall per meter of depth.
 fn openings(
-    id: u32, kind: u32, base: Look, bay: u32, fl: u32, x: f32, y: f32, h: f32, wx: f32, wy: f32,
+    id: u32, kind: u32, base_s: Shade, bay: u32, fl: u32, c: vec2<f32>, bay_m: f32, h: f32,
+    w: vec2<f32>, drift: vec2<f32>,
 ) -> Facade {
+    let base = base_s.look;
     let r = rnd(id * 13u + 3u);
     let pane = bay * 131u + fl * 7919u;
-    let meters = bay_meters(kind);
-    let trim_x = 0.08 / meters;
-    var near = base;
+    let x = c.x / bay_m;
+    var near = base_s;
     var glass_share = 0.0;
-    var avg_glass = glass(id, 1u, 0.5);
+    var avg_glass = far_glass(0.1);
+    let trim = matte(trim_color(id, kind), 0.6);
+    let frame_c = frame_paint(rnd(id * 41u + 9u));
 
     if kind == HOUSE {
         let facade = bay / FACADE;
         let local = bay % FACADE;
-        let trim = matte(srgb(vec3(0.93, 0.92, 0.88)), 0.6);
-        var opening = false;
+        let white = matte(srgb(vec3(0.93, 0.92, 0.88)), 0.6);
+        var opened = false;
         if fl == 0u && local == 0u && rnd2(id, facade * 3u + 1u) < 0.4 {
-            // A garage door of horizontal panels.
-            let m = span(x, 0.07, 0.93, wx) * span(y, -1.0, 2.2, wy);
-            let panel = 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.08, fract(y / 0.55)));
-            near = blend(near, matte(srgb(vec3(0.88, 0.87, 0.84)) * panel, 0.6), m);
-            near = blend(near, trim, span(x, 0.05, 0.95, wx) * span(y, -1.0, 2.3, wy) - m);
-            opening = true;
+            // A garage door of horizontal panels, set in a little.
+            let lo = vec2(0.07 * bay_m, -1.0);
+            let hi = vec2(0.93 * bay_m, 2.2);
+            let tr = trace(c, lo, hi, 0.12, drift);
+            if inbox(c, lo, hi, w) > 0.5 {
+                if tr.side != 0u {
+                    near = reveal(base, tr, 0.12);
+                } else {
+                    let groove = 1.0 - smoothstep(0.0, 0.08, fract(tr.q.y / 0.55));
+                    near = Shade(matte(srgb(vec3(0.88, 0.87, 0.84)) * (1.0 - 0.18 * groove), 0.6), normalize(vec3(0.0, -0.3 * groove, 1.0)), vec3(0.0));
+                }
+            } else {
+                near = mixs(near, solid(white), inbox(c, lo - vec2(0.12, 0.0), hi + vec2(0.12, 0.12), w));
+            }
+            opened = true;
         } else if fl == 0u && local == 1u + pcg(id ^ facade) % 2u && rnd2(id, facade * 5u + 2u) < 0.6 {
-            // The front door.
-            let m = span(x, 0.37, 0.63, wx) * span(y, -1.0, 2.1, wy);
-            let door = sign_paint(rnd2(id, 77u)) * 0.8 + srgb(vec3(0.18, 0.12, 0.08)) * 0.4;
-            near = blend(near, trim, span(x, 0.37 - trim_x, 0.63 + trim_x, wx) * span(y, -1.0, 2.18, wy) - m);
-            near = blend(near, matte(door, 0.5), m);
-            opening = true;
+            // The front door, panelled, in a white casing.
+            let lo = vec2(0.37 * bay_m, -1.0);
+            let hi = vec2(0.63 * bay_m, 2.1);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let tr = trace(c, lo, hi, 0.1, drift);
+                if tr.side != 0u {
+                    near = reveal(white, tr, 0.1);
+                } else {
+                    let door = sign_paint(rnd2(id, 77u)) * 0.8 + srgb(vec3(0.18, 0.12, 0.08)) * 0.4;
+                    let dx = (tr.q.x - lo.x) / (hi.x - lo.x);
+                    let panel = inbox(vec2(fract(dx * 2.0), tr.q.y), vec2(0.18, 0.25), vec2(0.82, 1.9), w * 2.0);
+                    let lite = inbox(vec2(dx, tr.q.y), vec2(0.2, 1.45), vec2(0.8, 1.9), w);
+                    near = solid(matte(door * (1.0 - 0.15 * panel), 0.5));
+                    near = mixs(near, solid(far_glass(0.05)), lite);
+                }
+            } else {
+                near = mixs(near, solid(white), inbox(c, lo - vec2(0.12, 0.0), hi + vec2(0.12, 0.14), w));
+            }
+            opened = true;
         }
-        if !opening && rnd2(id, pane) < 0.7 {
-            let reach = 0.16 + 0.07 * r;
+        if !opened && rnd2(id, pane) < 0.7 {
+            let reach = (0.16 + 0.07 * r) * bay_m;
             let head = min(2.25, h - 0.4);
-            let m = span(x, 0.5 - reach, 0.5 + reach, wx) * span(y, 0.95, head, wy);
-            let frame = span(x, 0.5 - reach - trim_x, 0.5 + reach + trim_x, wx)
-                * span(y, 0.87, head + 0.08, wy);
-            near = blend(near, trim, frame - m);
-            near = blend(near, glass(id, pane, (y - 0.95) / (head - 0.95)), m);
+            let lo = vec2(0.5 * bay_m - reach, 0.95);
+            let hi = vec2(0.5 * bay_m + reach, head);
+            let casing = inbox(c, lo - vec2(0.09), hi + vec2(0.09), w);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let o = Opening(
+                    lo, hi, 0.1, 0.05, vec2(0.0, (hi.y - lo.y) * 0.5), srgb(vec3(0.93, 0.92, 0.88)),
+                    vec2(0.0, 0.0), vec2(bay_m, h - 0.1), 3.5, HOME, true,
+                );
+                near = look_in(id, pane, o, white, c, drift, w);
+            } else if casing > 0.0 {
+                near = mixs(near, solid(white), casing);
+            } else if rnd(id * 43u + 5u) < 0.35 {
+                // Shutters either side, in a dark paint.
+                let shutter = max(
+                    inbox(c, vec2(lo.x - 0.09 - 0.45 * reach, lo.y), vec2(lo.x - 0.11, hi.y), w),
+                    inbox(c, vec2(hi.x + 0.11, lo.y), vec2(hi.x + 0.09 + 0.45 * reach, hi.y), w),
+                );
+                let louvre = 0.85 + 0.15 * step(0.5, fract(c.y / 0.07));
+                near = mixs(near, solid(matte(sign_paint(rnd(id * 47u)) * 0.5 * louvre, 0.6)), shutter);
+            }
+            // The sill's shadow under it.
+            near.look.color *= 1.0 - 0.3 * inbox(c, lo - vec2(0.12, 0.14), vec2(hi.x + 0.12, lo.y - 0.09), w);
         }
         glass_share = 0.7 * (0.32 + 0.14 * r) * 1.3 / h;
+        avg_glass = far_glass(0.2);
     } else if kind == SHED {
         glass_share = 0.0;
     } else if kind == WAREHOUSE {
-        // Tilt-up panels with joints at the bay edges, roll-up doors and a
-        // stripe of color near the top.
-        let joint = 1.0 - span(x, 0.006, 0.994, wx);
-        near.color *= 1.0 - 0.45 * joint;
+        // Tilt-up panels with joints at the bay edges, roll-up doors, some
+        // up at a loading dock, a stripe of color near the top and a row
+        // of high windows.
+        let joint = 1.0 - span(x, 0.006, 0.994, w.x / bay_m);
+        near.look.color *= 1.0 - 0.45 * joint;
         if rnd(id * 19u + 5u) < 0.5 {
-            let stripe = span(y, h - 1.7, h - 1.3, wy);
-            near = blend(near, matte(sign_paint(rnd(id * 23u)), 0.7), stripe);
+            let stripe = span(c.y, h - 1.7, h - 1.3, w.y);
+            near = mixs(near, solid(matte(sign_paint(rnd(id * 23u)), 0.7)), stripe);
         }
+        let dock = rnd(id * 53u + 1u) < 0.5;
         if rnd2(id, bay) < 0.3 {
-            let m = span(x, 0.2, 0.8, wx) * span(y, -1.0, 4.3, wy);
-            let ribs = 1.0 - 0.2 * step(0.5, fract(y / 0.09));
-            near = blend(near, Look(srgb(vec3(0.78, 0.79, 0.80)) * ribs, 0.5, 0.3, 0.5), m);
+            var sill = -1.0;
+            if dock {
+                sill = 1.2;
+            }
+            let lo = vec2(0.2 * bay_m, sill);
+            let hi = vec2(0.8 * bay_m, sill + 4.3);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let tr = trace(c, lo, hi, 0.2, drift);
+                if tr.side != 0u {
+                    near = reveal(base, tr, 0.2);
+                } else {
+                    let rib = fract(tr.q.y / 0.09);
+                    let ribs = 1.0 - 0.2 * step(0.5, rib);
+                    near = Shade(Look(srgb(vec3(0.78, 0.79, 0.80)) * ribs, 0.5, 0.3, 0.5), normalize(vec3(0.0, 0.3 * (step(0.5, rib) - 0.5), 1.0)), vec3(0.0));
+                }
+            } else if dock {
+                // Black bumpers either side under the door, and the dock's
+                // shadow.
+                let bump = max(
+                    inbox(c, vec2(lo.x + 0.1, 0.7), vec2(lo.x + 0.35, 1.15), w),
+                    inbox(c, vec2(hi.x - 0.35, 0.7), vec2(hi.x - 0.1, 1.15), w),
+                );
+                near = mixs(near, solid(matte(srgb(vec3(0.05)), 0.8)), bump);
+                near.look.color *= 1.0 - 0.35 * inbox(c, vec2(lo.x - 0.3, -1.0), vec2(hi.x + 0.3, 1.2), w);
+            }
         } else if rnd2(id, bay + 999u) < 0.15 {
-            let m = span(x, 0.45, 0.57, wx) * span(y, -1.0, 2.1, wy);
-            near = blend(near, matte(srgb(vec3(0.35, 0.36, 0.37)), 0.6), m);
+            let lo = vec2(0.45 * bay_m, -1.0);
+            let hi = vec2(0.57 * bay_m, 2.1);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let tr = trace(c, lo, hi, 0.1, drift);
+                if tr.side != 0u {
+                    near = reveal(base, tr, 0.1);
+                } else {
+                    near = solid(matte(srgb(vec3(0.35, 0.36, 0.37)), 0.6));
+                }
+            }
+        }
+        if h > 6.5 && rnd(id * 59u + 3u) < 0.6 {
+            let lo = vec2(0.12 * bay_m, h - 2.6);
+            let hi = vec2(0.88 * bay_m, h - 2.0);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let o = Opening(lo, hi, 0.08, 0.04, vec2(1.2, 0.0), srgb(vec3(0.6, 0.6, 0.6)), vec2(0.0, 0.0), vec2(bay_m, h), 20.0, PARKING, false);
+                near = look_in(id, pane, o, base, c, drift, w);
+            }
         }
         glass_share = 0.0;
     } else if kind == GARAGE {
-        // Open floors between concrete spandrels and columns.
+        // Open floors between concrete spandrels and columns, cars and
+        // lamps inside.
         var bottom = 1.05;
         if fl == 0u && rnd2(id, bay) < 0.2 {
             bottom = -1.0;
         }
-        let m = span(x, 0.04, 0.96, wx) * span(y, bottom, h - 0.3, wy);
-        let depth = smoothstep(h - 0.9, h - 0.3, y);
-        let inside = srgb(vec3(0.05, 0.05, 0.05)) + srgb(vec3(0.16, 0.16, 0.15)) * depth;
-        near = blend(near, matte(inside, 0.9), m);
+        let lo = vec2(0.04 * bay_m, bottom);
+        let hi = vec2(0.96 * bay_m, h - 0.3);
+        if inbox(c, lo, hi, w) > 0.5 {
+            let tr = trace(c, lo, hi, 0.3, drift);
+            if tr.side != 0u {
+                near = reveal(base, tr, 0.3);
+            } else {
+                let glow = room(tr.q, vec2(-20.0, 0.0), vec2(bay_m + 20.0, h - 0.4), 12.0, drift, PARKING, id + bay * 7u);
+                near = Shade(Look(srgb(vec3(0.03)), 0.9, 0.0, 0.3), vec3(0.0, 0.0, 1.0), glow * 1.6);
+            }
+        }
         avg_glass = matte(srgb(vec3(0.07, 0.07, 0.07)), 0.9);
         glass_share = 0.92 * (h - 1.35) / h;
     } else if fl == 0u && kind != APARTMENT {
         // Storefronts or a lobby on the ground floor.
         let lobby = kind == OFFICE || kind == TOWER;
-        let pilaster = 1.0 - span(x, 0.05, 0.95, wx);
         var sill = 0.45;
         var head = h - 1.25;
         if lobby {
@@ -341,71 +727,188 @@ fn openings(
             head = h - 0.6;
         }
         let door = rnd2(id, bay * 3u + 9u) < 0.3;
-        var m = span(x, 0.05, 0.95, wx) * span(y, sill, head, wy);
-        if door {
-            m = max(m, span(x, 0.38, 0.62, wx) * span(y, -1.0, head, wy));
-        }
-        var mullion = 1.0 - span(fract(x * 3.0), 0.03, 0.97, wx * 3.0);
-        if !lobby {
-            mullion = 1.0 - span(abs(x - 0.5), 0.012, 2.0, wx);
-        }
-        let frame = matte(srgb(vec3(0.16, 0.16, 0.17)), 0.4);
-        let shop = Look(srgb(vec3(0.20, 0.19, 0.17)) * (0.7 + 0.6 * rnd2(id, pane)), 0.05, 0.0, 0.6);
-        near = blend(near, matte(srgb(vec3(0.14, 0.14, 0.15)), 0.5), (1.0 - pilaster) * span(y, -1.0, sill, wy));
-        near = blend(near, blend(shop, frame, mullion), m);
-        if !lobby {
-            let s = rnd2(id, bay * 5u + 4u);
-            let band = span(y, head + 0.1, h - 0.35, wy) * (1.0 - pilaster);
-            if s < 0.55 {
-                near = blend(near, matte(sign_paint(s / 0.55), 0.5), band);
+        let pier = 0.05 * bay_m;
+        let dark = matte(srgb(vec3(0.14, 0.14, 0.15)), 0.5);
+        if lobby {
+            // Glass set back behind the columns, a transom bar across it.
+            let lo = vec2(pier, 0.0);
+            let hi = vec2(bay_m - pier, head);
+            if inbox(c, lo, hi, w) > 0.5 {
+                let o = Opening(
+                    lo, hi, 0.6, 0.05, vec2((hi.x - lo.x) / 3.0, 0.0), frame_c,
+                    vec2(-4.0, 0.0), vec2(bay_m + 4.0, h + 1.0), 9.0, LOBBY, false,
+                );
+                let tr = trace(c, lo, hi, 0.6, drift);
+                near = look_in(id, pane, o, base, c, drift, w);
+                if tr.side == 0u {
+                    // The transom bar, and doors where there are doors.
+                    near = mixs(near, solid(matte(frame_c, 0.45)), span(tr.q.y, 2.9, 3.0, w.y));
+                    if door {
+                        let d = inbox(tr.q, vec2(0.3 * bay_m, 0.0), vec2(0.7 * bay_m, 2.6), w);
+                        let leaf = 1.0 - span(abs(tr.q.x - 0.5 * bay_m), 0.03, 2.0, w.x);
+                        near = mixs(near, solid(matte(frame_c, 0.45)), d * max(leaf, 1.0 - inbox(tr.q, vec2(0.3 * bay_m + 0.08, 0.1), vec2(0.7 * bay_m - 0.08, 2.5), w)));
+                    }
+                }
             }
+            avg_glass = far_glass(0.1);
+            glass_share = 0.85;
+        } else {
+            // A shopfront: piers, a tiled base, display windows and a
+            // transom over them, set into a recessed entry where there is a
+            // door, and a fascia above.
+            let transom = head - 0.5;
+            let tile = matte(srgb(mix(vec3(0.16, 0.16, 0.17), vec3(0.42, 0.20, 0.16), step(0.6, rnd(id * 61u + 4u)))), 0.3);
+            if c.y < sill && c.x > pier && c.x < bay_m - pier {
+                near = solid(tile);
+            }
+            var lo = vec2(pier, sill);
+            var hi = vec2(bay_m - pier, head);
+            var depth = 0.15;
+            let entry_lo = vec2(0.5 * bay_m - 0.8, 0.0);
+            let entry_hi = vec2(0.5 * bay_m + 0.8, transom);
+            if door && inbox(c, entry_lo, entry_hi, w) > 0.5 {
+                lo = entry_lo;
+                hi = entry_hi;
+                depth = 1.2;
+            }
+            if inbox(c, lo, hi, w) > 0.5 {
+                let tr = trace(c, lo, hi, depth, drift);
+                if tr.side == 1u || tr.side == 2u {
+                    // The sides of an entry are display glass too.
+                    if depth > 1.0 {
+                        let g = glazing(id, pane + 3u, vec2(tr.t, tr.q.y), lo, hi, vec2(drift.x, drift.y), vec2(0.0, 0.0), vec2(4.0, h), 4.0, STORE, false);
+                        near = mixs(g, solid(matte(frame_c, 0.45)), 1.0 - span(tr.q.y, 0.45, transom, w.y));
+                        near.n = side_normal(tr.side);
+                    } else {
+                        near = reveal(base, tr, depth);
+                    }
+                } else if tr.side == 4u {
+                    near = reveal(tile, tr, depth);
+                } else if tr.side != 0u {
+                    near = reveal(base, tr, depth);
+                } else if depth > 1.0 {
+                    // The door at the back of the entry: glass in a frame.
+                    let d = inbox(tr.q, vec2(0.5 * bay_m - 0.5, 0.0), vec2(0.5 * bay_m + 0.5, 2.3), w);
+                    let pane_in = inbox(tr.q, vec2(0.5 * bay_m - 0.4, 0.15), vec2(0.5 * bay_m + 0.4, 2.2), w);
+                    let o = Opening(
+                        lo, hi, 0.0, 0.06, vec2(0.0, 0.0), frame_c,
+                        vec2(-2.0, 0.0), vec2(bay_m + 2.0, h - 0.6), 8.0, STORE, false,
+                    );
+                    let g = look_in(id, pane, o, base, tr.q, drift, w);
+                    near = mixs(g, solid(matte(frame_c, 0.45)), d * (1.0 - pane_in));
+                    near.look.color *= 0.75;
+                } else {
+                    var bars = vec2(0.0, transom - sill);
+                    if bay_m > 3.2 {
+                        bars.x = (hi.x - lo.x) / 2.0;
+                    }
+                    let o = Opening(
+                        lo, hi, 0.0, 0.06, bars, frame_c,
+                        vec2(-2.0, 0.0), vec2(bay_m + 2.0, h - 0.6), 8.0, STORE, false,
+                    );
+                    near = look_in(id, pane, o, base, tr.q, drift, w);
+                    // Paper or blinds in the transom of some shops.
+                    if tr.q.y > transom + 0.06 && rnd2(id, bay * 5u + 1u) < 0.4 {
+                        near = mixs(near, solid(matte(srgb(vec3(0.80, 0.78, 0.72)), 0.8)), 0.85);
+                    }
+                }
+            }
+            // The fascia over the shopfront, and its shadow line.
+            let fascia = span(c.y, head + 0.1, h - 0.35, w.y) * span(c.x, pier, bay_m - pier, w.x);
+            near = mixs(near, solid(Look(trim.color * 0.92, 0.6, 0.0, 0.5)), fascia);
+            near.look.color *= 1.0 - 0.3 * span(c.y, h - 0.45, h - 0.35, w.y);
+            avg_glass = far_glass(0.1);
         }
-        avg_glass = shop;
         glass_share = 0.85 * (head - sill) / h;
     } else if kind == TOWER && r < 0.75 {
-        // Curtain wall: vision glass over spandrel panels, mullions at bays.
+        // Curtain wall: vision glass over spandrel panels, mullions standing
+        // proud at the bays, each pane a little out of true.
         let tint = glass_tint(rnd(id * 29u + 1u));
         let spandrel = Look(tint * 0.45, 0.12, 0.7, 0.8);
-        let vision = Look(tint * 0.6, 0.03, 0.8, 1.0);
-        let m = span(x, 0.025, 0.975, wx) * span(y, 1.0, h - 0.1, wy);
         let mullion = matte(srgb(vec3(0.55, 0.56, 0.57)), 0.35);
-        near = blend(blend(mullion, spandrel, span(x, 0.025, 0.975, wx)), vision, m);
-        avg_glass = vision;
-        glass_share = 0.7;
-        return Facade(near, blend(spandrel, vision, glass_share));
+        let lo = vec2(0.025 * bay_m, 1.0);
+        let hi = vec2(0.975 * bay_m, h - 0.1);
+        let wobble = vec3(rnd2(id, pane) - 0.5, rnd2(id, pane + 1u) - 0.5, 0.0) * 0.04;
+        if inbox(c, vec2(lo.x, -1.0), vec2(hi.x, h + 1.0), w) > 0.5 {
+            let tr = trace(c, vec2(lo.x, -1.0), vec2(hi.x, h + 1.0), 0.08, drift);
+            if tr.side != 0u {
+                near = Shade(mullion, side_normal(tr.side), vec3(0.0));
+            } else if tr.q.y > lo.y && tr.q.y < hi.y {
+                let glow = room(tr.q, vec2(-6.0, 0.0), vec2(bay_m + 6.0, h - 0.6), 10.0, drift, WORK, pane ^ id);
+                near = Shade(Look(tint * 0.5, 0.03, 0.55, 1.0), normalize(vec3(wobble.xy, 1.0)), glow * 0.35);
+            } else {
+                near = Shade(spandrel, normalize(vec3(wobble.xy * 0.5, 1.0)), vec3(0.0));
+            }
+        } else {
+            near = solid(mullion);
+        }
+        let vision = Look(tint * 0.5, 0.03, 0.55, 1.0);
+        return Facade(near, blend(spandrel, vision, 0.7));
     } else if kind == OFFICE && r < 0.5 {
         // Ribbon windows with mullions every half bay.
-        let m = span(fract(x * 2.0), 0.02, 0.98, wx * 2.0) * span(y, 0.9, h - 0.5, wy);
-        let band = span(y, 0.9, h - 0.5, wy);
-        let frame = matte(srgb(vec3(0.3, 0.31, 0.32)), 0.4);
-        let g = Look(glass_tint(rnd(id * 29u + 1u)) * 0.45, 0.04, 0.6, 1.0);
-        near = blend(near, blend(frame, g, m), band);
-        avg_glass = g;
+        let lo = vec2(-1.0, 0.9);
+        let hi = vec2(bay_m + 1.0, h - 0.5);
+        if c.y > lo.y && c.y < hi.y {
+            let tint = glass_tint(rnd(id * 29u + 1u));
+            let tr = trace(c, lo, hi, 0.12, drift);
+            if tr.side != 0u {
+                near = reveal(base, tr, 0.12);
+            } else {
+                let bar = 1.0 - span(fract(tr.q.x / bay_m * 2.0), 0.02, 0.98, w.x * 2.0 / bay_m);
+                let glow = room(tr.q, vec2(-4.0, -0.9), vec2(bay_m + 4.0, h - 1.4), 9.0, drift, WORK, pane ^ id);
+                let g = Shade(Look(tint * 0.3, 0.04, 0.3, 0.9), vec3(0.0, 0.0, 1.0), glow);
+                near = mixs(g, solid(matte(srgb(vec3(0.3, 0.31, 0.32)), 0.4)), bar);
+            }
+        }
+        avg_glass = Look(glass_tint(rnd(id * 29u + 1u)) * 0.45, 0.04, 0.6, 1.0);
         glass_share = (h - 1.4) / h;
     } else {
-        // Punched windows, one or two to a bay.
+        // Punched windows, one or two to a bay, set into the wall with a
+        // sill under each.
         var n = 1.0;
         if kind != TOWER && kind != OFFICE && rnd(id * 31u + 7u) < 0.45 {
             n = 2.0;
         }
-        let sub = fract(x * n);
-        let reach = (0.2 + 0.1 * r) * mix(1.0, 1.4, n - 1.0);
+        let sub_m = bay_m / n;
+        let k = floor(x * n);
+        let sx = c.x - k * sub_m;
+        let reach = (0.2 + 0.1 * r) * mix(1.0, 1.4, n - 1.0) * sub_m;
         let sill = 0.85;
         let head = min(sill + 1.5 + 0.4 * r, h - 0.45);
-        let m = span(sub, 0.5 - reach, 0.5 + reach, wx * n) * span(y, sill, head, wy);
-        let edge = 0.06 * n / meters;
-        let frame = span(sub, 0.5 - reach - edge, 0.5 + reach + edge, wx * n)
-            * span(y, sill - 0.06, head + 0.06, wy);
-        var trim = matte(srgb(vec3(0.14, 0.14, 0.15)), 0.5);
+        let lo = vec2(0.5 * sub_m - reach, sill);
+        let hi = vec2(0.5 * sub_m + reach, head);
+        let edge = 0.06;
+        var window_trim = matte(srgb(vec3(0.14, 0.14, 0.15)), 0.5);
         if rnd(id * 37u + 2u) < 0.4 {
-            trim = matte(srgb(vec3(0.90, 0.89, 0.86)), 0.6);
+            window_trim = matte(srgb(vec3(0.90, 0.89, 0.86)), 0.6);
         }
-        near = blend(near, trim, frame - m);
-        // The head's shadow inside the reveal.
-        let g = glass(id, pane + u32(floor(x * n)), (y - sill) / (head - sill));
-        let lintel = 1.0 - 0.5 * smoothstep(head - 0.25, head, y);
-        near = blend(near, Look(g.color * lintel, g.rough, g.metal, g.refl), m);
-        glass_share = 2.0 * reach * (head - sill) / h;
+        let p = vec2(sx, c.y);
+        if inbox(p, lo, hi, w) > 0.5 {
+            var depth = 0.18;
+            var room_kind = HOME;
+            if kind == OFFICE || kind == TOWER {
+                room_kind = WORK;
+            }
+            if is_brick(id, kind) {
+                depth = 0.24;
+            }
+            let o = Opening(
+                lo, hi, depth, edge, vec2(0.0, 0.0), window_trim.color,
+                vec2(-0.5 * sub_m, 0.0), vec2(1.5 * sub_m, h - 0.2), 4.5, room_kind, true,
+            );
+            near = look_in(id, pane + u32(k), o, base, p, drift, w);
+        } else {
+            // The sill, lit on top, and its shadow under it.
+            let s = inbox(p, vec2(lo.x - 0.07, sill - 0.07), vec2(hi.x + 0.07, sill), w);
+            near = mixs(near, Shade(trim, vec3(0.0, 0.5, 0.86), vec3(0.0)), s);
+            near.look.color *= 1.0 - 0.35 * inbox(p, vec2(lo.x - 0.07, sill - 0.2), vec2(hi.x + 0.07, sill - 0.07), w) * (1.0 - smoothstep(sill - 0.2, sill - 0.07, c.y));
+            // A lintel over brick openings.
+            if is_brick(id, kind) {
+                near = mixs(near, solid(trim), inbox(p, vec2(lo.x - 0.05, head), vec2(hi.x + 0.05, head + 0.18), w));
+            }
+        }
+        glass_share = 2.0 * reach * (head - sill) / (sub_m * h);
+        avg_glass = far_glass(0.15);
     }
     return Facade(near, blend(base, avg_glass, glass_share));
 }
@@ -427,19 +930,22 @@ fn above(id: u32, kind: u32, base: Look, d: f32, wy: f32) -> Look {
     return base;
 }
 
-fn wall(id: u32, uv: vec2<f32>, du: f32, dv: f32, floor_h: f32, ground_h: f32, top: f32) -> Look {
+fn wall(
+    id: u32, uv: vec2<f32>, du: f32, dv: f32, bay_m: f32, floor_h: f32, ground_h: f32, top: f32,
+    view: vec3<f32>,
+) -> Shade {
     let kind = id / 256u;
     let v = uv.y;
-    let p = vec2(uv.x * bay_meters(kind), v);
+    let p = vec2(uv.x * bay_m, v);
     var base = wall_material(id, kind, p, dv);
     // Splash and grime darken the foot of the wall.
-    base.color *= mix(0.8, 1.0, smoothstep(0.0, 2.0, v));
+    base.look.color *= mix(0.8, 1.0, smoothstep(0.0, 2.0, v));
     if v < 0.0 {
         // The foundation, where the ground falls away.
-        return matte(srgb(vec3(0.52, 0.51, 0.49)) * (0.9 + 0.2 * noise(p * 2.0, id)), 0.9);
+        return solid(matte(srgb(vec3(0.52, 0.51, 0.49)) * (0.9 + 0.2 * noise(p * 2.0, id)), 0.9));
     }
     if v >= top {
-        return above(id, kind, base, v - top, 0.5 * dv);
+        return Shade(above(id, kind, base.look, v - top, 0.5 * dv), base.n, vec3(0.0));
     }
     var fl = 0u;
     var y = v;
@@ -450,16 +956,50 @@ fn wall(id: u32, uv: vec2<f32>, du: f32, dv: f32, floor_h: f32, ground_h: f32, t
         y = v - ground_h - k * floor_h;
         h = floor_h;
     }
-    let wx = max(0.5 * du, 1e-4);
-    let wy = max(0.5 * dv, 1e-4);
-    let f = openings(id, kind, base, u32(floor(uv.x)), fl, fract(uv.x), y, h, wx, wy);
     // Pixels per window, across and up: below a few, show the average.
     let px = min(1.0 / max(du, 1e-6), h / max(dv, 1e-6));
-    return blend(f.far, f.near, smoothstep(3.0, 9.0, px));
+    let w = vec2(max(0.5 * du * bay_m, 1e-4), max(0.5 * dv, 1e-4));
+    // Seen edge on, recesses would smear across the wall.
+    let drift = -view.xy / max(view.z, 0.25);
+    let c = vec2(fract(uv.x) * bay_m, y);
+    if px < 3.0 {
+        let f = openings_far(id, kind, base.look, h);
+        return Shade(f, base.n, vec3(0.0));
+    }
+    let f = openings(id, kind, base, u32(floor(uv.x)), fl, c, bay_m, h, w, drift);
+    return mixs(solid(f.far), f.near, smoothstep(3.0, 9.0, px));
 }
 
-// A pitched roof: asphalt shingles, or clay tile in barrel courses. uv is
-// meters along the eaves and up the slope.
+// A wall's average from afar, as openings gives it, without working out
+// the openings.
+fn openings_far(id: u32, kind: u32, base: Look, h: f32) -> Look {
+    let r = rnd(id * 13u + 3u);
+    if kind == SHED || kind == WAREHOUSE {
+        return base;
+    }
+    if kind == HOUSE {
+        return blend(base, far_glass(0.2), 0.7 * (0.32 + 0.14 * r) * 1.3 / h);
+    }
+    if kind == GARAGE {
+        return blend(base, matte(srgb(vec3(0.07)), 0.9), 0.92 * (h - 1.35) / h);
+    }
+    if kind == TOWER && r < 0.75 {
+        let tint = glass_tint(rnd(id * 29u + 1u));
+        return blend(Look(tint * 0.45, 0.12, 0.7, 0.8), Look(tint * 0.5, 0.03, 0.55, 1.0), 0.7);
+    }
+    if kind == OFFICE && r < 0.5 {
+        let g = Look(glass_tint(rnd(id * 29u + 1u)) * 0.45, 0.04, 0.6, 1.0);
+        return blend(base, g, (h - 1.4) / h);
+    }
+    var n = 1.0;
+    if kind != TOWER && kind != OFFICE && rnd(id * 31u + 7u) < 0.45 {
+        n = 2.0;
+    }
+    let reach = (0.2 + 0.1 * r) * mix(1.0, 1.4, n - 1.0);
+    let head = min(0.85 + 1.5 + 0.4 * r, h - 0.45);
+    return blend(base, far_glass(0.15), 2.0 * reach * (head - 0.85) / h);
+}
+
 // Clay tile in barrel courses of a color; uv as for a pitched roof.
 fn clay(color: vec3<f32>, uv: vec2<f32>, seed: u32, du: f32, dv: f32) -> Look {
     let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
@@ -470,6 +1010,8 @@ fn clay(color: vec3<f32>, uv: vec2<f32>, seed: u32, du: f32, dv: f32) -> Look {
     return matte(color * shade * mottle, 0.75);
 }
 
+// A pitched roof: asphalt shingles, or clay tile in barrel courses. uv is
+// meters along the eaves and up the slope.
 fn roof(id: u32, uv: vec2<f32>, du: f32, dv: f32) -> Look {
     let r = rnd(id * 29u + 3u);
     let fade = 1.0 - smoothstep(0.02, 0.06, max(du, dv));
@@ -540,9 +1082,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Derivatives only in uniform control flow, so here.
     let du = fwidth(in.uv.x);
     let dv = fwidth(in.uv.y);
-    let id = u32(round(in.color.r));
+    var id = u32(round(in.color.r));
     let surface = i32(round(-min(in.color.g, 0.0)));
+    // The facade's frame: along the wall as uv.x runs, up, and out.
+    let n = normalize(in.world_normal);
+    let along = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-6, 0.0, 0.0));
+    let up = cross(n, along);
     var look: Look;
+    var shade_n = vec3(0.0, 0.0, 1.0);
+    var glow = vec3(0.0);
     if surface == ROOF {
         look = roof(id, in.uv, du, dv);
     } else if surface == DECK {
@@ -560,14 +1108,30 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = stucco(paint(in.color.r, 0.0, 0.0).color, p, id, dv);
     } else if surface == PLAIN {
         let kind = id / 256u;
-        look = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
+        let s = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
+        look = s.look;
+        shade_n = s.n;
     } else {
-        look = wall(id, in.uv, du, dv, in.color.g, in.color.b, in.color.a);
+        // Meters per bay on this facade, given with the building's number.
+        var bay_m = bay_meters((id % BAYS) / 256u);
+        if id >= BAYS {
+            bay_m = f32(id / BAYS) / 8.0;
+        }
+        id = id % BAYS;
+        let view_f = vec3(dot(pbr.V, along), dot(pbr.V, up), dot(pbr.V, n));
+        let s = wall(id, in.uv, du, dv, bay_m, in.color.g, in.color.b, in.color.a, view_f);
+        look = s.look;
+        shade_n = s.n;
+        glow = s.glow;
     }
     pbr.material.base_color = vec4(look.color * ALBEDO, 1.0);
     pbr.material.perceptual_roughness = look.rough;
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
+    pbr.material.emissive = vec4(glow, 0.0);
+    if surface == 0 || surface == PLAIN {
+        pbr.N = normalize(along * shade_n.x + up * shade_n.y + n * shade_n.z);
+    }
     // Bevy works the ambient occlusion out from the base color times the
     // vertex color, which here holds the surface's numbers, not a color: it
     // left red unshaded and green shaded, tinting the shade pink. Work it
