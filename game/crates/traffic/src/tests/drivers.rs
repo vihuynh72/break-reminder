@@ -269,6 +269,61 @@ fn two_way_stop_lets_the_major_road_flow() {
     assert_eq!(waited.map(|(_, n)| n), Some(3), "crossed before the gap");
 }
 
+#[test]
+fn a_stop_sign_waits_for_the_player_on_the_major_road() {
+    // The two-way stop above, with the player driving east through it at
+    // 11 m/s and a car waiting at the stop line to cross its path.
+    let mut g = grid_city(2);
+    let node = 4;
+    g.nodes[node].control = Control::Stop;
+    for k in 0..g.connections.len() {
+        let c = &g.connections[k];
+        let p = &g.lanes[c.from as usize].path;
+        let north_south = (p[1] - p[0]).x.abs() < 1.0;
+        g.connections[k].stop = c.node as usize == node && north_south;
+    }
+    let mut sim = manual(g);
+    let g = sim.net.g.clone();
+    let lanes = sim.net.node_in[node].clone();
+    let heading =
+        |l: LaneId| flat(g.lanes[l as usize].path[1] - g.lanes[l as usize].path[0]).normalize();
+    let east = *lanes.iter().find(|&&l| heading(l).x > 0.9).unwrap();
+    let south = *lanes.iter().find(|&&l| heading(l).y > 0.9).unwrap();
+    let minor = *g.lanes[south as usize]
+        .outgoing
+        .iter()
+        .find(|&&c| g.connections[c as usize].turn == Turn::Straight)
+        .unwrap();
+    let len = sim.net.len(Edge::Lane(east));
+    let line = sim.net.len(Edge::Lane(south)) - 3.0;
+    let waiting = place(&mut sim, south, line, 0.0, calm(), Some(minor));
+    let (start, dir) = sim.net.at(Edge::Lane(east), len - 40.0);
+    let speed = 11.0;
+    let player_at = |t: f64| PlayerObs {
+        pos: start + dir * speed * t,
+        vel: dir * speed,
+        yaw: (-dir.x).atan2(-dir.z),
+        half_extents: DVec3::new(0.9, 0.65, 2.26),
+        ..Default::default()
+    };
+    // The minor road's path, where the player's crosses it.
+    let across = g.connections[minor as usize].path[g.connections[minor as usize].path.len() / 2];
+    let passed = (flat(across - start).dot(flat(dir)) + 2.26 + 1.0) / speed;
+    let mut entered = None;
+    for k in 0..(12.0 / DT) as usize {
+        let t = k as f64 * DT;
+        sim.step(DT, t, HOUR, &player_at(t));
+        if car(&sim, waiting).d.edge == Edge::Conn(minor) && entered.is_none() {
+            entered = Some(t);
+        }
+    }
+    let entered = entered.expect("the car crosses once the player has passed");
+    assert!(
+        entered > passed,
+        "crossed at {entered:.2} s, the player passed at {passed:.2} s"
+    );
+}
+
 /// A car driving to the end of the two-lane road, a dead end, with the
 /// player facing west at `x`. Returns, for each second, whether the car is
 /// still there and how far it is from the end.

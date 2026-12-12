@@ -1,13 +1,20 @@
 //! Who goes first: arrival order among cars at stop signs, and gaps in
 //! traffic that has priority.
 
+use crate::net::flat;
 use crate::signals::room_for;
 use crate::sim::TrafficSim;
 use crate::vehicle::{Cause, Edge, Vehicle};
+use glam::DVec2;
 use pitstop_map::graph::{ConnId, Control, LaneId, Light};
 
 /// Cars further than this from their line are not about to cross it.
 const NEAR: f64 = 80.0;
+/// A driver about to cross the player's way looks this far ahead, s, and
+/// waits while the player's car will pass this close to its path, m, past
+/// the car's half length.
+const LOOK_AHEAD: f64 = 8.0;
+const REACH: f64 = 2.0;
 
 impl TrafficSim {
     /// Whether other drivers' right of way lets car `i` take connection `c`
@@ -27,10 +34,42 @@ impl TrafficSim {
         // Traffic that must stop itself waits its turn instead.
         let gap =
             |&p: &ConnId| g.connections[p as usize].stop || self.gap_in(p, control, t, accept);
-        if !conn.yields_to.iter().all(gap) {
+        if !conn.yields_to.iter().all(gap) || self.player_coming(i, c, accept) {
             return false;
         }
         !conn.stop || (self.first_to_stop(i, c) && self.net.conflicts[c as usize].iter().all(gap))
+    }
+
+    /// Whether the player's car, holding its course and speed, comes within
+    /// reach of connection `c` in the next `within` seconds, unless it is
+    /// following car `i` in. A driver leaves it the same gap as a car.
+    fn player_coming(&self, i: usize, c: ConnId, within: f64) -> bool {
+        let p = &self.player;
+        let (at, vel) = (flat(p.pos), flat(p.vel));
+        let speed = vel.length();
+        if speed < 1.0 {
+            return false;
+        }
+        let v = &self.vehicles[i];
+        let fwd = DVec2::new(-v.yaw.sin(), -v.yaw.cos());
+        let rel = flat(p.pos - v.pos);
+        if rel.dot(fwd) < 0.0 && rel.perp_dot(fwd).abs() < 2.5 && vel.dot(fwd) > 0.85 * speed {
+            return false;
+        }
+        let path: Vec<DVec2> = self.net.g.connections[c as usize]
+            .path
+            .iter()
+            .map(|&q| flat(q))
+            .collect();
+        let reach = p.half_extents.z + REACH;
+        let near = |q: DVec2| {
+            path.windows(2).any(|w| {
+                let d = w[1] - w[0];
+                let k = ((q - w[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                q.distance(w[0] + d * k) < reach
+            })
+        };
+        (0..=(within.min(LOOK_AHEAD) / 0.25) as usize).any(|k| near(at + vel * (k as f64 * 0.25)))
     }
 
     /// Among cars stopped at a node, one that stopped earlier and is free to
