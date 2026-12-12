@@ -20,11 +20,12 @@
 //! and colour only.
 
 use super::kit::{circle, dir, rect, stations, Finish, Kit};
-use super::trim::{bold, door};
+use super::trim::{bold, door, mullions};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
 
+/// The south range, the drum, the tower, the east wing and the balcony.
 pub const ENGINEERING: Landmark = Landmark {
     name: "Charles W. Davidson College of Engineering",
     // The middle of the map's outline, in the courtyard.
@@ -32,6 +33,17 @@ pub const ENGINEERING: Landmark = Landmark {
     replaces: &[Replace::Named("Charles W. Davidson College of Engineering")],
     bounds: [[-112.0, -1.5, -109.0], [49.0, 26.0, 56.0]],
     build,
+};
+
+/// The ranges round the courtyard along San Fernando Street and the
+/// paseo: a second landmark measured from the same point, for the
+/// triangles their windows take.
+pub const ENGINEERING_NORTH: Landmark = Landmark {
+    name: "Engineering Building, north ranges",
+    at: ENGINEERING.at,
+    replaces: &[Replace::Named("Charles W. Davidson College of Engineering")],
+    bounds: [[-110.0, -1.5, -109.0], [30.0, 18.0, 24.0]],
+    build: ranges,
 };
 
 /// Pinkish-beige square tile, painted cooler than it is because the sun
@@ -51,6 +63,8 @@ const GREEN: Finish = Finish::Paint(0x5E8C84, 0.1, 0.6);
 const DARK_GLASS: Finish = Finish::Paint(0x2B3438, 0.1, 0.7);
 const WHITE: Finish = Finish::Paint(0xECECE8, 0.6, 0.0);
 const INK: Finish = Finish::Paint(0x55504C, 0.4, 0.3);
+/// The window frames.
+const FRAME: Finish = Finish::Paint(0xC8CACA, 0.4, 0.5);
 /// The balcony's glass rail.
 const RAIL: Finish = Finish::Paint(0x8FA4A8, 0.1, 0.5);
 const ROOF: Finish = Finish::Deck(3);
@@ -91,7 +105,9 @@ fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
 }
 
 fn build(kit: &mut Kit) {
-    ranges(kit);
+    let wing = block([10.3, 42.0], [-75.4, -11.1]);
+    kit.body.extrude(&wing, 0.0, 20.1, TILE, ROOF);
+    kit.solid(&wing);
     south(kit);
     drum(kit);
     balcony(kit);
@@ -111,8 +127,6 @@ fn ranges(kit: &mut Kit) {
         // of it.
         ([-5.3, 10.4], [-50.8, -19.9], 4.9, PLASTER),
         ([-5.7, 10.3], [-68.0, -50.8], RANGE_TOP, PLASTER),
-        // The east wing, tiled.
-        ([10.3, 42.0], [-75.4, -11.1], 20.1, TILE),
         // The stair towers on the north face.
         ([16.9, 23.2], [-100.6, -96.8], 16.6, TILE),
         ([35.3, 41.5], [-89.2, -81.8], 15.5, TILE),
@@ -121,10 +135,17 @@ fn ranges(kit: &mut Kit) {
         kit.body.extrude(&outline, 0.0, top, walls, ROOF);
         kit.solid(&outline);
     }
-    // Bands of windows on each floor of the north face and the west face.
-    let b = &mut kit.body;
+    // Bands of windows on each floor of the north face and the west face,
+    // with mullions.
     for sill in RANGE_FLOORS {
         let head = sill + 2.2;
+        for side in [
+            [[-64.5, -97.7], [40.4, -97.7]],
+            [[-66.8, -66.5], [-66.8, -15.0]],
+        ] {
+            mullions(&mut kit.fine, side.map(g), [sill, head], 3.0, FRAME);
+        }
+        let b = &mut kit.body;
         b.extrude(
             &block([-64.5, 40.4], [-97.8, -97.62]),
             sill,
