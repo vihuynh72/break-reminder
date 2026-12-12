@@ -5,7 +5,7 @@
 //! is open the keys type instead of driving, and the car rolls on.
 
 use super::places::{Kind, Places};
-use super::{choose, Nav, RoadWays};
+use super::{choose, Nav, RoadWays, LANDMARK};
 use crate::car::{Lanes, Player};
 use crate::hud::{tabular, BOLD};
 use crate::street_names::{distance, neighborhood};
@@ -346,6 +346,7 @@ fn badge(kind: Kind) -> (Color, &'static str) {
         Kind::Water => (Color::srgb(0.35, 0.62, 0.95), "W"),
         Kind::Parking => (Color::srgb(0.5, 0.55, 0.62), "P"),
         Kind::Neighborhood => (Color::srgb(0.78, 0.6, 0.95), "N"),
+        Kind::Landmark => (LANDMARK, "L"),
     }
 }
 

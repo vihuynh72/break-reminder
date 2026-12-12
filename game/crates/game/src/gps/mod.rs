@@ -2,8 +2,9 @@
 //! corner such as "1st and Santa Clara", a building, a park or a
 //! neighborhood, or pick a suggestion, and the quickest route there shows
 //! on the road ahead and on the mini-map, with the next turn over its
-//! intersection and above the map, and a beam of light over the place.
-//! Leaving the route plans a new one; Command-Delete ends it.
+//! intersection, across the top as it nears and above the map, and a beam
+//! of light over the place. Leaving the route plans a new one;
+//! Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
@@ -11,6 +12,7 @@
 mod guide;
 mod panel;
 pub mod places;
+mod prompt;
 mod road;
 mod search;
 
@@ -48,6 +50,8 @@ const RECENT: usize = 3;
 /// red, on the map and in the world.
 pub const ROUTE: Color = Color::srgb(0.16, 0.5, 1.0);
 pub const GOAL: Color = Color::srgb(1.0, 0.32, 0.36);
+/// The landmarks' gold, on the maps and in the lists.
+pub const LANDMARK: Color = Color::srgb(1.0, 0.78, 0.26);
 
 pub struct GpsPlugin(pub Arc<dyn WorldSource>);
 
@@ -74,6 +78,7 @@ impl Plugin for GpsPlugin {
                     panel::spawn.after(crate::minimap::spawn),
                     beam_setup,
                     road::spawn,
+                    prompt::spawn,
                 ),
             )
             .add_systems(PreUpdate, search::keys.after(InputSystems))
@@ -87,6 +92,7 @@ impl Plugin for GpsPlugin {
                     search::refresh,
                     search::show,
                     panel::show,
+                    prompt::show,
                     beam,
                     road::band,
                     road::sign,
@@ -121,7 +127,8 @@ pub fn load(source: &dyn WorldSource) -> Places {
     let tiles = (a.0..=b.0)
         .flat_map(|tx| (a.1..=b.1).map(move |tz| (tx, tz)))
         .filter_map(|(tx, tz)| source.tile(tx, tz));
-    Places::build(&graph, &source.neighborhoods(), tiles)
+    let landmarks: Vec<_> = crate::world::landmarks::sights().collect();
+    Places::build(&graph, &source.neighborhoods(), tiles, &landmarks)
 }
 
 #[derive(Resource, Default)]

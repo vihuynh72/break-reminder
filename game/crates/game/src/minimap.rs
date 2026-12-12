@@ -10,7 +10,7 @@
 //! the frame's edge points the way when the destination is off the map.
 
 use crate::car::Player;
-use crate::gps::{Nav, GOAL, ROUTE};
+use crate::gps::{Nav, GOAL, LANDMARK, ROUTE};
 use crate::route;
 use crate::world::{Roads, TileId, Tiles};
 use bevy::{
@@ -69,6 +69,7 @@ const LAYER: usize = 1;
 const Z_BUILDING: f32 = 1.0;
 const Z_RAILWAY: f32 = 1.5;
 const Z_LIGHT_RAIL: f32 = 2.95;
+const Z_SIGHT: f32 = 4.0;
 const Z_ROUTE: f32 = 5.0;
 const Z_SIGNAL: f32 = 6.0;
 const Z_GOAL: f32 = 7.0;
@@ -81,6 +82,8 @@ const Z_BRIDGE: f32 = 1.0;
 const ROUTE_WIDTH: f32 = 9.0;
 const ROUTE_EDGE: f32 = 1.5;
 const PIN: f32 = 8.0;
+/// A landmark's dot's radius, points.
+const SIGHT: f32 = 6.0;
 /// The route is drawn again when the car has come this far along it, m, or
 /// the map has zoomed by this share.
 const REDRAW_AFTER: f64 = 6.0;
@@ -153,6 +156,10 @@ struct RouteLine;
 /// The destination pin on the map, and its size against `PIN`.
 #[derive(Component)]
 struct Goal(f32);
+
+/// A landmark's dot.
+#[derive(Component)]
+struct Sight;
 
 /// The pin on the frame's edge toward a destination off the map.
 #[derive(Component)]
@@ -263,6 +270,23 @@ pub fn spawn(
             MeshMaterial2d(materials.add(Color::WHITE)),
             Transform::from_xyz(0.0, 0.0, Z_GOAL + z),
             Visibility::Hidden,
+            RenderLayers::layer(LAYER),
+        ));
+    }
+
+    // The landmarks: gold dots in a dark ring, as large at any zoom.
+    let mut dot = Shapes::default();
+    let dark = Color::srgb(0.05, 0.05, 0.06);
+    dot.fan(Vec2::ZERO, &circle(Vec2::ZERO, 1.0), 0.0, dark);
+    dot.fan(Vec2::ZERO, &circle(Vec2::ZERO, 0.7), 0.05, LANDMARK);
+    let dot = meshes.add(dot.into_mesh().expect("a dot has triangles"));
+    let white = materials.add(Color::WHITE);
+    for (_, at) in crate::world::landmarks::sights() {
+        commands.spawn((
+            Sight,
+            Mesh2d(dot.clone()),
+            MeshMaterial2d(white.clone()),
+            Transform::from_xyz(at.x as f32, -at.y as f32, Z_SIGHT),
             RenderLayers::layer(LAYER),
         ));
     }
@@ -397,7 +421,7 @@ fn roads(
 
 /// Keeps the map on the car, turned to its heading and zoomed for its speed,
 /// and the north marker on the edge of the frame toward north.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn follow(
     player: Res<Player>,
     fixed: Res<Time<Fixed>>,
@@ -405,6 +429,7 @@ fn follow(
     mut view: Local<Option<f32>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<MapCamera>>,
     mut arrows: Query<(&Arrow, &mut Transform), Without<MapCamera>>,
+    mut sights: Query<&mut Transform, (With<Sight>, Without<MapCamera>, Without<Arrow>)>,
     mut signals: Query<&mut Visibility, With<SignalLayer>>,
     mut north: Single<&mut Node, With<North>>,
 ) {
@@ -429,6 +454,9 @@ fn follow(
         arrow.translation = at.extend(arrow.translation.z);
         arrow.rotation = Quat::from_rotation_z(yaw);
         arrow.scale = Vec3::splat(size * ARROW * meters_per_pixel);
+    }
+    for mut sight in &mut sights {
+        sight.scale = Vec3::splat(SIGHT * meters_per_pixel);
     }
     let shown = if height < SIGNALS_UNDER {
         Visibility::Inherited
