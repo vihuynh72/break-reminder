@@ -2,8 +2,9 @@
 //! in front of each mall's mouth, its middle left open for a car, and a
 //! driveway on the road graph, so the street's walk leaves a gap there at
 //! the road's height and a car rolls in without a curb. Behind the walk
-//! the grounds' terrain is raised to meet it, and before each garage's car
-//! door levelled with its sill. The gates themselves are `gates.rs`'s; a
+//! the grounds' terrain is raised to meet it, before each garage's car
+//! door levelled with its sill, and in a hollow nothing drawn explains
+//! raised to the paving round it. The gates themselves are `gates.rs`'s; a
 //! gated mouth stands on its gate's point, so the opening lines up with
 //! the passage between the towers.
 
@@ -24,6 +25,15 @@ const DOORS: &[((f64, f64), [f64; 2], [f64; 2])] = &[
     ((37.333138, -121.880736), [58.0, -35.0], [0.867, -0.498]),
     ((37.333138, -121.880736), [42.1, 24.8], [0.519, 0.855]),
 ];
+/// Hollows in the survey's ground on the grounds that nothing drawn there
+/// explains, so the paving laid over them would sag into a pit: each a box
+/// in world meters, [x0, z0, x1, z1], raised to the ground's height at a
+/// point on the open paving beside it.
+const HOLLOWS: &[([f64; 4], [f64; 2])] = &[
+    // The sunken court between the Student Union's Kump building and its
+    // east wing, 4 m deep, opening onto the 9th Street plaza.
+    ([872.0, -224.0, 904.0, -194.0], [888.0, -230.0]),
+];
 /// Ground this far from a door, or from a walk's back, takes its height;
 /// it blends back to the map's over the next `BLEND` m.
 const HOLD: f64 = 3.0;
@@ -33,6 +43,18 @@ const BLEND: f64 = 5.0;
 /// walk's back behind each of `graph`'s driveways, so a car does not drop
 /// off it, and level with the sill before each garage door.
 pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
+    let corner = super::corner((tile.tx, tile.tz));
+    for &([x0, z0, x1, z1], [x, z]) in HOLLOWS {
+        if pitstop_map::tile::tile_of(x, z) != (tile.tx, tile.tz) {
+            continue;
+        }
+        let ground = tile.terrain.sample(x - corner.x, z - corner.z);
+        let weight = |p: DVec2| {
+            let out = (x0 - p.x).max(p.x - x1).max(z0 - p.y).max(p.y - z1);
+            (1.0 - out / BLEND).clamp(0.0, 1.0)
+        };
+        level(tile, ground, weight, true);
+    }
     for d in &graph.driveways {
         let (a, b) = (DVec2::new(d.from.x, d.from.z), DVec2::new(d.to.x, d.to.z));
         let (along, length) = ((b - a).normalize_or_zero(), a.distance(b));
@@ -48,7 +70,6 @@ pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
     }
     for &((lat, lon), on, out) in DOORS {
         let origin = to_local(lat, lon);
-        let corner = super::corner((tile.tx, tile.tz));
         if pitstop_map::tile::tile_of(origin.x, origin.y) != (tile.tx, tile.tz) {
             continue;
         }
@@ -458,6 +479,39 @@ mod tests {
             .iter()
             .filter(|&&(t, s, _, _)| (t.abs() > 20.0 || s.abs() > 20.0) && t.hypot(s) < 40.0)
             .all(|&(_, _, h, was)| h == was));
+    }
+
+    #[test]
+    fn a_hollow_is_filled_level_with_the_paving_beside_it() {
+        for &([x0, z0, x1, z1], [x, z]) in HOLLOWS {
+            // Whole in one tile, with its blend, so tiles meet.
+            let home = pitstop_map::tile::tile_of(x, z);
+            for (cx, cz) in [(x0, z0), (x1, z1)] {
+                for d in [-BLEND, BLEND] {
+                    assert_eq!(pitstop_map::tile::tile_of(cx + d, cz + d), home);
+                }
+            }
+            let reference = DVec2::new(x, z);
+            let mut tile = tile_at(reference);
+            let corner = super::super::corner((tile.tx, tile.tz));
+            let ground = tile.terrain.sample(x - corner.x, z - corner.z);
+            shape(&mut tile, &RoadGraph::default());
+            let after = samples(&tile);
+            let inside = |p: DVec2| (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.y);
+            let filled: Vec<_> = after.iter().filter(|(p, _)| inside(*p)).collect();
+            assert!(!filled.is_empty());
+            // Never lowered: the sloping test ground lies above it in part.
+            let before = samples(&tile_at(reference));
+            for (&(p, h), &(_, was)) in after.iter().zip(&before) {
+                assert!(h >= was - 1e-4, "{p}");
+                if inside(p) {
+                    assert!(
+                        (h - ground.max(was)).abs() < 1e-4,
+                        "{p}: {h} {ground} {was}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
