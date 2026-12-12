@@ -123,8 +123,10 @@ pub struct Precinct {
     /// width, and the bearing of its length.
     pub landings: &'static [([f32; 2], [f32; 2], f32)],
     /// Plain concrete laid as the landings are: aprons before service doors,
-    /// and walks out from doors that face ground the map does not pave.
+    /// each its length along its wall, and walks straight out from those
+    /// and from doors that face ground the map does not pave.
     pub aprons: &'static [([f32; 2], [f32; 2], f32)],
+    pub walks: &'static [([f32; 2], [f32; 2], f32)],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -142,6 +144,7 @@ const PRECINCTS: &[Precinct] = &[
         seen: planted::LAYERS,
         landings: planted::LANDINGS,
         aprons: planted::APRONS,
+        walks: planted::WALKS,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -167,6 +170,7 @@ const PRECINCTS: &[Precinct] = &[
         seen: &[],
         landings: planted_south::LANDINGS,
         aprons: planted_south::APRONS,
+        walks: planted_south::WALKS,
         base: None,
         layers: &[
             ground::build,
