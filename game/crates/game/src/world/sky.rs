@@ -53,7 +53,7 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 ///
 /// | | Low | Medium | High |
 /// |---|---|---|---|
-/// | World's pixels a point of the window (`screen`) | 1 | 1.5 | 2 |
+/// | World's pixels a point of the window (`screen`) | 1 | 1.25 | 2 |
 /// | Sun's shadow map; cascades; reach, m | 1024; 2; 120 | 2048; 2; 200 | 4096; 4; 450 |
 /// | Shadow edges | 5 by 5 Gaussian | 5 by 5 Gaussian | 5 by 5 Gaussian |
 /// | Ambient occlusion | off | lower preset | 6 slices |
