@@ -1,0 +1,154 @@
+//! Start-up. Each phase from the start of `main` to `ready` goes to the log,
+//! as seconds since `main` began, and the app hears how far loading has
+//! come, for the picture it shows meanwhile.
+//!
+//! On a first start nearly all the time goes to turning the engine's shaders
+//! into GPU code: the engine makes its pipelines one after another inside a
+//! single frame on macOS, so no frame runs to report from. Progress counts
+//! the shaders instead, from the event the engine logs as it starts each one.
+
+use crate::ipc::{self, READY};
+use bevy::{
+    log::{
+        tracing::{Event, Level, Subscriber},
+        tracing_subscriber::{filter::FilterFn, fmt, layer::Context, Layer},
+        LogPlugin, DEFAULT_FILTER,
+    },
+    prelude::*,
+    render::{
+        render_resource::{CachedPipelineState, PipelineCache},
+        Render, RenderApp, RenderSystems,
+    },
+};
+use pitstop_core::ipc::FromGame;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// The engine logs an event here, at debug level, as it starts processing
+/// each shader.
+const SHADERS: &str = "bevy_shader::shader_cache";
+/// Shaders processed on the way to `ready` at Medium: about 110 in
+/// December 2026; Low needs fewer.
+const EXPECTED_SHADERS: u32 = 110;
+
+static BUILT: AtomicU32 = AtomicU32::new(0);
+static SHADERS_DONE: AtomicU32 = AtomicU32::new(0);
+/// Tiles near the camera loaded, and wanted.
+static TILES: AtomicU32 = AtomicU32::new(0);
+static TILES_WANTED: AtomicU32 = AtomicU32::new(1);
+/// The progress last sent, in hundredths.
+static SENT: AtomicU32 = AtomicU32::new(0);
+
+/// Seconds since `main` began.
+pub fn seconds() -> f64 {
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Logs that a phase of start-up has been reached. Goes straight to
+/// standard error, as logging starts only once the app is built.
+pub fn mark(phase: &str) {
+    eprintln!("pitstop-game: {:6.2} s {phase}", seconds());
+}
+
+/// The engine's logging, which also counts the shaders it processes.
+pub fn log() -> LogPlugin {
+    LogPlugin {
+        filter: format!("{DEFAULT_FILTER},{SHADERS}=debug"),
+        custom_layer: |_| Some(Box::new(ShaderCount)),
+        fmt_layer: |_| {
+            Some(Box::new(
+                fmt::Layer::default()
+                    .with_writer(std::io::stderr)
+                    .with_filter(FilterFn::new(|meta| {
+                        meta.target() != SHADERS || *meta.level() != Level::DEBUG
+                    })),
+            ))
+        },
+        ..default()
+    }
+}
+
+struct ShaderCount;
+
+impl<S: Subscriber> Layer<S> for ShaderCount {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        if event.metadata().target() == SHADERS {
+            SHADERS_DONE.fetch_add(1, Relaxed);
+            report();
+        }
+    }
+}
+
+/// The app has been built: everything up to the first frame.
+pub fn built() {
+    mark("app built");
+    BUILT.store(1, Relaxed);
+    report();
+}
+
+/// `done` of the `wanted` tiles near the camera have loaded.
+pub fn tiles(done: usize, wanted: usize) {
+    TILES.store(done as u32, Relaxed);
+    TILES_WANTED.store(wanted.max(1) as u32, Relaxed);
+    report();
+}
+
+/// Tells the app how far loading has come, in steps of a hundredth.
+fn report() {
+    if READY.load(Relaxed) {
+        return;
+    }
+    let share = |a: &AtomicU32, b: u32| (a.load(Relaxed) as f32 / b as f32).min(1.0);
+    let done = 0.05 * share(&BUILT, 1)
+        + 0.85 * share(&SHADERS_DONE, EXPECTED_SHADERS)
+        + 0.1 * share(&TILES, TILES_WANTED.load(Relaxed));
+    let hundredths = (done * 100.0) as u32;
+    if SENT.fetch_max(hundredths, Relaxed) < hundredths {
+        ipc::send(&FromGame::Loading {
+            done: hundredths as f32 / 100.0,
+        });
+    }
+}
+
+pub struct StartupPlugin;
+
+impl Plugin for StartupPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(First, first_frame);
+        app.sub_app_mut(RenderApp)
+            .add_systems(Render, pipelines.in_set(RenderSystems::Cleanup));
+    }
+}
+
+fn first_frame(mut done: Local<bool>) {
+    if !*done {
+        *done = true;
+        mark("first frame");
+    }
+}
+
+/// Logs each render frame that made pipelines. After `ready` such a frame
+/// is a hitch.
+fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)>) {
+    let (made, at) = &mut *last;
+    let now = Instant::now();
+    let took = at.map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
+    if at.replace(now).is_none() {
+        mark("first render frame");
+    }
+    let ok = cache
+        .pipelines()
+        .filter(|p| matches!(p.state, CachedPipelineState::Ok(_)))
+        .count();
+    if ok != *made {
+        mark(&format!(
+            "{} pipelines made ({} shaders so far), render frame {took:.0} ms",
+            ok - *made,
+            SHADERS_DONE.load(Relaxed)
+        ));
+        *made = ok;
+    }
+}

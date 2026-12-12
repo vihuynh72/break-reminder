@@ -133,7 +133,9 @@ pub fn stream(
             spawned.insert(id, root);
         }
     }
-    if *pending == 0 {
+    crate::startup::tiles(spawned.len(), ring.wanted.len());
+    if *pending == 0 && !WORLD_LOADED.load(Relaxed) {
+        crate::startup::mark(&format!("{} tiles around the camera loaded", spawned.len()));
         WORLD_LOADED.store(true, Relaxed);
     }
 }

@@ -93,11 +93,17 @@ pub enum ParkReason {
     Quit,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromGame {
+    /// How far loading has come, 0 to 1.
+    Loading {
+        done: f32,
+    },
     Ready,
-    Parked { reason: ParkReason },
+    Parked {
+        reason: ParkReason,
+    },
     Exiting,
 }
 
@@ -116,6 +122,7 @@ mod tests {
             assert_eq!(serde_json::to_string(&message).unwrap(), line);
         }
         for line in [
+            r#"{"type":"loading","done":0.25}"#,
             r#"{"type":"ready"}"#,
             r#"{"type":"parked","reason":"player"}"#,
             r#"{"type":"exiting"}"#,
