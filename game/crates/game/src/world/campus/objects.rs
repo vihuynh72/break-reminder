@@ -17,10 +17,12 @@
 //! Sources: benches, bins, bike racks, picnic tables, bollards and lamps
 //! where OpenStreetMap maps them (© OpenStreetMap contributors, ODbL),
 //! leaving out those inside buildings; the paseo lamps along the south
-//! edge of Paseo de San Carlos's main walk and the globe lamps at the
-//! fountain from the photographs "San José State University - DSC03954.JPG",
-//! "- DSC03944.JPG", "Fountain (San José State University) - DSC03933.JPG"
-//! and "Las esculturas logo de SJSU - panoramio.jpg" on Wikimedia Commons;
+//! edge of Paseo de San Carlos's main walk and both edges of Paseo de César
+//! Chávez's plaza, and the globe lamps at the fountain, from the
+//! photographs "San José State University - DSC03954.JPG", "-
+//! DSC03944.JPG", "El paseo de chavez (50017589496).jpg", "Fountain (San
+//! José State University) - DSC03933.JPG" and "Las esculturas logo de SJSU
+//! - panoramio.jpg" on Wikimedia Commons;
 //! the phones from the university's blue light phone map, set at the edge
 //! of the nearest walk. Looks are by eye from those photographs and
 //! "Sjsu gate way.JPG", "San José State University - DSC03945.JPG", for
@@ -43,7 +45,7 @@ use pitstop_map::tile::{inside, tile_of, Tile};
 
 const IRON: Finish = Finish::Paint(0x1D1D1C, 0.45, 0.4);
 const GOLD: Finish = Finish::Paint(0xE2A72A, 0.7, 0.0);
-const BLUE: Finish = Finish::Paint(0x0E55A0, 0.6, 0.0);
+const BLUE: Finish = Finish::Paint(0x0A4CB4, 0.6, 0.0);
 const PALE: Finish = Finish::Paint(0xF1E6C8, 0.6, 0.0);
 /// The lanterns' and globes' glass.
 const LIGHT: Finish = Finish::Paint(0xF4EEDC, 0.3, 0.0);
@@ -107,31 +109,71 @@ impl Model {
     }
 }
 
-/// The paseo lamps' spacing along the walk, and how far they stand from
-/// its middle.
-const LAMP_SPACING: f64 = 12.0;
-const LAMP_OUT: f64 = 3.6;
+/// A row of paseo lamps: the line it follows, how far right of it the
+/// lamps stand (left when less than 0), m, and their spacing, m. Their
+/// lanterns hang toward the line's left side when `left`, else its right.
+struct Row {
+    path: &'static [[f64; 2]],
+    out: f64,
+    spacing: f64,
+    left: bool,
+}
 
-/// Paseo de San Carlos's main walk, west to east, in pieces: the lamps
-/// stand along its south edge, clear of the gates and the fountain.
-const PASEO: &[&[[f64; 2]]] = &[
-    &[
-        [562.0, 191.7],
-        [585.2, 178.2],
-        [618.9, 158.1],
-        [630.8, 150.6],
-        [710.9, 103.1],
-        [731.4, 91.6],
-        [769.3, 68.1],
-        [802.7, 48.2],
-    ],
-    &[
-        [831.0, 43.6],
-        [995.1, -54.1],
-        [997.7, -61.0],
-        [1009.7, -68.8],
-        [1070.0, -104.0],
-    ],
+/// Paseo de San Carlos's main walk, west to east in two pieces, lamps on
+/// the lawn by its south edge, clear of the gates and the fountain; and the
+/// two edges of Paseo de César Chávez's plaza, north to south, lamps by
+/// the palms just inside it, lanterns over the plaza.
+const ROWS: &[Row] = &[
+    Row {
+        path: &[
+            [562.0, 191.7],
+            [585.2, 178.2],
+            [618.9, 158.1],
+            [630.8, 150.6],
+            [710.9, 103.1],
+            [731.4, 91.6],
+            [769.3, 68.1],
+            [802.7, 48.2],
+        ],
+        out: 3.6,
+        spacing: 12.0,
+        left: true,
+    },
+    Row {
+        path: &[
+            [831.0, 43.6],
+            [995.1, -54.1],
+            [997.7, -61.0],
+            [1009.7, -68.8],
+            [1070.0, -104.0],
+        ],
+        out: 3.6,
+        spacing: 12.0,
+        left: true,
+    },
+    Row {
+        path: &[
+            [716.8, -99.0],
+            [760.9, -23.8],
+            [765.7, -26.6],
+            [798.0, 28.6],
+        ],
+        out: -1.5,
+        spacing: 14.0,
+        left: true,
+    },
+    Row {
+        path: &[
+            [727.1, -127.1],
+            [753.6, -82.6],
+            [791.9, -17.4],
+            [794.2, -18.7],
+            [821.0, 26.4],
+        ],
+        out: 1.5,
+        spacing: 14.0,
+        left: false,
+    },
 ];
 
 /// The paseo fountain, where four globe lamps stand round it.
@@ -183,13 +225,11 @@ const INDOORS: [[[f32; 2]; 2]; 2] = [
 /// Calls `f` with every thing: its kind, where it stands and the bearing
 /// its front faces, in degrees.
 fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
-    for piece in PASEO {
-        let path: Vec<[f64; 2]> = piece.to_vec();
-        for (at, along) in stations_along(&path, LAMP_SPACING) {
-            // On the south side, the lantern over the walk.
-            let out = dir(along + 90.0);
-            let p = DVec2::from(at) + out * LAMP_OUT;
-            f(Model::Lantern, p, along - 90.0);
+    for row in ROWS {
+        for (at, along) in stations_along(row.path, row.spacing) {
+            let p = DVec2::from(at) + dir(along + 90.0) * row.out;
+            let facing = along + if row.left { -90.0 } else { 90.0 };
+            f(Model::Lantern, p, facing);
         }
     }
     for k in 0..4 {
