@@ -1,5 +1,5 @@
-//! Tree textures drawn in code: an atlas of leaf clusters and limb bark,
-//! and tiling bark for trunks.
+//! Tree textures drawn in code: an atlas of leaf clusters, palm leaves,
+//! dead fronds and limb bark, and tiling bark for trunks and palm trunks.
 //! Each carries mipmaps that keep a leaf's coverage as it shrinks, so a
 //! crown neither thins out nor sparkles with distance.
 
@@ -35,22 +35,47 @@ impl Region {
     pub fn uv(&self, u: f32, v: f32) -> [f32; 2] {
         (self.at + self.size * Vec2::new(u, v)).to_array()
     }
+
+    /// The part of the picture from `u0` to `u1` across.
+    pub fn sub(self, u0: f32, u1: f32) -> Self {
+        Self {
+            at: self.at + Vec2::X * self.size.x * u0,
+            size: self.size * Vec2::new(u1 - u0, 1.0),
+        }
+    }
+
+    /// The part of the picture from `v0` to `v1` down.
+    pub fn band(self, v0: f32, v1: f32) -> Self {
+        Self {
+            at: self.at + Vec2::Y * self.size.y * v0,
+            size: self.size * Vec2::new(1.0, v1 - v0),
+        }
+    }
 }
 
 /// Two leaf clusters, small-leaved and large-leaved.
 pub const CLUSTERS: [Region; 2] = [Region::px(0, 0, 256, 256), Region::px(256, 0, 256, 256)];
+/// A fan palm's blade, its stalk at the bottom middle.
+pub const FAN: Region = Region::px(0, 256, 256, 256);
+/// A feather palm's frond, base at the bottom, tip at the top.
+pub const FROND: Region = Region::px(256, 256, 128, 256);
 /// Bark without holes, for limbs, stalks and leaf bases.
 pub const LIMB: Region = Region::px(384, 256, 128, 128);
-/// The two textures trees use.
+/// Dead fronds hanging from the top edge.
+pub const DEAD: Region = Region::px(384, 384, 128, 128);
+
+/// The three textures trees use.
 pub struct Textures {
     pub atlas: Image,
     pub bark: Image,
+    pub palm_bark: Image,
 }
 
 pub fn textures() -> Textures {
     Textures {
         atlas: image(atlas(), false),
         bark: image(bark(), true),
+        palm_bark: image(palm_bark(), true),
     }
 }
 
@@ -145,7 +170,10 @@ fn atlas() -> Canvas {
     let mut atlas = Canvas::new(ATLAS, ATLAS);
     atlas.paste(&cluster(1, 300, (10.0, 14.0), (0.2, 0.3, 0.11)), 0, 0);
     atlas.paste(&cluster(2, 150, (15.0, 21.0), (0.24, 0.32, 0.12)), 256, 0);
+    atlas.paste(&fan(), 0, 256);
+    atlas.paste(&frond(), 256, 256);
     atlas.paste(&noise_bark(128, 128, 7, [0.36, 0.31, 0.25]), 384, 256);
+    atlas.paste(&dead(), 384, 384);
     atlas
 }
 
@@ -176,6 +204,79 @@ fn cluster(seed: u64, leaves: u64, length: (f32, f32), green: (f32, f32, f32)) -
             green.2 * shade / warm,
         ];
         c.leaf(base, tip, len * 0.55, rgb);
+    }
+    c
+}
+
+/// A fan palm's blade: pleated segments spreading from the stalk at the
+/// bottom middle, split toward their tips.
+fn fan() -> Canvas {
+    let mut c = Canvas::new(256, 256);
+    let stalk = Vec2::new(128.0, 246.0);
+    const SEGMENTS: f32 = 30.0;
+    const SPREAD: f32 = 1.8;
+    for y in 0..256 {
+        for x in 0..256 {
+            let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - stalk;
+            let r = d.length();
+            let a = d.x.atan2(-d.y);
+            if a.abs() > SPREAD || r < 6.0 {
+                continue;
+            }
+            let s = (a + SPREAD) / (2.0 * SPREAD) * SEGMENTS;
+            let (k, t) = (s.floor(), s.fract());
+            let tip = 118.0 * (0.9 + 0.1 * rnd(5, k as u64)) * (1.0 - 0.08 * (a / SPREAD).powi(2));
+            // Splits open from halfway out, wider toward the tip.
+            let split = ((r / tip - 0.55) / 0.45).clamp(0.0, 1.0);
+            let half = 0.5 - 0.32 * split;
+            let edge = ((half - (t - 0.5).abs()) * 8.0).clamp(0.0, 1.0);
+            let a = (tip - r + 0.5).clamp(0.0, 1.0) * edge;
+            let pleat = 0.78 + 0.32 * (t * PI).sin() * (1.0 - 0.3 * rnd(6, k as u64));
+            let rgb = [0.34 * pleat, 0.45 * pleat, 0.21 * pleat];
+            c.over(x as i32, y as i32, rgb, a);
+        }
+    }
+    c
+}
+
+/// A feather palm's frond: a stalk up the middle with leaflets each side
+/// angled toward the tip, longest a third of the way up.
+fn frond() -> Canvas {
+    let mut c = Canvas::new(128, 256);
+    let n = 62;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let y = 250.0 - t * 244.0;
+        let len = 58.0 * (PI * (0.08 + 0.92 * t)).sin().powf(0.7);
+        for side in [-1.0, 1.0] {
+            let k = (2 * i + usize::from(side > 0.0)) as u64;
+            let angle = 0.6 + 0.25 * rnd(8, k);
+            let base = Vec2::new(64.0, y);
+            let tip = base + Vec2::new(side * angle.cos(), -angle.sin()) * len;
+            let shade = 0.8 + 0.35 * rnd(9, k);
+            c.leaf(base, tip, 5.0, [0.3 * shade, 0.42 * shade, 0.2 * shade]);
+        }
+    }
+    c.line(
+        Vec2::new(64.0, 255.0),
+        Vec2::new(64.0, 4.0),
+        4.0,
+        0.3,
+        [0.55, 0.5, 0.3],
+    );
+    c
+}
+
+/// Dead fronds hanging down from the top edge, ragged at their ends.
+fn dead() -> Canvas {
+    let mut c = Canvas::new(128, 128);
+    for k in 0..46 {
+        let x = 4.0 + 120.0 * rnd(10, k);
+        let len = 70.0 + 55.0 * rnd(11, k);
+        let sway = (rnd(12, k) - 0.5) * 18.0;
+        let shade = 0.65 + 0.45 * rnd(13, k);
+        let rgb = [0.46 * shade, 0.36 * shade, 0.23 * shade];
+        c.line(Vec2::new(x, 0.0), Vec2::new(x + sway, len), 5.0, 0.35, rgb);
     }
     c
 }
@@ -219,6 +320,24 @@ fn noise_bark(w: usize, h: usize, seed: u64, rgb: [f32; 3]) -> Canvas {
 
 fn bark() -> Canvas {
     noise_bark(128, 256, 21, [0.42, 0.37, 0.31])
+}
+
+/// A trimmed palm trunk: grey-brown with the rings of old leaf bases.
+fn palm_bark() -> Canvas {
+    let (w, h) = (64, 128);
+    let mut c = Canvas::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            let wobble = 1.5 * noise(fx / 16.0, 0.0, (4, 1), 31);
+            let ring = ((fy + wobble) / 8.0).fract();
+            let groove = 1.0 - 0.35 * (1.0 - (ring * 6.0).min(1.0));
+            let fibre = 0.85 + 0.3 * noise(fx / 2.0, fy / 10.0, (32, 13), 32);
+            let v = groove * fibre;
+            c.px[y * w + x] = [0.5 * v, 0.45 * v, 0.38 * v, 1.0];
+        }
+    }
+    c
 }
 
 /// The canvas as an sRGB image with a full set of mipmaps, sampled
@@ -341,7 +460,11 @@ mod tests {
     #[test]
     fn textures_have_full_mip_chains_and_keep_their_leaves() {
         let t = textures();
-        for (image, w, h) in [(&t.atlas, 512, 512), (&t.bark, 128, 256)] {
+        for (image, w, h) in [
+            (&t.atlas, 512, 512),
+            (&t.bark, 128, 256),
+            (&t.palm_bark, 64, 128),
+        ] {
             let levels = image.texture_descriptor.mip_level_count;
             assert_eq!(levels, (w.min(h) as f32).log2() as u32 + 1);
             let expected: usize = (0..levels).map(|k| (w >> k) * (h >> k) * 4).sum();
@@ -358,6 +481,6 @@ mod tests {
         };
         let full = solid(0, 512 * 512);
         let small = solid((512 * 512 + 256 * 256 + 128 * 128) * 4, 64 * 64);
-        assert!(full > 0.15 && (small - full).abs() < 0.05, "{full} {small}");
+        assert!(full > 0.25 && (small - full).abs() < 0.05, "{full} {small}");
     }
 }
