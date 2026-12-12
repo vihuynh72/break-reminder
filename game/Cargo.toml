@@ -13,6 +13,7 @@ pitstop-core = { path = "crates/core" }
 pitstop-map = { path = "crates/map" }
 pitstop-vehicle = { path = "crates/vehicle" }
 pitstop-traffic = { path = "crates/traffic" }
+pitstop-crowd = { path = "crates/crowd" }
 glam = { version = "0.33", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
