@@ -1,0 +1,135 @@
+//! Campus Village 2 (2016), San José State University's ten-floor
+//! residence hall on Paseo de San Carlos west of Building B: two bars
+//! across the block joined by a stepped spine, in light grey panels with a
+//! close grid of dark windows over a glass ground floor, the bars' ends in
+//! red-brown panels standing a little higher, and a plant room on the roof.
+//!
+//! Sources: the outline is OpenStreetMap's (way 594034896; ©
+//! OpenStreetMap contributors, ODbL), simplified to half a meter; the
+//! height the county's (39 m to the plant room) and the ten floors the
+//! university's housing pages. The colors are by eye from photographs of
+//! the recreation centre's pool deck on the university's newsroom, for
+//! shape and color only.
+
+use super::kit::{dir, Finish, Kit};
+use super::{Landmark, Replace};
+use crate::world::buildings::Kind;
+
+pub const CAMPUS_VILLAGE_2: Landmark = Landmark {
+    name: "Campus Village 2",
+    // Inside the spine, in the same map tile as the outline.
+    at: (37.335013, -121.878629),
+    replaces: &[Replace::Named("Campus Village 2")],
+    bounds: [[-36.0, -1.5, -42.0], [38.0, 40.0, 45.0]],
+    build,
+};
+
+/// Light grey panels with two windows to a bay.
+const PANELS: Finish = Finish::Windows {
+    kind: Kind::Apartment,
+    look: 36,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The red-brown panels at the bars' ends.
+const RED: Finish = Finish::Windows {
+    kind: Kind::Apartment,
+    look: 82,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The glass ground floor between pale piers.
+const LOBBY: Finish = Finish::Windows {
+    kind: Kind::Office,
+    look: 3,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const TRIM: Finish = Finish::Paint(0xDADBD8, 0.7, 0.0);
+const PLANT: Finish = Finish::Paint(0xB9BCBE, 0.7, 0.1);
+const ROOF: Finish = Finish::Deck(3);
+
+const GROUND: f64 = 4.5;
+const FLOOR: f64 = 3.0;
+const TOP: f64 = GROUND + 9.0 * FLOOR;
+/// The bearing along Paseo de San Carlos eastward, and across it
+/// southward.
+const ACROSS: f64 = 59.5;
+const ALONG: f64 = ACROSS + 90.0;
+
+fn build(kit: &mut Kit) {
+    let outline = plan(&OUTLINE);
+    kit.solid(&outline);
+    let b = &mut kit.body;
+    b.extrude(&outline, 0.0, GROUND, LOBBY, ROOF);
+    b.extrude(
+        &super::kit::inset(&outline, -0.3),
+        GROUND,
+        GROUND + 0.5,
+        TRIM,
+        TRIM,
+    );
+    b.extrude(&outline, GROUND + 0.5, TOP, PANELS, ROOF);
+    b.extrude(&outline, TOP, TOP + 1.2, TRIM, ROOF);
+    for end in [&NORTH_END[..], &SOUTH_END[..]] {
+        b.extrude(&plan(end), GROUND + 0.5, TOP + 2.4, RED, ROOF);
+    }
+    b.extrude(&plan(&PLANT_ROOM), TOP + 1.2, 39.0, PLANT, ROOF);
+}
+
+/// The point `u` m along Paseo de San Carlos eastward and `v` m across it
+/// southward from the landmark's point.
+fn at(u: f64, v: f64) -> [f64; 2] {
+    (dir(ACROSS) * u + dir(ALONG) * v).to_array()
+}
+
+fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    points.iter().map(|&[u, v]| at(u, v)).collect()
+}
+
+// Outlines in meters along Paseo de San Carlos eastward and across it
+// southward from the landmark's point (see [`at`]).
+
+/// Way 594034896: the north bar on the paseo, the spine stepping across
+/// the block, and the south bar.
+const OUTLINE: [[f64; 2]; 26] = [
+    [15.2, 11.6],
+    [15.2, -27.5],
+    [12.7, -27.5],
+    [12.7, -35.7],
+    [-14.1, -35.7],
+    [-14.1, -28.9],
+    [-15.8, -28.9],
+    [-15.8, -21.1],
+    [0.4, -21.1],
+    [0.4, -7.5],
+    [-4.6, -7.5],
+    [-4.6, -8.3],
+    [-13.8, -8.2],
+    [-13.6, 31.0],
+    [-14.6, 31.0],
+    [-14.5, 39.6],
+    [15.4, 39.5],
+    [15.4, 33.5],
+    [17.0, 33.5],
+    [17.0, 24.5],
+    [0.4, 24.5],
+    [0.4, 10.8],
+    [3.9, 10.8],
+    [3.9, 12.5],
+    [8.8, 12.5],
+    [8.8, 11.6],
+];
+/// The west end of the north bar, on the paseo, a little proud.
+const NORTH_END: [[f64; 2]; 6] = [
+    [-14.4, -36.0],
+    [-6.0, -36.0],
+    [-6.0, -20.8],
+    [-16.1, -20.8],
+    [-16.1, -28.6],
+    [-14.4, -28.6],
+];
+/// The east end of the south bar.
+const SOUTH_END: [[f64; 2]; 4] = [[8.0, 24.2], [17.3, 24.2], [17.3, 39.8], [8.0, 39.8]];
+/// The plant room on the roof of the spine.
+const PLANT_ROOM: [[f64; 2]; 4] = [[-3.0, -5.0], [10.0, -5.0], [10.0, 8.0], [-3.0, 8.0]];
