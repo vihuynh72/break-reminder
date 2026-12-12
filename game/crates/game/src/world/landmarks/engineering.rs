@@ -20,9 +20,8 @@
 //! and colour only.
 
 use super::kit::{circle, dir, rect, stations, Finish, Kit, Room};
-use super::trim::{bold, mullions};
+use super::trim::{bold, curtain, mullions};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 use bevy::math::DVec2;
 
 /// The south range, the drum, the tower, the east wing and the balcony.
@@ -46,18 +45,32 @@ pub const ENGINEERING_NORTH: Landmark = Landmark {
     build: ranges,
 };
 
-/// Pinkish-beige square tile, painted cooler than it is because the sun
-/// warms it.
-const TILE: Finish = Finish::Paint(0xD6C4BE, 0.6, 0.0);
+/// Pinkish-beige square tile on a grid of joints, painted cooler than it
+/// is because the sun warms it.
+const TILE: Finish = Finish::Panels {
+    rgb: 0xD6C4BE,
+    size: [1.5, 1.5],
+    joint: 0.025,
+    tone: 0.25,
+};
 /// The courtyard ranges' plaster.
 const PLASTER: Finish = Finish::Stucco(0xD3C8B6);
-/// The curtain wall over the columns, green-blue glass in a grid.
-const CURTAIN: Finish = Finish::Windows {
-    kind: Kind::Tower,
-    look: 5,
+/// The curtain wall over the columns, green-blue glass onto labs, and its
+/// grid of frames.
+const CURTAIN: Finish = Finish::Glass {
+    room: Room::Lab,
+    tint: 0x5E8C8A,
     floor: 4.2,
-    ground: 4.2,
+    ground: BAND as f32,
 };
+const CURTAIN_FRAME: Finish = Finish::Ink {
+    rgb: 0xC8CACA,
+    under: 0x4E6A68,
+    rough: 0.4,
+    metal: 0.5,
+};
+/// The stair towers' painted steel doors.
+const STEEL: Finish = Finish::Paint(0x8C8F90, 0.5, 0.4);
 /// The stair slot's green glass onto its landings, the dark glass of the
 /// labs along San Fernando Street and of the drum's windows, and that of
 /// the lobbies under the south range and the drum.
@@ -153,6 +166,16 @@ fn ranges(kit: &mut Kit) {
         kit.body.extrude(&outline, 0.0, top, walls, ROOF);
         kit.solid(&outline);
     }
+    // The stair towers' faces to the street: a slot of glass up the stair
+    // over a pair of steel doors.
+    for ([u0, u1], v, top) in [([16.9, 23.2], -100.6, 16.6), ([35.3, 41.5], -89.2, 15.5)] {
+        let u = (u0 + u1) / 2.0;
+        let slot = block([u - 0.8, u + 0.8], [v - 0.08, v + 0.05]);
+        kit.fine.extrude(&slot, 2.9, top - 1.4, GREEN, GREEN);
+        let [x, z] = g([u, v - 0.08]);
+        kit.fine
+            .doors([x, 0.0, z], GRID - 90.0, [1.8, 2.4], [FRAME, STEEL]);
+    }
     // Bands of windows on each floor of the north face and the west face,
     // with mullions.
     for sill in RANGE_FLOORS {
@@ -194,6 +217,20 @@ fn south(kit: &mut Kit) {
     b.extrude(&block(west, across), BAND, PARAPET, CURTAIN, ROOF);
     b.extrude(&block(west, across), PARAPET, SOUTH_TOP, WHITE, ROOF);
     kit.solid(&lobby);
+    for (a, b, facing) in [
+        ([west[0], across[1]], [west[1], across[1]], GRID + 90.0),
+        ([west[0], across[0]], [west[0], across[1]], GRID + 180.0),
+    ] {
+        let span = [BAND, PARAPET, PARAPET];
+        curtain(
+            &mut kit.fine,
+            [g(a), g(b)],
+            facing,
+            span,
+            [1.5, 2.1, 0.08],
+            CURTAIN_FRAME,
+        );
+    }
     // The columns under the band along the plaza and the paseo.
     let south_row = stations(&[g([-66.8, 12.6]), g([5.6, 12.6])], 6.0);
     let west_row = stations(&[g([-67.4, -10.4]), g([-67.4, 11.4])], 6.0);
