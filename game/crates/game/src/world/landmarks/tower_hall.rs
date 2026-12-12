@@ -15,6 +15,7 @@
 //! eye from photographs on Wikimedia Commons, for shape and color only.
 
 use super::kit::{arch, dir, rect, Finish, Kit, Room, Shapes};
+use super::trim::bands;
 use super::{Landmark, Replace};
 
 pub const TOWER_HALL: Landmark = Landmark {
@@ -26,11 +27,34 @@ pub const TOWER_HALL: Landmark = Landmark {
     build,
 };
 
-/// The warm grey stucco of every wall, painted cooler than it is because
-/// the sun warms it toward cream.
-const STUCCO: Finish = Finish::Paint(0x9CA2A8, 0.9, 0.0);
+/// The grey-khaki stucco of every wall, rough and mottled, darker than it
+/// reads in the sun, as the photographs show it.
+const STUCCO: Finish = Finish::Stucco(0x7E7C72);
 /// The auditorium's walls, rising above the wings.
-const HALL: Finish = Finish::Paint(0x949296, 0.9, 0.0);
+const HALL: Finish = Finish::Stucco(0x78766E);
+/// The tile ends along the eaves, the joints between them, and the
+/// rolls of tile up the gables' edges.
+const EAVE_TILE: Finish = Finish::Panels {
+    rgb: 0xA8604E,
+    size: [0.25, 0.3],
+    joint: 0.05,
+    tone: 0.5,
+};
+const RAKE: Finish = Finish::Paint(0xA25A46, 0.8, 0.0);
+/// The sashes' muntins, and the joints of the brick and tile rings round
+/// the arched windows.
+const MUNTIN: Finish = Finish::Ink {
+    rgb: 0xE4DED0,
+    under: 0x3A4044,
+    rough: 0.6,
+    metal: 0.0,
+};
+const VOUSSOIR: Finish = Finish::Ink {
+    rgb: 0xC8A070,
+    under: 0x7A3E32,
+    rough: 0.8,
+    metal: 0.0,
+};
 /// Red clay tile.
 const TILE: Finish = Finish::Tile(0xA8604E);
 /// The dark red brick and tile of the trim, balconies and base.
@@ -99,6 +123,27 @@ fn block([a0, a1]: [f64; 2], [b0, b1]: [f64; 2]) -> Vec<[f64; 2]> {
 fn wing(s: &mut Shapes, [a0, a1]: [f64; 2], [b0, b1]: [f64; 2], rise: [f64; 2]) {
     let (middle, size) = (p((a0 + a1) / 2.0, (b0 + b1) / 2.0), [a1 - a0, b1 - b0]);
     s.hipped(middle, size, GRID, rise, STUCCO, TILE);
+    eaves(s, &block([a0, a1], [b0, b1]), rise[0]);
+}
+
+/// The course of tile ends standing out under the eaves round `outline`,
+/// its top at `eave`.
+fn eaves(s: &mut Shapes, outline: &[[f64; 2]], eave: f64) {
+    bands(s, outline, [eave - 0.3, eave], 0.5, -0.25, EAVE_TILE);
+}
+
+/// The rolls of tile up both edges of a gable whose eaves are `eave` m up
+/// at `left` and `right` and whose ridge is `ridge` m up at `top`, [a, b]
+/// each, on a face looking `facing`.
+fn rakes(s: &mut Shapes, [left, right, top]: [[f64; 2]; 3], [eave, ridge]: [f64; 2], facing: f64) {
+    let out = dir(facing) * 0.12;
+    let at = |[a, b]: [f64; 2], y: f64| {
+        let q = p(a, b);
+        [q[0] + out.x, y, q[1] + out.y]
+    };
+    for side in [left, right] {
+        s.bar(at(side, eave - 0.1), at(top, ridge + 0.1), 0.3, RAKE);
+    }
 }
 
 /// A box `size` = [width, depth] m standing out from the wall at `on`,
@@ -134,26 +179,81 @@ fn window(
     framed: bool,
 ) {
     let w = width;
-    let mut top = to;
-    if arched {
-        // As deep as a slab's: a tenth of a meter in the wall, 0.08 m out.
-        let c = dir(facing) * -0.01;
-        let at = [on[0] + c.x, 0.0, on[1] + c.y];
-        s.upright(&arch(w, [from, to], w / 2.0), at, facing, 0.18, GLASS);
-        top += 0.5 * w;
-    } else {
+    let place = |d: f64| {
+        let c = dir(facing) * d;
+        [on[0] + c.x, 0.0, on[1] + c.y]
+    };
+    if !arched {
         slab(s, on, facing, [w, 0.08], [from, to], GLASS);
+        if framed {
+            let lip = 0.18 * w.max(1.0);
+            slab(
+                s,
+                on,
+                facing,
+                [w + 2.0 * lip, 0.04],
+                [from - lip, to + lip],
+                BRICK,
+            );
+        }
+        return;
     }
+    // As deep as a slab's: a tenth of a meter in the wall, 0.08 m out.
+    s.upright(
+        &arch(w, [from, to], w / 2.0),
+        place(-0.01),
+        facing,
+        0.18,
+        GLASS,
+    );
+    let half = w / 2.0;
+    let mut lines = Vec::new();
+    if w >= 0.7 {
+        // Small panes: three across, a bar every 0.45 m up, and bars
+        // radiating in the arched head.
+        for x in [-w / 6.0, w / 6.0] {
+            lines.push([[x, from], [x, to]]);
+        }
+        let rows = ((to - from) / 0.45).round().max(1.0);
+        for k in 1..rows as usize {
+            let y = from + (to - from) * k as f64 / rows;
+            lines.push([[-half, y], [half, y]]);
+        }
+        lines.push([[-half, to], [half, to]]);
+        for degrees in [45.0f64, 90.0, 135.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            lines.push([[0.0, to], [cos * half, to + sin * half]]);
+        }
+    }
+    s.strokes(place(0.1), facing, &lines, 0.035, MUNTIN);
     if framed {
+        // A ring of brick round a ring of lighter tile, their joints
+        // radiating round the head.
         let lip = 0.18 * w.max(1.0);
-        slab(
-            s,
-            on,
+        let outer = w + 2.0 * lip;
+        s.upright(
+            &arch(outer, [from - lip, to], outer / 2.0),
+            place(-0.01),
             facing,
-            [w + 2.0 * lip, 0.04],
-            [from - lip, top + lip],
+            0.12,
             BRICK,
         );
+        let inner = w + lip;
+        s.upright(
+            &arch(inner, [from - lip / 2.0, to], inner / 2.0),
+            place(-0.01),
+            facing,
+            0.15,
+            TILE_RING,
+        );
+        let joints: Vec<[[f64; 2]; 2]> = (1..12)
+            .map(|k| {
+                let (sin, cos) = (std::f64::consts::PI * k as f64 / 12.0).sin_cos();
+                let r = |r: f64| [cos * r, to + sin * r];
+                [r(half + 0.02), r(outer / 2.0 - 0.02)]
+            })
+            .collect();
+        s.strokes(place(0.08), facing, &joints, 0.04, VOUSSOIR);
     }
 }
 
@@ -200,6 +300,23 @@ fn entrance(kit: &mut Kit) {
         let ring = arch(width, [SILL, SPRING], rise);
         f.upright(&ring, at(0.04 + 0.06 * k as f64, 0.0), FRONT, 0.06, finish);
     }
+    // The outer rings' joints, radiating round the head as the photographs'
+    // patterned brick and tile do: from the inner brick ring's edge, a
+    // circle of 1.7 m about the springing, out to just inside the outer
+    // ring's, whose circle of 2.34 m stands 0.44 m lower.
+    let joints: Vec<[[f64; 2]; 2]> = (2..17)
+        .map(|k| {
+            let (sin, cos) = (std::f64::consts::PI * f64::from(k) / 18.0).sin_cos();
+            let centre = SPRING - 0.44;
+            // How far out this way from the outer ring's middle the inner
+            // ring's edge lies.
+            let along = 0.44 * sin;
+            let inner = along + (along * along - 0.44 * 0.44 + 1.72 * 1.72).sqrt();
+            let point = |r: f64| [cos * r, centre + sin * r];
+            [point(inner), point(2.28)]
+        })
+        .collect();
+    f.strokes(at(0.12, 0.0), FRONT, &joints, 0.05, VOUSSOIR);
     // The leaves, their meeting stile and panels, and the fanlight.
     let leaves = [[-1.1, SILL], [1.1, SILL], [1.1, SPRING], [-1.1, SPRING]];
     f.upright(&leaves, at(0.28, 0.0), FRONT, 0.06, GOLD);
@@ -250,6 +367,11 @@ fn tower(kit: &mut Kit) {
     let h = SIDE / 2.0;
     let b = &mut kit.body;
     b.gabled(p(ta, tb), [SIDE, SIDE], GRID, [EAVE, 26.0], STUCCO, TILE);
+    for (a, facing) in [(ta - h, NORTH), (ta + h, GRID)] {
+        let edge = [[a, tb - h], [a, tb + h], [a, tb]];
+        rakes(&mut kit.fine, edge, [EAVE, 26.0], facing);
+    }
+    let b = &mut kit.body;
     for (da, db) in [(-h, -h), (-h, h), (h, -h), (h, h)] {
         let corner = p(ta + da, tb + db);
         b.extrude(&rect(corner, [2.4, 2.4], GRID), 0.0, 9.0, STUCCO, STUCCO);
@@ -327,6 +449,9 @@ fn wings(kit: &mut Kit) {
     let (porch, size) = (p(0.0, 24.9), [11.0, 12.9]);
     let b = &mut kit.body;
     b.gabled(porch, size, FRONT, [8.4, 11.4], STUCCO, TILE);
+    let edge = [[-6.45, 30.4], [6.45, 30.4], [0.0, 30.4]];
+    rakes(&mut kit.fine, edge, [8.4, 11.4], FRONT);
+    let b = &mut kit.body;
     // Cupolas, one behind the porch and one at the south corner, rising
     // out of the wings' roofs.
     for (c, side, rise) in [
