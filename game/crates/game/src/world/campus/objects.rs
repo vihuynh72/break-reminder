@@ -12,10 +12,11 @@
 //! posts with a blue light on top; the benches black iron with wooden
 //! slats, or stone where OpenStreetMap says so; the bins square concrete
 //! with a brown panel; the racks steel hoops, a bike or two in them; the
-//! tables wooden picnic tables with their benches, and on the Student
-//! Union's terrace metal café tables and chairs under blue umbrellas, in
-//! rows over the outdoor seating OpenStreetMap maps there, as the
-//! photograph "Student Union on el paseo de chavez.jpg" shows them.
+//! tables wooden picnic tables with their benches, and metal café tables
+//! and chairs in rows over the outdoor seating OpenStreetMap maps, under
+//! blue umbrellas on the Student Union's terrace as the photograph
+//! "Student Union on el paseo de chavez.jpg" shows them. Where the tables
+//! stand in each place is a guess: rows, evenly spaced.
 //!
 //! Sources: benches, bins, bike racks, picnic tables, bollards and lamps
 //! where OpenStreetMap maps them (© OpenStreetMap contributors, ODbL),
@@ -31,7 +32,7 @@
 //! "Sjsu gate way.JPG", "San José State University - DSC03945.JPG", for
 //! shape and color only.
 
-use super::osm::{LINES, POINTS};
+use super::osm::{AREAS, LINES, POINTS};
 use super::plan::{Stroke, Thing};
 use super::{point, Lot, Want};
 use crate::world::landmarks::{
@@ -87,9 +88,11 @@ pub enum Model {
     Patio,
     /// A directory pylon, its faces to its front and back.
     Pylon,
+    /// A round café table with four chairs.
+    Cafe,
 }
 
-const MODELS: [Model; 11] = [
+const MODELS: [Model; 12] = [
     Model::Lantern,
     Model::Globe,
     Model::Phone,
@@ -101,6 +104,7 @@ const MODELS: [Model; 11] = [
     Model::Picnic,
     Model::Patio,
     Model::Pylon,
+    Model::Cafe,
 ];
 
 /// The directory pylon on Paseo de San Carlos stands among the lamps on
@@ -122,21 +126,52 @@ const CREAM: Finish = Finish::Paint(0xE6DECB, 0.7, 0.0);
 const MAROON: Finish = Finish::Paint(0x6A2230, 0.6, 0.0);
 const WHITE: Finish = Finish::Paint(0xF2F2EE, 0.6, 0.0);
 
-/// The Student Union's dining terrace by the César Chávez arch, which
-/// OpenStreetMap maps as outdoor seating (way 762193698): café tables under
-/// blue umbrellas stand on it in rows, this far apart and in from its edge.
-const TERRACE: &[[f64; 2]] = &[
-    [813.8, -123.0],
-    [780.1, -104.1],
-    [777.7, -106.2],
-    [762.9, -100.5],
-    [756.1, -112.3],
-    [769.0, -119.8],
-    [784.7, -127.0],
-    [799.1, -132.2],
-    [806.9, -134.6],
+/// The places OpenStreetMap maps as outdoor seating, by their names in
+/// the plan, and whether their café tables stand under umbrellas: the
+/// Student Union's dining terrace by the César Chávez arch (way 762193698),
+/// MacQuarrie Hall's café terrace, Sweeney Hall's courtyard and the
+/// Boccardo Study Terrace.
+const SEATING: &[(&str, bool)] = &[
+    ("Union Square Dining Terrace", true),
+    ("Maquarrie Outdoor Cafe Terrace", false),
+    ("Sweeney Courtyard", false),
+    ("Boccardo Study Terrace", false),
 ];
-const TERRACE_ROWS: (f64, f64) = (4.6, 1.8);
+/// The King Library's plaza on 4th Street, which the plan leaves unnamed:
+/// OpenStreetMap's ways 1291976220 and 762193700.
+const LIBRARY_PLAZA: &[&[[f64; 2]]] = &[
+    &[
+        [410.9, -40.3],
+        [416.1, -36.7],
+        [431.9, -9.4],
+        [420.8, -3.0],
+        [402.2, -35.2],
+        [394.0, -48.4],
+        [405.7, -39.3],
+    ],
+    &[
+        [399.1, -66.8],
+        [400.3, -64.8],
+        [392.2, -53.1],
+        [387.7, -60.6],
+        [394.7, -74.5],
+    ],
+];
+/// The tables stand in rows this far apart and this far in from the edge.
+const TABLE_ROWS: (f64, f64) = (4.6, 1.8);
+
+/// The outlines the café tables stand in, each with whether they have
+/// umbrellas.
+fn seating() -> impl Iterator<Item = (Vec<DVec2>, bool)> {
+    let named = SEATING.iter().filter_map(|&(name, shade)| {
+        let area = AREAS.iter().find(|a| a.name == name)?;
+        Some((area.outline.iter().map(|&p| point(p)).collect(), shade))
+    });
+    let plaza = LIBRARY_PLAZA
+        .iter()
+        .map(|outline| (outline.iter().map(|&p| DVec2::from(p)).collect(), false));
+    named.chain(plaza)
+}
 
 impl Model {
     /// The post that stops the car, m across, for those that do.
@@ -329,10 +364,13 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
         // Seats and racks face the walk; posts any way.
         f(model, at, facing + 180.0);
     }
-    let terrace: Vec<DVec2> = TERRACE.iter().map(|&p| DVec2::from(p)).collect();
-    let (spacing, inset) = TERRACE_ROWS;
-    for p in fill(&terrace, spacing, inset) {
-        f(Model::Patio, p, bearing(TERRACE[0], TERRACE[1]));
+    let (spacing, inset) = TABLE_ROWS;
+    for (outline, shade) in seating() {
+        let model = if shade { Model::Patio } else { Model::Cafe };
+        let along = bearing(outline[0].into(), outline[1].into());
+        for p in fill(&outline, spacing, inset) {
+            f(model, p, along);
+        }
     }
 }
 
@@ -391,7 +429,7 @@ pub fn seats() -> Vec<([f32; 2], f32)> {
                 ([-0.45, 0.62], 0.0),
                 ([0.45, 0.62], 0.0),
             ],
-            Model::Patio => &[
+            Model::Patio | Model::Cafe => &[
                 ([0.0, -CHAIR], 180.0),
                 ([CHAIR, 0.0], 270.0),
                 ([0.0, CHAIR], 0.0),
@@ -607,7 +645,8 @@ fn model(m: Model) -> Geometry {
         Model::Bin => bin(&mut kit),
         Model::Rack => rack(&mut kit),
         Model::Picnic => picnic(&mut kit),
-        Model::Patio => patio(&mut kit),
+        Model::Patio => cafe(&mut kit, true),
+        Model::Cafe => cafe(&mut kit, false),
         Model::Pylon => pylon(&mut kit),
     }
     let mut g = Geometry::new(DVec3::ZERO);
@@ -811,15 +850,17 @@ fn pylon(kit: &mut Kit) {
     }
 }
 
-/// A round metal café table with a chair on each side and a blue umbrella
-/// through its middle.
-fn patio(kit: &mut Kit) {
+/// A round metal café table with a chair on each side, and a blue
+/// umbrella through its middle if `shade`.
+fn cafe(kit: &mut Kit, shade: bool) {
     let s = &mut kit.body;
     s.cylinder([0.0, 0.0], 0.25, 0.0, 0.03, SILVER, SILVER);
     s.cylinder([0.0, 0.0], 0.04, 0.03, 0.72, SILVER, SILVER);
     s.cylinder([0.0, 0.0], 0.45, 0.72, 0.75, SILVER, SILVER);
-    s.cylinder([0.0, 0.0], 0.025, 0.75, 2.4, SILVER, SILVER);
-    s.frustum([0.0, 0.0], [1.1, 0.05], [2.0, 2.45], 8, [CANVAS, CANVAS]);
+    if shade {
+        s.cylinder([0.0, 0.0], 0.025, 0.75, 2.4, SILVER, SILVER);
+        s.frustum([0.0, 0.0], [1.1, 0.05], [2.0, 2.45], 8, [CANVAS, CANVAS]);
+    }
     for k in 0..4 {
         let toward = f64::from(k) * 90.0;
         let (c, back) = (dir(toward) * CHAIR, dir(toward) * (CHAIR + 0.2));
@@ -900,12 +941,15 @@ mod tests {
     }
 
     #[test]
-    fn the_terrace_holds_rows_of_tables_clear_of_its_edges() {
-        let terrace: Vec<DVec2> = TERRACE.iter().map(|&p| DVec2::from(p)).collect();
-        let tables = fill(&terrace, TERRACE_ROWS.0, TERRACE_ROWS.1);
-        assert!((10..60).contains(&tables.len()), "{}", tables.len());
-        for w in tables.windows(2) {
-            assert!(w[0].distance(w[1]) >= 3.5);
+    fn every_seating_place_holds_rows_of_tables_clear_of_its_edges() {
+        let places: Vec<_> = seating().collect();
+        assert_eq!(places.len(), SEATING.len() + LIBRARY_PLAZA.len());
+        for (outline, _) in places {
+            let tables = fill(&outline, TABLE_ROWS.0, TABLE_ROWS.1);
+            assert!((1..80).contains(&tables.len()), "{}", tables.len());
+            for w in tables.windows(2) {
+                assert!(w[0].distance(w[1]) >= 3.5);
+            }
         }
     }
 
