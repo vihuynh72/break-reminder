@@ -12,6 +12,17 @@
     ]
   },
   {
+    "id": "roadster90",
+    "name": "Sorami 1600",
+    "voice": "na_four",
+    "paints": [
+      { "name": "Blue", "color": "#2453a6" },
+      { "name": "Red", "color": "#a3141c" },
+      { "name": "White", "color": "#e6e6e1" },
+      { "name": "Silver", "color": "#a9acaf" }
+    ]
+  },
+  {
     "id": "fixture",
     "name": "Test Rig",
     "voice": "na_four",
