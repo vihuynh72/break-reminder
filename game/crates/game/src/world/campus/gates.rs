@@ -43,17 +43,14 @@ const CUT: Finish = Finish::Paint(0x857868, 0.8, 0.0);
 /// The tile diamonds set in the brick.
 const TILE: Finish = Finish::Paint(0x2E5A4C, 0.4, 0.0);
 const TILE_LIGHT: Finish = Finish::Paint(0xD9D2C0, 0.4, 0.0);
-const BOLLARD: Finish = Finish::Paint(0x1C1C1C, 0.5, 0.3);
 
 /// A gate of two towers and two piers: its middle, the bearing of the line
 /// it stands on (it faces that plus 90 degrees, toward the street), and the
-/// name cut in its piers.
+/// name cut in its piers. The bollards before it are the mall mouth's.
 struct TowerGate {
     at: [f32; 2],
     along: f64,
     name: [&'static str; 2],
-    /// Bollards in front, as offsets along the gate's line, m.
-    bollards: &'static [f64],
 }
 
 const TOWER_GATES: &[TowerGate] = &[
@@ -61,19 +58,16 @@ const TOWER_GATES: &[TowerGate] = &[
         at: [556.2, 210.2],
         along: 149.7,
         name: ["BOCCARDO", "GATE"],
-        bollards: &[-7.1, -4.4, -1.7, 1.7, 4.4, 7.1],
     },
     TowerGate {
         at: [1082.4, -101.9],
         along: 329.2,
         name: ["LUCAS", "GATE"],
-        bollards: &[],
     },
     TowerGate {
         at: [832.0, -351.5],
         along: 238.4,
         name: ["BOYCE", "GATE"],
-        bollards: &[-9.0, -4.0, 1.6],
     },
 ];
 
@@ -155,11 +149,6 @@ fn tower_gate(kit: &mut Kit, gate: &TowerGate) {
         tower(kit, on(along, tower_at, 0.0), along, TOWER, university);
         pier(kit, on(along, pier_at, 0.0), along, &gate.name);
         span(kit, along, side * (GAP / 2.0 + TOWER), side);
-    }
-    for &s in gate.bollards {
-        let at = on(along, s, 5.5);
-        kit.fine.cylinder(at, 0.11, 0.0, 0.95, BOLLARD, BOLLARD);
-        kit.posts(&[at], 0.11);
     }
 }
 
