@@ -150,13 +150,16 @@ def trim(ref, M):
     """Black chin and rear valance, the rubbing strip along the sides, door handles."""
     chin = patch(ref, prism(rounded_rect(2.0, 0.6, 0.05), (0, 2.0, 0.15), X, Y, Z, 0.045), "chin", M["trim"],
                  0.0012)
+    # The dark band across the lower front that holds the mouth and the fog lamps.
+    band = patch(ref, prism(rounded_rect(1.56, 0.13, 0.05, 4), (0, 2.4, 0.27), X, Z, Y, 0.55), "front_band",
+                 M["trim"], 0.0012)
     valance = patch(ref, prism(rounded_rect(2.0, 0.5, 0.05), (0, -2.2, 0.225), X, Y, Z, 0.085), "valance",
                     M["trim"], 0.0012)
     strip = patch(ref, prism(rounded_rect(1.34, 0.016, 0.007, 3), (1.0, 0.18, 0.395), Y, Z, X, 0.25), "strip",
                   M["trim"], 0.0014)
     p, n, u, v = surface_frame(ref, (2.0, -0.43, 0.80), (-1, 0, 0))
     handle = patch(ref, prism(rounded_rect(0.11, 0.028, 0.012, 3), p, u, v, n, 0.1), "handle", M["satin"], 0.0012)
-    return [chin, valance, strip, mirror_x(strip, "strip_l"), handle, mirror_x(handle, "handle_l")]
+    return [chin, band, valance, strip, mirror_x(strip, "strip_l"), handle, mirror_x(handle, "handle_l")]
 
 
 def slats(M):

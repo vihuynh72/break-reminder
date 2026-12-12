@@ -26,20 +26,20 @@ def glass(body, M):
 def front(ref, M):
     """Clear corner strips with the turn signal at their outer end, and fog lamps under them."""
     frame = surface_frame(ref, (1.25, 2.75, 0.505), (-0.62, -1, -0.02))
-    housing = both_sides(lambda: on_surface(ref, rounded_rect(0.38, 0.062, 0.026, 4), frame, "strip_housing",
+    housing = both_sides(lambda: on_surface(ref, rounded_rect(0.40, 0.084, 0.034, 4), frame, "strip_housing",
                                             M["housing"], 0.0012))
     p, n, u, v = frame
 
     def lens(a0, a1, name, m):
-        out = [(a + (a0 + a1) / 2, b) for a, b in rounded_rect(a1 - a0, 0.044, 0.018, 4)]
+        out = [(a + (a0 + a1) / 2, b) for a, b in rounded_rect(a1 - a0, 0.062, 0.025, 4)]
         return patch(ref, prism(out, p, u, v, n, 0.15), name, m, 0.0026)
 
     # The frame's u runs towards the middle here: the turn signal is the outer end.
     head = lens(-0.07, 0.178, "head", M["head"])
     turn = lens(-0.178, -0.078, "turn", M["turn"])
     fog_frame = surface_frame(ref, (0.66, 3.0, 0.27), (-0.12, -1, 0))
-    fog = on_surface(ref, rounded_rect(0.14, 0.052, 0.012, 3), fog_frame, "fog", M["head"], 0.0026)
-    fog_ring = both_sides(lambda: on_surface(ref, rounded_rect(0.156, 0.066, 0.016, 3), fog_frame, "fog_ring",
+    fog = on_surface(ref, rounded_rect(0.15, 0.062, 0.012, 3), fog_frame, "fog", M["head"], 0.0026)
+    fog_ring = both_sides(lambda: on_surface(ref, rounded_rect(0.166, 0.076, 0.016, 3), fog_frame, "fog_ring",
                                              M["housing"], 0.0014))
     heads = join("lights_head", [head, fog])
     heads = join("lights_head", [heads, mirror_x(heads, "head_l")])

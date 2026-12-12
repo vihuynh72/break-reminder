@@ -28,7 +28,7 @@ def build(M):
         n, u, v = aim(c, (sx * 0.08, -1, -0.03))
         quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.165, 0.092, M["mirror"])
         outside.append(pod("mirror_pod", c, n, u, v, 0.165, 0.092, 0.085, M["paint"], r=0.03))
-        outside.append(arm((sx * 0.79, 0.66, 0.84), (sx * 0.95, 0.63, 0.86), 0.05, 0.022, M["paint"]))
+        outside.append(arm((sx * 0.80, 0.66, 0.80), (sx * 0.95, 0.63, 0.86), 0.05, 0.022, M["paint"]))
     # Hung from the header, high enough to leave the view ahead clear.
     c = Vector((0.0, 0.245, 1.035))
     n, u, v = aim(c, (0, -1, -0.02))
