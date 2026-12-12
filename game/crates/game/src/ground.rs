@@ -14,7 +14,7 @@ use bevy::{
 use pitstop_core::ground::Ground;
 use pitstop_map::{
     graph::{NodeId, RoadGraph},
-    ground::MapGround,
+    ground::{MapGround, TilePart},
     street::LIFT,
     tile::{tile_of, Tile, TILE_SIZE},
 };
@@ -57,8 +57,50 @@ pub struct WorldGround {
     streets: Solids,
 }
 
+/// One tile's ground: its share of the paved ground and its walls and
+/// posts, all worked out on the tile's loader thread, as the main thread
+/// would take tens of milliseconds over it, and only filed there.
+pub struct TileGround {
+    id: TileId,
+    map: TilePart,
+    solids: Solids,
+}
+
+impl TileGround {
+    /// `tile`'s ground, from its part of the paved ground and the posts of
+    /// its parked cars and street furniture.
+    pub fn build(map: TilePart, graph: &RoadGraph, tile: &Tile, posts: Vec<(DVec2, f32)>) -> Self {
+        // Buildings' outlines, but landmarks' own where they declare them.
+        let (mut outlines, mut columns) = landmarks::solids(tile);
+        let (walls, more) = campus::solids(tile);
+        outlines.extend(walls);
+        columns.extend(more);
+        let walls = outlines
+            .iter()
+            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
+            .chain(
+                deck_edges(graph, (tile.tx, tile.tz))
+                    .into_iter()
+                    .map(|e| e.wall()),
+            );
+        let props = props::posts(tile)
+            .into_iter()
+            .map(|(at, r)| (at, f64::from(r)));
+        let parked = posts.into_iter().map(|(at, r)| (at, f64::from(r)));
+        let posts = props
+            .chain(columns)
+            .chain(parked)
+            .map(|(at, radius)| Post { at, radius });
+        TileGround {
+            id: (tile.tx, tile.tz),
+            map,
+            solids: Solids::new(walls.collect(), posts.collect()),
+        }
+    }
+}
+
 /// Walls and posts, filed by the squares of side `CELL` they reach into.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 struct Solids {
     walls: Vec<Wall>,
     posts: Vec<Post>,
@@ -138,43 +180,22 @@ impl WorldGround {
         }
     }
 
-    pub fn add(&mut self, tile: &Tile) {
-        self.ground.add_tile(tile);
-        // Buildings' outlines, but landmarks' own where they declare them.
-        let (mut outlines, mut columns) = landmarks::solids(tile);
-        let (walls, posts) = campus::solids(tile);
-        outlines.extend(walls);
-        columns.extend(posts);
-        let walls = outlines
-            .iter()
-            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
-            .chain(
-                deck_edges(&self.graph, (tile.tx, tile.tz))
-                    .into_iter()
-                    .map(|e| e.wall()),
-            );
-        let props = props::posts(tile)
-            .into_iter()
-            .map(|(at, r)| (at, f64::from(r)));
-        let posts = props.chain(columns).map(|(at, radius)| Post { at, radius });
-        let solids = Solids::new(walls.collect(), posts.collect());
-        self.tiles.insert((tile.tx, tile.tz), solids);
+    /// `tile`'s ground with the posts of its parked cars and street
+    /// furniture, worked out on this thread.
+    pub fn part(&self, tile: &Tile, posts: Vec<(DVec2, f32)>) -> TileGround {
+        TileGround::build(self.ground.tile_part(tile), &self.graph, tile, posts)
     }
 
-    /// More posts on a loaded tile: its parked cars and street furniture,
-    /// worked out with its meshes.
-    pub fn add_posts(&mut self, id: TileId, posts: Vec<(DVec2, f32)>) {
-        if let Some(Solids {
-            walls, posts: old, ..
-        }) = self.tiles.remove(&id)
-        {
-            let new = posts.into_iter().map(|(at, r)| Post {
-                at,
-                radius: f64::from(r),
-            });
-            self.tiles
-                .insert(id, Solids::new(walls, old.into_iter().chain(new).collect()));
-        }
+    /// Adds `tile`, with no parked cars or street furniture, for tests.
+    #[cfg(test)]
+    pub fn add(&mut self, tile: &Tile) {
+        self.file(self.part(tile, Vec::new()));
+    }
+
+    /// Files a tile's ground worked out on its loader thread.
+    pub fn file(&mut self, part: TileGround) {
+        self.ground.insert_tile(part.map);
+        self.tiles.insert(part.id, part.solids);
     }
 
     pub fn remove(&mut self, (tx, tz): TileId) {
@@ -368,6 +389,112 @@ mod tests {
             player.step(DT, Controls::default(), world, lanes, graph);
         }
         player
+    }
+
+    /// `tile`'s ground the way it was filed before its loader thread worked
+    /// it out: all on this thread, the parked cars' posts added after by
+    /// filing the walls and posts again.
+    fn the_old_way(world: &mut WorldGround, tile: &Tile, parked: &[(DVec2, f32)]) {
+        world.ground.add_tile(tile);
+        let (mut outlines, mut columns) = landmarks::solids(tile);
+        let (walls, posts) = campus::solids(tile);
+        outlines.extend(walls);
+        columns.extend(posts);
+        let walls = outlines
+            .iter()
+            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
+            .chain(
+                deck_edges(&world.graph, (tile.tx, tile.tz))
+                    .into_iter()
+                    .map(|e| e.wall()),
+            );
+        let props = props::posts(tile)
+            .into_iter()
+            .map(|(at, r)| (at, f64::from(r)));
+        let posts = props.chain(columns).map(|(at, radius)| Post { at, radius });
+        let Solids { walls, posts, .. } = Solids::new(walls.collect(), posts.collect());
+        let parked = parked.iter().map(|&(at, r)| Post {
+            at,
+            radius: f64::from(r),
+        });
+        let solids = Solids::new(walls, posts.into_iter().chain(parked).collect());
+        world.tiles.insert((tile.tx, tile.tz), solids);
+    }
+
+    #[test]
+    fn a_tile_worked_out_on_its_loader_thread_is_the_ground_it_was() {
+        use pitstop_map::{
+            ground::TilePlanner,
+            tile::{Building, BuildingKind, LightPole, Tree, TreeKind},
+        };
+        let graph = bridged().0;
+        let square = |x: f64, z: f64| {
+            [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]
+                .map(|(a, b)| DVec2::new(x + a, z + b))
+        };
+        let tile = Tile {
+            tx: -1,
+            tz: -1,
+            terrain: HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: vec![Building {
+                footprint: square(-160.0, -160.0).to_vec(),
+                base_y: 0.0,
+                height: 12.0,
+                kind: BuildingKind::default(),
+                name: None,
+            }],
+            trees: (0..6)
+                .map(|k| Tree {
+                    pos: DVec3::new(-200.0 + 9.0 * f64::from(k), 0.0, -170.0),
+                    height: 9.0,
+                    crown: 6.0,
+                    kind: TreeKind::Broadleaf,
+                })
+                .collect(),
+            lights: (0..4)
+                .map(|k| LightPole {
+                    pos: DVec3::new(-150.0 + 25.0 * f64::from(k), 0.0, -170.5),
+                    height: 9.0,
+                })
+                .collect(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        };
+        let parked = [
+            (DVec2::new(-120.0, -186.0), 0.9),
+            (DVec2::new(-110.0, -186.0), 0.9),
+        ];
+        let (mut old, mut new) = (
+            WorldGround::new(graph.clone()),
+            WorldGround::new(graph.clone()),
+        );
+        the_old_way(&mut old, &tile, &parked);
+        let planner = TilePlanner::new(graph.clone());
+        new.file(TileGround::build(
+            planner.part(&tile),
+            &graph,
+            &tile,
+            parked.to_vec(),
+        ));
+        let id = (tile.tx, tile.tz);
+        // The same walls, posts and squares they are filed by.
+        assert_eq!(old.tiles[&id], new.tiles[&id]);
+        assert!(!old.tiles[&id].walls.is_empty() && old.tiles[&id].posts.len() > 10);
+        // The same heights and walks.
+        assert_eq!(old.ground.tile_part(&tile), planner.part(&tile));
+        // And so the same ground, walls and posts wherever the car may be.
+        for x in (-260..-40).step_by(3) {
+            for z in (-260..-40).step_by(3) {
+                let (x, z) = (f64::from(x), f64::from(z));
+                assert_eq!(old.ground.contact(x, z, 0.0), new.ground.contact(x, z, 0.0));
+                assert_eq!(old.walls_near(x, z, 4.0), new.walls_near(x, z, 4.0));
+                assert_eq!(old.posts_near(x, z, 4.0), new.posts_near(x, z, 4.0));
+            }
+        }
     }
 
     #[test]

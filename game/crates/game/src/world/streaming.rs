@@ -141,8 +141,8 @@ pub fn stream(
         // Dropped while it loaded, or loaded twice after a quick return.
         let wanted = ring.wanted.contains(&id) && !spawned.contains_key(&id);
         if let Some((built, tile)) = built.filter(|_| wanted) {
-            ground.add(&tile);
-            ground.add_posts(id, built.props.posts());
+            let part = ground.part(&tile, built.props.posts());
+            ground.file(part);
             tiles.0.insert(id, tile);
             let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
             spawned.insert(id, root);
