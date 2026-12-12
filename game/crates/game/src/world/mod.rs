@@ -19,6 +19,7 @@ pub mod signals;
 pub mod sky;
 mod streaming;
 mod terrain;
+mod trees;
 
 use crate::origin::WorldPos;
 use bevy::{
