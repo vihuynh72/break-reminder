@@ -373,6 +373,11 @@ fn cabinets(
                 && !graph.driveways.iter().any(|d| in_mouth(d, p))
                 && !on_landing(graph, id, p)
                 && !built(p)
+                // Nor a wall within its corners' reach round it.
+                && (0..8).all(|k| {
+                    let round = DVec2::from_angle(f64::from(k) * std::f64::consts::FRAC_PI_4);
+                    !built(p + round * (CABINET[0] + 0.1))
+                })
         };
         // Each walk leaving the junction, from a turn fixed by where it is.
         let mut spots = Vec::new();
@@ -952,7 +957,8 @@ mod tests {
         let grounds = crate::world::campus::Grounds::new(pack);
         let graph = grounds.graph();
         let mut tiles = std::collections::HashMap::new();
-        let (mut signals, mut placed) = (0, 0);
+        let mut footprints = std::collections::HashMap::new();
+        let (mut signals, mut placed, mut next_door) = (0, 0, 0);
         for (id, node) in graph.nodes.iter().enumerate() {
             if !matches!(node.control, Control::Signal(_)) {
                 continue;
@@ -971,11 +977,38 @@ mod tests {
             let p = flat(c.at);
             assert!(!on_landing(&graph, id as NodeId, p), "{p} on a landing");
             assert!(graph.driveways.iter().all(|d| !in_mouth(d, p)), "{p}");
+            // Out of the walls of its tile's buildings; those of the tiles
+            // round it, which its own does not hold, are only counted.
+            for x in key.0 - 1..=key.0 + 1 {
+                for z in key.1 - 1..=key.1 + 1 {
+                    let near = footprints.entry((x, z)).or_insert_with(|| {
+                        grounds.tile(x, z).map(|t| t.buildings).unwrap_or_default()
+                    });
+                    for b in near.iter() {
+                        let f = &b.footprint;
+                        let edge = (0..f.len()).map(|k| {
+                            let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                            p.distance(a + (b - a) * t)
+                        });
+                        let gap = edge.fold(f64::INFINITY, f64::min);
+                        let into = inside(std::slice::from_ref(f), p) || gap < CABINET[1];
+                        assert!(!into || (x, z) != key, "{p} in a wall");
+                        if into {
+                            println!("{p} in a wall of a building of tile {x},{z}");
+                            next_door += 1;
+                        }
+                    }
+                }
+            }
             for q in all.iter().filter(|q| q.item == Item::Shelter) {
                 assert!(flat(q.at).distance(p) > STOP_CLEAR, "{p} at a stop");
             }
         }
-        println!("{placed} of {signals} signalized junctions have a cabinet");
+        println!(
+            "{placed} of {signals} signalized junctions have a cabinet; {next_door} stand in the \
+             walls of a building the next tile holds"
+        );
         assert!(placed * 10 > signals * 8);
     }
 
