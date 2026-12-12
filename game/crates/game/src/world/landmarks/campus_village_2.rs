@@ -11,9 +11,11 @@
 //! the recreation centre's pool deck on the university's newsroom, for
 //! shape and color only.
 
-use super::kit::{dir, Finish, Kit, Room};
+use super::kit::{dir, rect, Finish, Kit, Room};
+use super::storefront::{Door, Storefront};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
+use bevy::math::DVec2;
 
 pub const CAMPUS_VILLAGE_2: Landmark = Landmark {
     name: "Campus Village 2",
@@ -46,6 +48,8 @@ const LOBBY: Finish = Finish::Glass {
     ground: GROUND as f32,
 };
 const TRIM: Finish = Finish::Paint(0xDADBD8, 0.7, 0.0);
+/// The ground floor's mullions, base and door frames.
+const BASE: Finish = Finish::Paint(0x3E4246, 0.5, 0.3);
 const PLANT: Finish = Finish::Paint(0xB9BCBE, 0.7, 0.1);
 const ROOF: Finish = Finish::Deck(3);
 
@@ -75,6 +79,40 @@ fn build(kit: &mut Kit) {
         b.extrude(&plan(end), GROUND + 0.5, TOP + 2.4, RED, ROOF);
     }
     b.extrude(&plan(&PLANT_ROOM), TOP + 1.2, 39.0, PLANT, ROOF);
+    ground_floor(kit, &outline);
+}
+
+/// The doors: the lobby's toward the paseo under a canopy and a residents'
+/// door toward the 9th Street walk, where the university's access map
+/// marks them, as [u, v] on the wall, the way out and the width.
+const DOORS: [([f64; 2], f64, f64); 2] = [
+    ([4.0, -35.7], ACROSS - 90.0, 3.2),
+    ([15.2, 0.0], ACROSS, 1.9),
+];
+
+/// The glass ground floor's frame on every face, pale piers about 6 m
+/// apart standing out of the glass, and the doors, the lobby's under a
+/// canopy.
+fn ground_floor(kit: &mut Kit, outline: &[[f64; 2]]) {
+    let doors: Vec<Door> = DOORS
+        .iter()
+        .map(|&([u, v], facing, width)| (DVec2::from(at(u, v)), facing, width))
+        .collect();
+    let front = Storefront {
+        piers: TRIM,
+        spacing: 6.0,
+        frame: BASE,
+        glass: LOBBY,
+        top: GROUND,
+    };
+    front.draw(&mut kit.fine, outline, &doors);
+    let (d, facing, width) = doors[0];
+    let canopy = rect(
+        (d + dir(facing) * 1.6).to_array(),
+        [3.2, width + 3.0],
+        facing,
+    );
+    kit.fine.extrude(&canopy, 3.35, 3.6, TRIM, TRIM);
 }
 
 /// The point `u` m along Paseo de San Carlos eastward and `v` m across it
