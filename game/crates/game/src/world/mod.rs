@@ -2,6 +2,7 @@
 //! a worker thread builds their meshes.
 
 mod buildings;
+pub mod campus;
 pub mod demo;
 mod facade;
 mod landcover;
@@ -79,7 +80,7 @@ pub fn source(dir: Option<&Path>) -> Result<Arc<dyn WorldSource>, String> {
         .map_err(|err| format!("cannot open the map pack at {}: {err}", dir.display()))?;
     // Logging starts with the app, after this.
     eprintln!("pitstop-game: drawing the map pack at {}", dir.display());
-    Ok(Arc::new(pack))
+    Ok(Arc::new(campus::Grounds(pack)))
 }
 
 pub type TileId = (i32, i32);
@@ -138,6 +139,8 @@ pub enum Part {
     Building,
     /// A landmark's small parts, drawn only near it.
     Detail,
+    /// The campus's paving, lawns and paths, drawn where the near terrain is.
+    Campus,
 }
 
 /// Tiles whose middle is nearer the camera than this draw their near
@@ -148,7 +151,7 @@ impl Part {
     /// How far from the camera this part shows, measured to the tile's middle.
     fn range(self) -> Option<VisibilityRange> {
         match self {
-            Part::Terrain => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
+            Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
             Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
             Part::Detail => Some(landmarks::DETAIL),
             _ => None,
@@ -230,7 +233,7 @@ impl Palette {
 
     fn material(&self, part: Part) -> Handle<StandardMaterial> {
         match part {
-            Part::Terrain | Part::FarTerrain => self.terrain.clone(),
+            Part::Terrain | Part::FarTerrain | Part::Campus => self.terrain.clone(),
             Part::Road => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Building | Part::Detail => self.building.clone(),
@@ -309,6 +312,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
     landmarks::build(tile, middle, &mut add);
+    campus::build(tile, middle, &mut add);
     BuiltTile {
         meshes,
         props: props::Props::new(tile, corner),
@@ -344,7 +348,7 @@ fn spawn(
         // Flat on the ground: nothing to shade.
         if matches!(
             part,
-            Part::Terrain | Part::FarTerrain | Part::Road | Part::Marking
+            Part::Terrain | Part::FarTerrain | Part::Road | Part::Marking | Part::Campus
         ) {
             entity.insert(NotShadowCaster);
         }

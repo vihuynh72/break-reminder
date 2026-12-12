@@ -112,7 +112,7 @@ impl Finish {
 
 /// The ground a landmark stands on: a tile's heights, from its north-west
 /// corner.
-pub(super) struct Ground {
+pub(in crate::world) struct Ground {
     pub grid: HeightGrid,
     pub corner: DVec3,
 }
@@ -126,7 +126,7 @@ impl Ground {
 /// Where a landmark stops the car and the camera: outlines on the ground
 /// and posts, as `[x, z]` m from its point.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Solid {
+pub(in crate::world) struct Solid {
     pub outlines: Vec<Vec<[f64; 2]>>,
     /// Each post's middle and radius.
     pub posts: Vec<([f64; 2], f64)>,
@@ -141,7 +141,7 @@ pub struct Kit {
     pub body: Shapes,
     pub fine: Shapes,
     pub signature: Shapes,
-    pub(super) solids: Solid,
+    pub(in crate::world) solids: Solid,
 }
 
 /// The most triangles a landmark's signature parts may take.
@@ -150,7 +150,7 @@ pub const SIGNATURE: usize = 1_500;
 impl Kit {
     /// For a landmark whose point is `origin`, with meshes relative to
     /// `corner`, standing on `ground` where it is known.
-    pub(super) fn new(origin: DVec3, corner: DVec3, ground: Option<Ground>) -> Self {
+    pub(in crate::world) fn new(origin: DVec3, corner: DVec3, ground: Option<Ground>) -> Self {
         let ground = ground.map(Arc::new);
         let shapes = || Shapes {
             geometry: Geometry::new(corner),
@@ -189,7 +189,7 @@ impl Kit {
 
 /// Triangles under construction, measured from a landmark's point.
 pub struct Shapes {
-    pub(super) geometry: Geometry,
+    pub(in crate::world) geometry: Geometry,
     origin: DVec3,
     ground: Option<Arc<Ground>>,
 }

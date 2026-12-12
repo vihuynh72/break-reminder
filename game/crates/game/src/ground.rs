@@ -5,7 +5,7 @@
 //! graph, and landmarks' columns.
 
 use crate::street_names::signs;
-use crate::world::{landmarks, props, signals, Roads, TileId};
+use crate::world::{campus, landmarks, props, signals, Roads, TileId};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
@@ -127,7 +127,10 @@ impl WorldGround {
     pub fn add(&mut self, tile: &Tile) {
         self.ground.add_tile(tile);
         // Buildings' outlines, but landmarks' own where they declare them.
-        let (outlines, columns) = landmarks::solids(tile);
+        let (mut outlines, mut columns) = landmarks::solids(tile);
+        let (walls, posts) = campus::solids(tile);
+        outlines.extend(walls);
+        columns.extend(posts);
         let walls = outlines.iter().flat_map(|f| {
             (0..f.len()).map(move |i| Wall {
                 a: f[i],
