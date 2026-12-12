@@ -10,7 +10,7 @@
 //! is by eye from the photograph "Dudley Moorhead Hall (San José State
 //! University) - DSC03892" on Wikimedia Commons, for shape and color only.
 
-use super::kit::{dir, inset, rect, Finish, Kit, Shapes};
+use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -31,7 +31,13 @@ const STUCCO: Finish = Finish::Paint(0xB98A5C, 0.9, 0.0);
 const LOUVRES: Finish = Finish::Slats(0xD2D4D2, 0.6, 0.2);
 /// The orange window frames.
 const FRAME: Finish = Finish::Paint(0xA9552E, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x2E373C, 0.15, 0.6);
+/// The glass, onto classrooms and offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x2E373C,
+    floor: 3.5,
+    ground: 3.5,
+};
 const LETTERS: Finish = Finish::Paint(0xEDEBE4, 0.5, 0.0);
 /// The pale grey membrane of the flat roof.
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);

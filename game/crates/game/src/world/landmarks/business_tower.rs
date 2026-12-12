@@ -17,9 +17,9 @@
 //! ("Boccardo business complex.jpg") and the university's, for shape and
 //! color only.
 
-use super::kit::{dir, inset, rect, Finish, Kit, Shapes};
-use super::trim::door;
+use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
+use bevy::math::DVec2;
 
 pub const BUSINESS_TOWER: Landmark = Landmark {
     name: "Business Tower",
@@ -42,8 +42,26 @@ const PRECAST: Finish = Finish::Paint(0xE0E5E8, 0.8, 0.0);
 const CONCRETE: Finish = Finish::Paint(0xDCD8CE, 0.85, 0.0);
 /// Its end walls and the band under its fins.
 const BRICK: Finish = Finish::Paint(0xA9644F, 0.9, 0.0);
-/// Dark glass in the slots and behind the fins.
-const GLASS: Finish = Finish::Paint(0x26303A, 0.1, 0.7);
+/// Dark glass in the tower's slots onto offices, behind the Center's fins
+/// onto classrooms, and round the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x26303A,
+    floor: ((PARAPET - BASE) / FLOORS) as f32,
+    ground: BASE as f32,
+};
+const CLASSROOMS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x26303A,
+    floor: ((CORNICE - GROUND) / 3.0) as f32,
+    ground: GROUND as f32,
+};
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x26303A,
+    floor: 4.0,
+    ground: BASE as f32,
+};
 /// The Business Center's recessed ground floor, glass and teal panels.
 const TEAL: Finish = Finish::Paint(0x2F5A60, 0.6, 0.1);
 const ROOF: Finish = Finish::Deck(1);
@@ -113,7 +131,7 @@ fn tower(kit: &mut Kit) {
     let b = &mut kit.body;
     // The base, glass set back under a fascia, and the link to the Center.
     let lobby = block([-14.3, 14.4], [-10.2, 10.2]);
-    b.extrude(&lobby, 0.0, BASE - 1.0, GLASS, ROOF);
+    b.extrude(&lobby, 0.0, BASE - 1.0, LOBBY, ROOF);
     b.extrude(
         &block([-15.8, 15.9], [-11.4, 11.7]),
         BASE - 1.0,
@@ -122,12 +140,12 @@ fn tower(kit: &mut Kit) {
         ROOF,
     );
     let link = block([3.5, 8.5], [10.2, 20.1]);
-    b.extrude(&link, 0.0, BASE - 1.0, GLASS, ROOF);
+    b.extrude(&link, 0.0, BASE - 1.0, LOBBY, ROOF);
     kit.solid(&lobby);
     kit.solid(&link);
     // Doors into the lobby from the campus and from 10th Street.
-    door(&mut kit.fine, g(-14.3, 0.0), GRID + 180.0, 3.0, FRAME);
-    door(&mut kit.fine, g(14.4, 0.0), GRID, 3.0, FRAME);
+    door(kit, g(-14.3, 0.0), GRID + 180.0);
+    door(kit, g(14.4, 0.0), GRID);
 
     let b = &mut kit.body;
     let core = block(
@@ -198,6 +216,14 @@ fn tower(kit: &mut Kit) {
     }
 }
 
+/// A pair of glass doors 3 m wide in a dark frame onto a lobby, on the
+/// wall at `at` facing `facing`.
+fn door(kit: &mut Kit, at: [f64; 2], facing: f64) {
+    let [x, z] = (DVec2::from(at) + dir(facing) * 0.06).to_array();
+    kit.fine
+        .doors([x, 0.0, z], facing, [3.0, 2.6], [FRAME, LOBBY]);
+}
+
 /// The Business Center: the recessed ground floor, the band, the glass
 /// behind the fins, the brick end walls and the cornice, and the fins.
 fn center(kit: &mut Kit) {
@@ -205,7 +231,7 @@ fn center(kit: &mut Kit) {
     let ground = inset(&outline, 2.0);
     let b = &mut kit.body;
     b.extrude(&ground, 0.0, GROUND, TEAL, ROOF);
-    b.extrude(&inset(&outline, FIN[0]), GROUND, CORNICE, GLASS, ROOF);
+    b.extrude(&inset(&outline, FIN[0]), GROUND, CORNICE, CLASSROOMS, ROOF);
     b.extrude(&inset(&outline, -0.05), GROUND, BAND, BRICK, BRICK);
     b.extrude(&inset(&outline, -0.15), CORNICE, ROOF_TOP, CONCRETE, ROOF);
     b.extrude(
@@ -227,8 +253,8 @@ fn center(kit: &mut Kit) {
             u += 6.6;
         }
     }
-    door(&mut kit.fine, g(-24.0, 46.7), GRID - 90.0, 3.0, FRAME);
-    door(&mut kit.fine, g(13.7, 32.0), GRID, 3.0, FRAME);
+    door(kit, g(-24.0, 46.7), GRID - 90.0);
+    door(kit, g(13.7, 32.0), GRID);
     // Brick ends: the bar's two and the wing's face toward the tower.
     for (u, v) in [
         ([-43.5, -43.5 + FIN[0] + 0.1], [44.7, 68.4]),

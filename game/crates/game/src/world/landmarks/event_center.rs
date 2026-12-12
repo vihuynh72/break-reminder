@@ -17,7 +17,7 @@
 //! University) - DSC03932.JPG", "SJSU Event Center.jpg"), for shape and
 //! colour only.
 
-use super::kit::{dir, rect, Finish, Kit, Shapes};
+use super::kit::{dir, rect, Finish, Kit, Room, Shapes};
 use super::trim::bold;
 use super::{Landmark, Replace};
 
@@ -43,10 +43,16 @@ const BLUE: Finish = Finish::Paint(0x4F9BE0, 0.5, 0.0);
 const METAL: Finish = Finish::Paint(0x9A9C9A, 0.4, 0.6);
 /// The stair's terracotta treads.
 const STEPS: Finish = Finish::Paint(0xB06A50, 0.85, 0.0);
-/// The medallion's green tile, the window frames and glass.
+/// The medallion's green tile, the window frames, and the windows' glass
+/// onto the sport club's gym.
 const GREEN: Finish = Finish::Paint(0x4E8C6A, 0.4, 0.0);
 const WHITE: Finish = Finish::Paint(0xEEEDE8, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x2E363A, 0.15, 0.6);
+const GLASS: Finish = Finish::Glass {
+    room: Room::Gym,
+    tint: 0x2E363A,
+    floor: 5.0,
+    ground: 5.0,
+};
 const ROOF: Finish = Finish::Deck(1);
 
 /// The bearing of the campus grid, along San Fernando Street.

@@ -19,7 +19,7 @@
 //! where OpenStreetMap's courtyard (way 762193693) and paths meet the
 //! walls.
 
-use super::kit::{bearing, inset, rect, stations, Finish, Kit};
+use super::kit::{bearing, inset, rect, stations, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -39,10 +39,27 @@ pub const DUNCAN_HALL: Landmark = Landmark {
 
 /// The white precast of the fins and floor bands.
 const WHITE: Finish = Finish::Paint(0xE6E6E0, 0.75, 0.0);
-/// The dark glass between them, the lobby's clearer glass and the doors.
-const GLASS: Finish = Finish::Paint(0x2E3740, 0.1, 0.5);
-const LOBBY: Finish = Finish::Paint(0x46545E, 0.08, 0.5);
-const DOORS: Finish = Finish::Paint(0x252C32, 0.1, 0.5);
+/// The dark glass between them, onto labs and classrooms.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lab,
+    tint: 0x2E3740,
+    floor: 3.6,
+    ground: GROUND as f32,
+};
+/// The slab's ground floor's clearer glass behind the columns, onto the
+/// lobby, and the doors'.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x46545E,
+    floor: 3.6,
+    ground: GROUND as f32,
+};
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: 3.6,
+    ground: GROUND as f32,
+};
 const ROOF: Finish = Finish::Deck(0);
 
 /// The ground floor's top.
@@ -111,12 +128,10 @@ fn pairs(outline: &[[f64; 2]; 4]) -> &'static [f64] {
 /// A pair of glass doors 3.2 m wide in a white frame, standing on the wall
 /// at `on` whose way out is `out`.
 fn door(kit: &mut Kit, on: DVec2, out: DVec2) {
+    let at = on + out * 0.16;
     let facing = bearing([0.0, 0.0], out.to_array());
-    let f = &mut kit.fine;
-    let frame = (on + out * 0.1).to_array();
-    f.extrude(&rect(frame, [0.2, 3.6], facing), 0.0, 2.9, WHITE, WHITE);
-    let leaves = (on + out * 0.22).to_array();
-    f.extrude(&rect(leaves, [0.06, 3.2], facing), 0.05, 2.7, DOORS, DOORS);
+    kit.fine
+        .doors([at.x, 0.0, at.y], facing, [3.2, 2.65], [WHITE, DOORS]);
 }
 
 /// The north slab's ground floor: glass set back behind square white
