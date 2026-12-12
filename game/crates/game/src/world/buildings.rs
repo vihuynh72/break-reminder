@@ -158,6 +158,24 @@ fn homes_around(sites: &[(DVec2, f64, f64)]) -> Vec<bool> {
         .collect()
 }
 
+impl Style {
+    /// The style a building of this kind takes, its floors and bays a
+    /// little taller or wider than its neighbours' by its `hash`.
+    fn varied(kind: Kind, hash: u32) -> Style {
+        let r = |bits: u32| f64::from((hash.rotate_left(bits) >> 24) & 255) / 255.0;
+        let style = kind.style();
+        if matches!(kind, Kind::Warehouse | Kind::Shed) {
+            return style;
+        }
+        Style {
+            floor: style.floor * (0.95 + 0.12 * r(5)),
+            ground: style.ground * (0.95 + 0.15 * r(11)),
+            bay: style.bay * (0.88 + 0.27 * r(17)),
+            ..style
+        }
+    }
+}
+
 /// Adds the buildings of the tile at `corner`, standing on its `ground`,
 /// but for those a landmark stands in for.
 pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
@@ -203,7 +221,7 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
             .map(|p| ground.sample(p.x - corner.x, p.y - corner.z))
             .fold(base, f64::min);
         let top = base + height;
-        let style = kind.style();
+        let style = Style::varied(kind, hash);
         let id = kind as u32;
         match pitched(kind, &frame, rectangular, area, base, top, hash) {
             Some(roof) => {
@@ -334,16 +352,52 @@ pub(super) struct Wall {
     pub(super) plain: Color,
 }
 
-/// Adds the walls of a counter-clockwise outline up to `top`. Walls that
-/// meet at gentle turns form one facade whose bays fit it exactly; `breaks`
-/// gives where along a wall its top changes slope.
+/// One facade: walls in a row that meet at gentle turns, and the bays that
+/// fit it.
+pub(super) struct Run {
+    /// Each wall by the index of its first corner, in order.
+    pub walls: Vec<usize>,
+    pub span: f64,
+    pub bays: f64,
+}
+
+/// The facades of a counter-clockwise outline with bays `bay` m wide.
+fn runs(outline: &[DVec2], bay: f64) -> Vec<Run> {
+    let n = outline.len();
+    let dir = |k: usize| (outline[(k + 1) % n] - outline[k]).normalize_or_zero();
+    // Whether the corner where wall k starts is gentle.
+    let smooth = |k: usize| dir((k + n - 1) % n).dot(dir(k)) > SMOOTH;
+    let start = (0..n).find(|&k| !smooth(k)).unwrap_or(0);
+    let mut runs: Vec<Run> = Vec::new();
+    for i in 0..n {
+        let k = (start + i) % n;
+        if i == 0 || !smooth(k) {
+            runs.push(Run {
+                walls: Vec::new(),
+                span: 0.0,
+                bays: 0.0,
+            });
+        }
+        let run = runs.last_mut().expect("a run was started");
+        run.walls.push(k);
+        run.span += outline[(k + 1) % n].distance(outline[k]);
+    }
+    for run in &mut runs {
+        run.bays = (run.span / bay).round().max(1.0);
+    }
+    runs
+}
+
+/// Adds the walls of a counter-clockwise outline up to `top`, and returns
+/// its facades. Walls that meet at gentle turns form one facade whose bays
+/// fit it exactly; `breaks` gives where along a wall its top changes slope.
 pub(super) fn walls(
     geometry: &mut Geometry,
     outline: &[DVec2],
     wall: &Wall,
     top: impl Fn(DVec2) -> f64,
     breaks: impl Fn(DVec2, DVec2) -> Vec<f64>,
-) {
+) -> Vec<Run> {
     let n = outline.len();
     let next = |k: usize| outline[(k + 1) % n];
     let dir: Vec<DVec2> = (0..n)
@@ -351,21 +405,11 @@ pub(super) fn walls(
         .collect();
     let length: Vec<f64> = (0..n).map(|k| next(k).distance(outline[k])).collect();
     let out = |k: usize| DVec2::new(-dir[k].y, dir[k].x);
-    // Whether the corner where wall k starts is gentle.
     let smooth = |k: usize| dir[(k + n - 1) % n].dot(dir[k]) > SMOOTH;
-    let start = (0..n).find(|&k| !smooth(k)).unwrap_or(0);
-    let order: Vec<usize> = (0..n).map(|i| (start + i) % n).collect();
-    let mut runs: Vec<Vec<usize>> = Vec::new();
-    for (i, &k) in order.iter().enumerate() {
-        if i == 0 || !smooth(k) {
-            runs.push(Vec::new());
-        }
-        runs.last_mut().expect("a run was started").push(k);
-    }
+    let runs = runs(outline, wall.bay);
 
     for (r, run) in runs.iter().enumerate() {
-        let span: f64 = run.iter().map(|&k| length[k]).sum();
-        let bays = (span / wall.bay).round().max(1.0);
+        let (span, bays) = (run.span, run.bays);
         let color = if span < wall.bay * 0.5 {
             wall.plain
         } else {
@@ -373,7 +417,7 @@ pub(super) fn walls(
         };
         let u0 = FACADE * (r % FACADES) as f64;
         let mut along = 0.0;
-        for &k in run {
+        for &k in &run.walls {
             if length[k] < 1e-6 {
                 continue;
             }
@@ -425,6 +469,7 @@ pub(super) fn walls(
             along += length[k];
         }
     }
+    runs
 }
 
 /// Drops corners that stray less than `by` meters from the line between
