@@ -203,6 +203,14 @@ fn steps(kit: &mut Kit) {
     let ramp = block([edge - 6.0, edge], [-1.3, 1.3]);
     kit.body
         .sloped(&ramp, 0.0, [0.02, FLOOR], GRID, BRICK, BRICK);
+    // Where the steps and the ramp start from the paseo.
+    for (u, v, width) in [
+        (edge - 1.2, -5.1, 6.4),
+        (edge - 1.2, 5.1, 6.4),
+        (edge - 6.0, 0.0, 2.6),
+    ] {
+        kit.fine.steps_foot(g([u, v]), GRID + 180.0, width);
+    }
 }
 
 /// The fretwork panel over a bay whose middle is `mid`: cream Greek keys

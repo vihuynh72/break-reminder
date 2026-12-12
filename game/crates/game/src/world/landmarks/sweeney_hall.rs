@@ -297,6 +297,7 @@ fn paseo_front(kit: &mut Kit) {
             let step = rect(at(u, v).to_array(), [0.4, 4.0], facing);
             f.extrude(&step, 0.0, rise, CONCRETE, CONCRETE);
         }
+        f.steps_foot(at(u, 1.8).to_array(), facing, 4.0);
         for side in [-2.1, 2.1] {
             let p = at(u + side, 1.2).to_array();
             f.extrude(&rect(p, [1.6, 0.06], facing), 0.9, 0.96, RAILS, RAILS);
