@@ -16,7 +16,7 @@
 //! Wikimedia Commons, measured against the two floors, for shape and color
 //! only.
 
-use super::kit::{arch, dir, rect, Finish, Kit};
+use super::kit::{arch, dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const CENTRAL_CLASSROOM: Landmark = Landmark {
@@ -35,9 +35,21 @@ const TILE: Finish = Finish::Tile(0xA85C42);
 /// them.
 const TRIM: Finish = Finish::Paint(0xA65A3E, 0.8, 0.0);
 const BLUE: Finish = Finish::Paint(0x3E5E86, 0.6, 0.0);
-/// Glass that gives back the sky, the white of the sashes and frames, the
-/// pavilion's white louvred sashes and the shadow in the door's recess.
-const GLASS: Finish = Finish::Paint(0x46525C, 0.1, 0.6);
+/// Glass that gives back the sky onto classrooms, and the door's onto the
+/// hall; the white of the sashes and frames, the pavilion's white louvred
+/// sashes and the shadow in the door's recess.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x46525C,
+    floor: 4.1,
+    ground: 4.1,
+};
+const DOOR_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x46525C,
+    floor: 4.1,
+    ground: 4.1,
+};
 const SASH: Finish = Finish::Paint(0xF2F1EC, 0.6, 0.0);
 const LOUVRES: Finish = Finish::Slats(0xEEEDE8, 0.6, 0.0);
 const SHADE: Finish = Finish::Paint(0x6E6A62, 0.9, 0.0);
@@ -288,7 +300,13 @@ fn tower(kit: &mut Kit) {
     };
     f.upright(&arch(2.6, [0.0, 2.3], 1.3), door(0.03), WEST, 0.06, SHADE);
     f.upright(&arch(1.8, [0.0, 2.25], 0.9), door(0.07), WEST, 0.06, SASH);
-    f.upright(&arch(1.6, [0.05, 2.25], 0.8), door(0.11), WEST, 0.06, GLASS);
+    f.upright(
+        &arch(1.6, [0.05, 2.25], 0.8),
+        door(0.11),
+        WEST,
+        0.06,
+        DOOR_GLASS,
+    );
     for bar in [
         [[-0.8, 2.2], [0.8, 2.2], [0.8, 2.29], [-0.8, 2.29]],
         [[-0.03, 0.05], [0.03, 0.05], [0.03, 2.2], [-0.03, 2.2]],

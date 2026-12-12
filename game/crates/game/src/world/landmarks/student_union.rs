@@ -17,8 +17,8 @@
 //! Commons (category "Student Union (San José State University)"), for
 //! shape and color only.
 
-use super::kit::{band, bearing, bow, dir, inset, rect, Finish, Kit, Shapes};
-use super::trim::{bands, bold, door, mullions};
+use super::kit::{band, bearing, bow, dir, inset, rect, Finish, Kit, Room, Shapes};
+use super::trim::{bands, bold, mullions};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -47,12 +47,29 @@ pub const STUDENT_UNION_WEST: Landmark = Landmark {
 const PANEL: Finish = Finish::Slats(0xB6BCC2, 0.4, 0.5);
 /// The dark joints between the panels and the frames of doors.
 const JOINT: Finish = Finish::Paint(0x50565C, 0.5, 0.5);
-/// The glass ground floor in a grid of mullions.
-/// The glass of the ground floors, green-grey as it reflects the paseo.
-const GLASS: Finish = Finish::Paint(0x5D7F99, 0.08, 0.7);
+/// The glass of the wings' ground floors, green-grey as it reflects the
+/// paseo, onto the food court and its tables.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Dining,
+    tint: 0x5D7F99,
+    floor: 4.3,
+    ground: WING_GROUND as f32,
+};
 /// Kump's board-formed concrete.
 const CONCRETE: Finish = Finish::Paint(0xA9A59C, 0.9, 0.0);
-const DARK_GLASS: Finish = Finish::Paint(0x2A333B, 0.1, 0.7);
+/// The Kump building's darker glass, onto its lobby, and the doors'.
+const DARK_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x3A4650,
+    floor: 4.0,
+    ground: KUMP_GROUND as f32,
+};
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: 4.3,
+    ground: WING_GROUND as f32,
+};
 /// The canopy's white soffit and fascia.
 const CANOPY: Finish = Finish::Paint(0xE8EAEA, 0.5, 0.1);
 const SKYLIGHT: Finish = Finish::Paint(0x8A9CA8, 0.15, 0.6);
@@ -178,7 +195,7 @@ fn build(kit: &mut Kit) {
         ([10.0, -33.1], GRID - 90.0),
         ([10.0, 31.0], GRID + 90.0),
     ] {
-        door(&mut kit.fine, g([u, v]), facing, 3.6, JOINT);
+        door(kit, g([u, v]), facing);
     }
 }
 
@@ -192,8 +209,16 @@ fn build_west(kit: &mut Kit) {
         ([middle[0], middle[1] - RECESS], GRID + 90.0 + 10.2),
         ([-38.0, 18.4 - RECESS], GRID + 93.0),
     ] {
-        door(&mut kit.fine, g([u, v]), facing, 3.6, JOINT);
+        door(kit, g([u, v]), facing);
     }
+}
+
+/// A pair of glass doors 3.6 m wide in a dark frame, on the glass at `at`
+/// facing `facing`.
+fn door(kit: &mut Kit, at: [f64; 2], facing: f64) {
+    let [x, z] = (DVec2::from(at) + dir(facing) * 0.06).to_array();
+    kit.fine
+        .doors([x, 0.0, z], facing, [3.6, 2.6], [JOINT, DOORS]);
 }
 
 /// The pylon: perforated panels in a dark frame, and a cap.
@@ -219,13 +244,14 @@ fn wing(kit: &mut Kit, outline: &[[f64; 2]]) {
     b.extrude(&glass, 0.0, WING_GROUND, GLASS, ROOF);
     b.extrude(&outline, WING_GROUND, WING_TOP, PANEL, ROOF);
     kit.solid(&glass);
-    // Mullions and a transom in the glass.
+    // Mullions, a transom and a dark base in the glass.
     let n = glass.len();
     for k in 0..n {
         let side = [glass[k], glass[(k + 1) % n]];
-        mullions(&mut kit.fine, side, [0.0, WING_GROUND], 3.2, JOINT);
+        mullions(&mut kit.fine, side, [0.0, WING_GROUND], 2.4, JOINT);
     }
     bands(&mut kit.fine, &glass, [3.2, 3.32], 0.14, 0.0, JOINT);
+    bands(&mut kit.fine, &glass, [0.0, 0.3], 0.14, 0.0, JOINT);
     // A joint at every floor and between panels, and a coping.
     for y in [WING_GROUND, 9.4, 13.7] {
         bands(&mut kit.body, &outline, [y, y + 0.12], 0.1, -0.05, JOINT);

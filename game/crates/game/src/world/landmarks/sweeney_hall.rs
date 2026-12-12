@@ -14,7 +14,7 @@
 //! the university's building access map (2017) marks doors, and where the
 //! café terrace by MacQuarrie Hall reaches the building.
 
-use super::kit::{bearing, inset, rect, stations, Finish, Kit};
+use super::kit::{bearing, inset, rect, stations, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -29,16 +29,25 @@ pub const SWEENEY_HALL: Landmark = Landmark {
 
 /// White stucco, a little warm.
 const STUCCO: Finish = Finish::Stucco(0xEAE8E0);
-/// The blue glass of the ribbons and its light frames. Flat paint reads
-/// as blue panels at eye level, where the ground floor's glass wants the
-/// reflection and depth of the facade shader's glass when it is retuned.
-const GLASS: Finish = Finish::Paint(0x4D6C8A, 0.08, 0.6);
+/// The blue glass of the ribbons onto classrooms, and its light frames.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x4D6C8A,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 const FRAMES: Finish = Finish::Paint(0xD8DBD8, 0.5, 0.3);
 /// The columns, the ledge and the steps.
 const CONCRETE: Finish = Finish::Paint(0xC9C7BF, 0.85, 0.0);
 /// The terracotta wall in the recess.
 const TERRACOTTA: Finish = Finish::Paint(0xC65A30, 0.8, 0.0);
-const DOORS: Finish = Finish::Paint(0x2C343A, 0.1, 0.5);
+/// The arcade's glass and its doors', onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 const RAILS: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
 /// The pale edge of the roof's overhang.
 const FASCIA: Finish = Finish::Paint(0xD9D8D0, 0.6, 0.1);
@@ -92,7 +101,7 @@ fn build(kit: &mut Kit) {
     kit.solid(&ground);
     mullions(kit);
     for (_, at, out) in side_doors() {
-        door(kit, at, out, 3.0, 0.0);
+        door(kit, at, out, 0.0);
         let canopy = rect((at + out * 1.1).to_array(), [2.2, 4.4], bearing_of(out));
         kit.fine.extrude(&canopy, 3.0, 3.25, FASCIA, FASCIA);
     }
@@ -143,36 +152,13 @@ fn side_doors() -> Vec<(usize, DVec2, DVec2)> {
         .collect()
 }
 
-/// A pair of glass doors `width` m wide in a light frame, standing on the
-/// wall at `on` whose way out is `out`, on a floor `floor` m up.
-fn door(kit: &mut Kit, on: DVec2, out: DVec2, width: f64, floor: f64) {
-    let facing = bearing_of(out);
-    let f = &mut kit.fine;
-    let frame = (on + out * 0.1).to_array();
-    f.extrude(
-        &rect(frame, [0.2, width + 0.4], facing),
-        0.0,
-        floor + 2.8,
-        FRAMES,
-        FRAMES,
-    );
-    let leaves = (on + out * 0.21).to_array();
-    f.extrude(
-        &rect(leaves, [0.06, width], facing),
-        floor + 0.05,
-        floor + 2.6,
-        DOORS,
-        DOORS,
-    );
-    // The stiles where the two leaves meet.
-    let middle = (on + out * 0.26).to_array();
-    f.extrude(
-        &rect(middle, [0.06, 0.1], facing),
-        floor + 0.05,
-        floor + 2.6,
-        FRAMES,
-        FRAMES,
-    );
+/// A pair of glass doors 3 m wide in a light frame, standing on the wall
+/// at `on` whose way out is `out`, on a floor `floor` m up.
+fn door(kit: &mut Kit, on: DVec2, out: DVec2, floor: f64) {
+    let at = on + out * 0.15;
+    let size = [3.0, 2.55];
+    kit.fine
+        .doors([at.x, floor, at.y], bearing_of(out), size, [FRAMES, LOBBY]);
 }
 
 /// Each face of the outline, from its first corner to its second, with
@@ -247,7 +233,7 @@ fn paseo_front(kit: &mut Kit) {
     };
     let f = &mut kit.fine;
     f.extrude(&wall(1.0, 9.0), 0.0, GROUND, TERRACOTTA, TERRACOTTA);
-    f.extrude(&wall(9.0, length - 1.0), 0.3, GROUND - 0.4, GLASS, GLASS);
+    f.extrude(&wall(9.0, length - 1.0), 0.3, GROUND - 0.4, LOBBY, LOBBY);
     // The glass as a storefront: dark mullions every 1.5 m but at the
     // doors, a dark base along the floor and a transom over the doors.
     let front = |u0: f64, u1: f64| {
@@ -284,7 +270,7 @@ fn paseo_front(kit: &mut Kit) {
         }
     }
     for u in DOOR_AT {
-        door(kit, at(u, -RECESS), out, 3.0, LEDGE);
+        door(kit, at(u, -RECESS), out, LEDGE);
     }
     // The arcade's floor, up level with the ledge along the front, which is
     // broken by steps up at the doors.
