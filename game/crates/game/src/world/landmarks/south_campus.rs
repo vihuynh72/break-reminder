@@ -111,9 +111,16 @@ const MULLIONS: Finish = Finish::Ink {
     rough: 0.4,
     metal: 0.6,
 };
+/// The dark glass of the transom the hall's name is lettered on.
+const TRANSOM: Finish = Finish::Glass {
+    room: Room::Service,
+    tint: 0x1E2428,
+    floor: 3.7,
+    ground: 4.1,
+};
 const GOLD_LETTERS: Finish = Finish::Ink {
     rgb: 0xC9A24A,
-    under: 0x2A343C,
+    under: 0x1E2428,
     rough: 0.4,
     metal: 0.5,
 };
@@ -152,7 +159,18 @@ const PAINTED_BLOCK: Finish = Finish::Panels {
 /// The athletic building's warmer beige stucco.
 const ADMIN_STUCCO: Finish = Finish::Stucco(0xB9AB94);
 const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
-const TURF: Finish = Finish::Paint(0x3E7A3A, 0.95, 0.0);
+const TURF: Finish = Finish::Paint(0x2F6E45, 0.95, 0.0);
+/// The shed's rust-red steel frame inside, and the black netting of the
+/// cages, fading into the turf it hangs over.
+const RUST: Finish = Finish::Paint(0x7A3A2A, 0.6, 0.3);
+/// The underside of the roof's pale metal decking.
+const DECKING: Finish = Finish::Paint(0xC4C7C4, 0.5, 0.4);
+const NET: Finish = Finish::Ink {
+    rgb: 0x1A1C1C,
+    under: 0x2F6E45,
+    rough: 0.8,
+    metal: 0.0,
+};
 /// Dark green windscreen on a fence.
 const SCREEN: Finish = Finish::Paint(0x24342A, 0.9, 0.0);
 
@@ -606,23 +624,34 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         [1.55, 2.5],
     );
     door(s, f, [middle, front], out, 1.9, LOBBY);
-    let sign = f.on([middle, front], out, 0.1, 0.0);
-    s.letters(
-        [sign[0], 2.95, sign[2]],
+    // The name in gold on the dark transom over the doors.
+    let transom = rect([0.0, 2.82], [2.3, 0.7], 90.0);
+    s.upright(
+        &transom,
+        f.on([middle, front], out, 0.04, 0.0),
+        out,
+        0.06,
+        TRANSOM,
+    );
+    let sign = f.on([middle, front], out, 0.08, 0.0);
+    s.weighted_letters(
+        [sign[0], 2.88, sign[2]],
         out,
         "JEFF GARCIA",
-        0.2,
+        0.24,
+        0.14,
         GOLD_LETTERS,
     );
-    s.letters(
-        [sign[0], 2.6, sign[2]],
+    s.weighted_letters(
+        [sign[0], 2.55, sign[2]],
         out,
         "HALL OF CHAMPIONS",
-        0.17,
+        0.15,
+        0.14,
         GOLD_LETTERS,
     );
-    // The canopy: a deck on beams out from the wall, posts on piers at its
-    // outer edge.
+    // The canopy: a deck on beams out from the wall, posts on tapered
+    // concrete piers at its outer edge, each braced up to the deck's edge.
     let reach = 3.4;
     let deck = f.block([h0 + 0.5, h1 - 0.5], [front, front + reach]);
     kit.body.extrude(&deck, 3.75, 3.9, CONCRETE, BLUE);
@@ -637,10 +666,20 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
             BLUE,
         );
         let edge = f.on([a, front], out, reach - 0.3, 0.0);
-        let pier = rect([edge[0], edge[2]], [0.6, 0.6], f.face(0));
-        kit.body.extrude(&pier, 0.0, 1.0, CONCRETE, CONCRETE);
-        kit.fine
-            .bar([edge[0], 1.0, edge[2]], [edge[0], 3.55, edge[2]], 0.2, BLUE);
+        let foot = rect([edge[0], edge[2]], [0.7, 0.7], f.face(0));
+        kit.body.extrude(&foot, 0.0, 0.3, CONCRETE, CONCRETE);
+        for (side, [from, to]) in [(0.56, [0.3, 0.9]), (0.44, [0.9, 1.5])] {
+            let pier = rect([edge[0], edge[2]], [side, side], f.face(0));
+            kit.body.extrude(&pier, from, to, CONCRETE, CONCRETE);
+        }
+        let s = &mut kit.fine;
+        s.bar([edge[0], 1.5, edge[2]], [edge[0], 3.62, edge[2]], 0.2, BLUE);
+        s.bar(
+            [edge[0], 2.6, edge[2]],
+            f.on([a, front], out, reach, 3.7),
+            0.12,
+            BLUE,
+        );
         posts.push([edge[0], edge[2]]);
     }
     kit.posts(&posts, 0.35);
@@ -868,17 +907,22 @@ fn pitching_facility(kit: &mut Kit) {
         f.face(1),
         [EAVE, RIDGE],
         false,
-        [BLUE_ROOF, BLUE],
+        [BLUE_ROOF, DECKING],
     );
     let s = &mut kit.body;
     s.extrude(&f.block([a0, a1], [b0, b1]), 0.0, 0.06, TURF, TURF);
+    // Purlins down the length under the roof.
+    for a in [-9.0, -4.5, 0.0, 4.5, 9.0] {
+        let [from, to] = [b0, b1].map(|bb| f.on([a, bb], f.face(0), 0.0, EAVE - 0.25));
+        kit.fine.bar(from, to, 0.15, RUST);
+    }
     let mut posts = Vec::new();
     for k in 0..=6 {
         let bb = b0 + 0.2 + (b1 - b0 - 0.4) * f64::from(k) / 6.0;
         for a in [a0 + 0.2, a1 - 0.2] {
             let q = f.p(a, bb);
             kit.fine
-                .extrude(&rect(q, [0.3, 0.3], f.0), 0.0, EAVE, BLUE, BLUE);
+                .extrude(&rect(q, [0.3, 0.3], f.0), 0.0, EAVE, RUST, RUST);
             posts.push(q);
         }
     }
@@ -896,17 +940,33 @@ fn pitching_facility(kit: &mut Kit) {
         let screen = rect([0.0, 1.25], [length - 0.4, 2.3], 90.0);
         s.upright(&screen, f.on(mid, facing, 0.0, 0.1), facing, 0.06, SCREEN);
     }
-    // Four cages down the length, their frames over the turf.
+    // Four cages down the length: netting hung from a cable along each
+    // side, seen from both sides.
+    let [n0, n1] = [b0 + 1.2, b1 - 1.2];
+    let (length, high) = (n1 - n0, 3.8);
+    let mut mesh: Vec<[[f64; 2]; 2]> = (0..=(length / 0.35) as usize)
+        .map(|k| {
+            let u = 0.35 * k as f64;
+            [[u, 0.0], [u, high]]
+        })
+        .collect();
+    mesh.extend((0..=10).map(|k| {
+        let v = high * f64::from(k) / 10.0;
+        [[0.0, v], [length, v]]
+    }));
+    let back: Vec<[[f64; 2]; 2]> = mesh
+        .iter()
+        .map(|&[[u0, v0], [u1, v1]]| [[-u0, v0], [-u1, v1]])
+        .collect();
     for k in 0..4 {
         let a = a0 + 3.3 + 6.6 * f64::from(k);
-        for bb in [b0 + 1.2, b1 - 1.2] {
-            let q = f.on([a, bb], f.face(0), 0.0, 0.0);
-            s.bar([q[0], 0.0, q[2]], [q[0], 3.8, q[2]], 0.08, STEEL);
-        }
         for side in [-2.4, 2.4] {
-            let from = f.on([a + side, b0 + 1.2], f.face(0), 0.0, 3.8);
-            let to = f.on([a + side, b1 - 1.2], f.face(0), 0.0, 3.8);
-            s.bar(from, to, 0.08, STEEL);
+            // Seen from +a, u runs toward -b; from -a, toward +b.
+            let from = f.on([a + side, n1], f.face(0), 0.0, 0.0);
+            s.strokes(from, f.face(0), &mesh, 0.025, NET);
+            s.strokes(from, f.face(2), &back, 0.025, NET);
+            let [top0, top1] = [n0, n1].map(|bb| f.on([a + side, bb], f.face(0), 0.0, high));
+            s.bar(top0, top1, 0.05, STEEL);
         }
     }
 }
