@@ -97,6 +97,7 @@ mod cathedral_basilica;
 mod city_hall;
 mod clark_hall;
 mod diridon_station;
+mod duncan_hall;
 mod hotel_de_anza;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
@@ -109,10 +110,13 @@ mod performing_arts;
 mod plaza_hotel;
 mod rec_center;
 mod science_building;
+mod south_garage;
 mod spartan_complex;
+mod sweeney_hall;
 mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
+mod west_garage;
 
 use super::{corner, Geometry, Part};
 use bevy::{
@@ -158,6 +162,10 @@ const LANDMARKS: &[Landmark] = &[
     rec_center::REC_CENTER,
     spartan_complex::SPARTAN_COMPLEX,
     clark_hall::CLARK_HALL,
+    duncan_hall::DUNCAN_HALL,
+    sweeney_hall::SWEENEY_HALL,
+    west_garage::WEST_GARAGE,
+    south_garage::SOUTH_GARAGE,
 ];
 
 pub struct Landmark {
