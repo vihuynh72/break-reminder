@@ -27,7 +27,7 @@ use bevy::math::DVec2;
 
 /// The south range, the drum, the tower, the east wing and the balcony.
 pub const ENGINEERING: Landmark = Landmark {
-    name: "Charles W. Davidson College of Engineering",
+    name: "Engineering Building",
     // The middle of the map's outline, in the courtyard.
     at: (37.336810, -121.881384),
     replaces: &[Replace::Named("Charles W. Davidson College of Engineering")],
