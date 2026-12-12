@@ -1,0 +1,349 @@
+//! Yoshihiro Uchida Hall, the old women's gymnasium of San José State
+//! University, at South 4th Street and Paseo de San Carlos: khaki stucco
+//! over a red-brick base. A gym under a hipped red tile roof runs along 4th
+//! Street; a smaller gym north of it is vaulted, its end wall a broad
+//! segmental arch with five tall windows; round turrets under tile cones
+//! stand at three corners; a two-storey block toward the paseo carries rows
+//! of scalloped corbels beside the entrance; and the block renovated to the
+//! east rises above the rest, with a ribbon of red-framed windows between
+//! white fins under its parapet and the hall's name over its glazed ground
+//! floor on the lawn side.
+//!
+//! Sources: the outline is OpenStreetMap's way 649334874, 9.5 m tall (©
+//! OpenStreetMap contributors, ODbL), simplified to half a meter and split
+//! into its parts by the roofs on the USGS National Agriculture Imagery
+//! Program's photograph (public domain). The shapes, heights and colors are
+//! by eye from photographs on Wikimedia Commons ("Yoshihiro Uchida Hall (San
+//! Jose State University)" DSC03872, 03874, 03947, 03950 and 03951), for
+//! shape and color only.
+
+use super::kit::{arch_curve, circle, dir, inset, rect, Finish, Kit, Shapes};
+use super::{Landmark, Replace};
+
+pub const UCHIDA_HALL: Landmark = Landmark {
+    name: "Yoshihiro Uchida Hall",
+    // The middle of the outline.
+    at: (37.333587, -121.883771),
+    replaces: &[Replace::Named("Yoshihiro Uchida Hall")],
+    bounds: [[-44.0, -1.5, -51.0], [60.0, 15.0, 36.0]],
+    build,
+};
+
+/// Khaki stucco, painted cooler than it is because the sun warms it.
+const STUCCO: Finish = Finish::Paint(0xA6A07E, 0.9, 0.0);
+const BRICK: Finish = Finish::Paint(0x763829, 0.85, 0.0);
+const TILE: Finish = Finish::Tile(0xA8604E);
+/// The red frames and panels of the renovated windows.
+const RED: Finish = Finish::Paint(0xA63A2C, 0.6, 0.0);
+const WHITE: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.0);
+const GLASS: Finish = Finish::Paint(0x262B2E, 0.2, 0.6);
+/// The canopy over the glazed ground floor.
+const METAL: Finish = Finish::Paint(0xC9CCCD, 0.4, 0.6);
+/// The pale grey membrane of the flat roofs.
+const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
+
+/// The bearing of Paseo de San Carlos, toward 10th Street; the hall's
+/// faces look the four ways square to it.
+const EAST: f64 = 58.9;
+const SOUTH: f64 = EAST + 90.0;
+const WEST: f64 = EAST + 180.0;
+const NORTH: f64 = EAST - 90.0;
+
+/// The top of the brick base all round.
+const BASE: f64 = 2.4;
+/// The main gym's eaves and ridge; the vaulted gym's eaves and crown; the
+/// entrance block, the renovated block and its ribbon of windows.
+const GYM: [f64; 2] = [9.5, 12.4];
+const VAULT: [f64; 2] = [7.2, 10.2];
+const ENTRANCE: f64 = 9.0;
+const RENOVATED: f64 = 13.0;
+const RIBBON: [f64; 2] = [9.2, 11.4];
+
+/// The parts as [a, b]: a m toward 10th Street, b toward San Fernando
+/// Street, from the middle.
+const GYM_A: [f64; 2] = [-22.4, 4.6];
+const GYM_B: [f64; 2] = [-15.4, 28.3];
+const VAULT_A: [f64; 2] = [-15.2, 6.5];
+const VAULT_B: [f64; 2] = [28.3, 52.5];
+const PORCH_A: [f64; 2] = [-14.4, 6.7];
+const PORCH_B: [f64; 2] = [-25.2, -15.4];
+/// The renovated block east of the gyms.
+const EAST_BLOCK: [[f64; 2]; 16] = [
+    [4.6, -15.1],
+    [21.0, -15.1],
+    [21.0, -18.0],
+    [54.6, -18.0],
+    [54.6, -16.5],
+    [57.2, -16.5],
+    [57.2, -9.3],
+    [54.6, -9.3],
+    [54.6, 17.2],
+    [49.5, 17.2],
+    [49.5, 21.7],
+    [21.0, 21.7],
+    [21.0, 35.2],
+    [6.5, 35.2],
+    [6.5, 28.3],
+    [4.6, 28.3],
+];
+/// The turrets: middle [a, b], radius, and the top of the drum.
+const TURRETS: [([f64; 2], f64, f64); 3] = [
+    ([-19.9, 28.3], 2.5, 10.8),
+    ([-19.2, -15.9], 3.0, 10.8),
+    ([11.6, -15.5], 2.3, 10.2),
+];
+
+/// The point `a` m toward 10th Street and `b` m toward San Fernando Street
+/// from the middle.
+fn p(a: f64, b: f64) -> [f64; 2] {
+    let v = dir(EAST) * a + dir(NORTH) * b;
+    [v.x, v.y]
+}
+
+/// The rectangle over `a` and `b`, each [from, to].
+fn block([a0, a1]: [f64; 2], [b0, b1]: [f64; 2]) -> Vec<[f64; 2]> {
+    rect(
+        p((a0 + a1) / 2.0, (b0 + b1) / 2.0),
+        [a1 - a0, b1 - b0],
+        EAST,
+    )
+}
+
+fn build(kit: &mut Kit) {
+    let east: Vec<[f64; 2]> = EAST_BLOCK.iter().map(|&[a, b]| p(a, b)).collect();
+    // Each part: a brick base, stucco walls set a little back above it.
+    let parts = [
+        (block(GYM_A, GYM_B), GYM[0]),
+        (block(VAULT_A, VAULT_B), VAULT[0]),
+        (block(PORCH_A, PORCH_B), ENTRANCE),
+        (east, RENOVATED),
+    ];
+    for (outline, top) in &parts {
+        walls(&mut kit.body, outline, *top);
+        kit.solid(outline);
+    }
+    gym(kit);
+    vaulted_gym(kit);
+    porch(kit);
+    renovated(kit);
+    for (c, radius, top) in TURRETS {
+        let c = p(c[0], c[1]);
+        let b = &mut kit.body;
+        b.cylinder(c, radius + 0.1, 0.0, BASE, BRICK, BRICK);
+        b.cylinder(c, radius, BASE - 0.1, top, STUCCO, STUCCO);
+        b.cone(c, radius + 0.5, top, 0.5 * radius + 0.4, 12, TILE);
+        kit.solid(&circle(c, radius + 0.1, 12));
+    }
+}
+
+/// Walls over `outline` up to `top`: brick to the base, stucco above set
+/// 0.1 m back, with a flat roof.
+fn walls(s: &mut Shapes, outline: &[[f64; 2]], top: f64) {
+    s.extrude(outline, 0.0, BASE, BRICK, BRICK);
+    s.extrude(&inset(outline, 0.1), BASE - 0.1, top, STUCCO, ROOF);
+}
+
+/// The point on a wall: `at` [a, b] on the outline, `out` m out along
+/// `facing` (negative to reach the stucco above the base).
+fn on([a, b]: [f64; 2], facing: f64, out: f64) -> [f64; 3] {
+    let q = p(a, b);
+    let d = dir(facing) * out;
+    [q[0] + d.x, 0.0, q[1] + d.y]
+}
+
+/// A window `width` m wide from `sill` to `head` at `at` [a, b] on the
+/// outline of a wall facing `facing`, in a frame of `frame` if given.
+fn window(
+    s: &mut Shapes,
+    at: [f64; 2],
+    facing: f64,
+    width: f64,
+    [sill, head]: [f64; 2],
+    frame: Option<Finish>,
+) {
+    let pane = rect([0.0, (sill + head) / 2.0], [width, head - sill], 90.0);
+    s.upright(&pane, on(at, facing, -0.02), facing, 0.2, GLASS);
+    if let Some(frame) = frame {
+        let edge = rect(
+            [0.0, (sill + head) / 2.0],
+            [width + 0.24, head - sill + 0.24],
+            90.0,
+        );
+        s.upright(&edge, on(at, facing, -0.03), facing, 0.14, frame);
+    }
+}
+
+/// The main gym: a hipped tile roof whose flat top stands for the gym's
+/// roof deck, and two rows of small red-framed windows along 4th Street.
+fn gym(kit: &mut Kit) {
+    let [a0, a1] = GYM_A;
+    let [b0, b1] = GYM_B;
+    let middle = p((a0 + a1) / 2.0, (b0 + b1) / 2.0);
+    let size = [b1 - b0 + 1.0, a1 - a0 + 1.0];
+    let b = &mut kit.body;
+    b.roof(middle, size, NORTH, GYM, true, [TILE, STUCCO]);
+    // The flat top: everything above it is hidden in it.
+    let deck = block([a0 + 9.5, a1 - 9.5], [b0 + 9.5, b1 - 9.5]);
+    b.extrude(&deck, GYM[0] + 1.0, GYM[1] + 0.05, STUCCO, ROOF);
+    let f = &mut kit.fine;
+    for k in 0..7 {
+        let at = [a0, b0 + 4.0 + 6.0 * f64::from(k)];
+        window(f, at, WEST, 1.4, [3.2, 4.8], Some(RED));
+        window(f, at, WEST, 1.4, [6.0, 7.8], Some(RED));
+    }
+}
+
+/// The vaulted gym: a segmental vault of tile between end walls that rise
+/// above it, the north one with five tall windows over the base.
+fn vaulted_gym(kit: &mut Kit) {
+    let [a0, a1] = VAULT_A;
+    let [b0, b1] = VAULT_B;
+    let width = a1 - a0 - 0.2;
+    let [eave, crown] = VAULT;
+    let curve = arch_curve(width, [eave, crown - eave], 10);
+    // The vault, from the chord at the eaves up to the curve, running the
+    // length of the gym but for the end walls.
+    let mut vault = curve.clone();
+    vault.push([width / 2.0, eave - 0.05]);
+    vault.push([-width / 2.0, eave - 0.05]);
+    let length = b1 - b0 - 0.8;
+    let middle = [(a0 + a1) / 2.0, (b0 + b1) / 2.0];
+    let c = p(middle[0], middle[1]);
+    kit.body
+        .upright(&vault, [c[0], 0.0, c[1]], NORTH, length, TILE);
+    // The end walls, a little higher than the vault.
+    let mut end: Vec<[f64; 2]> = arch_curve(width, [eave, crown - eave + 0.3], 10);
+    end.push([width / 2.0, eave - 0.1]);
+    end.push([-width / 2.0, eave - 0.1]);
+    for (bb, facing) in [(b1 - 0.3, NORTH), (b0 + 0.3, SOUTH)] {
+        let q = p(middle[0], bb);
+        kit.body
+            .upright(&end, [q[0], 0.0, q[1]], facing, 0.4, STUCCO);
+    }
+    let f = &mut kit.fine;
+    for k in -2..=2 {
+        let at = [middle[0] + 2.0 * f64::from(k), b1];
+        window(f, at, NORTH, 1.2, [3.4, 6.9], None);
+        // The sashes tipped open at their foot.
+        let sash = rect([0.0, 4.3], [1.2, 0.12], 90.0);
+        let q = on(at, NORTH, 0.3);
+        f.upright(&sash, q, NORTH, 0.5, WHITE);
+    }
+}
+
+/// The two-storey block toward the paseo: windows over the base, rows of
+/// scalloped corbels under the upper windows, and the entrance in brick
+/// under a flat canopy beside it.
+fn porch(kit: &mut Kit) {
+    let [a0, a1] = PORCH_A;
+    let b0 = PORCH_B[0];
+    let f = &mut kit.fine;
+    // A corbel: a lobe hanging from a band, round at its foot.
+    let corbel: Vec<[f64; 2]> = [[-0.35, 1.4], [0.35, 1.4]]
+        .into_iter()
+        .chain((0..=6).map(|k| {
+            let t = std::f64::consts::PI * f64::from(k) / 6.0;
+            [0.35 * t.cos(), 0.35 - 0.35 * t.sin()]
+        }))
+        .collect();
+    for (a, facing) in [(a0 + 4.0, SOUTH), (a1 - 4.5, SOUTH)] {
+        for k in 0..4 {
+            let along = a + 0.9 * (f64::from(k) - 1.5);
+            let at = on([along, b0], facing, 0.25);
+            f.upright(&corbel, [at[0], 4.9, at[2]], facing, 0.5, STUCCO);
+        }
+        window(f, [a, b0], facing, 2.4, [6.6, 8.0], Some(WHITE));
+        window(f, [a, b0], facing, 1.6, [2.8, 4.3], Some(RED));
+    }
+    // The entrance between the block and the turret to its east.
+    let door = [a1 + 1.4, -15.1];
+    let brick = rect([0.0, 1.7], [2.6, 3.4], 90.0);
+    f.upright(&brick, on(door, SOUTH, 0.02), SOUTH, 0.1, BRICK);
+    window(f, door, SOUTH, 1.8, [0.0, 2.6], Some(WHITE));
+    let [x, _, z] = on(door, SOUTH, 0.9);
+    let canopy = rect([x, z], [3.2, 1.8], EAST);
+    kit.body.extrude(&canopy, 3.4, 3.6, STUCCO, STUCCO);
+}
+
+/// The renovated block: a glazed ground floor in red frames under a thin
+/// canopy and the hall's name on the lawn side, small windows elsewhere,
+/// and a ribbon of red-framed windows between white fins under the
+/// parapet on the faces that show over the gyms.
+fn renovated(kit: &mut Kit) {
+    let f = &mut kit.fine;
+    // The lawn side, toward Washington Square Hall.
+    let lawn = |a: f64| [a, 21.7];
+    let (from, to) = (22.0, 48.5);
+    let glazing = rect([0.0, 1.75], [to - from, 2.5], 90.0);
+    let middle = (from + to) / 2.0;
+    f.upright(&glazing, on(lawn(middle), NORTH, -0.02), NORTH, 0.2, GLASS);
+    let [x, _, z] = on(lawn(middle), NORTH, 0.8);
+    let canopy = rect([x, z], [to - from + 1.0, 1.6], EAST);
+    kit.body.extrude(&canopy, 3.3, 3.4, METAL, METAL);
+    let f = &mut kit.fine;
+    let mut a = from;
+    while a <= to + 1e-6 {
+        let q = on(lawn(a), NORTH, 0.02);
+        f.bar([q[0], 0.5, q[2]], [q[0], 3.0, q[2]], 0.14, RED);
+        a += 2.65;
+    }
+    let q = on(lawn(middle), NORTH, 0.02);
+    f.letters(
+        [q[0], 5.2, q[2]],
+        NORTH,
+        "YOSHIHIRO UCHIDA HALL",
+        0.75,
+        WHITE,
+    );
+    // The ribbon under the parapet, with a fin every 1.8 m.
+    let faces: [([f64; 2], [f64; 2], f64); 3] = [
+        ([21.0, 21.7], [49.5, 21.7], NORTH),
+        ([54.6, -16.5], [54.6, 17.2], EAST),
+        ([21.0, -18.0], [54.6, -18.0], SOUTH),
+    ];
+    for (start, end, facing) in faces {
+        let mid = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
+        let length = (end[0] - start[0]).abs() + (end[1] - start[1]).abs();
+        let band = rect(
+            [0.0, (RIBBON[0] + RIBBON[1]) / 2.0],
+            [length - 1.0, 2.2],
+            90.0,
+        );
+        f.upright(&band, on(mid, facing, -0.02), facing, 0.2, RED);
+        let panes = rect(
+            [0.0, (RIBBON[0] + RIBBON[1]) / 2.0],
+            [length - 1.4, 1.6],
+            90.0,
+        );
+        f.upright(&panes, on(mid, facing, -0.01), facing, 0.24, GLASS);
+        let fins = (length / 1.8).floor() as usize;
+        for k in 0..=fins {
+            let t = 0.5 / length + (1.0 - 1.0 / length) * k as f64 / fins as f64;
+            let at = [
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t,
+            ];
+            let q = on(at, facing, 0.15);
+            f.bar(
+                [q[0], RIBBON[0] - 0.2, q[2]],
+                [q[0], RIBBON[1] + 0.2, q[2]],
+                0.25,
+                WHITE,
+            );
+        }
+        // Small red-framed windows on the floor below.
+        let windows = (length / 6.0).floor() as usize;
+        for k in 0..windows {
+            let t = (k as f64 + 0.5) / windows as f64;
+            let at = [
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t,
+            ];
+            // The lawn side has its glazing and the name instead.
+            if facing != NORTH {
+                window(f, at, facing, 1.3, [3.4, 5.0], Some(RED));
+                window(f, at, facing, 1.3, [6.0, 7.6], Some(RED));
+            }
+        }
+    }
+}
