@@ -9,6 +9,7 @@ use super::props::{shown, Part};
 use super::roads::hash;
 use super::trees::paint_mesh;
 use crate::traffic_view::body::{self, Part as Piece, Style};
+use bevy::camera::visibility::VisibilityRange;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Lane, LaneKind, RoadClass, RoadGraph, SegId};
@@ -24,9 +25,13 @@ const BUS_BAYS: usize = 3;
 const STALL: f64 = 2.6;
 const DEPTH: f64 = 5.4;
 const AISLE: f64 = 7.0;
-/// Parked cars are drawn this far from the camera, fading over the last part.
+/// Parked cars are drawn this far from the camera, fading over the last
+/// part, and in full detail only within `DETAIL`, beyond which a few
+/// boxes stand in.
 const SHOWN: f32 = 170.0;
 const FADE: f32 = 40.0;
+const DETAIL: f32 = 55.0;
+const SWAP: f32 = 10.0;
 
 /// What a bay along a curb holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,11 +298,12 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     }
 }
 
-/// Each body's meshes for parked cars: the paint, and the rest, glass,
-/// trim, lamps and wheels, in one mesh colored by vertex.
+/// Each body's meshes for parked cars: the paint, the rest (glass, trim,
+/// lamps and wheels) in one mesh colored by vertex, and the boxes that
+/// stand in for both further out.
 #[derive(Resource, Clone)]
 pub struct CarKit {
-    bodies: Vec<[Handle<Mesh>; 2]>,
+    bodies: Vec<[Handle<Mesh>; 3]>,
     paints: Vec<Handle<StandardMaterial>>,
     rest: Handle<StandardMaterial>,
 }
@@ -312,7 +318,11 @@ impl CarKit {
             .iter()
             .map(|&style| {
                 let [paint, rest] = style_meshes(style);
-                [meshes.add(paint), meshes.add(rest)]
+                [
+                    meshes.add(paint),
+                    meshes.add(rest),
+                    meshes.add(far_model(style)),
+                ]
             })
             .collect();
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
@@ -342,15 +352,26 @@ impl CarKit {
         kit
     }
 
-    /// A parked car's paint and the rest, at `transform` under `root`.
+    /// A parked car at `transform` under `root`: its paint and the rest
+    /// near the camera, crossfading to its boxes further out.
     pub fn parts(&self, car: &Parked, transform: Transform, root: Entity, parts: &mut Vec<Part>) {
-        let [paint, rest] = &self.bodies[car.style as usize];
-        for (mesh, material) in [(paint, &self.paints[car.paint]), (rest, &self.rest)] {
+        let [paint, rest, far] = &self.bodies[car.style as usize];
+        let color = &self.paints[car.paint];
+        let near = shown(DETAIL, SWAP);
+        let beyond = VisibilityRange {
+            start_margin: DETAIL - SWAP..DETAIL,
+            ..shown(SHOWN, FADE)
+        };
+        for (mesh, material, range) in [
+            (paint, color, near.clone()),
+            (rest, &self.rest, near),
+            (far, color, beyond),
+        ] {
             parts.push((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 transform,
-                shown(SHOWN, FADE),
+                range,
                 ChildOf(root),
             ));
         }
@@ -389,6 +410,62 @@ fn style_meshes(style: Style) -> [Mesh; 2] {
         paint.expect("a body has paint"),
         rest.expect("a body has glass and wheels"),
     ]
+}
+
+/// A body seen from further than its details tell: a box for the body
+/// and one for the cabin, painted, the cabin's sides dark as glass, on
+/// dark wheels, in a tenth of the vertices.
+fn far_model(style: Style) -> Mesh {
+    let (length, width) = kind(style).size();
+    // The deck and roof heights, and where the cabin starts and ends as
+    // shares of the length from the front.
+    let (deck, roof, from, to) = match style {
+        Style::Sedan => (0.95, 1.42, 0.3, 0.76),
+        Style::Hatchback => (0.95, 1.48, 0.34, 0.95),
+        Style::Suv => (1.05, 1.75, 0.28, 0.96),
+        Style::Pickup => (1.05, 1.85, 0.3, 0.56),
+        Style::Van => (1.1, 1.95, 0.14, 0.99),
+    };
+    // Colored by which way each face looks: up, or to the side.
+    let block = |lo: Vec3, hi: Vec3, side: f32, top: f32| {
+        let mut mesh = Cuboid::from_size(hi - lo)
+            .mesh()
+            .build()
+            .translated_by((lo + hi) / 2.0);
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        {
+            let colors: Vec<[f32; 4]> = normals
+                .iter()
+                .map(|n| {
+                    let v = if n[1] > 0.5 { top } else { side };
+                    [v, v, v, 1.0]
+                })
+                .collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        }
+        mesh
+    };
+    let front = -length / 2.0;
+    let mut mesh = block(
+        Vec3::new(-width / 2.0, 0.3, front),
+        Vec3::new(width / 2.0, deck, -front),
+        1.0,
+        1.0,
+    );
+    let cabin = block(
+        Vec3::new(-0.43 * width, deck, front + from * length),
+        Vec3::new(0.43 * width, roof, front + to * length),
+        0.06,
+        1.0,
+    );
+    mesh.merge(&cabin).expect("boxes share attributes");
+    for w in body::wheels(style).0 {
+        let size = Vec3::new(0.22, 2.0 * w.radius, 2.0 * w.radius);
+        let wheel = block(w.at - size / 2.0, w.at + size / 2.0, 0.03, 0.03);
+        mesh.merge(&wheel).expect("boxes share attributes");
+    }
+    mesh
 }
 
 #[cfg(test)]
@@ -437,6 +514,26 @@ mod tests {
             assert!(super::bays(&short, RoadClass::Arterial)
                 .iter()
                 .any(|b| b.1 == Bay::Empty));
+        }
+    }
+
+    #[test]
+    fn far_cars_are_a_few_boxes_the_length_of_the_body() {
+        for style in body::STYLES {
+            let far = far_model(style);
+            let [paint, rest] = style_meshes(style);
+            assert!(10 * far.count_vertices() < paint.count_vertices() + rest.count_vertices());
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                far.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("a model has positions");
+            };
+            let span = p.iter().map(|q| q[2]).fold(f32::MIN, f32::max)
+                - p.iter().map(|q| q[2]).fold(f32::MAX, f32::min);
+            assert!(
+                (span - kind(style).size().0).abs() < 0.01,
+                "{style:?} {span}"
+            );
         }
     }
 
