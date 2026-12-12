@@ -4554,6 +4554,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pitstop-crowd"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "pitstop-game"
 version = "0.1.0"
 dependencies = [
