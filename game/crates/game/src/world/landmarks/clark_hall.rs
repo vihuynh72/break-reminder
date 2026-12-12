@@ -39,6 +39,11 @@ const FRAME: Finish = Finish::Paint(0xD6D8D8, 0.4, 0.6);
 const ORANGE: Finish = Finish::Paint(0xCC7444, 0.8, 0.0);
 const TILE: Finish = Finish::Tile(0xC0704E);
 const ROOF: Finish = Finish::Deck(0);
+/// The white steel of the exit stair and balcony, the dark bronze of the
+/// entrance doors' frames and lettering, and the doors' glass.
+const WHITE: Finish = Finish::Paint(0xE6E8E6, 0.5, 0.2);
+const BRONZE: Finish = Finish::Paint(0x3A3632, 0.5, 0.4);
+const DOOR: Finish = Finish::Paint(0x2A3036, 0.1, 0.6);
 
 /// The campus grid toward 10th Street, and toward San Salvador Street.
 const ALONG: f64 = 58.6;
@@ -69,12 +74,18 @@ fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
     )
 }
 
+fn on(u: f64, y: f64, v: f64) -> [f64; 3] {
+    let [x, z] = at(u, v);
+    [x, y, z]
+}
+
 fn build(kit: &mut Kit) {
     bodies(kit);
     towers(kit);
     windows(kit);
     eaves(kit);
     arcade(kit);
+    exit_stair(kit);
 }
 
 /// The middle and the two ends, each a box of concrete with a flat roof;
@@ -196,7 +207,8 @@ fn eaves(kit: &mut Kit) {
 }
 
 /// The arcade along the south face west of the middle: a lean-to of red
-/// tile on slim posts.
+/// tile on slim posts over a concrete fascia carrying the name, sheltering
+/// the entrance's two pairs of doors.
 fn arcade(kit: &mut Kit) {
     const U: [f64; 2] = [-27.4, -3.2];
     const OUT: f64 = 22.4;
@@ -213,4 +225,149 @@ fn arcade(kit: &mut Kit) {
         .collect();
     kit.fine.columns(&posts, 0.22, 0.0, 3.1, CONCRETE);
     kit.posts(&posts, 0.15);
+    let f = &mut kit.fine;
+    for (u, v) in [
+        (U, [OUT + 0.05, OUT + 0.3]),
+        ([U[0], U[0] + 0.25], [FRONT, OUT + 0.3]),
+        ([U[1] - 0.25, U[1]], [FRONT, OUT + 0.3]),
+    ] {
+        f.extrude(&block(u, v), 2.6, 3.1, CONCRETE, CONCRETE);
+    }
+    // The name on the fascia, its strokes doubled to read from the lawn.
+    // Its words are too small to read in the photograph; the campus calls
+    // the building Clark Hall.
+    let middle = (U[0] + U[1]) / 2.0;
+    for shift in [-0.012, 0.012] {
+        f.letters(
+            on(middle + shift, 2.71, OUT + 0.32),
+            SOUTH,
+            "CLARK HALL",
+            0.28,
+            BRONZE,
+        );
+    }
+    for u in [middle - 3.4, middle + 3.4] {
+        f.extrude(
+            &block([u - 1.2, u + 1.2], [FRONT, FRONT + 0.12]),
+            0.0,
+            2.55,
+            BRONZE,
+            BRONZE,
+        );
+        f.extrude(
+            &block([u - 1.05, u + 1.05], [FRONT + 0.12, FRONT + 0.18]),
+            0.03,
+            2.42,
+            DOOR,
+            DOOR,
+        );
+        f.extrude(
+            &block([u - 0.04, u + 0.04], [FRONT + 0.18, FRONT + 0.24]),
+            0.03,
+            2.42,
+            BRONZE,
+            BRONZE,
+        );
+    }
+}
+
+/// The white steel exit stair at the south-west tower: a landing on posts
+/// at its door, railed, and a flight down east under the arcade's end;
+/// and the small white balcony on a post on the west end's tower.
+fn exit_stair(kit: &mut Kit) {
+    const LANDING: f64 = 2.6;
+    const SPAN: [f64; 2] = [-34.8, -30.0];
+    const WIDE: [f64; 2] = [FRONT, FRONT + 1.4];
+    const STEPS: usize = 13;
+    const RUN: f64 = 0.28;
+    let f = &mut kit.fine;
+    f.extrude(&block(SPAN, WIDE), LANDING - 0.15, LANDING, WHITE, WHITE);
+    let legs: Vec<[f64; 2]> = [SPAN[0] + 0.1, -32.4, SPAN[1] - 0.1]
+        .iter()
+        .map(|&u| at(u, WIDE[1] - 0.1))
+        .collect();
+    for &p in &legs {
+        f.extrude(
+            &rect(p, [0.1, 0.1], ALONG),
+            0.0,
+            LANDING - 0.15,
+            WHITE,
+            WHITE,
+        );
+    }
+    kit.posts(&legs, 0.1);
+    let f = &mut kit.fine;
+    // The landing's rail on its open front and west end.
+    let edge = WIDE[1] - 0.03;
+    for y in [LANDING + 0.5, LANDING + 1.05] {
+        f.bar(on(SPAN[0], y, edge), on(SPAN[1], y, edge), 0.05, WHITE);
+        let west = SPAN[0] + 0.03;
+        f.bar(on(west, y, FRONT), on(west, y, edge), 0.05, WHITE);
+    }
+    for u in [SPAN[0] + 0.03, -33.2, -31.6] {
+        f.bar(
+            on(u, LANDING, edge),
+            on(u, LANDING + 1.05, edge),
+            0.05,
+            WHITE,
+        );
+    }
+    // The flight, falling east from the landing's end.
+    let rise = LANDING / STEPS as f64;
+    for k in 0..STEPS {
+        let u = SPAN[1] + RUN * k as f64;
+        let top = LANDING - rise * (k + 1) as f64;
+        f.extrude(
+            &block([u, u + RUN], [WIDE[0] + 0.1, WIDE[1] - 0.1]),
+            top - 0.05,
+            top,
+            WHITE,
+            WHITE,
+        );
+    }
+    let foot = SPAN[1] + RUN * STEPS as f64;
+    for v in [WIDE[0] + 0.08, WIDE[1] - 0.08] {
+        f.bar(
+            on(SPAN[1], LANDING - 0.1, v),
+            on(foot, -0.1, v),
+            0.12,
+            WHITE,
+        );
+    }
+    f.bar(
+        on(SPAN[1], LANDING + 1.0, edge),
+        on(foot, 0.95, edge),
+        0.05,
+        WHITE,
+    );
+    f.bar(on(foot, 0.0, edge), on(foot, 0.95, edge), 0.05, WHITE);
+    // The tower's door at the landing.
+    f.extrude(
+        &block([-33.0, -31.9], [FRONT - 0.02, FRONT + 0.06]),
+        LANDING,
+        LANDING + 2.2,
+        DOOR,
+        DOOR,
+    );
+    // The balcony on the west end's tower, at its east end.
+    const BALCONY: [f64; 2] = [-37.4, -35.6];
+    const DEEP: [f64; 2] = [11.8, 12.9];
+    f.extrude(&block(BALCONY, DEEP), 4.45, 4.6, WHITE, WHITE);
+    for y in [5.1, 5.65] {
+        let out = DEEP[1] - 0.03;
+        f.bar(on(BALCONY[0], y, out), on(BALCONY[1], y, out), 0.05, WHITE);
+        let west = BALCONY[0] + 0.03;
+        f.bar(on(west, y, DEEP[0]), on(west, y, out), 0.05, WHITE);
+    }
+    let corner = at(BALCONY[0] + 0.08, DEEP[1] - 0.08);
+    f.extrude(&rect(corner, [0.1, 0.1], ALONG), 0.0, 5.65, WHITE, WHITE);
+    kit.posts(&[corner], 0.1);
+    let f = &mut kit.fine;
+    f.extrude(
+        &block([-36.9, -36.0], [DEEP[0] - 0.02, DEEP[0] + 0.06]),
+        4.6,
+        6.75,
+        DOOR,
+        DOOR,
+    );
 }
