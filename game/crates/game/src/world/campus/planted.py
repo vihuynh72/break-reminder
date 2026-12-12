@@ -30,12 +30,13 @@ answer for it and the two bands over its box (bbox=-121.8745,37.3140,
         --doors doors.json --precinct 301341390 --plants plants/south.rs \
         --landings-only > planted_south.rs
 
-Ground green in the near infrared is planted: lawn where it is open, a bed
-under the crown of a tree that stands in planting and along a building's
-walls. A tree stands in planting when the ground round its crown is green;
-under the crown of one standing in paving there is paving. What the map
-has wins: its paths, steps, plazas, lawns, beds and the walls drawn, and
-the gates and entrances, are cleared of planting, and are drawn over it.
+Ground green in the near infrared is planted: lawn where it is open and
+under the trees that stand in it, up to their trunks, and a bed along a
+building's walls. A tree stands in planting when the ground round its crown
+is green; under the crown of one standing in paving there is paving. What
+the map has wins: its paths, steps, plazas, lawns, beds and the walls
+drawn, and the gates and entrances, are cleared of planting, and are drawn
+over it.
 """
 
 import argparse, json, math, re, sys
@@ -658,7 +659,7 @@ def main():
     # Where planting meets a mapped lawn it runs half a meter under it, so
     # no seam opens between them when their edges are simplified.
     planted |= lawns & (metres(lawns) <= 0.5) & (metres(~planted) <= 0.6)
-    beds = planted & (planted_crowns | ((metres(~buildings) <= WALL) & ~lawned))
+    beds = planted & (metres(~buildings) <= WALL) & ~lawned
     beds = opening(beds, NARROWEST / 2)
     before, n = ndimage.label(traced)
     kept = np.unique(before[planted & traced])
