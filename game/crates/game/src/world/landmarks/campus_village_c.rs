@@ -1,7 +1,7 @@
 //! Campus Village Building C (2005), San José State University's
 //! seven-floor residence hall on Paseo de San Carlos west of Building B: an
 //! L of a bar along the paseo and a leg down the west side of the village's
-//! court, dressed as Building B's wings, under red tile hip roofs, a stair
+//! court, dressed as Building B's wings, under dark red metal hip roofs, a stair
 //! tower standing above them in the inner corner and a five-floor end at
 //! the foot of the leg.
 //!

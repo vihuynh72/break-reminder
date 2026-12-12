@@ -2,7 +2,7 @@
 //! eight-floor residence hall on East San Salvador Street between Joe West
 //! Hall and Building B: an L of a leg up the east side of the village's
 //! court and a bar along San Salvador, dressed as Building B's wings, under
-//! red tile hip roofs, with lower ends of six floors to the north and five
+//! dark red metal hip roofs, with lower ends of six floors to the north and five
 //! to the east and two stair towers standing above the roofs.
 //!
 //! Sources: the outline and the heights of its parts are OpenStreetMap's
