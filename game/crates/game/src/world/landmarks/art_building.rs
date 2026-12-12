@@ -9,8 +9,8 @@
 //! photograph of the courtyard on the university's events pages, for shape
 //! and colour only.
 
-use super::kit::{dir, rect, Finish, Kit};
-use super::trim::{bands, door, mullions};
+use super::kit::{dir, rect, Finish, Kit, Room};
+use super::trim::{bands, mullions};
 use super::{Landmark, Replace};
 
 pub const ART_BUILDING: Landmark = Landmark {
@@ -26,7 +26,20 @@ pub const ART_BUILDING: Landmark = Landmark {
 /// Red brick, and the grey louvres over the windows.
 const BRICK: Finish = Finish::Paint(0xA4503C, 0.9, 0.0);
 const LOUVRE: Finish = Finish::Slats(0x9A9EA2, 0.5, 0.4);
-const GLASS: Finish = Finish::Paint(0x2E363A, 0.15, 0.6);
+/// The window bands' glass, onto studios and classrooms.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x2E363A,
+    floor: 4.0,
+    ground: 4.0,
+};
+/// The courtyard doors' glass, onto the lobby.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E363A,
+    floor: 4.0,
+    ground: 4.0,
+};
 const FRAME: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.1);
 const STONE: Finish = Finish::Paint(0xCFC8BA, 0.8, 0.0);
 const PLANT: Finish = Finish::Paint(0xB8BAB6, 0.6, 0.3);
@@ -96,7 +109,15 @@ fn build(kit: &mut Kit) {
             mullions(&mut kit.fine, side.map(g), band, 1.5, FRAME);
         }
     }
-    door(&mut kit.fine, g([-4.6, 3.9]), GRID - 90.0, 3.0, FRAME);
+    let facing = GRID - 90.0;
+    let at = g([-4.6, 3.9]);
+    let out = dir(facing) * 0.06;
+    kit.fine.doors(
+        [at[0] + out.x, 0.0, at[1] + out.y],
+        facing,
+        [3.0, 2.6],
+        [FRAME, DOORS],
+    );
     let canopy = rect(g([-4.6, 2.4]), [6.0, 3.0], GRID);
     kit.body.extrude(&canopy, 3.4, 3.7, STONE, STONE);
     for (u, v) in [(-35.0, -10.0), (25.0, 5.0), (-5.0, 12.0)] {

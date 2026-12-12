@@ -13,7 +13,7 @@
 //! Wikimedia Commons ("Music Building (San José State University) -
 //! DSC03931.JPG"), for shape and colour only.
 
-use super::kit::{dir, rect, Finish, Kit, Shapes};
+use super::kit::{dir, rect, Finish, Kit, Room, Shapes};
 use super::trim::bold;
 use super::{Landmark, Replace};
 
@@ -31,7 +31,13 @@ const CREAM: Finish = Finish::Stucco(0xE4DAC0);
 /// The red-orange panels and fretwork.
 const RED: Finish = Finish::Paint(0xBE5237, 0.8, 0.0);
 const LETTERS: Finish = Finish::Paint(0xF4EFE4, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x2C3438, 0.1, 0.7);
+/// The porch doors' glass, and the transoms', onto the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2C3438,
+    floor: 3.4,
+    ground: 4.4,
+};
 const FRAME: Finish = Finish::Paint(0xD8D8D4, 0.5, 0.3);
 const BRICK: Finish = Finish::Paint(0x9E5440, 0.9, 0.0);
 const CONCRETE: Finish = Finish::Paint(0xC8C4BA, 0.85, 0.0);
@@ -123,28 +129,14 @@ fn porch(kit: &mut Kit) {
                 finish,
             );
         };
-        face([FLOOR, 4.3], 0.06, GLASS, kit);
+        face([3.15, 4.3], 0.06, GLASS, kit);
         face([4.3, 4.45], 0.12, FRAME, kit);
         face([4.45, 5.7], 0.08, RED, kit);
         face([6.2, 8.9], 0.08, RED, kit);
-        // Door frames: the jambs and the middle stile.
-        for dv in [-2.0, 0.0, 2.0] {
-            let v = mid + dv;
-            kit.fine.extrude(
-                &block([BACK - 0.12, BACK], [v - 0.06, v + 0.06]),
-                FLOOR,
-                4.3,
-                FRAME,
-                FRAME,
-            );
-        }
-        kit.fine.extrude(
-            &block([BACK - 0.12, BACK], [mid - 2.0, mid + 2.0]),
-            3.05,
-            3.15,
-            FRAME,
-            FRAME,
-        );
+        // The doors, their frame's head the transom's bar.
+        let [x, z] = g([BACK - 0.06, mid]);
+        kit.fine
+            .doors([x, FLOOR, z], facing, [4.0, 2.6], [FRAME, GLASS]);
     }
     let [x, z] = g([BACK - 0.1, 0.0]);
     bold(&mut kit.fine, [x, 4.8, z], facing, "MUSIC", 0.5, LETTERS);
