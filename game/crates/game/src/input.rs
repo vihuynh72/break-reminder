@@ -38,6 +38,9 @@ pub struct Switches {
     pub horn: bool,
 }
 
+/// Switches between the automatic and the manual gearbox.
+pub const GEARBOX: KeyCode = KeyCode::KeyG;
+
 const GEARS: [(KeyCode, i8); 7] = [
     (KeyCode::KeyR, -1),
     (KeyCode::Digit1, 1),

@@ -20,6 +20,10 @@ public enum Quality: String, Codable, CaseIterable, Sendable {
     case low, medium, high
 }
 
+public enum Gearbox: String, Codable, Sendable {
+    case automatic, manual
+}
+
 public struct GameSettings: Codable, Equatable, Sendable {
     public var traffic = TrafficLevel.real
     public var volume = 1.0
@@ -28,14 +32,52 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var steerAssist = true
     public var autoClutch = true
     public var quality = Quality.medium
+    public var gearbox = Gearbox.automatic
+    /// The car picked in Settings; `nil` leaves the game's own choice.
+    public var car: String?
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case traffic, volume, abs, quality
+        case traffic, volume, abs, quality, gearbox, car
         case tractionControl = "traction_control"
         case steerAssist = "steer_assist"
         case autoClutch = "auto_clutch"
+    }
+}
+
+/// A car the player can choose, from the game's catalogue.
+public struct CarChoice: Decodable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    let fixture: Bool?
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+        fixture = nil
+    }
+}
+
+/// The game's list of cars, `assets/cars/cars.json`, the one the game itself
+/// is built with.
+public enum CarCatalogue {
+    /// The cars the player can choose in the game at `game` (its program),
+    /// in order; none if it cannot be read.
+    public static func load(game: URL?) -> [CarChoice] {
+        guard let folder = game?.deletingLastPathComponent() else { return [] }
+        // Inside the game's bundle beside its Contents/MacOS, or in the repo
+        // beside game/target/debug when developing.
+        for assets in ["../Resources/assets", "../../../assets"] {
+            let url = folder.appendingPathComponent(assets).appendingPathComponent("cars/cars.json")
+            if let data = try? Data(contentsOf: url) { return parse(data) }
+        }
+        return []
+    }
+
+    public static func parse(_ data: Data) -> [CarChoice] {
+        let cars = (try? JSONDecoder().decode([CarChoice].self, from: data)) ?? []
+        return cars.filter { $0.fixture != true }
     }
 }
 

@@ -25,6 +25,9 @@ public struct Settings: Codable, Equatable, Sendable {
     public var tractionControl = true
     public var steerAssist = true
     public var autoClutch = true
+    public var gearbox = Gearbox.automatic
+    /// The car picked here; `nil` until one is, which leaves the game's choice.
+    public var car: String?
 
     public static let snoozeLength: TimeInterval = 5 * 60
     public static let snoozes = 2
@@ -40,6 +43,8 @@ public struct Settings: Codable, Equatable, Sendable {
         game.tractionControl = tractionControl
         game.steerAssist = steerAssist
         game.autoClutch = autoClutch
+        game.gearbox = gearbox
+        game.car = car
         game.quality = quality.resolved(chip: chip)
         return game
     }

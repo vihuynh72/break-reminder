@@ -30,7 +30,15 @@ pub enum Quality {
     High,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gearbox {
+    #[default]
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub traffic: TrafficLevel,
     pub volume: f32,
@@ -41,6 +49,13 @@ pub struct GameSettings {
     /// Missing from apps that predate it.
     #[serde(default)]
     pub quality: Quality,
+    /// Missing from apps that predate it.
+    #[serde(default)]
+    pub gearbox: Gearbox,
+    /// The car the player picked in the app, by its catalogue id; none
+    /// until they pick one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub car: Option<String>,
 }
 
 impl Default for GameSettings {
@@ -53,6 +68,8 @@ impl Default for GameSettings {
             steer_assist: true,
             auto_clutch: true,
             quality: Quality::default(),
+            gearbox: Gearbox::default(),
+            car: None,
         }
     }
 }
@@ -152,6 +169,19 @@ mod tests {
             panic!("not settings");
         };
         assert_eq!(s.quality, Quality::Low);
+        assert_eq!((s.gearbox, s.car), (Gearbox::Automatic, None));
+    }
+
+    #[test]
+    fn reads_the_gearbox_and_car_as_the_app_writes_them() {
+        let line = r#"{"abs":true,"auto_clutch":true,"car":"coupe90","gearbox":"manual","quality":"medium","steer_assist":true,"traction_control":true,"traffic":"real","type":"settings","volume":1}"#;
+        let ToGame::Settings(s) = serde_json::from_str::<ToGame>(line).unwrap() else {
+            panic!("not settings");
+        };
+        assert_eq!(
+            (s.gearbox, s.car.as_deref()),
+            (Gearbox::Manual, Some("coupe90"))
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     @State var settings: Settings
     let onChange: (Settings) -> Void
+    let cars = CarCatalogue.load(game: GameSession.locate())
 
     var body: some View {
         Form {
@@ -43,6 +44,18 @@ struct SettingsView: View {
                 Text("A window").tag(GameDisplay.window)
             }
             Section("Driving") {
+                if let first = cars.first {
+                    Picker("Car", selection: Binding(
+                        get: { settings.car ?? first.id }, set: { settings.car = $0 })
+                    ) {
+                        ForEach(cars, id: \.id) { car in Text(car.name).tag(car.id) }
+                    }
+                }
+                Picker("Gearbox", selection: $settings.gearbox) {
+                    Text("Automatic").tag(Gearbox.automatic)
+                    Text("Manual").tag(Gearbox.manual)
+                }
+                Text("G switches it while you drive.").font(.caption).foregroundStyle(.secondary)
                 Picker("Graphics", selection: $settings.quality) {
                     Text("Automatic").tag(GraphicsChoice.automatic)
                     Text("Low").tag(GraphicsChoice.low)
@@ -61,8 +74,10 @@ struct SettingsView: View {
                 Toggle("Traction control", isOn: $settings.tractionControl)
                 Toggle("Steering helper", isOn: $settings.steerAssist)
                 Text("Eases the keys in and limits the lock at speed.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Automatic clutch", isOn: $settings.autoClutch)
-                Text("Off means you work the clutch yourself.").font(.caption).foregroundStyle(.secondary)
+                if settings.gearbox == .manual {
+                    Toggle("Automatic clutch", isOn: $settings.autoClutch)
+                    Text("Off means you work the clutch yourself.").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

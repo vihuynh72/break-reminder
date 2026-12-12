@@ -83,9 +83,35 @@ final class GameProtocolTests: XCTestCase {
                 var settings = Settings()
                 settings.quality = choice
                 let line = try ToGame.settings(settings.forGame(chip: chip)).line()
-                XCTAssertFalse(line.contains("automatic"), line)
+                XCTAssertFalse(line.contains(#""quality":"automatic""#), line)
             }
         }
+    }
+
+    func testSendsTheGearboxAndTheCarOnceOneIsPicked() throws {
+        var settings = Settings()
+        var line = try ToGame.settings(settings.forGame(chip: "Apple M3")).line()
+        XCTAssertTrue(line.contains(#""gearbox":"automatic""#), line)
+        XCTAssertFalse(line.contains(#""car""#), line)
+        settings.gearbox = .manual
+        settings.car = "coupe90"
+        line = try ToGame.settings(settings.forGame(chip: "Apple M3")).line()
+        XCTAssertTrue(line.contains(#""gearbox":"manual""#) && line.contains(#""car":"coupe90""#), line)
+    }
+
+    func testReadsTheGamesCarsLeavingOutTestCars() throws {
+        let json = #"[{"id":"a1","name":"Alpha","voice":"v","paints":[]},"#
+            + #"{"id":"t","name":"Rig","voice":"v","paints":[],"fixture":true}]"#
+        XCTAssertEqual(CarCatalogue.parse(Data(json.utf8)), [CarChoice(id: "a1", name: "Alpha")])
+        XCTAssertEqual(CarCatalogue.parse(Data("not json".utf8)), [])
+        // The repo's own list, found from where a development build of the game sits.
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../..").standardized
+        let game = repo.appendingPathComponent("game/target/debug/pitstop-game")
+        let cars = CarCatalogue.load(game: game)
+        XCTAssertEqual(cars.first?.id, "coupe90")
+        XCTAssertFalse(cars.contains { $0.id == "fixture" })
+        XCTAssertEqual(CarCatalogue.load(game: nil), [])
     }
 
     func testEncodesEachQuality() throws {

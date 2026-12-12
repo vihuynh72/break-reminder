@@ -14,7 +14,6 @@ use crate::{route, save};
 use bevy::{input::InputSystems, math::DVec3, prelude::*};
 use pitstop_core::ipc::{FromGame, Mode, ParkReason, ToGame};
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
-use pitstop_vehicle::Assists;
 
 /// The fade to black before the drive ends, s.
 pub const FADE: f64 = 1.5;
@@ -210,16 +209,7 @@ fn receive(
                 grace_seconds,
                 ..
             } => session.show(mode, break_seconds, grace_seconds, now(&time)),
-            ToGame::Settings(s) => {
-                player.assists = Assists {
-                    abs: s.abs,
-                    traction_control: s.traction_control,
-                    auto_clutch: s.auto_clutch,
-                    auto_shift: false,
-                    steering: s.steer_assist,
-                    ..Assists::default()
-                };
-            }
+            ToGame::Settings(ref s) => crate::car::apply(&mut player, s),
             ToGame::Quit => {}
         }
     }

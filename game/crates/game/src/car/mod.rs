@@ -23,6 +23,7 @@ use bevy::{
     prelude::*,
 };
 use pitstop_core::ground::Ground;
+use pitstop_core::ipc::{GameSettings, Gearbox};
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
@@ -57,15 +58,19 @@ impl Plugin for CarPlugin {
             |s| (DVec3::from_array(s.pos), s.yaw),
         );
         let mut player = Player::new(pos, yaw);
+        player.assists.auto_shift = true;
         // `--car`, else the saved car.
         let car = args
             .car
             .as_deref()
             .or(saved.as_ref().map(|s| s.car.as_str()));
-        if let Some(id) = car.filter(|id| !player.choose(id, 0)) {
+        let paint = saved.as_ref().map_or(0, |s| s.paint);
+        if let Some(id) = car.filter(|id| !player.choose(id, paint)) {
             error!("there is no car {id} in the catalogue");
         }
-        player.odometer = saved.map_or(0.0, |s| s.odometer_m);
+        if let Some(saved) = saved {
+            (player.odometer, player.app_car) = (saved.odometer_m, saved.app_car);
+        }
         let auto = args.autodrive;
         app.insert_resource(player)
             .insert_resource(Autodrive::new(auto))
@@ -116,6 +121,8 @@ pub struct Player {
     pub assists: Assists,
     /// Meters driven.
     pub odometer: f64,
+    /// The car the app last asked for and got (see the save).
+    pub app_car: Option<String>,
     /// Seconds since a wheel last touched the ground.
     lost: f64,
     /// Whether the car has been set on the loaded ground.
@@ -140,6 +147,7 @@ impl Player {
             controls: Controls::default(),
             assists: Assists::default(),
             odometer: 0.0,
+            app_car: None,
             lost: 0.0,
             arrived: false,
         }
@@ -287,6 +295,36 @@ impl Player {
     }
 }
 
+/// Takes the app's settings: the helpers, the gearbox, and the car it asks
+/// for unless the player already got that one from it.
+pub fn apply(player: &mut Player, s: &GameSettings) {
+    let automatic = s.gearbox == Gearbox::Automatic;
+    player.assists = Assists {
+        abs: s.abs,
+        traction_control: s.traction_control,
+        // The automatic works its own clutch.
+        auto_clutch: s.auto_clutch || automatic,
+        auto_shift: automatic,
+        steering: s.steer_assist,
+        ..Assists::default()
+    };
+    let Some(car) = s
+        .car
+        .as_ref()
+        .filter(|&c| player.app_car.as_ref() != Some(c))
+    else {
+        return;
+    };
+    let paint = if player.entry.id == *car {
+        player.paint
+    } else {
+        0
+    };
+    if player.choose(car, paint) {
+        player.app_car = Some(car.clone());
+    }
+}
+
 /// Where a car without a save starts: the start of the lane nearest the origin.
 fn start(graph: &RoadGraph, lanes: &LaneIndex) -> (DVec3, f64) {
     lanes
@@ -326,8 +364,18 @@ fn drive(
     state.0 = player.observe(&switches);
 }
 
-fn switches(keys: Res<ButtonInput<KeyCode>>, mut switches: ResMut<Switches>) {
+fn switches(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut switches: ResMut<Switches>,
+    mut player: ResMut<Player>,
+) {
     input::flip(&keys, &mut switches);
+    if keys.just_pressed(input::GEARBOX) {
+        let assists = &mut player.assists;
+        assists.auto_shift = !assists.auto_shift;
+        // The automatic works its own clutch.
+        assists.auto_clutch |= assists.auto_shift;
+    }
 }
 
 #[cfg(test)]
@@ -584,6 +632,38 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_car_wins_once_and_a_choice_in_the_game_stands() {
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        let mut s = GameSettings {
+            car: Some("fixture".into()),
+            auto_clutch: false,
+            ..Default::default()
+        };
+        apply(&mut player, &s);
+        let id = |p: &Player| p.entry.id.clone();
+        assert_eq!(
+            (id(&player), player.app_car.clone()),
+            ("fixture".into(), s.car.clone())
+        );
+        assert_eq!(player.spec.id, "fixture");
+        assert!(player.assists.auto_shift && player.assists.auto_clutch);
+        // Chosen in the game, then the same settings again.
+        assert!(player.choose("coupe90", 3));
+        apply(&mut player, &s);
+        assert_eq!((id(&player), player.paint), ("coupe90".into(), 3));
+        // A car the catalogue does not have, and the manual gearbox.
+        s.car = Some("nonesuch".into());
+        s.gearbox = Gearbox::Manual;
+        apply(&mut player, &s);
+        assert_eq!(id(&player), "coupe90");
+        assert!(!player.assists.auto_shift && !player.assists.auto_clutch);
+        // Nothing changes on the move.
+        player.now.speed = 5.0;
+        assert!(!player.choose("fixture", 0));
+        assert_eq!(id(&player), "coupe90");
+    }
+
+    #[test]
     fn off_map_recovers() {
         let (graph, lanes, world) = city(Vec::new(), &[]);
         // Driven off the east edge of the map: it falls for half a second,
@@ -755,6 +835,8 @@ mod tests {
             let file = SaveFile {
                 version: 1,
                 car: "coupe90".into(),
+                paint: 0,
+                app_car: None,
                 pos: end.pos.to_array(),
                 yaw: end.yaw,
                 gear: 0,

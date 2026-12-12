@@ -6,7 +6,14 @@ use std::{fs, io, path::Path};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveFile {
     pub version: u32,
+    /// The car driven, by its catalogue id, and its paint from the catalogue's list.
     pub car: String,
+    #[serde(default)]
+    pub paint: usize,
+    /// The car the app last asked for and got: the app's choice wins once,
+    /// then a choice made in the game stands until the app asks for another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_car: Option<String>,
     pub pos: [f64; 3],
     pub yaw: f64,
     pub gear: i8,
@@ -50,6 +57,8 @@ mod tests {
         let save = SaveFile {
             version: 1,
             car: "coupe90".into(),
+            paint: 2,
+            app_car: Some("coupe90".into()),
             pos: [12.5, 26.0, -340.25],
             yaw: 1.25,
             gear: 0,
@@ -58,5 +67,15 @@ mod tests {
         store(&path, &save).unwrap();
         assert_eq!(load(&path).unwrap(), Some(save));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saves_from_before_the_paint_still_load() {
+        let old = r#"{"version":1,"car":"coupe90","pos":[1.0,2.0,3.0],"yaw":0.5,"gear":0,"odometer_m":10.0}"#;
+        let save: SaveFile = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (save.car.as_str(), save.paint, save.app_car),
+            ("coupe90", 0, None)
+        );
     }
 }
