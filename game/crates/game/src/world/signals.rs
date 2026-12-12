@@ -1,10 +1,11 @@
 //! Signal heads: one per signalized approach, on a mast arm across the
 //! intersection, lit from `Signal::light` at the current time. Each head
-//! hangs in a backplate with a yellow border, its dark lamps under visors;
-//! the pole stands on a footing and carries a walk signal. One lens per
-//! head shows the lit color, where that lamp is, and casts no shadow. All
-//! of it is drawn as far as the quality level says (see `props::Band`),
-//! not to the edge of the loaded tiles.
+//! hangs in a backplate with a yellow border, its unlit lenses tinted
+//! glass in round doors under tunnel visors; the pole stands on a footing
+//! and carries a walk signal. One lens per head shows the lit color, where
+//! that lamp is, and casts no shadow. All of it is drawn as far as the
+//! quality level says (see `props::Band`), not to the edge of the loaded
+//! tiles.
 
 use super::furniture::{block, join};
 use super::props::Band;
@@ -256,8 +257,8 @@ struct SignalKit {
     mast: Handle<Mesh>,
     /// The mast arm, a meter long along −x from the pole, stretched.
     arm: Handle<Mesh>,
-    /// The housing with a visor over each lamp, on a backplate with a
-    /// yellow border.
+    /// The housing with a tunnel visor round each lamp, on a backplate
+    /// with a yellow border.
     head: Handle<Mesh>,
     painted: Handle<StandardMaterial>,
 }
@@ -357,29 +358,70 @@ fn head_model() -> Mesh {
             [0.86, 0.7, 0.1],
         ),
     ];
-    for k in 0..3 {
+    // Unlit lenses are tinted glass, red over yellow over green, each in a
+    // round door under a tunnel visor open below.
+    let tints = [[0.2, 0.03, 0.03], [0.22, 0.15, 0.03], [0.03, 0.14, 0.1]];
+    for (k, tint) in tints.into_iter().enumerate() {
         let y = LAMP_SPACING * (1.0 - k as f32);
+        let door = Cylinder::new(0.175, 0.02)
+            .mesh()
+            .resolution(16)
+            .build()
+            .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+            .translated_by(Vec3::new(0.0, y, 0.145));
+        parts.push(paint_mesh(door, |_| Color::srgb(0.11, 0.11, 0.11)));
         // The dark lens, which the lit one covers.
         let lens = Sphere::new(0.5)
             .mesh()
             .uv(12, 8)
             .scaled_by(Vec3::new(0.27, 0.27, 0.1))
             .translated_by(Vec3::new(0.0, y, LENS));
-        parts.push(paint_mesh(lens, |_| Color::srgb(0.08, 0.08, 0.07)));
-        parts.push(block(
-            Vec3::new(0.32, 0.03, 0.24),
-            Vec3::new(0.0, y + 0.16, 0.26),
-            BLACK,
-        ));
-        for x in [-0.155f32, 0.155] {
-            parts.push(block(
-                Vec3::new(0.02, 0.2, 0.22),
-                Vec3::new(x, y + 0.06, 0.25),
-                BLACK,
-            ));
-        }
+        parts.push(paint_mesh(lens, |_| Color::srgb(tint[0], tint[1], tint[2])));
+        parts.push(visor(Vec3::new(0.0, y, 0.15)));
     }
     join(parts)
+}
+
+/// A tunnel visor round a lens whose middle is `at`, reaching toward +z: a
+/// tube 0.25 m long, its lowest quarter cut away, black outside and in.
+fn visor(at: Vec3) -> Mesh {
+    const SIDES: usize = 12;
+    let (r, long) = (0.165f32, 0.25f32);
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    // From below on the right, over the top, to below on the left.
+    let open = 0.25 * std::f32::consts::PI;
+    for side in [1.0f32, -1.0] {
+        let first = positions.len() as u32;
+        for k in 0..=SIDES {
+            let a = -0.5 * std::f32::consts::PI
+                + open
+                + (std::f32::consts::TAU - 2.0 * open) * k as f32 / SIDES as f32;
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            for z in [0.0, long] {
+                positions.push((at + out * r + Vec3::Z * z).to_array());
+                normals.push((out * side).to_array());
+            }
+        }
+        for k in 0..SIDES as u32 {
+            let (a, b) = (first + 2 * k, first + 2 * k + 2);
+            let quad = if side > 0.0 {
+                [a, b, b + 1, a, b + 1, a + 1]
+            } else {
+                [a, b + 1, b, a, a + 1, b + 1]
+            };
+            indices.extend(quad);
+        }
+    }
+    let n = positions.len();
+    let mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; n])
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices));
+    paint_mesh(mesh, |_| Color::srgb(BLACK[0], BLACK[1], BLACK[2]))
 }
 
 /// Puts each head's lit lens on the lamp its signal shows now, in its color.
