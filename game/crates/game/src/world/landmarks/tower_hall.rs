@@ -301,14 +301,19 @@ fn entrance(kit: &mut Kit) {
         f.upright(&ring, at(0.04 + 0.06 * k as f64, 0.0), FRONT, 0.06, finish);
     }
     // The outer rings' joints, radiating round the head as the photographs'
-    // patterned brick and tile do.
-    let joints: Vec<[[f64; 2]; 2]> = (1..18)
+    // patterned brick and tile do: from the inner brick ring's edge, a
+    // circle of 1.7 m about the springing, out to just inside the outer
+    // ring's, whose circle of 2.34 m stands 0.44 m lower.
+    let joints: Vec<[[f64; 2]; 2]> = (2..17)
         .map(|k| {
             let (sin, cos) = (std::f64::consts::PI * f64::from(k) / 18.0).sin_cos();
-            [
-                [cos * 1.75, SPRING + sin * 1.5],
-                [cos * 2.3, SPRING + sin * 1.9],
-            ]
+            let centre = SPRING - 0.44;
+            // How far out this way from the outer ring's middle the inner
+            // ring's edge lies.
+            let along = 0.44 * sin;
+            let inner = along + (along * along - 0.44 * 0.44 + 1.72 * 1.72).sqrt();
+            let point = |r: f64| [cos * r, centre + sin * r];
+            [point(inner), point(2.28)]
         })
         .collect();
     f.strokes(at(0.12, 0.0), FRONT, &joints, 0.05, VOUSSOIR);
