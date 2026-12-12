@@ -44,7 +44,8 @@ fn expected_shaders(q: Quality) -> u32 {
 
 static BUILT: AtomicU32 = AtomicU32::new(0);
 static EXPECTED: AtomicU32 = AtomicU32::new(1);
-/// Whether the run is drawn off screen, and so checks the count at `ready`.
+/// Whether the run is drawn off screen from the seat or the chase view, and
+/// so checks the count at `ready`.
 static CHECKED: AtomicBool = AtomicBool::new(false);
 static SHADERS_DONE: AtomicU32 = AtomicU32::new(0);
 /// Tiles near the camera loaded, and wanted.
@@ -102,10 +103,10 @@ impl<S: Subscriber> Layer<S> for ShaderCount {
 }
 
 /// The app has been built at quality `q`: everything up to the first
-/// frame.
-pub fn built(q: Quality, offscreen: bool) {
+/// frame. With `checked`, the shader count is checked at `ready`.
+pub fn built(q: Quality, checked: bool) {
     EXPECTED.store(expected_shaders(q), Relaxed);
-    CHECKED.store(offscreen, Relaxed);
+    CHECKED.store(checked, Relaxed);
     mark("app built");
     BUILT.store(1, Relaxed);
     report();
