@@ -80,6 +80,8 @@ pub enum Surface {
     Walk = 3,
     /// The planting strip between the curb and the walk.
     Strip = 4,
+    /// A bridge deck's sides and underside; uv.y runs along it.
+    Deck = 5,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

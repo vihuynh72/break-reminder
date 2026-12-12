@@ -24,7 +24,8 @@ pub fn shade(color: Color, tone: f64) -> Color {
 }
 
 /// What the ground under one terrain vertex is: its shares as the vertex
-/// color; as uv, how dry the grass is and how much of the paving is brick.
+/// color; as uv, how dry the grass is and how much of the paving is brick,
+/// or in a car park where the vertex lies in it (see [`stalls`]).
 pub struct Ground {
     pub shares: Color,
     pub uv: Vec2,
@@ -39,7 +40,7 @@ fn cover(area: &Area, p: DVec3) -> Ground {
     match area.kind {
         AreaKind::Parking => Ground {
             shares: ground::terrain(0.0, 0.0, 0.0, 1.0),
-            uv: Vec2::ZERO,
+            uv: stalls(&area.outline, DVec2::new(p.x, p.z)),
         },
         // Watered lawns, drier in patches.
         AreaKind::Grass | AreaKind::Park => lawn(0.35 * noise(p, 23.0)),
@@ -59,6 +60,19 @@ fn cover(area: &Area, p: DVec3) -> Ground {
             }
         }
     }
+}
+
+/// Where `p` lies in a car park, in meters along its longest side and out
+/// from it, so its stalls line up with that side.
+fn stalls(outline: &[DVec2], p: DVec2) -> Vec2 {
+    let n = outline.len();
+    let (a, b) = (0..n)
+        .map(|k| (outline[k], outline[(k + 1) % n]))
+        .max_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))
+        .expect("an area has an outline");
+    let along = (b - a).normalize_or_zero();
+    let d = p - a;
+    Vec2::new(d.dot(along) as f32, along.perp_dot(d).abs() as f32)
 }
 
 /// Smooth noise in [0, 1] over the ground, changing over about `scale` meters.
@@ -332,6 +346,23 @@ mod tests {
         assert_eq!(at(110.0), Some(AreaKind::Park));
         assert_eq!(at(130.0), Some(AreaKind::Pitch));
         assert_eq!(at(90.0), None);
+    }
+
+    #[test]
+    fn stalls_line_up_with_a_car_parks_longest_side() {
+        // 20 m deep, its longest side 60 m running north-east, from its
+        // far end back to `o`.
+        let d = DVec2::new(1.0, -1.0).normalize();
+        let n = DVec2::new(d.y, -d.x);
+        let o = DVec2::new(100.0, 50.0);
+        let lot = [
+            o,
+            o + n * 20.0 + d * 5.0,
+            o + n * 20.0 + d * 50.0,
+            o + d * 60.0,
+        ];
+        let at = stalls(&lot, o + d * 12.0 + n * 5.0);
+        assert!((at - Vec2::new(48.0, 5.0)).length() < 1e-4, "{at}");
     }
 
     #[test]

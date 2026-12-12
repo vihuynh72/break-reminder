@@ -23,11 +23,30 @@ const GUTTER: f64 = 0.45;
 const FOOTING: f64 = 1.0;
 /// The distance to a lane's middle that stands for no lane at all.
 const NO_LANE: f32 = 99.0;
+/// How deep a bridge's deck reaches below its road.
+const DECK: f64 = 1.2;
 
-pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) {
+/// Adds the streets that start in a tile and its intersections to
+/// `geometry`, and the decks of its bridges to `decks`.
+pub fn build(
+    geometry: &mut Geometry,
+    decks: &mut Geometry,
+    graph: &RoadGraph,
+    segments: &[SegId],
+    nodes: &[NodeId],
+) {
     let rule = Walks::new(graph);
     for &id in segments {
         road(geometry, graph, id, &rule);
+        let segment = &graph.segments[id as usize];
+        if let (true, Some(stations)) = (segment.bridge, stations(&segment.centerline)) {
+            deck(
+                decks,
+                &stations,
+                f64::from(segment.width) / 2.0,
+                age(u64::from(id)),
+            );
+        }
     }
     for &id in nodes {
         let node = &graph.nodes[id as usize];
@@ -112,6 +131,39 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
                 ground::road(Surface::Gutter, stops, age, len, x),
             )
         });
+    }
+}
+
+/// A bridge's deck below its road: its two sides and its underside, so the
+/// road over a street is a slab and not a strip seen only from above.
+fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f64) {
+    let mut along = 0.0;
+    for w in stations.windows(2) {
+        let ((p, r), (q, s)) = (w[0], w[1]);
+        let next = along + (q - p).with_y(0.0).length();
+        let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
+        let at = |o: DVec3, right: DVec3, x: f64, y: f64| o + right * x + DVec3::Y * y;
+        for side in [-1.0, 1.0] {
+            let corners = [
+                (at(p, r, side * edge, LIFT), along),
+                (at(q, s, side * edge, LIFT), next),
+                (at(q, s, side * edge, -DECK), next),
+                (at(p, r, side * edge, -DECK), along),
+            ];
+            face(
+                geometry,
+                corners.map(|(c, a)| (c, Vec2::new(0.0, a as f32), color)),
+                r * side,
+            );
+        }
+        let under = [
+            at(p, r, -edge, -DECK),
+            at(q, s, -edge, -DECK),
+            at(q, s, edge, -DECK),
+            at(p, r, edge, -DECK),
+        ];
+        face(geometry, under.map(|c| (c, Vec2::ZERO, color)), -DVec3::Y);
+        along = next;
     }
 }
 
@@ -337,14 +389,12 @@ mod tests {
         let graph = shaped_city(2);
         let segments: Vec<SegId> = (0..graph.segments.len() as SegId).collect();
         let nodes: Vec<NodeId> = (0..graph.nodes.len() as NodeId).collect();
-        let mut g = Geometry::new(DVec3::ZERO);
-        build(&mut g, &graph, &segments, &nodes);
+        let (mut g, mut decks) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
+        build(&mut g, &mut decks, &graph, &segments, &nodes);
         (graph, g)
     }
 
-    #[test]
-    fn every_face_shows_its_lit_side() {
-        let (_, g) = city();
+    fn lit_side_out(g: &Geometry) {
         for t in g.indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(g.positions[t[k] as usize]));
             let face = (b - a).cross(c - a);
@@ -355,6 +405,34 @@ mod tests {
                     "a face at {a} {b} {c} turns from its light {normal}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_face_shows_its_lit_side() {
+        lit_side_out(&city().1);
+    }
+
+    #[test]
+    fn bridges_hang_a_deck_under_their_road() {
+        let mut graph = shaped_city(2);
+        graph.segments[0].bridge = true;
+        let (mut g, mut decks) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
+        build(&mut g, &mut decks, &graph, &[0], &[]);
+        lit_side_out(&decks);
+        let line = &graph.segments[0].centerline;
+        let (lo, hi) = line
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.y), hi.max(p.y))
+            });
+        assert!(decks.normals.iter().any(|n| n[1] < -0.99), "no underside");
+        for p in &decks.positions {
+            let y = f64::from(p[1]);
+            assert!(
+                y >= lo - DECK - 1e-3 && y <= hi + LIFT + 1e-3,
+                "a deck at {y}"
+            );
         }
     }
 
