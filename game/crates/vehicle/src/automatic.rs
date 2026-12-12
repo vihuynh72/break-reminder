@@ -302,8 +302,18 @@ mod tests {
     fn every_car_creeps_from_rest_and_holds_on_the_brake() {
         for entry in catalogue() {
             let id = &entry.id;
+            // Set down in neutral it stays put; put in drive on the brake,
+            // it holds there.
             let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
-            let held = drive(&mut car, 3.0, |_| pedals(0.0, 1.0));
+            let parked = drive(&mut car, 2.0, |_| pedals(0.0, 0.0));
+            assert!(
+                parked.iter().all(|(t, _)| t.gear == 0 && t.speed < 0.01),
+                "{id}"
+            );
+            let held = drive(&mut car, 3.0, |_| Controls {
+                gear: Some(1),
+                ..pedals(0.0, 1.0)
+            });
             let t = &held.last().unwrap().0;
             assert_eq!(t.gear, 1, "{id}");
             assert!(t.speed < 0.05 && !t.stalled, "{id}: {} m/s", t.speed);

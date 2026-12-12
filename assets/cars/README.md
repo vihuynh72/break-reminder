@@ -19,7 +19,7 @@ game's bundle). Its order is the order the player sees.
 {
   "id": "coupe90",
   "name": "Supero 3.0",
-  "voice": "twin_turbo_six",
+  "voice": "six-twin-turbo-90s",
   "paints": [
     { "name": "Red", "color": "#8a0a0a" },
     { "name": "Silver", "color": "#a7aaad" }
@@ -30,9 +30,9 @@ game's bundle). Its order is the order the player sees.
 - `id`: lower case letters and digits, the same as the folder, the model's
   file name and the spec's `id`.
 - `name`: the invented name the player sees.
-- `voice`: the name of the engine's sound in `game/crates/game/src/sound/`.
-  Until that voice exists, name the engine plainly (`na_v6`,
-  `twin_turbo_six`, `na_four`); the sound side picks it up by that name.
+- `voice`: the name of one of the engine voices in `VOICES` in
+  `game/crates/game/src/sound/engine.rs`, such as `six-twin-turbo-90s`,
+  `v6-mid`, `six-twin-turbo-awd` or `four-roadster`; a test checks it.
 - `paints`: the body colors the player can choose, the first being the
   default, as sRGB hex. The model's own `paint` color is only for Blender.
 - `fixture: true` marks a test car the player never sees.
@@ -81,6 +81,7 @@ carry the custom properties below), the active vertex colors on.
 | `gear_lever` | no | Origin at the pivot, local +y up the lever, the knob about 0.17 m above the pivot. The game leans it through an H gate: reverse far left and forward, 1-2 left, 3-4 middle, 5-6 right, odd gears forward. |
 | `needle_tach` `needle_speed` `needle_boost` | no | Gauge needles reading rpm / 1000, miles per hour and boost in bar. Origin on the pivot, pointing at the dial's lowest mark, local +z out of the dial towards the driver. Custom properties `min`, `max` and `sweep_deg`: a reading turns the needle clockwise as the driver sees it by `(value - min) / (max - min) * sweep_deg`. A car without a turbo has no boost gauge. |
 | `mirror_left` `mirror_right` `mirror_center` | no | Each one flat quad of four corners, origin at its middle, facing the driver's eye and aimed so the eye sees behind the car (see `aim` in `coupe90/mirrors.py`). UVs from 0 to 1, u to the right and v up as the driver sees the glass. The game replaces its material with the live view; the left one shows twice and the right one three and a half times as wide as a flat mirror would. Housings are separate meshes. |
+| `popup_left` `popup_right` | no | Pop-up headlamps, with their lenses (`lamp_head`) in them. Origin on the hinge, local +x along it, closed at rest. Custom property `open_deg`: while the headlights are on the game turns the node about its local x by that much (positive lifts its front), over 0.7 s, and back when they go off. |
 | `lights_head` `lights_tail` `lights_brake` `lights_turn_left` `lights_turn_right` | yes | Lamp lenses, lit by their materials (below). The left turn signals must be in `lights_turn_left`. |
 
 Every other node is drawn as it is; name them as you like (`body`,

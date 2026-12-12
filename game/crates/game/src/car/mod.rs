@@ -93,6 +93,7 @@ impl Plugin for CarPlugin {
                     cockpit::view,
                     cockpit::show_gear,
                     lights::glow,
+                    lights::raise,
                 ),
             )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
@@ -655,6 +656,15 @@ mod tests {
                     assert!(slowest > 0.3 * mph * MPH, "{mph} mph, {offset} m: stopped");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_car_names_an_engine_voice() {
+        use crate::sound::engine::VOICES;
+        for car in cars::catalogue() {
+            let found = VOICES.iter().any(|v| v.name == car.voice);
+            assert!(found, "{}: no engine voice {}", car.id, car.voice);
         }
     }
 

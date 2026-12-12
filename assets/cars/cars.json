@@ -2,7 +2,7 @@
   {
     "id": "coupe90",
     "name": "Supero 3.0",
-    "voice": "twin_turbo_six",
+    "voice": "six-twin-turbo-90s",
     "paints": [
       { "name": "Red", "color": "#8a0a0a" },
       { "name": "Pearl White", "color": "#dcdad2" },
@@ -14,7 +14,7 @@
   {
     "id": "roadster90",
     "name": "Sorami 1600",
-    "voice": "na_four",
+    "voice": "four-roadster",
     "paints": [
       { "name": "Blue", "color": "#2453a6" },
       { "name": "Red", "color": "#a3141c" },
@@ -25,7 +25,7 @@
   {
     "id": "wedge91",
     "name": "Arvena V6",
-    "voice": "na_v6",
+    "voice": "v6-mid",
     "paints": [
       { "name": "Red", "color": "#b3141c" },
       { "name": "Black", "color": "#0c0c0e" },
@@ -37,7 +37,7 @@
   {
     "id": "fixture",
     "name": "Test Rig",
-    "voice": "na_four",
+    "voice": "four-roadster",
     "paints": [
       { "name": "Test Yellow", "color": "#e8b400" },
       { "name": "Test Green", "color": "#2f8f3a" }
