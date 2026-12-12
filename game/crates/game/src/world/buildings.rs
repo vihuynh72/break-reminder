@@ -2,6 +2,7 @@
 //! roofs. Each gets a kind, and the facade shader paints its walls by kind
 //! with windows laid out in meters (see `facade`).
 
+use super::campus;
 use super::facade::{tag, with_bay, Surface};
 use super::fronts::{self, Front};
 use super::landmarks;
@@ -81,8 +82,16 @@ impl Kind {
 
 /// What a building is used for: the map's kind where it knows one and the
 /// size agrees, else a guess from its footprint `area`, its `height` and
-/// whether most buildings around it are houses.
-fn kind(map: BuildingKind, area: f64, height: f64, homes_around: bool, hash: u32) -> Kind {
+/// whether most buildings around it are houses. `campus` is whether it
+/// stands unnamed on the university's grounds.
+fn kind(
+    map: BuildingKind,
+    campus: bool,
+    area: f64,
+    height: f64,
+    homes_around: bool,
+    hash: u32,
+) -> Kind {
     let chance = |p: f64, bits: u32| f64::from((hash >> bits) & 255) < p * 256.0;
     let tall = |kind| if height > 40.0 { Kind::Tower } else { kind };
     if area < 30.0 || height < 2.5 {
@@ -91,7 +100,9 @@ fn kind(map: BuildingKind, area: f64, height: f64, homes_around: bool, hash: u32
     match map {
         BuildingKind::House if area < 400.0 && height < 12.0 => return Kind::House,
         // Too big for a house, on residential land.
-        BuildingKind::House => return kind(BuildingKind::Unknown, area, height, true, hash),
+        BuildingKind::House => {
+            return kind(BuildingKind::Unknown, campus, area, height, true, hash)
+        }
         BuildingKind::Apartments => return tall(Kind::Apartment),
         BuildingKind::Retail if height < 12.0 => return Kind::Shop,
         BuildingKind::Retail => return tall(Kind::Mixed),
@@ -99,6 +110,10 @@ fn kind(map: BuildingKind, area: f64, height: f64, homes_around: bool, hash: u32
         BuildingKind::Tower => return Kind::Tower,
         BuildingKind::Industrial => return Kind::Warehouse,
         BuildingKind::ParkingGarage => return Kind::Garage,
+        // The university's unnamed small and low buildings are its sheds,
+        // stores, plant rooms and grounds yards: painted panels with doors
+        // under a flat roof.
+        BuildingKind::Civic if campus && area < 600.0 && height < 7.5 => return Kind::Warehouse,
         // Schools, churches and halls: stucco and punched windows when low.
         BuildingKind::Civic if height < 12.0 => return Kind::Apartment,
         BuildingKind::Civic => return tall(Kind::Office),
@@ -219,7 +234,8 @@ pub fn build(
         let frame = Frame::of(outline);
         let hash = hash(middle);
         let rectangular = area / frame.area().max(1e-9);
-        let kind = kind(building.kind, area, height, homes[k], hash);
+        let campus = building.name.is_none() && campus::on_grounds(middle);
+        let kind = kind(building.kind, campus, area, height, homes[k], hash);
 
         // The base is the ground at the middle; on a slope the walls reach
         // further down, to the lowest corner.
@@ -765,26 +781,40 @@ mod tests {
 
     #[test]
     fn kinds_follow_size_and_neighbours() {
-        let guess = |area, height, homes| kind(BuildingKind::Unknown, area, height, homes, 0);
+        let guess =
+            |area, height, homes| kind(BuildingKind::Unknown, false, area, height, homes, 0);
         assert_eq!(guess(150.0, 6.0, true), Kind::House);
         assert_eq!(guess(150.0, 6.0, false), Kind::Shop);
         assert_eq!(guess(5_000.0, 9.0, false), Kind::Warehouse);
         assert_eq!(guess(2_000.0, 90.0, false), Kind::Tower);
         assert_eq!(guess(12.0, 3.0, true), Kind::Shed);
         // The map's kind comes first, but a big "house" is flats.
-        assert_eq!(kind(BuildingKind::Retail, 150.0, 6.0, true, 0), Kind::Shop);
         assert_eq!(
-            kind(BuildingKind::ParkingGarage, 3_000.0, 18.0, false, 0),
+            kind(BuildingKind::Retail, false, 150.0, 6.0, true, 0),
+            Kind::Shop
+        );
+        assert_eq!(
+            kind(BuildingKind::ParkingGarage, false, 3_000.0, 18.0, false, 0),
             Kind::Garage
         );
         assert_eq!(
-            kind(BuildingKind::House, 900.0, 9.0, false, 0),
+            kind(BuildingKind::House, false, 900.0, 9.0, false, 0),
             Kind::Apartment
         );
         assert_eq!(
-            kind(BuildingKind::Apartments, 900.0, 60.0, false, 0),
+            kind(BuildingKind::Apartments, false, 900.0, 60.0, false, 0),
             Kind::Tower
         );
+        // A small, low civic building on the university's grounds is a shed
+        // or a store; elsewhere, or tall, it keeps a hall's windows.
+        let civic =
+            |campus, area, height| kind(BuildingKind::Civic, campus, area, height, false, 0);
+        assert_eq!(civic(true, 120.0, 3.5), Kind::Warehouse);
+        assert_eq!(civic(false, 120.0, 3.5), Kind::Apartment);
+        assert_eq!(civic(true, 900.0, 3.5), Kind::Apartment);
+        assert_eq!(civic(true, 120.0, 9.0), Kind::Apartment);
+        assert!(campus::on_grounds(DVec2::new(1940.0, 1600.0)));
+        assert!(!campus::on_grounds(DVec2::new(-525.0, 1565.0)));
         let street = [
             (0.0, 0.0),
             (20.0, 0.0),
