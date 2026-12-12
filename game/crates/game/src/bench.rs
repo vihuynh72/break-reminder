@@ -68,11 +68,13 @@ const SLOW: f64 = 25.0;
 pub const TILE_BUDGET: usize = 6_000;
 
 /// The main thread's frame between its stamps: its start, then the end of
-/// `PreUpdate`, of `Update`, of `PostUpdate` up to culling, of culling for
-/// the cameras and for the shadows, of `PostUpdate`, of `Last`, and the next
-/// frame's start. Between frames the render world is handed its share.
-const MAIN_STAGES: [&str; 8] = [
+/// `PreUpdate`, of the fixed steps, of `Update`, of `PostUpdate` up to
+/// culling, of culling for the cameras and for the shadows, of `PostUpdate`,
+/// of `Last`, and the next frame's start. Between frames the render world
+/// is handed its share.
+const MAIN_STAGES: [&str; 9] = [
     "pre-update",
+    "fixed",
     "update",
     "to culling",
     "culling",
@@ -93,11 +95,11 @@ const RENDER_STAGES: [&str; 9] = [
     "render",
     "cleanup",
 ];
-static MAIN_AT: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static MAIN_AT: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 static RENDER_AT: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 /// Each timed frame's stages, ms, while `TIMING` is set.
 static TIMING: AtomicBool = AtomicBool::new(false);
-static MAIN_FRAMES: Mutex<Vec<[f32; 8]>> = Mutex::new(Vec::new());
+static MAIN_FRAMES: Mutex<Vec<[f32; 9]>> = Mutex::new(Vec::new());
 static RENDER_FRAMES: Mutex<Vec<[f32; 9]>> = Mutex::new(Vec::new());
 /// The render world's half of the census, asked for and then written there.
 static CENSUS_WANTED: AtomicBool = AtomicBool::new(false);
@@ -130,7 +132,7 @@ macro_rules! stamp_schedule {
         struct $name;
     )*};
 }
-stamp_schedule!(AfterPreUpdate, AfterUpdate, AfterPostUpdate);
+stamp_schedule!(AfterPreUpdate, AfterFixed, AfterUpdate, AfterPostUpdate);
 
 pub struct BenchPlugin;
 
@@ -154,24 +156,26 @@ impl Plugin for BenchPlugin {
         let main = |k: usize| move || MAIN_AT[k].store(now_us(), Relaxed);
         let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
         order.insert_after(PreUpdate, AfterPreUpdate);
+        order.insert_after(RunFixedMainLoop, AfterFixed);
         order.insert_after(Update, AfterUpdate);
         order.insert_after(PostUpdate, AfterPostUpdate);
         app.add_systems(AfterPreUpdate, main(1))
-            .add_systems(AfterUpdate, main(2))
-            .add_systems(AfterPostUpdate, main(6))
+            .add_systems(AfterFixed, main(2))
+            .add_systems(AfterUpdate, main(3))
+            .add_systems(AfterPostUpdate, main(7))
             .add_systems(First, start_frame)
             .add_systems(
                 PostUpdate,
                 (
-                    main(3)
+                    main(4)
                         .after(TransformSystems::Propagate)
                         .after(VisibilitySystems::CalculateBounds)
                         .after(VisibilitySystems::VisibilityPropagate)
                         .before(VisibilitySystems::CheckVisibility),
-                    main(4)
+                    main(5)
                         .after(VisibilitySystems::CheckVisibility)
                         .before(SimulationLightSystems::CheckLightVisibility),
-                    main(5).after(SimulationLightSystems::CheckLightVisibility),
+                    main(6).after(SimulationLightSystems::CheckLightVisibility),
                 ),
             )
             .add_systems(Update, measure)
@@ -252,7 +256,7 @@ fn shader_failed(cache: Res<PipelineCache>) {
 
 /// Closes the last frame's main-thread stages and opens this one's.
 fn start_frame() {
-    MAIN_AT[8].store(now_us(), Relaxed);
+    MAIN_AT[9].store(now_us(), Relaxed);
     if TIMING.load(Relaxed) && MAIN_AT[0].load(Relaxed) > 0 {
         MAIN_FRAMES.lock().unwrap().push(stages(&MAIN_AT));
     }
@@ -619,7 +623,8 @@ fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String 
     format!(
         "bench {}x{} drawn {}x{} {:?} {}: {n} frames, 10% {p10:.1} ms, median {median:.1} ms, \
          95% {p95:.1} ms, 99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps; {} brought new mesh \
-         entities, the slowest of them {slowest:.1} ms\n  main: {}\n  render: {}",
+         entities, the slowest of them {slowest:.1} ms; {} pipelines made after ready\n  \
+         main: {}\n  render: {}",
         args.size[0],
         args.size[1],
         drawn.x,
@@ -628,6 +633,7 @@ fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String 
         if args.chase { "chase" } else { "seat" },
         n as f64 / span,
         arrivals.len(),
+        crate::startup::LATE_PIPELINES.load(Relaxed),
         medians(&MAIN_STAGES, main.iter().map(|r| r.to_vec()).collect()),
         medians(&RENDER_STAGES, render.iter().map(|r| r.to_vec()).collect()),
     )
@@ -653,8 +659,8 @@ fn watch(
     spawned: Query<(), Added<Mesh3d>>,
     mut recent: Local<[Arrived; 3]>,
 ) {
-    MAIN_AT[7].store(now_us(), Relaxed);
-    let main = MAIN_AT[7]
+    MAIN_AT[8].store(now_us(), Relaxed);
+    let main = MAIN_AT[8]
         .load(Relaxed)
         .saturating_sub(MAIN_AT[0].load(Relaxed)) as f64
         / 1000.0;
@@ -683,7 +689,7 @@ fn watch(
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
     // This frame's main-thread stages so far, through `Last`.
-    let split: [f32; 7] = stages(&MAIN_AT[..8]);
+    let split: [f32; 8] = stages(&MAIN_AT[..9]);
     let split: Vec<String> = split.iter().map(|ms| format!("{ms:.1}")).collect();
     info!(
         "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
