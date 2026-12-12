@@ -37,8 +37,8 @@ pub enum Bay {
     Hydrant,
     /// The first bay of a bus stop, with the shelter on the walk.
     Bus,
-    /// Kept clear across a driveway's or mall's mouth, or a crosswalk
-    /// where the lane runs on past its street's end.
+    /// Kept clear across a driveway's or mall's mouth, a crosswalk where
+    /// the lane runs on past its street's end, or the rest of a bus stop.
     Clear,
 }
 
@@ -113,22 +113,14 @@ pub fn bays(lane: &Lane, graph: &RoadGraph) -> Vec<(f64, Bay)> {
             a.cmpge(lo - 20.0).all() && a.cmple(hi + 20.0).all()
         })
         .collect();
-    // Looked at every half meter along the bay.
-    let across = |s: f64| {
-        (0..=(BAY / 0.5) as usize).any(|k| {
-            let (p, _) = crate::route::at(&lane.path, s - BAY / 2.0 + 0.5 * k as f64);
-            let p = DVec2::new(p.x, p.z);
-            near.iter().any(|d| in_mouth(d, p, NEAR_SIDE, FLARE)) || on_crosswalk(segment, p, 0.5)
-        })
-    };
     let mut bays: Vec<(f64, Bay)> = (0..n)
         .map(|k| {
             let r = roll(lane, 100 + k as u64);
             let s = first + k as f64 * BAY;
             let bay = match k {
-                _ if across(s) => Bay::Clear,
+                _ if across(lane, segment, &near, s) => Bay::Clear,
                 0 if bus => Bay::Bus,
-                k if bus && k < BUS_BAYS => Bay::Empty,
+                k if bus && k < BUS_BAYS => Bay::Clear,
                 _ if r < 0.05 => Bay::Hydrant,
                 _ if r < 0.05 + 0.95 * (1.0 - full) => Bay::Empty,
                 _ => Bay::Car,
@@ -147,15 +139,33 @@ pub fn bays(lane: &Lane, graph: &RoadGraph) -> Vec<(f64, Bay)> {
     bays
 }
 
+/// Whether a car a bay long with its middle `s` m along `lane` of
+/// `segment` would stand across a mouth among `driveways` or on a
+/// crosswalk, looked at every half meter along it.
+fn across(lane: &Lane, segment: &Segment, driveways: &[&Driveway], s: f64) -> bool {
+    (0..=(BAY / 0.5) as usize).any(|k| {
+        let (p, _) = crate::route::at(&lane.path, s - BAY / 2.0 + 0.5 * k as f64);
+        let p = DVec2::new(p.x, p.z);
+        driveways.iter().any(|d| in_mouth(d, p, NEAR_SIDE, FLARE)) || on_crosswalk(segment, p, 0.5)
+    })
+}
+
+/// Whether the curb a bay's length round `s` m along `lane` of `graph` is
+/// kept clear, as the bays are: across a driveway's or mall's mouth, or on
+/// a crosswalk.
+pub fn kept_clear(graph: &RoadGraph, lane: &Lane, s: f64) -> bool {
+    let driveways: Vec<&Driveway> = graph.driveways.iter().collect();
+    across(lane, &graph.segments[lane.segment as usize], &driveways, s)
+}
+
 /// How far along a parking lane to park near `s`: the middle of the free
-/// bay nearest it, or `s` itself on a lane too short for bays.
-pub fn room(graph: &RoadGraph, lane: &Lane, s: f64) -> f64 {
+/// bay nearest it, if it has one.
+pub fn room(graph: &RoadGraph, lane: &Lane, s: f64) -> Option<f64> {
     bays(lane, graph)
         .into_iter()
         .filter(|b| b.1 == Bay::Empty)
         .map(|b| b.0)
         .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
-        .unwrap_or(s)
 }
 
 /// One parked car: the ground point under its middle, the way it faces,
@@ -578,7 +588,7 @@ mod tests {
         assert!(bays.iter().any(|b| b.1 == Bay::Car));
         // Parking anywhere along it is sent to the middle of a free bay.
         for s in [0.0, 30.0, 60.0, 200.0] {
-            let at = room(&graph, lane, s);
+            let at = room(&graph, lane, s).unwrap();
             assert!(bays
                 .iter()
                 .any(|b| b.1 == Bay::Empty && (b.0 - at).abs() < 1e-9));
@@ -591,6 +601,19 @@ mod tests {
             assert!(super::bays(&short, &graph)
                 .iter()
                 .any(|b| b.1 == Bay::Empty));
+        }
+        // A bus stop keeps the bays behind its first clear, and the car is
+        // never sent into one.
+        let mut lane = lane.clone();
+        let stop = (0..100)
+            .find_map(|_| {
+                lane.path[0].x += 0.1;
+                Some(super::bays(&lane, &graph)).filter(|b| b[0].1 == Bay::Bus)
+            })
+            .expect("a bus stop");
+        assert!(stop[1..BUS_BAYS].iter().all(|b| b.1 == Bay::Clear));
+        for s in [0.0, 10.0, 20.0] {
+            assert!(room(&graph, &lane, s).unwrap() > stop[BUS_BAYS - 1].0);
         }
     }
 
@@ -625,7 +648,7 @@ mod tests {
                 .all(|&(p, r)| !in_mouth(d, p, NEAR_SIDE, f64::from(r))));
         }
         for s in (0..30).map(|k| f64::from(k) * 5.0) {
-            let at = room(&graph, &lane, s);
+            let at = room(&graph, &lane, s).unwrap();
             assert!((lane.path[0].x + at - x).abs() > 5.0, "sent to {at}");
         }
     }

@@ -57,7 +57,10 @@ pub fn next(graph: &RoadGraph, lane: LaneId, pick: usize) -> Option<&Connection>
 
 /// A place to park about `ahead` meters down the road from `along` on `lane`,
 /// going straight on at junctions: the ground point and yaw for a car
-/// `half_width` wide at the right-hand curb, clear of the intersections.
+/// `half_width` wide at the right-hand curb, clear of the intersections,
+/// and of the mouths, crosswalks and bus stops where no car parks: at the
+/// nearest place beside the lane that is not kept clear, else along the
+/// street at the first that is not, or back the way it came from a dead end.
 pub fn curb_spot(
     graph: &RoadGraph,
     mut lane: LaneId,
@@ -76,6 +79,45 @@ pub fn curb_spot(
             _ => break,
         }
     }
+    // On along the street, or failing that, back the way it came,
+    // preferring straight on.
+    let way = |lane: LaneId, back: bool| match back {
+        false => next(graph, lane, 0).map(|c| c.to),
+        true => graph
+            .connections
+            .iter()
+            .filter(|c| c.to == lane)
+            .min_by_key(|c| c.turn != Turn::Straight)
+            .map(|c| c.from),
+    };
+    let mut kept = None;
+    for back in [false, true] {
+        let (mut lane, mut s) = (lane, s);
+        for _ in 0..20 {
+            match beside(graph, lane, s, half_width) {
+                Ok(spot) => return spot,
+                Err(spot) => _ = kept.get_or_insert(spot),
+            }
+            let Some(on) = way(lane, back) else {
+                break;
+            };
+            (lane, s) = (on, if back { f64::INFINITY } else { CLEAR });
+        }
+    }
+    kept.expect("a lane was looked at")
+}
+
+/// The spot at the right-hand curb beside `s` m along `lane`, clear of the
+/// intersections, for a car `half_width` wide: in the free bay nearest it
+/// in a parking lane, else at the nearest place whose curb is not kept
+/// clear; or, as an error, the spot beside `s` when the whole curb is.
+fn beside(
+    graph: &RoadGraph,
+    lane: LaneId,
+    s: f64,
+    half_width: f64,
+) -> Result<(DVec3, f64), (DVec3, f64)> {
+    use crate::world::parked;
     let l = &graph.lanes[lane as usize];
     let segment = &graph.segments[l.segment as usize];
     let side = if l.forward {
@@ -84,7 +126,8 @@ pub fn curb_spot(
         &segment.lanes_back
     };
     let length = f64::from(l.length);
-    let s = s.clamp(CLEAR.min(length / 2.0), (length - CLEAR).max(length / 2.0));
+    let (lo, hi) = (CLEAR.min(length / 2.0), (length - CLEAR).max(length / 2.0));
+    let s = s.clamp(lo, hi);
     // The rightmost lane going this way. One-way streets have lanes, such
     // as parking, on both sides of the centerline, so the order says nothing.
     let along = |o: &Lane| at(&o.path, s * f64::from(o.length) / length.max(1e-9));
@@ -95,20 +138,30 @@ pub fn curb_spot(
         .map(|&k| &graph.lanes[k as usize])
         .max_by(|a, b| right_of_here(a).total_cmp(&right_of_here(b)))
         .unwrap_or(l);
-    let (p, dir) = match outer.kind {
-        // In a bay the parked cars leave free.
-        LaneKind::Parking => {
-            let s = s * f64::from(outer.length) / length.max(1e-9);
-            at(&outer.path, crate::world::parked::room(graph, outer, s))
-        }
-        _ => along(outer),
+    let scale = f64::from(outer.length) / length.max(1e-9);
+    let (s, lo, hi) = (s * scale, lo * scale, hi * scale);
+    // Every half meter out from `s` either way, the nearest not kept clear.
+    let open = || {
+        (0..)
+            .map(|k| 0.5 * f64::from(k))
+            .take_while(|d| s - d >= lo || s + d <= hi)
+            .flat_map(|d| [s + d, s - d])
+            .filter(|t| (lo..=hi).contains(t))
+            .find(|&t| !parked::kept_clear(graph, outer, t))
     };
+    let found = match outer.kind {
+        // In a bay the parked cars leave free.
+        LaneKind::Parking => parked::room(graph, outer, s).or_else(open),
+        _ => open(),
+    };
+    let (p, dir) = at(&outer.path, found.unwrap_or(s));
     let right = DVec3::new(-dir.z, 0.0, dir.x);
     let shift = match outer.kind {
         LaneKind::Parking => 0.0,
         _ => (f64::from(outer.width) / 2.0 - half_width - CURB_GAP).max(0.0),
     };
-    (p + right * shift, yaw_of(dir))
+    let spot = (p + right * shift, yaw_of(dir));
+    found.map(|_| spot).ok_or(spot)
 }
 
 pub type WayId = u32;
@@ -478,6 +531,123 @@ mod tests {
         let (spot, _) = curb_spot(&graph, lane, 10.0, 60.0, 0.9);
         let path = &graph.lanes[lane as usize].path;
         assert!((spot.z - (path[0].z + 0.45)).abs() < 1e-6, "{spot}");
+    }
+
+    /// A mall's mouth across the curb where the car would pull over, on a
+    /// street with no parking lane: it pulls over on the same curb just
+    /// clear of the mouth and its flared curb, as a parked car would; and
+    /// past a curb kept clear its whole length, on along the street.
+    #[test]
+    fn pulls_over_clear_of_a_mouth() {
+        use crate::world::parked;
+        use pitstop_map::graph::Driveway;
+        let mut graph = grid_city(3);
+        let lane = graph.segments[0].lanes_fwd[0];
+        let start = graph.lanes[lane as usize].path[0];
+        let (spot, yaw) = curb_spot(&graph, lane, 10.0, 60.0, 0.9);
+        // 4 m wide, leaving the street south from its curb.
+        let mouth = |x: f64, width: f64| Driveway {
+            from: DVec3::new(x, 0.0, start.z + 1.65),
+            to: DVec3::new(x, 0.0, start.z + 11.65),
+            width,
+        };
+        graph.driveways.push(mouth(spot.x, 4.0));
+        let (moved, turned) = curb_spot(&graph, lane, 10.0, 60.0, 0.9);
+        assert!((moved.z - spot.z).abs() < 1e-9 && turned == yaw, "{moved}");
+        // Half a bay, half the mouth and its flare away, to the half meter.
+        let off = (moved.x - spot.x).abs();
+        assert!((5.7..=6.7).contains(&off), "{off}");
+        let l = &graph.lanes[lane as usize];
+        assert!(!parked::kept_clear(&graph, l, moved.x - start.x));
+        for along in (0..38).map(|k| f64::from(k) * 2.5) {
+            let (p, _) = curb_spot(&graph, lane, along, 0.0, 0.9);
+            assert!((p.x - spot.x).abs() > 5.7, "{along}: {p}");
+        }
+        // The whole street's curb kept clear: on past the junction.
+        graph.driveways[0] = mouth(start.x + 52.0, 104.0);
+        let (on, _) = curb_spot(&graph, lane, 10.0, 60.0, 0.9);
+        let after = &graph.lanes[next(&graph, lane, 0).unwrap().to as usize].path;
+        assert!((on.x - after[0].x - CLEAR).abs() < 1e-6, "{on}");
+    }
+
+    /// On the map pack at `PITSTOP_PACK`, with the campus's driveways:
+    /// from every 5 m along each lane of the streets downtown and round the
+    /// campus, neither the spot the car pulls over to there nor the bay
+    /// marked down the road puts any of the car's length in a mouth, on a
+    /// crosswalk or in a bus stop. Run with `PITSTOP_PACK=<pack> cargo test
+    /// -p pitstop-game pull_overs_on_the_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn pull_overs_on_the_map_keep_out_of_mouths_crosswalks_and_stops() {
+        use crate::world::{parked, WorldSource};
+        use bevy::math::DVec2;
+        use pitstop_map::index::LaneIndex;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = crate::world::campus::Grounds::new(pack).graph();
+        let index = LaneIndex::new(&graph);
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        // What a car 4.5 m long standing at `p` facing `yaw` is in.
+        let blocked = |(p, yaw): (DVec3, f64)| -> Option<String> {
+            let (lane, _) = index.nearest(p, yaw)?;
+            let segment = &graph.segments[graph.lanes[lane as usize].segment as usize];
+            let ahead = DVec2::new(-yaw.sin(), -yaw.cos());
+            let body: Vec<DVec2> = (0..=9)
+                .map(|k| flat(p) + ahead * (-2.25 + 0.5 * f64::from(k)))
+                .collect();
+            // The parking lane on the mouth's own side of the street.
+            let mouth = |q: &DVec2| {
+                graph
+                    .driveways
+                    .iter()
+                    .any(|d| parked::in_mouth(d, *q, 4.5, 0.0))
+            };
+            // Over the last meters of its street, or in the junction past them.
+            let crossing = |q: &DVec2| parked::on_crosswalk(segment, *q, 0.0);
+            let mut lanes = segment.lanes_fwd.iter().chain(&segment.lanes_back);
+            let stop = lanes.any(|&l| {
+                let l = &graph.lanes[l as usize];
+                l.kind == LaneKind::Parking
+                    && parked::bays(l, &graph).iter().any(|&(s, bay)| {
+                        let (q, dir) = at(&l.path, s);
+                        let off = flat(p) - flat(q);
+                        matches!(bay, parked::Bay::Bus | parked::Bay::Clear)
+                            && off.dot(flat(dir)).abs() < 3.1
+                            && off.perp_dot(flat(dir)).abs() < f64::from(l.width) / 2.0
+                    })
+            });
+            let on = &segment.name;
+            if body.iter().any(mouth) {
+                Some(format!("a mouth, on {on}"))
+            } else if body.iter().any(crossing) {
+                Some(format!("a crosswalk on {on}"))
+            } else {
+                stop.then(|| format!("a bus stop or kept-clear bay on {on}"))
+            }
+        };
+        let near = |p: &DVec3| (-300.0..1300.0).contains(&p.x) && (-700.0..600.0).contains(&p.z);
+        let (mut spots, mut bad) = (0, Vec::new());
+        for (lane, l) in graph.lanes.iter().enumerate() {
+            if l.kind != LaneKind::Drive || !l.path.iter().any(near) {
+                continue;
+            }
+            for along in (0..)
+                .map(|k| 5.0 * f64::from(k))
+                .take_while(|&s| s < f64::from(l.length))
+            {
+                for ahead in [0.0, 60.0] {
+                    let spot = curb_spot(&graph, lane as LaneId, along, ahead, 0.9);
+                    if let Some(what) = blocked(spot) {
+                        bad.push(format!(
+                            "{:.1} from {along} m along lane {lane}: {what}",
+                            spot.0
+                        ));
+                    }
+                    spots += 1;
+                }
+            }
+        }
+        println!("{spots} spots, {} kept clear", bad.len());
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// The way along `segment` running from node `a` to node `b`.
