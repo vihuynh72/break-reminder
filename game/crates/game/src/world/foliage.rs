@@ -1,4 +1,7 @@
-//! Tree textures drawn in code: tiling bark for trunks, with mipmaps.
+//! Tree textures drawn in code: an atlas of leaf clusters and limb bark,
+//! and tiling bark for trunks.
+//! Each carries mipmaps that keep a leaf's coverage as it shrinks, so a
+//! crown neither thins out nor sparkles with distance.
 
 use super::roads::hash;
 use bevy::{
@@ -7,15 +10,46 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
-/// The textures trees use.
+/// Side of the atlas in pixels.
+const ATLAS: usize = 512;
+
+/// A picture in the atlas: its top-left corner and size, in shares of the
+/// atlas, so `uv(0, 0)` is its top-left and `uv(1, 1)` its bottom-right.
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    at: Vec2,
+    size: Vec2,
+}
+
+impl Region {
+    const fn px(x: usize, y: usize, w: usize, h: usize) -> Self {
+        let a = ATLAS as f32;
+        Self {
+            at: Vec2::new(x as f32 / a, y as f32 / a),
+            size: Vec2::new(w as f32 / a, h as f32 / a),
+        }
+    }
+
+    pub fn uv(&self, u: f32, v: f32) -> [f32; 2] {
+        (self.at + self.size * Vec2::new(u, v)).to_array()
+    }
+}
+
+/// Two leaf clusters, small-leaved and large-leaved.
+pub const CLUSTERS: [Region; 2] = [Region::px(0, 0, 256, 256), Region::px(256, 0, 256, 256)];
+/// Bark without holes, for limbs, stalks and leaf bases.
+pub const LIMB: Region = Region::px(384, 256, 128, 128);
+/// The two textures trees use.
 pub struct Textures {
+    pub atlas: Image,
     pub bark: Image,
 }
 
 pub fn textures() -> Textures {
     Textures {
+        atlas: image(atlas(), false),
         bark: image(bark(), true),
     }
 }
@@ -35,11 +69,115 @@ impl Canvas {
             px: vec![[0.0; 4]; w * h],
         }
     }
+
+    /// Lays `rgb` over pixel `(x, y)` with coverage `a`.
+    fn over(&mut self, x: i32, y: i32, rgb: [f32; 3], a: f32) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || a <= 0.0 {
+            return;
+        }
+        let p = &mut self.px[y as usize * self.w + x as usize];
+        let out = a + p[3] * (1.0 - a);
+        for k in 0..3 {
+            p[k] = (rgb[k] * a + p[k] * p[3] * (1.0 - a)) / out.max(1e-6);
+        }
+        p[3] = out;
+    }
+
+    /// A pointed leaf from `base` to `tip`, `width` across at its widest,
+    /// lighter along its midrib.
+    fn leaf(&mut self, base: Vec2, tip: Vec2, width: f32, rgb: [f32; 3]) {
+        let axis = tip - base;
+        let len = axis.length().max(1e-3);
+        let dir = axis / len;
+        let lo = base.min(tip) - Vec2::splat(width);
+        let hi = base.max(tip) + Vec2::splat(width);
+        for y in lo.y as i32..=hi.y as i32 {
+            for x in lo.x as i32..=hi.x as i32 {
+                let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - base;
+                let t = d.dot(dir) / len;
+                if !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let side = d.perp_dot(dir).abs();
+                // Widest halfway, pointed at both ends.
+                let half = width / 2.0 * (PI * t).sin().powf(0.8);
+                let a = (half - side + 0.5).clamp(0.0, 1.0);
+                let rib = 1.0 + 0.12 * (1.0 - (side / 1.2).min(1.0));
+                let shade = rib * (0.85 + 0.2 * t);
+                self.over(x, y, rgb.map(|c| (c * shade).min(1.0)), a);
+            }
+        }
+    }
+
+    /// A line `width` wide from `a` to `b`, narrowing to `taper` of that.
+    fn line(&mut self, a: Vec2, b: Vec2, width: f32, taper: f32, rgb: [f32; 3]) {
+        let axis = b - a;
+        let len = axis.length().max(1e-3);
+        let dir = axis / len;
+        let pad = Vec2::splat(width);
+        let (lo, hi) = (a.min(b) - pad, a.max(b) + pad);
+        for y in lo.y as i32..=hi.y as i32 {
+            for x in lo.x as i32..=hi.x as i32 {
+                let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - a;
+                let t = (d.dot(dir) / len).clamp(0.0, 1.0);
+                let half = width / 2.0 * (1.0 - (1.0 - taper) * t);
+                let off = (d - dir * t * len).length();
+                self.over(x, y, rgb, (half - off + 0.5).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Copies `other` in with its top-left at `(x, y)`.
+    fn paste(&mut self, other: &Canvas, x: usize, y: usize) {
+        for j in 0..other.h {
+            let row = (y + j) * self.w + x;
+            self.px[row..row + other.w].copy_from_slice(&other.px[j * other.w..(j + 1) * other.w]);
+        }
+    }
 }
 
 /// A pseudo-random number in `[0, 1)` for draw `k` of picture `seed`.
 fn rnd(seed: u64, k: u64) -> f32 {
     hash(seed.wrapping_mul(0x1_0000_01b3) ^ k) as f32
+}
+
+fn atlas() -> Canvas {
+    let mut atlas = Canvas::new(ATLAS, ATLAS);
+    atlas.paste(&cluster(1, 300, (10.0, 14.0), (0.2, 0.3, 0.11)), 0, 0);
+    atlas.paste(&cluster(2, 150, (15.0, 21.0), (0.24, 0.32, 0.12)), 256, 0);
+    atlas.paste(&noise_bark(128, 128, 7, [0.36, 0.31, 0.25]), 384, 256);
+    atlas
+}
+
+/// A clump of leaves on twigs, 256 pixels across, its edge ragged.
+fn cluster(seed: u64, leaves: u64, length: (f32, f32), green: (f32, f32, f32)) -> Canvas {
+    let mut c = Canvas::new(256, 256);
+    let middle = Vec2::splat(128.0);
+    let phase = rnd(seed, 0) * TAU;
+    let reach = |a: f32| 100.0 * (0.82 + 0.1 * (3.0 * a + phase).sin() + 0.08 * (5.0 * a).cos());
+    for k in 0..7 {
+        let a = rnd(seed, 100 + k) * TAU;
+        let end = middle + Vec2::from_angle(a) * reach(a) * 0.8;
+        c.line(middle, end, 3.0, 0.4, [0.22, 0.17, 0.12]);
+    }
+    for k in 0..leaves {
+        let a = rnd(seed, 3 * k + 1) * TAU;
+        let out = rnd(seed, 3 * k + 2).powf(0.6) * reach(a);
+        let base = middle + Vec2::from_angle(a) * out;
+        // Leaves point away from the middle, give or take.
+        let turn = a + (rnd(seed, 3 * k + 3) - 0.5) * 1.6;
+        let len = length.0 + (length.1 - length.0) * rnd(seed, 1000 + k);
+        let tip = base + Vec2::from_angle(turn) * len;
+        let shade = 0.7 + 0.4 * rnd(seed, 2000 + k);
+        let warm = 0.9 + 0.2 * rnd(seed, 3000 + k);
+        let rgb = [
+            green.0 * shade * warm,
+            green.1 * shade,
+            green.2 * shade / warm,
+        ];
+        c.leaf(base, tip, len * 0.55, rgb);
+    }
+    c
 }
 
 /// Value noise that wraps every `period` cells across and down.
@@ -201,11 +339,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bark_has_a_full_mip_chain() {
-        let bark = textures().bark;
-        let levels = bark.texture_descriptor.mip_level_count;
-        assert_eq!(levels, 8);
-        let expected: usize = (0..levels).map(|k| (128 >> k) * (256 >> k) * 4).sum();
-        assert_eq!(bark.data.as_ref().unwrap().len(), expected);
+    fn textures_have_full_mip_chains_and_keep_their_leaves() {
+        let t = textures();
+        for (image, w, h) in [(&t.atlas, 512, 512), (&t.bark, 128, 256)] {
+            let levels = image.texture_descriptor.mip_level_count;
+            assert_eq!(levels, (w.min(h) as f32).log2() as u32 + 1);
+            let expected: usize = (0..levels).map(|k| (w >> k) * (h >> k) * 4).sum();
+            assert_eq!(image.data.as_ref().unwrap().len(), expected);
+        }
+        // About as much of the atlas is leaf at 64 pixels as at 512.
+        let data = t.atlas.data.as_ref().unwrap();
+        let solid = |from: usize, n: usize| {
+            data[from..from + n * 4]
+                .chunks(4)
+                .filter(|p| p[3] >= 128)
+                .count() as f32
+                / n as f32
+        };
+        let full = solid(0, 512 * 512);
+        let small = solid((512 * 512 + 256 * 256 + 128 * 128) * 4, 64 * 64);
+        assert!(full > 0.15 && (small - full).abs() < 0.05, "{full} {small}");
     }
 }
