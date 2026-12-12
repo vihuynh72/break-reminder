@@ -1,8 +1,31 @@
 //! The keyboard, as spec 6.4 lays it out. The camera, ride-along and Esc
-//! keys are read where they act.
+//! keys are read where they act; `KEYS` lists them all for the player.
 
 use bevy::prelude::*;
 use pitstop_vehicle::Controls;
+
+/// Every key and what it does, as the key card and the menu show them; the
+/// card shows the first `CARD`. Keep it in step with the keys.
+pub const KEYS: [(&str, &str); 17] = [
+    ("W", "Accelerate"),
+    ("S", "Brake"),
+    ("A  D", "Steer"),
+    ("Space", "Handbrake"),
+    ("V", "Cockpit or chase view"),
+    ("Mouse", "Look around"),
+    ("Esc", "Menu, park and all keys"),
+    ("Arrows", "Drive, as W A S D"),
+    ("E  Q", "Shift up, down (manual gearbox)"),
+    ("1 to 6  R", "Pick a gear, reverse"),
+    ("Shift", "Clutch (manual clutch)"),
+    ("J  K  L", "Look left, back, right"),
+    ("Z  C  X", "Signal left, right, hazards"),
+    ("F  T  H", "Headlights, wipers, horn"),
+    ("/", "Find a place"),
+    ("P", "Let the car drive itself"),
+    ("Cmd Q", "End the drive at once"),
+];
+pub const CARD: usize = 7;
 
 /// Switches the driver flips. They have no lamps or sounds yet.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
