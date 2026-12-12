@@ -7,7 +7,7 @@ use crate::engine::RPM;
 use crate::gearbox::Gearbox;
 use crate::spec::{AxleSpec, CarSpec, GRAVITY};
 use crate::tire::Tire;
-use crate::{automatic, clutch, input, suspension};
+use crate::{clutch, input, suspension};
 use glam::{DQuat, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 
@@ -203,12 +203,12 @@ impl Car {
         {
             self.drivetrain.request(1, true);
         }
-        let gearbox = &self.drivetrain.gearbox;
-        if assists.auto_shift && gearbox.shifting_from().is_none() {
-            let rpm = self.drivetrain.engine.rpm();
-            if let Some(g) = automatic::decide(&self.spec, gearbox.gear(), rpm, c.throttle) {
-                self.drivetrain.request(g, clutch_free);
-            }
+        let lateral = self.rear_travel().1 * ahead;
+        let next = self
+            .drivetrain
+            .next_gear(assists.auto_shift, dt, c.throttle, lateral);
+        if let Some(g) = next {
+            self.drivetrain.request(g, clutch_free);
         }
         let most = self.spec.steering.max_angle;
         self.steer = if assists.steering {

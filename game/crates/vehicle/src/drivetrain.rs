@@ -1,5 +1,6 @@
 //! Engine, turbo, clutch, gearbox and differentials, solved together.
 
+use crate::automatic::{self, Automatic};
 use crate::differential;
 use crate::engine::{Engine, RPM};
 use crate::gearbox::Gearbox;
@@ -21,6 +22,13 @@ pub struct Drivetrain {
     /// Wheel speeds at the last step, rad/s: front left, front right, rear
     /// left, rear right.
     wheels: [f64; 4],
+    automatic: Automatic,
+    /// The least the clutch carries in gear, as the automatic's converter
+    /// does at rest; none with the manual.
+    creep: f64,
+    /// A gear asked for against the way the car rolls, which goes in once
+    /// the car has slowed enough.
+    waiting: Option<i8>,
 }
 
 impl Drivetrain {
@@ -31,6 +39,38 @@ impl Drivetrain {
             gearbox: Gearbox::default(),
             spec: spec.clone(),
             wheels: [0.0; 4],
+            automatic: Automatic::default(),
+            creep: 0.0,
+            waiting: None,
+        }
+    }
+
+    /// The gear to ask for this step, if any: one waiting for the car to
+    /// slow, and with the automatic `on`, first from neutral, and up and
+    /// down as the `throttle` and the car's `lateral` m/s² of cornering ask.
+    /// The automatic also creeps in gear at rest.
+    pub fn next_gear(&mut self, on: bool, dt: f64, throttle: f64, lateral: f64) -> Option<i8> {
+        self.creep = if on {
+            automatic::creep(&self.spec)
+        } else {
+            0.0
+        };
+        let gear = self.gearbox.gear();
+        let shaft = self.shaft(self.wheels);
+        let rpm = Gearbox::ratio_of(&self.spec.gearbox, gear) * shaft / RPM;
+        let next = self
+            .automatic
+            .decide(&self.spec, gear, rpm, throttle, lateral, dt);
+        if self.gearbox.shifting_from().is_some() {
+            None
+        } else if self.waiting.is_some() {
+            self.waiting
+        } else if !on {
+            None
+        } else if gear == 0 {
+            Some(1)
+        } else {
+            next
         }
     }
 
@@ -49,8 +89,10 @@ impl Drivetrain {
 
     /// Starts moving the lever to `gear` (-1 reverse, 0 neutral, 1 to top).
     /// Refused with the clutch engaged, mid-shift, or when the gear would
-    /// over-rev the engine or turn it backwards. Returns whether the shift
-    /// started.
+    /// over-rev the engine. Against the way the car rolls it goes in up to
+    /// idle speed backwards, where the clutch slips it round; faster than
+    /// that the lever comes out to neutral and the gear waits for the car
+    /// to slow. Returns whether the shift started.
     pub fn request(&mut self, gear: i8, clutch_free: bool) -> bool {
         let spec = &self.spec;
         let top = spec.gearbox.ratios.len() as i8;
@@ -62,9 +104,17 @@ impl Drivetrain {
             return false;
         }
         let rpm = Gearbox::ratio_of(&spec.gearbox, gear) * self.shaft(self.wheels) / RPM;
-        if rpm > spec.engine.redline_rpm || rpm < -150.0 {
+        if rpm > spec.engine.redline_rpm {
             return false;
         }
+        if rpm < -spec.engine.idle_rpm {
+            self.waiting = Some(gear);
+            if self.gearbox.gear() != 0 {
+                self.gearbox.begin(0);
+            }
+            return false;
+        }
+        self.waiting = None;
         self.gearbox.begin(gear);
         true
     }
@@ -106,7 +156,7 @@ impl Drivetrain {
             } else {
                 1.0 / spec.gearbox.efficiency
             };
-            let cap = clutch.clamp(0.0, 1.0) * spec.clutch_torque * dt;
+            let cap = clutch.max(self.creep).clamp(0.0, 1.0) * spec.clutch_torque * dt;
             // How much the shaft speeds up per unit of impulse, over g² and eff.
             let give: f64 = (0..2)
                 .map(|a| split[a] * split[a] / (2.0 * inertia[a]))
@@ -315,5 +365,37 @@ mod tests {
         // more to the rear than its share.
         let t = pull(&spec, [27.0, 27.0, 25.0, 25.0]);
         assert!(t[0] > 0.0 && t[2] > 3.0 * t[0], "{t:?}");
+    }
+
+    #[test]
+    fn shifting_needs_the_clutch_free() {
+        let mut d = in_gear(1);
+        assert!(!d.request(2, false));
+        assert!(d.request(2, true));
+        assert_eq!(d.gearbox.ratio(&d.spec.gearbox), 0.0);
+        run(&mut d, 0.1, 0.0, 0.0, [0.0; 4]);
+        let progress = d.gearbox.progress(&d.spec.gearbox);
+        assert!(progress > 0.3 && progress < 0.6, "{progress}");
+        run(&mut d, 0.2, 0.0, 0.0, [0.0; 4]);
+        assert_eq!(d.gearbox.gear(), 2);
+        assert_eq!(d.gearbox.progress(&d.spec.gearbox), 0.0);
+    }
+
+    #[test]
+    fn reverse_waits_in_neutral_while_rolling_forward_and_over_revving_is_refused() {
+        let mut d = in_gear(1);
+        run(&mut d, 0.1, 0.0, 0.0, [20.0; 4]);
+        assert!(!d.request(-1, true));
+        run(&mut d, 0.5, 0.0, 0.0, [20.0; 4]);
+        assert_eq!(d.gearbox.gear(), 0);
+        assert_eq!(d.next_gear(false, DT, 0.0, 0.0), Some(-1));
+        // Rolling forward slowly, it goes in, for the clutch to slip round.
+        run(&mut d, 0.1, 0.0, 0.0, [1.0; 4]);
+        assert!(d.request(-1, true));
+        assert_eq!(d.next_gear(false, DT, 0.0, 0.0), None);
+        let mut d = in_gear(4);
+        run(&mut d, 0.1, 0.0, 0.0, [120.0; 4]);
+        assert!(!d.request(1, true));
+        assert!(d.request(3, true));
     }
 }
