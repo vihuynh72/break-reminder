@@ -47,6 +47,8 @@ const DARK: Finish = Finish::Paint(0x2A2522, 0.7, 0.0);
 /// The cast stone of the balconet, and its carved lettering.
 const STONE: Finish = Finish::Paint(0xD6D0C2, 0.85, 0.0);
 const CARVING: Finish = Finish::Paint(0x8E877A, 0.9, 0.0);
+/// The lanterns' frosted glass.
+const LANTERN: Finish = Finish::Paint(0xE6DCB8, 0.4, 0.0);
 /// The pale grey membrane of the flat roofs.
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
 
@@ -121,6 +123,14 @@ fn build(kit: &mut Kit) {
     );
     for outline in [&l, &tail, &pavilion] {
         kit.solid(outline);
+        // The brick base's cap, a course standing out of it.
+        kit.fine.extrude(
+            &inset(outline, -0.05),
+            BASE - 0.08,
+            BASE + 0.06,
+            BRICK,
+            BRICK,
+        );
     }
     windows(kit);
     door(kit);
@@ -185,6 +195,16 @@ fn windows(kit: &mut Kit) {
             for floor in FLOORS {
                 sash(f, [a, b], facing, floor);
             }
+            // A cast stone sill under each ground-floor pair.
+            let [x, _, z] = on([a, b], facing, 0.08);
+            let ledge = rect([x, z], [2.7, 0.26], facing + 90.0);
+            f.extrude(
+                &ledge,
+                FLOORS[0][0] - 0.16,
+                FLOORS[0][0] - 0.04,
+                STONE,
+                STONE,
+            );
         }
     }
     // The pavilion's own windows, toward Uchida Hall.
@@ -263,14 +283,29 @@ fn door(kit: &mut Kit) {
         DARK,
     );
     for side in [-1.9, 1.9] {
-        let lamp = on([a, DOOR + side], WEST, 0.3);
+        // A lantern of pale glass in a dark cage, on a bracket.
+        let lamp = on([a, DOOR + side], WEST, 0.4);
+        let wall = on([a, DOOR + side], WEST, 0.0);
+        f.bar([wall[0], 3.1, wall[2]], [lamp[0], 3.1, lamp[2]], 0.06, DARK);
         f.extrude(
             &rect([lamp[0], lamp[2]], [0.3, 0.3], EAST),
-            3.2,
+            3.15,
+            3.65,
+            LANTERN,
+            DARK,
+        );
+        f.extrude(
+            &rect([lamp[0], lamp[2]], [0.38, 0.38], EAST),
+            3.65,
             3.8,
             DARK,
             DARK,
         );
+        // A rail down each side of the steps.
+        let top = on([a - 0.1, DOOR + side * 0.95], WEST, 0.0);
+        let foot = on([a - 2.1, DOOR + side * 0.95], WEST, 0.0);
+        f.bar([top[0], 2.05, top[2]], [foot[0], 1.0, foot[2]], 0.05, DARK);
+        f.bar([foot[0], 0.1, foot[2]], [foot[0], 1.0, foot[2]], 0.05, DARK);
     }
     // The balconet on two brackets, the carving between them, and the
     // window behind it.
