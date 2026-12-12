@@ -1,15 +1,21 @@
 //! MacQuarrie Hall at San José State University, on the lawn south of
 //! Paseo de San Carlos: five floors whose long faces are glass between
 //! rust piers under green sunshades, over a glazed ground floor on red
-//! columns, closed at the paseo end by cream panelled stair towers, the
-//! name lettered over a red lattice screen at the entrance.
+//! columns toward the lawn and with the piers run down to the ground
+//! toward the café terrace, closed at both ends by cream panelled stair
+//! towers with dark slots of landings between them, the name lettered
+//! over a red lattice screen at the paseo entrance.
 //!
 //! Sources: the outline and height are OpenStreetMap's (way 25774678 and
 //! its part 962992420, 20.1 m; © OpenStreetMap contributors, ODbL),
 //! simplified to a third of a meter. The rest is by eye from photographs
 //! on Wikimedia Commons ("MacQuarrie Hall (San José State University) -
 //! DSC03943", "MacQuarrie Hall, San José State University (2006)",
-//! "Campus Building (5367672208)"), for shape and color only.
+//! "Campus Building (5367672208)"), for shape and color only. No
+//! photograph of the east face or the south end was found: the terrace
+//! doors stand where the university's building access map (2017) marks a
+//! door, by OpenStreetMap's café terrace (way 762193694), and the south
+//! end's slots in the notches its outline has.
 
 use super::kit::{bearing, rect, stations, Finish, Kit};
 use super::{Landmark, Replace};
@@ -64,6 +70,8 @@ const TOP: f64 = 20.1;
 const RECESS: f64 = 2.0;
 /// The lawn face, from the south corner to the west.
 const LAWN: [[f64; 2]; 2] = [[-0.4, 28.7], [-26.5, -15.1]];
+/// The face toward the café terrace, from the north corner to the east.
+const TERRACE: [[f64; 2]; 2] = [[0.0, -30.8], [26.0, 13.0]];
 
 fn build(kit: &mut Kit) {
     let ground = ground_floor();
@@ -76,9 +84,65 @@ fn build(kit: &mut Kit) {
     // The long faces: the one on the lawn toward 4th Street, its ground
     // floor set back behind red columns, and the north-east one.
     long_face(kit, LAWN, [3.0, 6.5], RECESS);
-    long_face(kit, [[0.0, -30.8], [26.0, 13.0]], [6.5, 3.0], 0.0);
+    long_face(kit, TERRACE, [6.5, 3.0], 0.0);
     lawn_entrance(kit);
+    terrace_entrance(kit);
     paseo_end(kit);
+    south_end(kit);
+}
+
+/// The doors to the café terrace between this hall and Sweeney Hall,
+/// under a white canopy between the piers near the face's north end, where
+/// the terrace comes up to the wall.
+fn terrace_entrance(kit: &mut Kit) {
+    let [n, s] = TERRACE.map(DVec2::from);
+    let along = (s - n).normalize();
+    let out = outward(along);
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let at = |u: f64, v: f64| (n + along * u + out * v).to_array();
+    let canopy = [at(6.5, 0.0), at(18.4, 0.0), at(18.4, 2.2), at(6.5, 2.2)];
+    kit.fine.extrude(&canopy, 3.5, 3.75, CANOPY, CANOPY);
+    // Clear of the mullions on the glass, whose faces they would share.
+    for u in [9.5, 15.4] {
+        door(kit, DVec2::from(at(u, 0.03)), facing, 2.4);
+    }
+}
+
+/// The end away from the paseo: three cream towers like the paseo end's,
+/// a dark slot of stair landings in each notch between them, and a door
+/// out of each stair at its foot.
+fn south_end(kit: &mut Kit) {
+    for notch in [[[18.0, 19.0], [15.7, 20.3]], [[6.8, 24.9], [4.4, 26.3]]] {
+        stair_slot(kit, notch);
+        let [a, b] = notch.map(DVec2::from);
+        let out = outward((b - a).normalize());
+        door(kit, (a + b) / 2.0, bearing([0.0, 0.0], out.to_array()), 1.8);
+    }
+}
+
+/// A dark slot of stair landings from the first floor to the roof on the
+/// face from `a` to `b` at the back of a notch: glass just proud of it,
+/// and a cream landing across it at each floor.
+fn stair_slot(kit: &mut Kit, [a, b]: [[f64; 2]; 2]) {
+    let (pa, pb) = (DVec2::from(a), DVec2::from(b));
+    let out = outward((pb - pa).normalize());
+    let strip = |from: f64, to: f64| -> Vec<[f64; 2]> {
+        [
+            pa + out * from,
+            pb + out * from,
+            pb + out * to,
+            pa + out * to,
+        ]
+        .map(|p| p.to_array())
+        .to_vec()
+    };
+    kit.body
+        .extrude(&strip(-0.05, 0.1), 4.0, 18.6, GLASS, GLASS);
+    for k in 1..=4 {
+        let y = GROUND + FLOOR * f64::from(k) - 1.85;
+        kit.fine
+            .extrude(&strip(0.05, 0.25), y, y + 0.2, CREAM, CREAM);
+    }
 }
 
 /// The outline with the ground floor on the lawn set back `RECESS` m
@@ -201,8 +265,10 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], recess: f64) 
         .into_iter()
         .map(|p| (DVec2::from(p) + out * 0.4).to_array())
         .collect();
+    // Where the ground floor is flush, the piers come down to the ground.
+    let foot = if recess > 0.0 { GROUND } else { 0.0 };
     for &q in &piers {
-        f.extrude(&rect(q, [0.8, 0.6], facing), GROUND, EAVES, RUST, RUST);
+        f.extrude(&rect(q, [0.8, 0.6], facing), foot, EAVES, RUST, RUST);
     }
     for k in 1..=4 {
         let head = GROUND + FLOOR * f64::from(k) - 0.2;
@@ -210,8 +276,8 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], recess: f64) 
     }
     if recess > 0.0 {
         f.columns(&piers, 0.55, 0.0, GROUND, RED);
-        kit.posts(&piers, 0.3);
     }
+    kit.posts(&piers, 0.3);
 }
 
 /// The end toward the paseo: the stair towers' blank cream panels, a dark
@@ -245,8 +311,7 @@ fn paseo_end(kit: &mut Kit) {
             .letters([p.x, 5.6, p.y], facing, "MAC QUARRIE HALL", 0.55, LETTERS);
     }
     // The slot of stair landings in the recess east of it.
-    let (slot, _) = proud([[-11.3, -25.6], [-9.3, -26.8]], [-0.05, 0.1]);
-    kit.body.extrude(&slot, 4.0, 18.6, GLASS, GLASS);
+    stair_slot(kit, [[-11.3, -25.6], [-9.3, -26.8]]);
 }
 
 /// The way out of a face running `along`, with the building on the other
