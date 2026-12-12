@@ -13,8 +13,9 @@
 //! entities than [`TILE_BUDGET`].
 //!
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
-//! car was, how long the main and render threads worked, and what arrived in
-//! it and the two frames before: tiles, meshes, images and mesh entities.
+//! car was, how long the main thread worked in all and in each of its
+//! stages and the render thread worked, and what arrived in it and the two
+//! frames before: tiles, meshes, images and mesh entities.
 //!
 //! Any run drawn off screen (`--bench`, `--screenshot`, `--shots`) ends with
 //! an error as soon as a shader fails to load or to be made into a
@@ -681,9 +682,13 @@ fn watch(
     let render = RENDER_US.load(Relaxed) as f64 / 1000.0;
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
+    // This frame's main-thread stages so far, through `Last`.
+    let split: [f32; 7] = stages(&MAIN_AT[..8]);
+    let split: Vec<String> = split.iter().map(|ms| format!("{ms:.1}")).collect();
     info!(
-        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms, render {render:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
+        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
         time.elapsed_secs_f64(),
+        split.join("/"),
         COMPILING.load(Relaxed),
         p.x,
         p.z,
