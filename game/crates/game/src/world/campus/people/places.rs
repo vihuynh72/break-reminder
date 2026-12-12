@@ -47,6 +47,7 @@ pub(super) fn walkways(graph: &RoadGraph) -> Walkways {
                 points: vec![p, to],
                 width: 2.4,
                 busy: 0.3,
+                crossing: None,
             });
         }
     }
@@ -104,6 +105,7 @@ fn street_walks(graph: &RoadGraph, edge: &[DVec2]) -> Vec<Way> {
             points,
             width,
             busy: STREET_BUSY,
+            crossing: None,
         })
         .collect()
 }
@@ -143,6 +145,7 @@ fn ways() -> Vec<Way> {
                     points,
                     width,
                     busy,
+                    crossing: None,
                 })
         })
         .collect()

@@ -236,7 +236,9 @@ impl Crowd {
             let d = middle(net, l).distance(c);
             d >= lo && d < hi
         });
-        let l = pick(&mut self.rng, links.map(|l| (l, l.len * weight(l))))?;
+        // Nobody appears out in a street, on a crosswalk.
+        let on_foot = links.filter(|l| l.crossing.is_none());
+        let l = pick(&mut self.rng, on_foot.map(|l| (l, l.len * weight(l))))?;
         let (a, b) = (net.nodes[l.a as usize], net.nodes[l.b as usize]);
         // A long way may reach out of the ring its middle is in.
         (0..4).find_map(|_| {

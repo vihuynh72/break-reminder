@@ -17,6 +17,9 @@ pub struct Way {
     pub width: f64,
     /// How busy it is: 1 for a main mall, less for a side path.
     pub busy: f64,
+    /// A crosswalk over a street, by its number: people step onto it only
+    /// while it is open.
+    pub crossing: Option<u32>,
 }
 
 /// A straight piece of a way between two nodes.
@@ -27,6 +30,7 @@ pub(crate) struct Link {
     pub len: f64,
     pub width: f64,
     pub busy: f64,
+    pub crossing: Option<u32>,
 }
 
 pub struct Walkways {
@@ -43,9 +47,12 @@ pub struct Walkways {
 
 impl Walkways {
     pub fn new(ways: &[Way]) -> Self {
-        let pieces: Vec<(DVec2, DVec2, f64, f64)> = ways
+        let pieces: Vec<(DVec2, DVec2, f64, f64, Option<u32>)> = ways
             .iter()
-            .flat_map(|w| w.points.windows(2).map(|p| (p[0], p[1], w.width, w.busy)))
+            .flat_map(|w| {
+                let piece = |p: &[DVec2]| (p[0], p[1], w.width, w.busy, w.crossing);
+                w.points.windows(2).map(piece)
+            })
             .filter(|p| p.0.distance(p.1) > 1e-6)
             .collect();
         // Where each piece is cut, as shares of its length: where another
@@ -74,7 +81,7 @@ impl Walkways {
         };
         let mut grid = HashMap::new();
         let mut seen = HashMap::new();
-        for (cut, &(a, b, width, busy)) in cuts.iter_mut().zip(&pieces) {
+        for (cut, &(a, b, width, busy, crossing)) in cuts.iter_mut().zip(&pieces) {
             cut.sort_by(f64::total_cmp);
             let nodes: Vec<u32> = cut
                 .iter()
@@ -89,6 +96,7 @@ impl Walkways {
                     let link: &mut Link = &mut net.links[l];
                     link.width = link.width.max(width);
                     link.busy = link.busy.max(busy);
+                    link.crossing = link.crossing.or(crossing);
                 } else {
                     seen.insert(key, net.links.len());
                     let len = net.nodes[key.0 as usize].distance(net.nodes[key.1 as usize]);
@@ -98,6 +106,7 @@ impl Walkways {
                         len,
                         width,
                         busy,
+                        crossing,
                     });
                 }
             }
@@ -250,6 +259,7 @@ mod tests {
             points: points.iter().map(|&(x, z)| DVec2::new(x, z)).collect(),
             width: 3.0,
             busy,
+            crossing: None,
         }
     }
 
