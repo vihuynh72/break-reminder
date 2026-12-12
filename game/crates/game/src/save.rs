@@ -20,10 +20,10 @@ fn path() -> PathBuf {
     )
 }
 
-/// The save for this car, if there is one.
-pub fn load(car: &str) -> Option<SaveFile> {
+/// The save, if there is one.
+pub fn load() -> Option<SaveFile> {
     match save::load(&path()) {
-        Ok(found) => found.filter(|s| s.car == car),
+        Ok(found) => found,
         Err(err) => {
             warn!("ignoring the save at {}: {err}", path().display());
             None

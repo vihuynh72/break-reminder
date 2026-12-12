@@ -4,7 +4,7 @@
 
 glTF: meters, y up, the car faces -z, origin on the ground under the middle
 of the wheelbase. driver_eye is an empty at the eye point the mirrors are
-aimed from. The body, wing, cabin and steering wheel carry baked ambient
+aimed from, and head_room a cube empty round the space it moves in. The body, wing, cabin and steering wheel carry baked ambient
 occlusion as vertex colors (see ao.py).
 """
 import os
@@ -46,6 +46,12 @@ def build():
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))
     eye.location = common.EYE
+    # The box the eye moves in, 5 cm or more clear of the cabin: a cube empty
+    # whose scale is the box's half size.
+    room = common.link(bpy.data.objects.new("head_room", None))
+    room.empty_display_type = "CUBE"
+    room.location = (-0.135, -0.635, 1.065)
+    room.scale = (0.385, 0.185, 0.065)
 
 
 def export(path=os.path.join(HERE, "coupe90.glb")):

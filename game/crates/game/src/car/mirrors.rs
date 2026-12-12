@@ -7,7 +7,7 @@
 //! camera sees out through it; seen from the tail instead, a car stopped
 //! behind came out more than twice as large and filled every mirror.
 
-use super::model::EYE;
+use super::model::{self, Cabin};
 use crate::world::sky::{self, Sun};
 use bevy::{
     anti_alias::smaa::Smaa,
@@ -175,18 +175,24 @@ pub fn fit(
     mut materials: ResMut<Assets<StandardMaterial>>,
     quality: Res<MirrorQuality>,
     sun: Single<(Entity, &DirectionalLight), With<Sun>>,
+    old_suns: Query<Entity, With<MirrorSun>>,
     mut commands: Commands,
 ) {
     let Some((density, far)) = settings(*quality) else {
         return;
     };
+    // The last car's, whose camera went with its model.
+    for old in &old_suns {
+        commands.entity(old).despawn();
+    }
+    let eye = model::cabin(ready.entity, &children, &nodes).map_or(Cabin::default().eye, |c| c.eye);
     let size = image_size(density);
     let mut target =
         Image::new_target_texture(size.width, size.height, TextureFormat::Rgba8UnormSrgb, None);
     // So `check_drawn` can read it back.
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = images.add(target);
-    let rear = Transform::from_translation(EYE).looking_to(Vec3::Z, Vec3::Y);
+    let rear = Transform::from_translation(eye).looking_to(Vec3::Z, Vec3::Y);
     for node in children.iter_descendants(ready.entity) {
         if glass.contains(node) {
             commands.entity(node).insert(RenderLayers::layer(0));
@@ -210,7 +216,7 @@ pub fn fit(
         };
         // The glass faces the eye; the eye sees along its view reflected.
         let normal = right.cross(up).normalize();
-        let from_eye = at.translation - EYE;
+        let from_eye = at.translation - eye;
         let look = Transform::default().looking_to(from_eye.reflect(normal), Vec3::Y);
         let fov = 2.0 * (up.length() / 2.0 / from_eye.length()).atan() * wide;
         let (lo, hi) = window(

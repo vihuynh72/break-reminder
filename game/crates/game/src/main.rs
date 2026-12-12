@@ -70,6 +70,8 @@ pub struct Args {
     pub search: Option<String>,
     pub shots: Option<String>,
     pub every: Option<f64>,
+    /// `--car <id>`: drive that car from the catalogue.
+    pub car: Option<String>,
 }
 
 impl Args {
@@ -147,6 +149,7 @@ impl Args {
                             .ok_or("--every needs seconds")?,
                     );
                 }
+                "--car" => parsed.car = Some(args.next().ok_or("--car needs a car's id")?),
                 "--pack" => {
                     parsed.pack = Some(args.next().ok_or("--pack needs a directory")?.into())
                 }

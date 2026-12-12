@@ -4604,6 +4604,7 @@ dependencies = [
  "glam",
  "pitstop-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
