@@ -12,6 +12,7 @@ mod panel;
 pub mod places;
 mod search;
 
+use crate::autodrive::Autodrive;
 use crate::car::{Lanes, Player};
 use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
@@ -79,6 +80,7 @@ impl Plugin for GpsPlugin {
                     receive,
                     search::pick,
                     navigate,
+                    keep_autodrive,
                     search::refresh,
                     search::show,
                     panel::show,
@@ -439,6 +441,27 @@ fn navigate(
             nav.version += 1;
         }
     }
+}
+
+/// Keeps the self-driving car to the route.
+fn keep_autodrive(
+    nav: Res<Nav>,
+    ways: Res<RoadWays>,
+    mut auto: ResMut<Autodrive>,
+    mut seen: Local<u32>,
+) {
+    if nav.version == *seen {
+        return;
+    }
+    *seen = nav.version;
+    let legs = nav
+        .trip
+        .iter()
+        .flat_map(|t| &t.plan)
+        .flat_map(|p| &p.route.legs);
+    auto.route = legs
+        .flat_map(|l| ways.0.list[l.way as usize].lanes.iter().copied())
+        .collect();
 }
 
 /// The beam of light over the destination.
