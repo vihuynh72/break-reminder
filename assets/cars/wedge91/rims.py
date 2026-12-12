@@ -48,17 +48,18 @@ def face(name, spec, M):
     r, h = spec["rim"] - 0.006, spec["width"] / 2
     a0 = h - 0.034
     # A closed loop, inwards across the front: lathe puts the outside on the left.
-    prof = [(0.058, a0 - 0.012), (0.058, a0 - 0.026), (r * 0.55, a0 - 0.022), (r, a0 - 0.012), (r, a0 + 0.012),
-            (r * 0.55, a0 + 0.004), (0.066, a0), (0.058, a0 - 0.012)]
-    disc = lathe(name, prof, 50, [M["alloy"]], smooth=False)
+    prof = [(0.058, a0 - 0.008), (0.058, a0 - 0.016), (r * 0.55, a0 - 0.010), (r, a0 + 0.002), (r, a0 + 0.012),
+            (r * 0.55, a0 + 0.004), (0.066, a0), (0.058, a0 - 0.008)]
+    disc = lathe(name, prof, 50, [M["alloy"], M["brake"]], smooth=False)
     for s in range(SPOKES):
         phi = 2 * math.pi * s / SPOKES
-        r0, r1 = 0.088, r - 0.022
+        r0, r1 = 0.082, r - 0.018
         # A window: narrow at the hub, wide at the rim, its outer edge swept on round.
-        pts = [(r0, phi - 0.20), (r0, phi + 0.20), (r1, phi + 0.42 + 0.10), (r1, phi - 0.30 + 0.10)]
+        pts = [(r0, phi - 0.23), (r0, phi + 0.23), (r1, phi + 0.56), (r1, phi - 0.22)]
         poly = rounded([(rr * math.cos(t), rr * math.sin(t)) for rr, t in pts])
         cut = prism(poly, (a0, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0), 0.06)
-        cut.data.materials.append(M["alloy"])
+        # The window's walls take the cutter's dark finish, so the opening reads from any angle.
+        cut.data.materials.append(M["brake"])
         boolean(disc, cut)
     shade(disc, 50)
     return disc
@@ -67,8 +68,9 @@ def face(name, spec, M):
 def hub(name, spec, M):
     """Centre boss with five lug nuts."""
     a0 = spec["width"] / 2 - 0.034
-    boss = lathe(name, [(0.0, a0 + 0.006), (0.03, a0 + 0.006), (0.05, a0 + 0.004), (0.06, a0),
-                        (0.062, a0 - 0.02)], 40, [M["alloy"]], sharp_angle=40)
+    # Inwards across the front: lathe puts the outside on the left.
+    boss = lathe(name, [(0.062, a0 - 0.02), (0.06, a0), (0.05, a0 + 0.004), (0.03, a0 + 0.006),
+                        (0.0, a0 + 0.006)], 40, [M["alloy"]], sharp_angle=40)
     verts, faces, centres = [], [], []
     for s in range(SPOKES):
         phi = 2 * math.pi * (s + 0.5) / SPOKES
@@ -92,9 +94,14 @@ def disc(name, M):
     return lathe(name, prof, 32, [M["brake"]], sharp_angle=40)
 
 
+def backing(name, spec, M):
+    """A dark disc behind the brake, so the windows read as openings rather than more silver."""
+    return lathe(name, [(spec["rim"] - 0.01, -0.06), (0.0, -0.06)], 32, [M["trim"]], smooth=False)
+
+
 def wheel(name, spec, M, x, y):
     parts = [tire(name, spec, M), barrel(name + "_rim", spec, M), face(name + "_face", spec, M),
-             *hub(name + "_hub", spec, M), disc(name + "_disc", M)]
+             *hub(name + "_hub", spec, M), disc(name + "_disc", M), backing(name + "_back", spec, M)]
     ob = join(name, parts)
     if x < 0:
         ob.data.transform(Matrix.Scale(-1, 4, (1, 0, 0)))

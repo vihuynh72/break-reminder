@@ -121,7 +121,8 @@ def main():
         camera("close_tail", (2.0, -4.4, 1.5), (0, -1.8, 0.65), lens=50)
         camera("close_front", (0.0, 4.6, 0.75), (0, 1.5, 0.5), lens=50)
         camera("close_rear", (0.0, -4.8, 0.95), (0, -1.5, 0.6), lens=50)
-        sheet("sheet_close", ["close_nose", "close_tail", "close_front", "close_rear"])
+        camera("close_wheel", (-2.0, 1.75, 0.5), (-0.76, 1.265, 0.29), lens=60)
+        sheet("sheet_close", ["close_nose", "close_tail", "close_front", "close_rear", "close_wheel"])
     if "wire" in VIEWS:
         b = bpy.data.objects["body"]
         w = link(b.copy())

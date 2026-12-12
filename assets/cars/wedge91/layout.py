@@ -32,8 +32,8 @@ def materials():
         rubber=mat("rubber", "#141414", rough=0.85),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
         tip=mat("exhaust_tip", "#6b6d70", metallic=1.0, rough=0.3),
-        alloy=mat("alloy", "#c4c7cb", metallic=1.0, rough=0.25),
-        brake=mat("brake_disc", "#5d5f62", metallic=1.0, rough=0.45),
+        alloy=mat("alloy", "#8f9399", metallic=1.0, rough=0.45),
+        brake=mat("brake_disc", "#3a3c3f", metallic=0.3, rough=0.6),
         caliper=mat("caliper", "#2a2b2d", metallic=0.5, rough=0.45),
         head=mat("lamp_head", "#d9dde2", metallic=0.6, rough=0.12),
         tail=mat("lamp_tail", "#4a0508", rough=0.1),
@@ -58,5 +58,6 @@ def materials():
     # A black that reflects as much as a plain dielectric shows the city's fill light as
     # a pale veil; the paint gets the same cure in the game (paint.rs). The glTF export
     # carries this as KHR_materials_specular, which the game reads as reflectance.
-    M["canopy"].node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.08
+    for name in ("canopy", "trim", "satin", "rubber", "brake"):
+        M[name].node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.08
     return M
