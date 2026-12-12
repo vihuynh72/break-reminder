@@ -765,6 +765,9 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         // One sample, so the bond runs true.
         let tile = size.x * BRICKS;
         var look = sample(PAVERS, q, dq, dr, tile);
+        // Laid flat and tamped: the photograph's worn, rounded bricks
+        // stand too proud.
+        look.n *= 0.4;
         // A few meters off, the photograph's joints blur into its smaller
         // mip levels. The bond's own joints, drawn over it, fade only as
         // they grow thinner than a pixel, so the courses running away from
