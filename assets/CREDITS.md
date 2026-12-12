@@ -28,3 +28,7 @@ Map packs are baked from open data and keep each source's terms:
   from it are under `city/` in a pack.
 - Building footprints and heights: County of Santa Clara open data.
 - Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
+
+The university campus's ground plan, `game/crates/game/src/world/campus/osm.rs`,
+is derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
+`osm.py` beside it.

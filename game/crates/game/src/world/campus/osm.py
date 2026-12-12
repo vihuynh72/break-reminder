@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Writes osm.rs, the campus ground plan, from OpenStreetMap.
+
+    python3 osm.py [saved.json] > osm.rs
+
+Fetches the campus box from an Overpass server, or reads a saved answer
+to the same query, and keeps what lies on the university's grounds: paved
+and planted areas, paths, steps, walls and hedges, water, courts, gates,
+and the trees, lamps, benches and other things mapped as points. Points
+are world meters (x east, z south) through the game's projection
+(pitstop_core::geo::to_local), simplified to a decimeter.
+"""
+
+import json
+import math
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+# The university's outline in OpenStreetMap, and a box round it.
+PRECINCT = 25775883
+BOX = (37.3315, -121.8875, 37.3410, -121.8750)
+SERVERS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+]
+QUERY = "[out:json][timeout:120];(way({s},{w},{n},{e});node({s},{w},{n},{e}););(._;>;);out body;"
+
+# pitstop_core::geo
+ORIGIN = (37.3350, -121.8900)
+PER_DEGREE = 6_371_008.8 * math.pi / 180.0
+COS = math.cos(math.radians(ORIGIN[0]))
+
+# Widths of ways without a width tag, m.
+WIDTHS = {
+    "footway": 2.4,
+    "path": 2.0,
+    "cycleway": 3.0,
+    "pedestrian": 6.0,
+    "service": 5.0,
+    "steps": 3.0,
+}
+SURFACES = {
+    "concrete": "Concrete",
+    "concrete:plates": "Concrete",
+    "paved": "Concrete",
+    "paving_stones": "Pavers",
+    "asphalt": "Asphalt",
+    "bricks": "Brick",
+    "brick": "Brick",
+}
+POINTS = {
+    ("natural", "tree"): "Tree",
+    ("highway", "street_lamp"): "Lamp",
+    ("amenity", "bench"): "Bench",
+    ("amenity", "bicycle_parking"): "BikeRack",
+    ("amenity", "waste_basket"): "Bin",
+    ("amenity", "table"): "Table",
+    ("leisure", "picnic_table"): "Table",
+    ("amenity", "fountain"): "Fountain",
+    ("barrier", "bollard"): "Bollard",
+    ("barrier", "gate"): "Gate",
+    ("man_made", "flagpole"): "Flagpole",
+    ("tourism", "artwork"): "Artwork",
+    ("historic", "memorial"): "Artwork",
+}
+
+
+def local(lat, lon):
+    return ((lon - ORIGIN[1]) * PER_DEGREE * COS, -(lat - ORIGIN[0]) * PER_DEGREE)
+
+
+def fetch():
+    s, w, n, e = BOX
+    data = urllib.parse.urlencode({"data": QUERY.format(s=s, w=w, n=n, e=e)}).encode()
+    for url in SERVERS:
+        try:
+            request = urllib.request.Request(url, data, {"User-Agent": "map-data-client/1.0"})
+            with urllib.request.urlopen(request, timeout=180) as answer:
+                return json.load(answer)
+        except Exception as err:  # a busy server: try the next
+            print(f"{url}: {err}", file=sys.stderr)
+    sys.exit("no Overpass server answered")
+
+
+def inside(p, ring):
+    odd = False
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]):
+            odd = not odd
+    return odd
+
+
+def near(p, ring, by):
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        dx, dz = b[0] - a[0], b[1] - a[1]
+        length = dx * dx + dz * dz
+        t = 0.0 if length < 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / length))
+        if math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t) < by:
+            return True
+    return False
+
+
+def simplify(points, tolerance=0.15):
+    """Douglas-Peucker, keeping the ends."""
+    if len(points) < 3:
+        return points
+    a, b = points[0], points[-1]
+    dx, dz = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dz)
+    worst, k = -1.0, 0
+    for i in range(1, len(points) - 1):
+        p = points[i]
+        if length < 1e-9:
+            d = math.hypot(p[0] - a[0], p[1] - a[1])
+        else:
+            d = abs(dx * (a[1] - p[1]) - dz * (a[0] - p[0])) / length
+        if d > worst:
+            worst, k = d, i
+    if worst <= tolerance:
+        return [a, b]
+    return simplify(points[: k + 1], tolerance)[:-1] + simplify(points[k:], tolerance)
+
+
+def width(tags, default):
+    """A width tag in meters, or feet and inches as 10'0"."""
+    text = tags.get("width", "")
+    feet = re.fullmatch(r"\s*(\d+(?:\.\d+)?)'\s*(?:(\d+(?:\.\d+)?)\")?\s*", text)
+    if feet:
+        return round((float(feet.group(1)) + float(feet.group(2) or 0) / 12) * 0.3048, 1)
+    try:
+        return float(text.removesuffix("m").strip())
+    except ValueError:
+        return default
+
+
+def area_kind(tags):
+    if tags.get("indoor") or tags.get("building") or tags.get("building:part"):
+        return None
+    if tags.get("leisure") == "swimming_pool":
+        return "Pool"
+    if tags.get("amenity") == "fountain":
+        return "Fountain"
+    if tags.get("leisure") == "pitch":
+        return "Court"
+    if tags.get("leisure") == "garden":
+        return "Bed"
+    if tags.get("landuse") == "grass" or tags.get("leisure") == "park":
+        return "Lawn"
+    if tags.get("man_made") == "gatepost":
+        return "Gatepost"
+    paved = tags.get("highway") == "pedestrian" and tags.get("area") == "yes"
+    if paved or tags.get("leisure") == "outdoor_seating" or tags.get("historic") == "monument":
+        return SURFACES.get(tags.get("surface", ""), "Concrete")
+    return None
+
+
+def line_kind(tags):
+    if tags.get("indoor") or tags.get("tunnel") or tags.get("level", "0") not in ("0", ""):
+        return None
+    barrier = tags.get("barrier")
+    if barrier in ("wall", "retaining_wall"):
+        return "Wall"
+    if barrier == "hedge":
+        return "Hedge"
+    if barrier == "fence":
+        return "Fence"
+    highway = tags.get("highway")
+    if highway == "steps":
+        return "Steps"
+    if highway in WIDTHS and tags.get("area") != "yes" and tags.get("footway") not in ("sidewalk", "crossing"):
+        return "Path"
+    return None
+
+
+def rust(points):
+    return "&[" + ", ".join(f"[{x:.1f}, {z:.1f}]" for x, z in points) + "]"
+
+
+def text(s):
+    return json.dumps(s or "", ensure_ascii=False)
+
+
+def main():
+    data = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else fetch()
+    els = data["elements"]
+    nodes = {e["id"]: local(e["lat"], e["lon"]) for e in els if e["type"] == "node"}
+    ways = {e["id"]: e for e in els if e["type"] == "way"}
+    ring = [nodes[n] for n in ways[PRECINCT]["nodes"][:-1]]
+    on_grounds = lambda p: inside(p, ring) or near(p, ring, 8.0)
+
+    areas, lines, points = [], [], []
+    for e in sorted(ways.values(), key=lambda e: e["id"]):
+        if e["id"] == PRECINCT:
+            continue
+        tags = e.get("tags", {})
+        pts = [nodes[n] for n in e["nodes"] if n in nodes]
+        if len(pts) < 2:
+            continue
+        closed = e["nodes"][0] == e["nodes"][-1]
+        middle = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+        kind = area_kind(tags) if closed else None
+        if kind and on_grounds(middle) and len(pts) >= 4:
+            areas.append((kind, tags.get("name"), simplify(pts[:-1] + [pts[0]])[:-1], e["id"]))
+            continue
+        kind = line_kind(tags)
+        if kind and sum(on_grounds(p) for p in pts) * 2 >= len(pts):
+            w = width(tags, WIDTHS.get(tags.get("highway"), 0.0))
+            surface = SURFACES.get(tags.get("surface", ""), "Concrete")
+            lines.append((kind, tags.get("name"), w, surface, simplify(pts), e["id"]))
+    for e in els:
+        if e["type"] != "node" or "tags" not in e:
+            continue
+        tags = e["tags"]
+        kind = next((k for (key, value), k in POINTS.items() if tags.get(key) == value), None)
+        p = nodes[e["id"]]
+        if kind and on_grounds(p):
+            points.append((kind, tags.get("name"), p, e["id"]))
+    points.sort(key=lambda t: (t[0], t[3]))
+
+    out = sys.stdout
+    out.write(
+        "//! The campus ground plan from OpenStreetMap, © OpenStreetMap\n"
+        "//! contributors, available under the Open Database License (ODbL):\n"
+        "//! https://www.openstreetmap.org/copyright. Generated by `osm.py`; do\n"
+        "//! not edit by hand. To regenerate, from this folder:\n"
+        "//! `python3 osm.py > osm.rs`.\n\n"
+        "use super::plan::{Area, Cover, Line, Point, Stroke, Thing};\n\n"
+    )
+    out.write("/// The university's grounds, way %d.\n" % PRECINCT)
+    out.write(f"pub const PRECINCT: &[[f32; 2]] = {rust(simplify(ring + [ring[0]])[:-1])};\n\n")
+    out.write("pub const AREAS: &[Area] = &[\n")
+    for kind, name, pts, osm in areas:
+        cover = f"Cover::{kind}"
+        out.write(f"    Area {{ cover: {cover}, name: {text(name)}, outline: {rust(pts)} }}, // way {osm}\n")
+    out.write("];\n\npub const LINES: &[Line] = &[\n")
+    for kind, name, w, surface, pts, osm in lines:
+        out.write(
+            f"    Line {{ stroke: Stroke::{kind}, cover: Cover::{surface}, width: {w:.1f}, "
+            f"name: {text(name)}, path: {rust(pts)} }}, // way {osm}\n"
+        )
+    out.write("];\n\npub const POINTS: &[Point] = &[\n")
+    for kind, name, (x, z), osm in points:
+        out.write(f"    Point {{ thing: Thing::{kind}, name: {text(name)}, at: [{x:.1f}, {z:.1f}] }}, // node {osm}\n")
+    out.write("];\n")
+
+
+if __name__ == "__main__":
+    main()
