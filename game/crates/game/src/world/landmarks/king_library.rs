@@ -140,6 +140,9 @@ const FASCIA_LETTERS: Finish = Finish::Ink {
 };
 
 const NAME: &str = "DR. MARTIN LUTHER KING, JR. LIBRARY";
+/// The name's strokes, a seventh of its height, as heavy as the lettering
+/// reads in the photographs.
+const NAME_WEIGHT: f64 = 1.0 / 7.0;
 /// The ground floor, the floors above it and the roof, in meters.
 const GROUND: f64 = 6.0;
 const FLOOR: f64 = 4.5;
@@ -241,13 +244,17 @@ fn corner_block(kit: &mut Kit) {
     kit.solid(&lobby);
     kit.solid(&pier);
     let [x, z] = street([-18.4, -47.45]);
-    kit.fine.sign(
-        [x, 4.6, z],
-        SAN_FERNANDO - 90.0,
-        [17.0, 0.9, 0.2],
+    let facing = SAN_FERNANDO - 90.0;
+    let panel = rect([x, z], [17.0, 0.2], SAN_FERNANDO);
+    kit.fine.extrude(&panel, 4.6, 5.5, INK, INK);
+    let out = dir(facing) * 0.11;
+    kit.fine.weighted_letters(
+        [x + out.x, 4.8, z + out.y],
+        facing,
         NAME,
         0.5,
-        [INK, LETTERS],
+        NAME_WEIGHT,
+        LETTERS,
     );
 }
 
@@ -375,7 +382,7 @@ fn campus_entrance(kit: &mut Kit) {
     let middle = DVec2::from(a).lerp(DVec2::from(b), 0.5);
     let [x, z] = (middle + dir(out) * 0.11).to_array();
     kit.fine
-        .letters([x, 4.32, z], out, NAME, 0.42, FASCIA_LETTERS);
+        .weighted_letters([x, 4.32, z], out, NAME, 0.42, NAME_WEIGHT, FASCIA_LETTERS);
     // The canopy's bronze in panels, a joint every 2.4 m.
     let [x, z] = (middle + dir(out) * 0.02).to_array();
     let half = DVec2::from(a).distance(DVec2::from(b)) / 2.0;
