@@ -53,6 +53,17 @@ pub enum Finish {
     /// Stucco or render of a color, mottled: walls without windows in any
     /// color, such as a dusty rose (0xC9A09A) or a cool white (0xE8ECEE).
     Stucco(u32),
+    /// Precast or stone panels of a color, sRGB `0xRRGGBB`, `size` =
+    /// [width, height] m, with joints both ways `joint` m wide and `tone`
+    /// (0 to 1) darker than the panels, each panel a shade off its
+    /// neighbours: joints the shader draws, at no cost in triangles, on
+    /// walls (a prism's sides), from their foot.
+    Panels {
+        rgb: u32,
+        size: [f32; 2],
+        joint: f32,
+        tone: f32,
+    },
     /// Windows as the facade shader lays them out on a `kind` of building:
     /// floors `floor` m apart over a ground floor `ground` m tall. `look`
     /// (0 to 255) picks the variant it would pick for a building with that
@@ -103,6 +114,20 @@ impl Finish {
             Finish::Slats(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Slats),
             Finish::Tile(rgb) => paint(rgb, 0.75, 0.0, Pattern::Tile),
             Finish::Stucco(rgb) => paint(rgb, 0.9, 0.0, Pattern::Stucco),
+            Finish::Panels {
+                rgb,
+                size,
+                joint,
+                tone,
+            } => {
+                let surface = Surface::Panels {
+                    rgb,
+                    size,
+                    joint,
+                    tone,
+                };
+                tag(0, 0, surface)
+            }
             Finish::Windows {
                 kind,
                 look,
@@ -1697,6 +1722,27 @@ pub(super) mod tests {
         };
         assert_eq!(room(Room::Fitness), (15 * 256 + 12) as f32);
         assert_ne!(room(Room::Fitness), room(Room::Gym));
+    }
+
+    #[test]
+    fn panels_keep_their_sizes_and_joints() {
+        let panels = Finish::Panels {
+            rgb: 0xC8C4BA,
+            size: [1.5, 0.75],
+            joint: 0.02,
+            tone: 0.3,
+        };
+        let c = panels.tag(10.0).to_linear();
+        assert_eq!(c.green, -(Pattern::Panels as i32 as f32));
+        let ten = |x: f32| {
+            let n = x.round() as u32;
+            (n % 1024, n / 1024)
+        };
+        // Twentieths of a meter, then millimeters and hundredths.
+        assert_eq!(ten(c.blue), (30, 15));
+        assert_eq!(ten(c.alpha), (20, 30));
+        // Walls of panels have no windows to stop at a floor.
+        assert_eq!(panels.plain(), panels.tag(0.0));
     }
 
     #[test]

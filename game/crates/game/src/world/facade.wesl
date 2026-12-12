@@ -59,6 +59,7 @@ const STRIPES: i32 = 10;
 const TRIM: i32 = 11;
 const BRICK: i32 = 12;
 const SOLAR: i32 = 13;
+const PANELS: i32 = 14;
 
 // Rooms behind glass.
 const HOME: u32 = 0u;
@@ -1663,6 +1664,22 @@ fn solar(uv: vec2<f32>, du: f32) -> Look {
     return Look(c, 0.15, 0.3, 0.9);
 }
 
+// Precast or stone panels of a color, `size` m wide and tall, with
+// joints `joint` m wide and `tone` darker, each panel a shade off its
+// neighbours. p is meters along and up the wall, dp meters a pixel; far
+// off, the joints fade to their average.
+fn panels(color: vec3<f32>, p: vec2<f32>, size: vec2<f32>, joint: f32, tone: f32, dp: vec2<f32>) -> Look {
+    let w = max(0.5 * dp, vec2(1e-4));
+    let a = fract(p / size) * size;
+    let h = 0.5 * joint;
+    let face = span(a.x, h, size.x - h, w.x) * span(a.y, h, size.y - h, w.y);
+    let fine = 1.0 - smoothstep(0.5 * joint, 2.0 * joint, max(dp.x, dp.y));
+    let average = 1.0 - (1.0 - joint / size.x) * (1.0 - joint / size.y);
+    let seam = mix(average, 1.0 - face, fine);
+    let shade = 0.97 + 0.06 * cell(p / size, 31u);
+    return matte(color * shade * (1.0 - tone * seam), 0.85);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -1709,6 +1726,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         shade_n = b.n;
     } else if surface == SOLAR {
         look = solar(in.uv, max(du, dv));
+    } else if surface == PANELS {
+        // Sizes in twentieths of a meter, the joint in millimeters and its
+        // tone in hundredths, ten bits apiece (facade.rs).
+        let b = u32(round(in.color.b));
+        let a = u32(round(in.color.a));
+        let size = vec2(f32(b & 1023u), f32(b >> 10u)) / 20.0;
+        let p = vec2(in.uv.x * 3.0, in.uv.y);
+        let c = paint(in.color.r, 0.0, 0.0).color;
+        look = panels(c, p, size, f32(a & 1023u) / 1000.0, f32(a >> 10u) / 100.0, vec2(3.0 * du, dv));
     } else if surface == TRIM {
         let kind = id / 256u;
         look = matte(trim_color(id, kind), 0.7);
