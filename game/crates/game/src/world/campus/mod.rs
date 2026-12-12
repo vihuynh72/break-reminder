@@ -66,6 +66,7 @@ mod fences;
 mod gates;
 mod goals;
 mod ground;
+mod lamps;
 mod monuments;
 mod objects;
 // Generated: one feature a line.
@@ -133,6 +134,7 @@ const PRECINCTS: &[Precinct] = &[
             entrances::build,
             plants::build,
             objects::build,
+            lamps::build,
             gates::build,
             monuments::build,
         ],
@@ -152,6 +154,7 @@ const PRECINCTS: &[Precinct] = &[
             steps::build,
             fences::build,
             goals::build,
+            lamps::build,
             plants::build_south,
         ],
     },
@@ -303,8 +306,9 @@ impl<'a> Lot<'a> {
 
     /// Hangs a panel of see-through mesh, chain link or a net, with four
     /// corners, each a ground point and a height in world meters, its
-    /// diamonds counted along its first edge and across it.
-    pub fn net(&mut self, corners: [(DVec2, f64); 4]) {
+    /// diamonds counted along its first edge and across it, its wire the
+    /// chain link's grey times `shade`.
+    pub fn net(&mut self, corners: [(DVec2, f64); 4], shade: Color) {
         if !matches!(self.want, Want::Meshes(_)) {
             return;
         }
@@ -316,7 +320,7 @@ impl<'a> Lot<'a> {
         let quad = at.map(|p| {
             let d = p - at[0];
             let uv = Vec2::new((d.dot(e1) / LINK) as f32, (d.dot(e2) / LINK) as f32);
-            self.mesh.vertex(p, normal, uv, Color::WHITE)
+            self.mesh.vertex(p, normal, uv, shade)
         });
         self.mesh.quad(quad);
     }

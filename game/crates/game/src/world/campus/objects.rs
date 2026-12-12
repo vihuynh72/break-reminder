@@ -528,18 +528,9 @@ fn outlines(tile: &Tile) -> Vec<Vec<DVec2>> {
     tile.buildings.iter().map(|b| b.footprint.clone()).collect()
 }
 
-/// Adds OpenStreetMap's lamps to the map's light poles, which draw them,
-/// and declares the posts of the things here that stop the car.
+/// Declares the posts of the things here that stop the car.
 pub fn build(lot: &mut Lot) {
     let buildings = outlines(lot.tile);
-    for p in POINTS.iter().filter(|p| p.thing == Thing::Lamp) {
-        if !buildings
-            .iter()
-            .any(|b| inside(std::slice::from_ref(b), point(p.at)))
-        {
-            lot.lamp(p.at, 4.2);
-        }
-    }
     if lot.want != Want::Solids {
         return;
     }

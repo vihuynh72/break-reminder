@@ -181,6 +181,30 @@ const MOUTHS: &[Mouth] = &[
         mall: false,
         bollards: &[],
     },
+    // The South Campus's service drives, each at its gate in the golf
+    // course's fence: Gate 4 and the gate beside it, and the gate toward
+    // the road east of the course.
+    Mouth {
+        at: [2252.8, 1608.5],
+        along: 55.8,
+        width: 6.0,
+        mall: false,
+        bollards: &[],
+    },
+    Mouth {
+        at: [2270.6, 1598.0],
+        along: 59.0,
+        width: 6.0,
+        mall: false,
+        bollards: &[],
+    },
+    Mouth {
+        at: [2374.5, 1536.3],
+        along: 53.0,
+        width: 6.0,
+        mall: false,
+        bollards: &[],
+    },
 ];
 
 /// The mouth of the mall nearest `p`.
