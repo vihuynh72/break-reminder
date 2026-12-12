@@ -35,6 +35,19 @@
     ]
   },
   {
+    "id": "gt99",
+    "name": "Raijin 26",
+    "voice": "six-twin-turbo-awd",
+    "paints": [
+      { "name": "Deep Blue", "color": "#1c3f8c" },
+      { "name": "Silver", "color": "#a3a7ab" },
+      { "name": "White", "color": "#e7e6e1" },
+      { "name": "Black", "color": "#0d0d0f" },
+      { "name": "Dark Purple", "color": "#2a1d3c" },
+      { "name": "Gunmetal", "color": "#4b4f54" }
+    ]
+  },
+  {
     "id": "fixture",
     "name": "Test Rig",
     "voice": "four-roadster",
