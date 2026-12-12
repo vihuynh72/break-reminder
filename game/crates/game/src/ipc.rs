@@ -127,6 +127,11 @@ fn receive(
                 }
             }
             ToGame::Quit => {
+                // A warm-up cut short has not made every pipeline, and it
+                // saves nothing: the exit below would store the car.
+                if args.warm {
+                    std::process::exit(4);
+                }
                 exit.write(AppExit::Success);
             }
             ToGame::Settings(_) => {}

@@ -19,7 +19,8 @@
 //! --every <seconds>`: see `film`. `--warm` loads as a break at the main
 //! display's size would, off screen and silent, and exits at `ready`
 //! without saving, so the pipelines the next break needs are in the
-//! system's shader cache (see `startup`).
+//! system's shader cache (see `startup`). It exits 0 at `ready` and 4 if
+//! it is told to quit, or its input closes, before then.
 
 mod autodrive;
 mod bench;
