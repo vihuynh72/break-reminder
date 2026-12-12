@@ -191,7 +191,16 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
         // shortcut: it grows away from the nearest wall only, so a crown in
         // a narrow gap may still reach the wall behind; fine on the campus.
         let shift = (plant.crown * REACH - room as f32).clamp(0.0, plant.crown / 3.0);
-        if !plant.shape.is_palm() {
+        if matches!(plant.shape, Shape::Conifer | Shape::Column) {
+            // A conifer's boughs come off its leader all the way up: those
+            // on the wall's side are shortened to clear it instead.
+            if room < f64::from(plant.crown * REACH) {
+                let fits = room as f32 / plant.crown;
+                let k = CLIPS.iter().rposition(|&c| c <= fits).unwrap_or(0);
+                plant.clip = Some((k, -away.as_vec2()));
+                plant.crown = plant.crown.min(room as f32 / CLIPS[k]).max(1.5);
+            }
+        } else if !plant.shape.is_palm() {
             plant.shift = away.as_vec2() * shift;
             plant.crown = plant.crown.min((room as f32 + shift) / REACH).max(1.5);
         } else {
@@ -212,6 +221,9 @@ pub struct Plant {
     pub seed: u64,
     /// How far its crown stands off its trunk, away from a wall, `[x, z]`.
     pub shift: Vec2,
+    /// For a conifer by a wall: which of [`CLIPS`] its crown is cut to on
+    /// the wall's side, and the way to the wall, `[x, z]`.
+    pub clip: Option<(usize, Vec2)>,
 }
 
 impl Plant {
@@ -247,6 +259,7 @@ impl Plant {
             shape: shape(tree, seed),
             seed,
             shift: Vec2::ZERO,
+            clip: None,
         }
     }
 
@@ -278,7 +291,11 @@ impl Plant {
             Vec3::new((h(1) * TAU).cos(), 0.0, (h(1) * TAU).sin()),
             h(2) * if self.shape.is_palm() { 0.0 } else { 0.05 },
         );
-        let spin = Quat::from_rotation_y(h(3) * TAU);
+        let spin = match self.clip {
+            // A clipped crown is cut on its +x side.
+            Some((_, to)) => Quat::from_rotation_y(f32::atan2(-to.y, to.x)),
+            None => Quat::from_rotation_y(h(3) * TAU),
+        };
         // Street trees are pruned clear of the walk and the road, and grow
         // their crowns down to there: a tall tree recorded with a narrow
         // crown is a tall crown, not a crown on a long pole. A cypress keeps
@@ -371,7 +388,16 @@ impl Plant {
             Shape::FanPalm => (kit.fan[usize::from(pose.skirt)].clone(), palm),
             Shape::FeatherPalm => (kit.feather.clone(), palm),
             Shape::Clump => (kit.clump.clone(), palm),
-            Shape::Conifer | Shape::Column => (kit.crown(self.shape, q), &kit.needles),
+            Shape::Conifer | Shape::Column => {
+                let crown = match self.clip {
+                    Some((k, _)) => {
+                        let light = usize::from(q == Quality::Low);
+                        kit.clipped[usize::from(self.shape == Shape::Column)][light][k].clone()
+                    }
+                    None => kit.crown(self.shape, q),
+                };
+                (crown, &kit.needles)
+            }
             shape => (kit.crown(shape, q), &kit.leaves[pose.tint]),
         };
         let crown = (top, leaves.clone(), pose.top);
@@ -565,6 +591,9 @@ pub struct TreeKit {
     feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, full and with fewer cards, by [`CARD_SHAPES`].
     cards: [[Handle<Mesh>; 9]; 2],
+    /// Conifers' and cypresses' crowns cut to each of [`CLIPS`] on their
+    /// +x side, full and with fewer cards.
+    clipped: [[[Handle<Mesh>; 3]; 2]; 2],
     /// A fan palm's head with and without its skirt of dead fronds.
     fan: [Handle<Mesh>; 2],
     feather: Handle<Mesh>,
@@ -616,7 +645,10 @@ impl TreeKit {
         let palm_image = images.add(textures.palm_bark);
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let cards =
-            [FULL, LIGHT].map(|cards| CARD_SHAPES.map(|s| meshes.add(card_crown(s, cards))));
+            [FULL, LIGHT].map(|cards| CARD_SHAPES.map(|s| meshes.add(card_crown(s, cards, 0.5))));
+        let clipped = [Shape::Conifer, Shape::Column].map(|s| {
+            [FULL, LIGHT].map(|cards| CLIPS.map(|clip| meshes.add(card_crown(s, cards, clip))))
+        });
         let trunks = TRUNK_HEIGHTS.map(|tall| meshes.add(bole(tall)));
         // Made for a leader 15 m tall, flared in its lowest half meter.
         let spire = meshes.add(trunk(
@@ -683,6 +715,7 @@ impl TreeKit {
             fan_trunk,
             feather_trunk,
             cards,
+            clipped,
             fan,
             feather,
             clump,
@@ -902,9 +935,14 @@ fn profile(shape: Shape, y: f32) -> f32 {
 /// [`Shape::depth`], so its cards are squat in the box to be square when
 /// drawn, there are more of them, and they reach to its foot and its tip.
 /// A weeping crown's outer clusters hang curtains of leaves.
-fn card_crown(shape: Shape, cards: Cards) -> Mesh {
+/// How far a conifer's or cypress's crown cut back from a wall reaches
+/// towards it, in widths of its crown; an uncut one reaches half.
+const CLIPS: [f32; 3] = [0.1, 0.2, 0.33];
+
+/// A crown reaching no further than `clip` on its +x side.
+fn card_crown(shape: Shape, cards: Cards, clip: f32) -> Mesh {
     if shape == Shape::Conifer {
-        return conifer_crown(cards);
+        return conifer_crown(cards, clip);
     }
     let seed = shape as u64 * 977 + 13;
     let r = |k: u64| hash(seed ^ k.wrapping_mul(0x9e37)) as f32;
@@ -969,6 +1007,11 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
         let k = k as u64;
         let inner = depth(c) < 0.5;
         let size = grow * if inner { 0.3 } else { 0.2 + 0.07 * r(100 + k) };
+        let c = if clip < 0.5 {
+            c.with_x(c.x.min(clip - size))
+        } else {
+            c
+        };
         let out = normal(c).normalize();
         for j in 0..cards.crossed {
             let wild = Vec3::new(
@@ -1028,7 +1071,7 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
 /// needle sprays reaching the cone of [`profile`], over a core of needle
 /// clusters, so the crown is a dark mass with a ragged edge; fewer and
 /// shorter up the tree so sky shows through its top.
-fn conifer_crown(cards: Cards) -> Mesh {
+fn conifer_crown(cards: Cards, clip: f32) -> Mesh {
     let tall = Shape::Conifer.depth();
     let r = |k: u64| hash(0xc0f1 ^ k.wrapping_mul(0x9e37)) as f32;
     let middle = Vec3::Y * 0.45;
@@ -1050,6 +1093,7 @@ fn conifer_crown(cards: Cards) -> Mesh {
             for j in 0..3u64 {
                 let a = i as f32 * 1.3 + j as f32 * PI / 3.0;
                 let across = Vec3::new(a.cos(), 0.0, a.sin()) * length * 0.75;
+                let across = across * (clip / across.x.abs().max(1e-3)).min(1.0);
                 let up = Vec3::Y * (0.9 * length / tall);
                 let c = Vec3::Y * y;
                 let region = CLUSTERS[((i as u64) + j) as usize % 2];
@@ -1070,6 +1114,15 @@ fn conifer_crown(cards: Cards) -> Mesh {
             let key = u64::from(i * 16 + k);
             let a = k as f32 / boughs as f32 * TAU + i as f32 * 2.4 + 0.4 * r(key);
             let flat = Vec3::new(a.cos(), 0.0, a.sin());
+            // Short enough, with its sprays, to keep inside `clip`.
+            let length = if clip < 0.5 && flat.x > 0.0 {
+                length.min(0.75 * (clip / flat.x - 0.02))
+            } else {
+                length
+            };
+            if length < 0.02 {
+                continue;
+            }
             let side = flat.cross(Vec3::Y) * -0.5;
             // Rising a little from the leader, then drooping to its tip;
             // heights in the box are over `tall`, to be meters as across.
@@ -1551,6 +1604,29 @@ mod tests {
     }
 
     #[test]
+    fn a_conifer_by_a_wall_keeps_its_crown_on_its_leader_cut_on_the_walls_side() {
+        for (shape, clip) in [Shape::Conifer, Shape::Column]
+            .into_iter()
+            .flat_map(|s| CLIPS.map(|c| (s, c)))
+        {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                card_crown(shape, FULL, clip)
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .cloned()
+            else {
+                panic!("a crown has positions");
+            };
+            let (lo, hi) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| {
+                (lo.min(q[0]), hi.max(q[0]))
+            });
+            assert!(
+                hi <= clip + 0.12 && lo < -0.35,
+                "{shape:?} {clip}: {lo} {hi}"
+            );
+        }
+    }
+
+    #[test]
     fn broadleaf_trunks_suit_their_trees_and_flare_only_at_the_foot() {
         let plane = Plant::new(&tree(15.0, 10.0, TreeKind::Broadleaf), DVec3::ZERO);
         assert!((0.3..0.55).contains(&(2.0 * plane.trunk())), "{plane:?}");
@@ -1615,7 +1691,7 @@ mod tests {
             .flat_map(|s| [(s, FULL), (s, LIGHT)])
         {
             // A weeping crown's strands hang a little below it.
-            let (lo, hi) = span(&card_crown(shape, cards));
+            let (lo, hi) = span(&card_crown(shape, cards, 0.5));
             let foot = if shape == Shape::Weeping { -0.4 } else { -0.2 };
             assert!(lo.y > foot && hi.y < 1.3, "{shape:?} spans {lo} to {hi}");
             assert!(
