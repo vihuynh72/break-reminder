@@ -28,8 +28,11 @@ use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::{collide, coupe90, Assists, Car, CarSpec, Controls, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
 
-/// Seconds with no wheel on the ground before the car goes back on a lane.
+/// Seconds with no wheel on the ground before the car goes back on a lane:
+/// off the map, under the ground or not upright, and upright over ground,
+/// as when thrown by a curb.
 const LOST: f64 = 0.5;
+const AIRBORNE: f64 = 3.0;
 /// Walls and posts this close to the car's middle are checked each step, m.
 const REACH: f64 = 6.0;
 /// Half the height of the car's box, m.
@@ -179,7 +182,8 @@ impl Player {
     }
 
     /// One fixed step: drives, pushes the car out of walls and posts, and puts it back
-    /// on the nearest lane once no wheel has touched ground for `LOST` seconds.
+    /// on the nearest lane once no wheel has touched ground for `LOST` seconds,
+    /// or `AIRBORNE` seconds upright over ground.
     /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
@@ -202,7 +206,11 @@ impl Player {
         self.odometer += self.now.speed * dt;
         let grounded = self.now.wheels.iter().any(|w| w.contact);
         self.lost = if grounded { 0.0 } else { self.lost + dt };
-        if self.lost >= LOST {
+        let p = self.now.pos;
+        let upright = (self.now.rot * DVec3::Y).y > 0.5;
+        let over = world.ground.contact(p.x, p.z, p.y);
+        let landing = upright && over.is_some_and(|c| c.height < p.y + 0.5);
+        if self.lost >= if landing { AIRBORNE } else { LOST } {
             if let Some((lane, along)) = lanes.nearest(self.now.pos, self.yaw()) {
                 let (p, dir) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
                 self.place(world.settle(p), route::yaw_of(dir));
@@ -555,6 +563,30 @@ mod tests {
             player.now.speed < 0.05 && player.now.pos.distance(on_lane + DVec3::Y * LIFT) < 0.05
         );
         assert!(player.now.wheels.iter().all(|w| w.contact));
+    }
+
+    #[test]
+    fn a_long_jump_over_ground_lands_where_it_falls() {
+        // East at 10 m/s, 2.5 m over the street at z = -180 and a meter off
+        // its lane: 0.7 s in the air, then driving on from where it lands.
+        let (graph, lanes, world) = city(Vec::new(), &[]);
+        let from = DVec3::new(-150.0, 2.5, -179.0);
+        let mut player = Player::new(from, route::yaw_of(DVec3::X));
+        player.arrived = true;
+        let cg = from + DVec3::Y * player.spec.cg_height;
+        let mass = player.spec.mass;
+        player.car.apply_impulse(DVec3::X * 10.0 * mass, cg);
+        let mut air = 0.0;
+        for _ in 0..90 {
+            player.step(DT, Controls::default(), &world, &lanes, &graph);
+            if player.now.wheels.iter().all(|w| !w.contact) {
+                air += DT;
+            }
+        }
+        let end = player.now;
+        assert!(air > 0.6, "in the air {air} s");
+        assert!(end.speed > 8.0, "{} m/s", end.speed);
+        assert!((end.pos.z - from.z).abs() < 0.3, "at {}", end.pos);
     }
 
     #[test]
