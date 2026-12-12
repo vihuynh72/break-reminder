@@ -60,6 +60,14 @@ const BASEMENT: Finish = Finish::Glass {
 /// The entrance stair's yellow paint, the white rails along it and the
 /// walk, and the blue door frames.
 const YELLOW: Finish = Finish::Paint(0xE0BE48, 0.6, 0.0);
+/// The stair's pickets, drawn as strokes over the yellow cheek and the
+/// glass behind.
+const PICKETS: Finish = Finish::Ink {
+    rgb: 0xEEEBE2,
+    under: 0x8A7A48,
+    rough: 0.6,
+    metal: 0.1,
+};
 const RAIL: Finish = Finish::Paint(0xEEEBE2, 0.6, 0.1);
 const BLUE: Finish = Finish::Paint(0x2E5CA6, 0.5, 0.2);
 
@@ -129,7 +137,7 @@ fn entrance(kit: &mut Kit) {
     for k in 0..9 {
         let v = foot + 0.3 * f64::from(k);
         let step = plan(&[[FACE, v], [OUTER, v], [OUTER, v + 0.3], [FACE, v + 0.3]]);
-        f.extrude(&step, 0.0, 0.15 * f64::from(k + 1), PALE, PALE);
+        f.extrude(&step, 0.0, 0.15 * f64::from(k + 1), YELLOW, YELLOW);
     }
     let landing = plan(&[[FACE, top], [OUTER, top], [OUTER, 5.5], [FACE, 5.5]]);
     kit.body.extrude(&landing, 0.0, ENTRY, PALE, PALE);
@@ -172,6 +180,29 @@ fn entrance(kit: &mut Kit) {
     }
     f.bar(rail(foot + 0.3), rail(top), 0.06, RAIL);
     f.bar(rail(top), rail(5.4), 0.06, RAIL);
+    // White pickets between the rail and the cheek, and a mid rail, drawn
+    // flat on the cheek's outer face; u runs north as seen from the walk.
+    let height = |v: f64| rail(v)[1] - 1.0;
+    let mut pickets: Vec<[[f64; 2]; 2]> = (0..=48)
+        .map(|k| foot + 0.3 + (5.4 - foot - 0.3) * f64::from(k) / 48.0)
+        .map(|v| [[-v, height(v)], [-v, height(v) + 1.0]])
+        .collect();
+    for (a, b) in [(foot + 0.3, top), (top, 5.4)] {
+        pickets.push([[-a, height(a) + 0.5], [-b, height(b) + 0.5]]);
+    }
+    let [x, z] = at(OUTER + 0.21, 0.0);
+    f.strokes([x, 0.0, z], ACROSS, &pickets, 0.03, PICKETS);
+    // A handrail along the wall side of the stair.
+    let wall = |v: f64| {
+        let [x, z] = at(FACE + 0.15, v);
+        let y = if v < top {
+            0.15 * ((v - foot) / 0.3).ceil().max(1.0)
+        } else {
+            ENTRY
+        };
+        [x, y + 0.9, z]
+    };
+    f.bar(wall(foot + 0.3), wall(top), 0.05, RAIL);
     // The doors at the top, in the glass under the slab.
     let [x, z] = at(FACE - 0.9, 3.4);
     f.doors([x, ENTRY, z], ACROSS, [2.4, 2.3], [BLUE, LOBBY]);
