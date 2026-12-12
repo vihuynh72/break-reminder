@@ -248,6 +248,15 @@ pub fn way_in(p: DVec2) -> Option<DVec2> {
     (inside(&[ring], p) && to_edge > NEAR_STREET).then(|| entrances::nearest(p))
 }
 
+/// Whether the ground point `p` lies on the university's grounds: inside
+/// the outline of one of its precincts.
+pub fn on_grounds(p: DVec2) -> bool {
+    PRECINCTS.iter().any(|precinct| {
+        let ring: Vec<DVec2> = precinct.outline.iter().map(|&q| point(q)).collect();
+        inside(&[ring], p)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Want {
     Data,
