@@ -9,8 +9,8 @@
 
 use crate::street_names::signs;
 use crate::world::buildings::{self, Kind, Wall};
-pub use crate::world::facade::Room;
-use crate::world::facade::{tag, Pattern, Surface};
+use crate::world::facade::{tag, with_render, Pattern, Surface};
+pub use crate::world::facade::{Render, Room};
 use crate::world::shape::triangulate;
 use crate::world::Geometry;
 use bevy::{
@@ -87,6 +87,15 @@ pub enum Finish {
         look: u8,
         floor: f32,
         ground: f32,
+    },
+    /// Windows as [`Finish::Windows`] lays them out, in a landmark's own
+    /// `render` rather than the kind's palette.
+    Rendered {
+        kind: Kind,
+        look: u8,
+        floor: f32,
+        ground: f32,
+        render: Render,
     },
     /// A kind's wall material without windows.
     Wall(Kind, u8),
@@ -168,6 +177,22 @@ impl Finish {
                 let surface = Surface::Wall { floor, ground, top };
                 tag(kind as u32, look.into(), surface)
             }
+            Finish::Rendered {
+                kind,
+                look,
+                floor,
+                ground,
+                render,
+            } => with_render(
+                Finish::Windows {
+                    kind,
+                    look,
+                    floor,
+                    ground,
+                }
+                .tag(top),
+                render,
+            ),
             Finish::Wall(kind, look) => tag(kind as u32, look.into(), Surface::Plain),
             Finish::Roof(look) => tag(Kind::House as u32, look.into(), Surface::Roof),
             Finish::Deck(look) => tag(Kind::Office as u32, look.into(), Surface::Deck),
@@ -178,13 +203,16 @@ impl Finish {
     fn plain(self) -> Color {
         match self {
             Finish::Windows { kind, look, .. } => Finish::Wall(kind, look).tag(0.0),
+            Finish::Rendered {
+                kind, look, render, ..
+            } => with_render(Finish::Wall(kind, look).tag(0.0), render),
             other => other.tag(0.0),
         }
     }
 
     fn bay(self) -> f64 {
         match self {
-            Finish::Windows { kind, .. } => kind.bay(),
+            Finish::Windows { kind, .. } | Finish::Rendered { kind, .. } => kind.bay(),
             // The shader lays its courses out in meters along the wall.
             Finish::Brick(_) => 1.0,
             _ => 3.0,

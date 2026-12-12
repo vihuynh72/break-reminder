@@ -204,6 +204,27 @@ pub enum Room {
     Fitness = 12,
 }
 
+/// A landmark's own render under a wall's windows, where the palettes have
+/// not got its color. The numbers are the shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Render {
+    /// Cream, as Campus Village's bays and top floors.
+    Cream = 1,
+    /// Dusty rose, as Campus Village's walls between them.
+    Rose = 2,
+}
+
+/// The bit a wall's render starts at in its number, over the bay's.
+const RENDER: u32 = 20;
+
+/// A wall's or plain wall's tag drawn over `render` instead of its kind's
+/// palette.
+pub fn with_render(color: Color, render: Render) -> Color {
+    let mut c = color.to_linear();
+    c.red += ((render as u32) << RENDER) as f32;
+    Color::LinearRgba(c)
+}
+
 /// The building kind the shader reads a wall's number as glass by.
 const GLASS: u32 = 15;
 
@@ -309,9 +330,10 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
 pub fn with_bay(color: Color, bay: f64) -> Color {
     let mut c = color.to_linear();
     if c.green >= 0.0 {
-        let id = c.red.round() as u32 % 4096;
+        let number = c.red.round() as u32;
+        let render = number >> RENDER << RENDER;
         let eighths = (bay * 8.0).round().clamp(1.0, 127.0) as u32;
-        c.red = (id + 4096 * eighths) as f32;
+        c.red = (render + number % 4096 + 4096 * eighths) as f32;
     }
     Color::LinearRgba(c)
 }
@@ -350,6 +372,17 @@ mod tests {
         };
         let bayed = with_bay(tag(5, 300, wall), 3.3).to_linear();
         assert_eq!(bayed.red, (5 * 256 + 44 + 4096 * 26) as f32);
+        // A render rides over the bay, which keeps it, all exact in a float.
+        let rendered = with_bay(with_render(tag(5, 300, wall), Render::Rose), 3.3);
+        let red = rendered.to_linear().red;
+        assert_eq!(red, (2 * (1 << 20) + 5 * 256 + 44 + 4096 * 26) as f32);
+        assert_eq!(red as u32 >> RENDER, Render::Rose as u32);
+        assert!(
+            with_bay(with_render(tag(15, 255, wall), Render::Rose), 15.9)
+                .to_linear()
+                .red
+                < (1 << 24) as f32
+        );
         assert_eq!(
             with_bay(tag(0, 1, Surface::Unit), 3.3),
             tag(0, 1, Surface::Unit)
