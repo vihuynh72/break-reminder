@@ -1,28 +1,37 @@
-//! What stands on the campus ground many times over: lamps and bollards.
-//! Each kind is one mesh, made once with the landmark kit and shared, so
-//! each draws as one instanced batch; each shows only near the camera, the
-//! small ones nearer. Lamps and bollards stop the car.
+//! What stands on the campus ground many times over: lamps, emergency
+//! phones, bollards, benches, bins, bike racks and tables. Each kind is one
+//! mesh, made once with the landmark kit and shared, so each draws as one
+//! instanced batch; each shows only near the camera, the small ones nearer.
+//! Lamps, phones and bollards stop the car; the rest are too small to.
+//! [`seats`] says where a person can sit on them.
 //!
 //! The paseo lamps are the campus's own: a black fluted post with a bell
 //! lantern on an arm over the walk and a gold banner on the other side.
 //! Globe lamps stand round the paseo fountain; where OpenStreetMap maps a
-//! lamp, the map's light pole stands.
+//! lamp, the map's light pole stands. The emergency phones are light blue
+//! posts with a blue light on top; the benches black iron with wooden
+//! slats, or stone where OpenStreetMap says so; the bins square concrete
+//! with a brown panel; the racks steel hoops, a bike or two in them; the
+//! tables wooden picnic tables with their benches.
 //!
-//! Sources: bollards and lamps where OpenStreetMap maps them (©
-//! OpenStreetMap contributors, ODbL), leaving out those inside buildings;
-//! the paseo lamps along the south edge of Paseo de San Carlos's main walk
-//! and the globe lamps at the fountain from the photographs "San José State
-//! University - DSC03954.JPG", "- DSC03944.JPG", "Fountain (San José State
-//! University) - DSC03933.JPG" and "Las esculturas logo de SJSU -
-//! panoramio.jpg" on Wikimedia Commons. Looks are by eye from those
-//! photographs and "Sjsu gate way.JPG", for shape and color only.
+//! Sources: benches, bins, bike racks, picnic tables, bollards and lamps
+//! where OpenStreetMap maps them (© OpenStreetMap contributors, ODbL),
+//! leaving out those inside buildings; the paseo lamps along the south
+//! edge of Paseo de San Carlos's main walk and the globe lamps at the
+//! fountain from the photographs "San José State University - DSC03954.JPG",
+//! "- DSC03944.JPG", "Fountain (San José State University) - DSC03933.JPG"
+//! and "Las esculturas logo de SJSU - panoramio.jpg" on Wikimedia Commons;
+//! the phones from the university's blue light phone map, set at the edge
+//! of the nearest walk. Looks are by eye from those photographs and
+//! "Sjsu gate way.JPG", "San José State University - DSC03945.JPG", for
+//! shape and color only.
 
-use super::osm::POINTS;
-use super::plan::Thing;
+use super::osm::{LINES, POINTS};
+use super::plan::{Stroke, Thing};
 use super::{point, Lot, Want};
 use crate::world::landmarks::{
     self,
-    kit::{bearing, dir, Dome, Finish, Kit},
+    kit::{bearing, dir, rect, Dome, Finish, Kit, Shapes},
 };
 use crate::world::{corner, Geometry, Palette, Part};
 use bevy::{
@@ -38,6 +47,15 @@ const BLUE: Finish = Finish::Paint(0x0E55A0, 0.6, 0.0);
 const PALE: Finish = Finish::Paint(0xF1E6C8, 0.6, 0.0);
 /// The lanterns' and globes' glass.
 const LIGHT: Finish = Finish::Paint(0xF4EEDC, 0.3, 0.0);
+const SKY_BLUE: Finish = Finish::Paint(0x4BA6D6, 0.5, 0.1);
+const BEACON: Finish = Finish::Paint(0x2F6FE0, 0.2, 0.3);
+const STEEL: Finish = Finish::Paint(0x9A9EA2, 0.4, 0.7);
+const WOOD: Finish = Finish::Paint(0x7A5A3C, 0.8, 0.0);
+const CONCRETE: Finish = Finish::Stucco(0xCFC7B5);
+const PANEL: Finish = Finish::Paint(0x6E4A33, 0.8, 0.0);
+const DARK: Finish = Finish::Paint(0x151515, 0.9, 0.0);
+const TIRE: Finish = Finish::Paint(0x1A1A1A, 0.9, 0.0);
+const RED: Finish = Finish::Paint(0xA33228, 0.6, 0.2);
 
 /// The kinds of thing, each one mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,17 +63,37 @@ pub enum Model {
     /// A paseo lamp: its lantern hangs toward its front.
     Lantern,
     Globe,
+    Phone,
     Bollard,
+    /// Facing its front.
+    Bench,
+    StoneBench,
+    Bin,
+    /// Its hoops across its front, bikes in two of them.
+    Rack,
+    Picnic,
 }
 
-const MODELS: [Model; 3] = [Model::Lantern, Model::Globe, Model::Bollard];
+const MODELS: [Model; 9] = [
+    Model::Lantern,
+    Model::Globe,
+    Model::Phone,
+    Model::Bollard,
+    Model::Bench,
+    Model::StoneBench,
+    Model::Bin,
+    Model::Rack,
+    Model::Picnic,
+];
 
 impl Model {
     /// The post that stops the car, m across, for those that do.
     fn post(self) -> Option<f64> {
         match self {
             Model::Lantern | Model::Globe => Some(0.13),
+            Model::Phone => Some(0.13),
             Model::Bollard => Some(0.11),
+            _ => None,
         }
     }
 
@@ -63,6 +101,7 @@ impl Model {
     fn shown(self) -> f32 {
         match self {
             Model::Lantern | Model::Globe => 240.0,
+            Model::Phone => 170.0,
             _ => 110.0,
         }
     }
@@ -98,6 +137,49 @@ const PASEO: &[&[[f64; 2]]] = &[
 /// The paseo fountain, where four globe lamps stand round it.
 const FOUNTAIN: [f64; 2] = [816.2, 46.4];
 
+/// The blue light phones off the university's map, in world meters; each
+/// is moved to the edge of the nearest walk.
+const PHONES: &[[f64; 2]] = &[
+    [393.7, -49.0],
+    [458.6, -132.6],
+    [606.2, -130.2],
+    [515.5, -21.4],
+    [696.9, -110.6],
+    [629.5, 34.5],
+    [660.3, -252.1],
+    [805.0, -198.5],
+    [878.0, -238.0],
+    [883.5, -210.9],
+    [981.4, -264.3],
+    [822.1, -132.0],
+    [943.6, -112.8],
+    [536.1, 189.6],
+    [706.1, 100.3],
+    [672.9, 136.6],
+    [800.7, 67.8],
+    [913.0, 4.3],
+    [1012.4, -42.5],
+    [1077.0, -73.4],
+    [715.7, 203.3],
+    [1056.5, 5.6],
+    [957.9, 82.7],
+    [884.9, 184.0],
+    [1143.7, 45.5],
+    [718.8, 307.2],
+    [987.1, 156.3],
+];
+
+/// The benches OpenStreetMap says are stone without a back, by Tower Hall.
+const STONE_BENCHES: &[[f32; 2]] = &[[617.8, -10.3], [612.8, -7.5]];
+
+/// shortcut: the plan keeps OpenStreetMap's tables inside the King Library
+/// and Engineering, mapped floor by floor; these boxes, [west, north] to
+/// [east, south], leave them out until `osm.py` skips indoor points.
+const INDOORS: [[[f32; 2]; 2]; 2] = [
+    [[380.0, -100.0], [480.0, 0.0]],
+    [[678.0, -276.0], [702.0, -254.0]],
+];
+
 /// Calls `f` with every thing: its kind, where it stands and the bearing
 /// its front faces, in degrees.
 fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
@@ -118,18 +200,68 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
             0.0,
         );
     }
+    for &p in PHONES {
+        let (at, facing) = beside(DVec2::from(p), 0.7);
+        f(Model::Phone, at, facing);
+    }
     for p in POINTS {
         let at = point(p.at);
-        if buildings
-            .iter()
-            .any(|b| inside(std::slice::from_ref(b), at))
+        let indoors = p.thing == Thing::Table
+            && INDOORS
+                .iter()
+                .any(|[a, b]| (a[0]..b[0]).contains(&p.at[0]) && (a[1]..b[1]).contains(&p.at[1]));
+        if indoors
+            || buildings
+                .iter()
+                .any(|b| inside(std::slice::from_ref(b), at))
         {
             continue;
         }
-        if p.thing == Thing::Bollard {
-            f(Model::Bollard, at, 0.0);
-        }
+        let model = match p.thing {
+            Thing::Bollard => Model::Bollard,
+            Thing::Bench if STONE_BENCHES.contains(&p.at) => Model::StoneBench,
+            Thing::Bench => Model::Bench,
+            Thing::Bin => Model::Bin,
+            Thing::BikeRack => Model::Rack,
+            Thing::Table => Model::Picnic,
+            _ => continue,
+        };
+        let (_, facing) = beside(at, 0.0);
+        // Seats and racks face the walk; posts any way.
+        f(model, at, facing + 180.0);
     }
+}
+
+/// Where a person can sit on what is drawn here: the middle of each seat in
+/// world meters `[x, z]` (x east, z south of latitude 37.3350, longitude
+/// -121.8900, as the plan's points are), on a seat 0.45 m over the ground,
+/// and the yaw a person sitting there faces, in radians: 0 faces north and
+/// more turns left, counter-clockwise seen from above, as the car's yaw.
+#[allow(dead_code)] // Nothing sits on them yet.
+pub fn seats() -> Vec<([f32; 2], f32)> {
+    let mut out = Vec::new();
+    each(&[], |model, at, facing| {
+        // Seats in the model's frame, front to the north: [east, south] m,
+        // and how far the sitter turns from the front, degrees.
+        let local: &[([f64; 2], f64)] = match model {
+            Model::Bench | Model::StoneBench => {
+                &[([-0.55, 0.0], 0.0), ([0.0, 0.0], 0.0), ([0.55, 0.0], 0.0)]
+            }
+            Model::Picnic => &[
+                ([-0.45, -0.62], 180.0),
+                ([0.45, -0.62], 180.0),
+                ([-0.45, 0.62], 0.0),
+                ([0.45, 0.62], 0.0),
+            ],
+            _ => &[],
+        };
+        for &([x, z], turn) in local {
+            let p = at + dir(facing + 90.0) * x - dir(facing) * z;
+            let yaw = -(facing + turn).to_radians();
+            out.push(([p.x as f32, p.y as f32], yaw as f32));
+        }
+    });
+    out
 }
 
 /// Points `spacing` m apart along `path`, from half a space in, each with
@@ -149,6 +281,46 @@ fn stations_along(path: &[[f64; 2]], spacing: f64) -> Vec<([f64; 2], f64)> {
         gone += length;
     }
     out
+}
+
+/// The walk nearest `p`: how far its middle is, the nearest point of its
+/// middle, which way it runs there and how wide it is.
+fn nearest(p: DVec2) -> Option<(f64, DVec2, DVec2, f64)> {
+    let mut best: Option<(f64, DVec2, DVec2, f64)> = None;
+    for line in LINES.iter().filter(|l| l.stroke == Stroke::Path) {
+        for w in line.path.windows(2) {
+            let (a, b) = (point(w[0]), point(w[1]));
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            let q = a + ab * t;
+            let d = p.distance(q);
+            if best.is_none_or(|(e, ..)| d < e) {
+                best = Some((d, q, ab, f64::from(line.width)));
+            }
+        }
+    }
+    best
+}
+
+/// The nearest point on a walk's edge to `p` (`gap` m outside it, on `p`'s
+/// side) and the bearing from there away from the walk, if a walk lies
+/// within 12 m; else `p` facing north. With no gap, `p` stays put.
+fn beside(p: DVec2, gap: f64) -> (DVec2, f64) {
+    match nearest(p) {
+        Some((d, q, ab, width)) if d < 12.0 => {
+            let mut away = ab.perp().normalize_or(DVec2::Y);
+            if away.dot(p - q) < 0.0 {
+                away = -away;
+            }
+            let at = if gap > 0.0 {
+                q + away * (width / 2.0 + gap)
+            } else {
+                p
+            };
+            (at, bearing([0.0, 0.0], [away.x, away.y]))
+        }
+        _ => (p, 0.0),
+    }
 }
 
 /// The campus's buildings' outlines in `tile`.
@@ -266,7 +438,30 @@ fn model(m: Model) -> Geometry {
     match m {
         Model::Lantern => lantern(&mut kit),
         Model::Globe => globe(&mut kit),
+        Model::Phone => phone(&mut kit),
         Model::Bollard => kit.body.cylinder([0.0, 0.0], 0.11, 0.0, 0.95, IRON, IRON),
+        Model::Bench => bench(&mut kit),
+        Model::StoneBench => {
+            for x in [-0.65, 0.65] {
+                kit.body.extrude(
+                    &rect([x, 0.0], [0.3, 0.42], 90.0),
+                    0.0,
+                    0.38,
+                    CONCRETE,
+                    CONCRETE,
+                );
+            }
+            kit.body.extrude(
+                &rect([0.0, 0.0], [1.9, 0.5], 90.0),
+                0.38,
+                0.46,
+                CONCRETE,
+                CONCRETE,
+            );
+        }
+        Model::Bin => bin(&mut kit),
+        Model::Rack => rack(&mut kit),
+        Model::Picnic => picnic(&mut kit),
     }
     let mut g = Geometry::new(DVec3::ZERO);
     for shapes in [kit.body, kit.fine, kit.signature] {
@@ -323,6 +518,126 @@ fn globe(kit: &mut Kit) {
         .cone([0.0, 0.0], 0.16, 3.55 + ball.rise - 0.06, 0.1, 8, IRON);
 }
 
+/// A light blue post with a blue light on top and the phone's box on its
+/// front.
+fn phone(kit: &mut Kit) {
+    let s = &mut kit.body;
+    s.cylinder([0.0, 0.0], 0.13, 0.0, 2.75, SKY_BLUE, SKY_BLUE);
+    s.cylinder([0.0, 0.0], 0.1, 2.75, 2.97, BEACON, BEACON);
+    s.cylinder([0.0, 0.0], 0.14, 2.97, 3.03, SKY_BLUE, SKY_BLUE);
+    let f = &mut kit.fine;
+    f.extrude(
+        &rect([0.0, -0.16], [0.26, 0.1], 90.0),
+        1.1,
+        1.5,
+        STEEL,
+        STEEL,
+    );
+    f.extrude(
+        &rect([0.0, -0.215], [0.06, 0.02], 90.0),
+        1.36,
+        1.42,
+        RED,
+        RED,
+    );
+}
+
+/// An iron-framed bench with a wooden seat and back, facing north.
+fn bench(kit: &mut Kit) {
+    let f = &mut kit.body;
+    for x in [-0.82, 0.82] {
+        f.bar([x, 0.0, -0.22], [x, 0.44, -0.22], 0.05, IRON);
+        f.bar([x, 0.0, 0.2], [x, 0.86, 0.3], 0.05, IRON);
+        f.bar([x, 0.42, -0.24], [x, 0.42, 0.24], 0.05, IRON);
+        f.bar([x, 0.64, -0.25], [x, 0.64, 0.24], 0.05, IRON);
+    }
+    for z in [-0.2, -0.08, 0.04, 0.16] {
+        f.extrude(&rect([0.0, z], [1.8, 0.09], 90.0), 0.42, 0.46, WOOD, WOOD);
+    }
+    for (y, z) in [(0.58, 0.25), (0.7, 0.275), (0.82, 0.3)] {
+        f.bar([-0.88, y, z], [0.88, y, z], 0.08, WOOD);
+    }
+}
+
+/// A square concrete bin with a brown panel in each face.
+fn bin(kit: &mut Kit) {
+    let block = rect([0.0, 0.0], [0.62, 0.62], 0.0);
+    kit.body.extrude(&block, 0.0, 0.88, CONCRETE, CONCRETE);
+    kit.body.extrude(
+        &rect([0.0, 0.0], [0.42, 0.42], 0.0),
+        0.88,
+        0.885,
+        DARK,
+        DARK,
+    );
+    for facing in [0.0, 90.0, 180.0, 270.0] {
+        let at = dir(facing) * 0.31;
+        let panel = [[-0.16, 0.2], [0.16, 0.2], [0.16, 0.72], [-0.16, 0.72]];
+        kit.fine
+            .upright(&panel, [at.x, 0.0, at.y], facing, 0.03, PANEL);
+    }
+}
+
+/// Five steel hoops in a row across the front, a bike in two of them.
+fn rack(kit: &mut Kit) {
+    let f = &mut kit.body;
+    for k in 0..5 {
+        let x = -1.8 + 0.9 * f64::from(k);
+        f.bar([x, 0.0, -0.35], [x, 0.7, -0.35], 0.05, STEEL);
+        f.bar([x, 0.0, 0.35], [x, 0.7, 0.35], 0.05, STEEL);
+        f.bar([x, 0.7, -0.35], [x, 0.86, -0.2], 0.05, STEEL);
+        f.bar([x, 0.7, 0.35], [x, 0.86, 0.2], 0.05, STEEL);
+        f.bar([x, 0.86, -0.2], [x, 0.86, 0.2], 0.05, STEEL);
+    }
+    for (x, paint) in [(-1.35, BLUE), (0.45, RED)] {
+        bike(&mut kit.fine, x, paint);
+    }
+}
+
+/// A bike standing north to south across the rack, `x` m east.
+fn bike(s: &mut Shapes, x: f64, paint: Finish) {
+    let r = 0.34;
+    for z in [-0.52, 0.52] {
+        let rim: Vec<[f64; 3]> = (0..=8)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 8.0;
+                [x, r + r * a.cos(), z + r * a.sin()]
+            })
+            .collect();
+        for w in rim.windows(2) {
+            s.bar(w[0], w[1], 0.04, TIRE);
+        }
+    }
+    let (back, front, crank) = ([x, r, 0.52], [x, r, -0.52], [x, 0.3, 0.05]);
+    let (seat, head) = ([x, 0.9, 0.18], [x, 0.92, -0.38]);
+    for (a, b) in [
+        (back, crank),
+        (back, seat),
+        (crank, seat),
+        (crank, head),
+        (seat, head),
+        (head, front),
+    ] {
+        s.bar(a, b, 0.035, paint);
+    }
+    s.bar([x - 0.25, 1.0, -0.42], [x + 0.25, 1.0, -0.42], 0.03, DARK);
+    s.bar([x, 0.97, 0.12], [x, 0.97, 0.26], 0.07, DARK);
+}
+
+/// A wooden picnic table with its benches either side, along east and west.
+fn picnic(kit: &mut Kit) {
+    let f = &mut kit.body;
+    f.extrude(&rect([0.0, 0.0], [1.8, 0.76], 90.0), 0.72, 0.77, WOOD, WOOD);
+    for z in [-0.62, 0.62] {
+        f.extrude(&rect([0.0, z], [1.8, 0.26], 90.0), 0.42, 0.46, WOOD, WOOD);
+    }
+    for x in [-0.7, 0.7] {
+        f.bar([x, 0.0, -0.7], [x, 0.74, -0.1], 0.07, WOOD);
+        f.bar([x, 0.0, 0.7], [x, 0.74, 0.1], 0.07, WOOD);
+        f.bar([x, 0.42, -0.75], [x, 0.42, 0.75], 0.06, WOOD);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +650,32 @@ mod tests {
             let top = g.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
             assert!((0.4..6.0).contains(&top), "{m:?} {top}");
         }
+    }
+
+    #[test]
+    fn phones_stand_beside_a_walk_not_on_it() {
+        for &p in PHONES {
+            let (at, _) = beside(DVec2::from(p), 0.7);
+            assert!(at.distance(DVec2::from(p)) < 15.0, "{p:?}");
+            let (d, _, _, width) = nearest(at).expect("a walk");
+            assert!(d > width / 2.0 + 0.3, "{p:?} {d} {width}");
+        }
+    }
+
+    #[test]
+    fn seats_face_out_of_their_bench() {
+        let seats = seats();
+        assert!(seats.len() >= 3 * 8 + 4 * 11, "{}", seats.len());
+        // Benches face the walk, so a step forward from their seats comes
+        // nearer its middle; tables face it side on, half their seats so.
+        let near = |p: DVec2| nearest(p).map(|n| n.0).unwrap_or(f64::MAX);
+        let mut closer = 0;
+        for &(p, yaw) in &seats {
+            let p = DVec2::new(f64::from(p[0]), f64::from(p[1]));
+            let ahead = p + dir(-f64::from(yaw).to_degrees()) * 0.5;
+            closer += usize::from(near(ahead) < near(p));
+        }
+        assert!(closer * 2 > seats.len(), "{closer} of {}", seats.len());
     }
 
     #[test]
