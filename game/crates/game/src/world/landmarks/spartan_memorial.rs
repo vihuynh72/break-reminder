@@ -81,6 +81,7 @@ fn build(kit: &mut Kit) {
             0.1,
             DOOR,
         );
+        f.door_drawn([q.x, 0.0, q.y], facing, 1.8);
     }
     for (a, facing, bs) in [
         (-6.2, ACROSS + 180.0, [0.5, 4.5, 8.5]),

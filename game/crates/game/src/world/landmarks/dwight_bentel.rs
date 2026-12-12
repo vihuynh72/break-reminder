@@ -235,6 +235,7 @@ fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
             f.extrude(&frame, TERRACE, 3.2, SASH, SASH);
             let leaves = block([u - 0.68, u + 0.68], skin(face, out, 0.12));
             f.extrude(&leaves, TERRACE, 2.75, WOOD, WOOD);
+            f.door_drawn(on(u, TERRACE, face + out * 0.12), facing, 1.36);
             let light = block([u - 0.68, u + 0.68], skin(face, out, 0.12));
             f.extrude(&light, 2.85, 3.1, GLASS, GLASS);
             continue;
@@ -309,6 +310,9 @@ fn terrace(kit: &mut Kit) {
     // The door at the terrace's east end, on the pier past the last bay.
     let door = block([3.35, 4.45], skin(RANGE_SOUTH, 1.0, 0.1));
     f.extrude(&door, TERRACE, 2.9, WOOD, WOOD);
+    f.door_drawn(on(3.9, TERRACE, RANGE_SOUTH + 0.1), SOUTH, 1.1);
+    let middle = (STEPS[0] + STEPS[1]) / 2.0;
+    f.steps_foot(at(middle, foot), SOUTH, STEPS[1] - STEPS[0]);
     let light = block([3.7, 4.1], skin(RANGE_SOUTH, 1.0, 0.13));
     f.extrude(&light, 1.9, 2.5, GLASS, GLASS);
 }

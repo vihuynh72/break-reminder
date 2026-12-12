@@ -358,6 +358,7 @@ fn training_center(kit: &mut Kit) {
             4,
             false,
         );
+        s.door_drawn(f.on([a1, bb], f.face(0), 0.06, 0.0), f.face(0), 3.8);
         let rails: Vec<[[f64; 2]; 2]> = (1..4)
             .map(|k| {
                 let y = 0.05 + 3.05 * f64::from(k) / 4.0;

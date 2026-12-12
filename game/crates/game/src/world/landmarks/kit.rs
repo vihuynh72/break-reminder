@@ -1051,6 +1051,14 @@ impl Shapes {
         self.doors.push(([x, 0.0, z], facing, width));
     }
 
+    /// Records a door drawn by hand rather than by [`Shapes::doors`],
+    /// drawing nothing: the middle of its sill `at` [x, y, z], the bearing
+    /// it faces out toward and its width, among the doors, so the ground
+    /// before it is laid as before theirs.
+    pub fn door_drawn(&mut self, at: [f64; 3], facing: f64, width: f64) {
+        self.doors.push((at, facing, width));
+    }
+
     /// A panel `size` = [width, height, depth] m standing on its bottom
     /// middle `at` = [x, y, z], its face toward `facing`, with `text` in
     /// capitals `letter` m tall across its middle.
@@ -1644,6 +1652,14 @@ pub(super) mod tests {
         let mut s = shapes();
         s.steps_foot([1.0, -4.0], 210.0, 2.2);
         assert_eq!(s.doors, [([1.0, 0.0, -4.0], 210.0, 2.2)]);
+        assert!(s.geometry.indices.is_empty());
+    }
+
+    #[test]
+    fn a_door_drawn_by_hand_is_recorded_where_it_stands_and_draws_nothing() {
+        let mut s = shapes();
+        s.door_drawn([2.0, 0.6, -1.0], 30.0, 1.7);
+        assert_eq!(s.doors, [([2.0, 0.6, -1.0], 30.0, 1.7)]);
         assert!(s.geometry.indices.is_empty());
     }
 

@@ -343,6 +343,7 @@ fn tower(kit: &mut Kit) {
     };
     f.upright(&arch(2.6, [0.0, 2.3], 1.3), door(0.03), WEST, 0.06, SHADE);
     f.upright(&arch(1.8, [0.0, 2.25], 0.9), door(0.07), WEST, 0.06, SASH);
+    f.door_drawn(door(0.07), WEST, 1.8);
     f.upright(
         &arch(1.6, [0.05, 2.25], 0.8),
         door(0.11),
