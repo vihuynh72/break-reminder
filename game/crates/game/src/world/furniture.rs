@@ -16,7 +16,7 @@ use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Control, Driveway, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
 use pitstop_map::street::{self, Walks, WALK};
-use pitstop_map::tile::{inside, Tile, TILE_SIZE};
+use pitstop_map::tile::{inside, Area, AreaKind, Tile};
 
 /// Nothing stands within this of a segment's ends, where walks turn the
 /// corner and crosswalks meet them.
@@ -137,14 +137,15 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
                 && inside(std::slice::from_ref(&b.footprint), at)
         })
     };
-    // A building belongs to the tile its middle is in, so near the tile's
-    // edge one from the next tile may stand unseen.
-    let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * TILE_SIZE;
-    let walled = |at: DVec2| {
-        let inland = (at - corner).min(corner + TILE_SIZE - at).min_element();
-        inland < BUILDING_REACH || built(at)
+    // Ground a map area says is open. A building belongs to the tile its
+    // middle is in, so this tile may not hold one that stands here, but
+    // its areas are cut to it whole.
+    let open = |at: DVec2| {
+        let area =
+            |a: &Area| a.kind != AreaKind::Water && inside(std::slice::from_ref(&a.outline), at);
+        tile.areas.iter().any(area)
     };
-    cabinets(graph, nodes, &stems, &built, &walled, &mut out);
+    cabinets(graph, nodes, &stems, &built, &open, &mut out);
     out.retain(|p| {
         let at = flat(p.at);
         let reach = if matches!(p.item, Item::Hedge | Item::Fence | Item::Wires) {
@@ -333,22 +334,20 @@ const PAST_CROSSWALK: f64 = street::CROSSWALK + 1.6 + CABINET[0];
 const MOUTH_CLEAR: f64 = 9.0;
 /// And this far from a bus shelter, out of the way of the stop.
 const STOP_CLEAR: f64 = 10.0;
-/// The farthest most buildings reach from their middle, m.
-const BUILDING_REACH: f64 = 80.0;
 
 /// A signal cabinet near one corner of each signalized junction: just
 /// past the crosswalk's landing on one of the streets meeting there, at
-/// the back of its walk where nothing is built within a few meters behind
-/// it, else in the curb's furniture zone, so it never stands before a
-/// door. Never in a driveway's, mall's or gate's way, at a bus stop, or
-/// against a tree, pole, signal or other furniture; a junction with no
-/// such spot has none.
+/// the back of its walk where nothing is built in the few meters behind it
+/// and some of them are `open` (a lawn, park, plaza or car park), else in
+/// the curb's furniture zone, so it never stands before a door. Never in a
+/// driveway's, mall's or gate's way, at a bus stop, or against a tree,
+/// pole, signal or other furniture; a junction with no such spot has none.
 fn cabinets(
     graph: &RoadGraph,
     nodes: &[NodeId],
     stems: &[DVec2],
     built: &dyn Fn(DVec2) -> bool,
-    walled: &dyn Fn(DVec2) -> bool,
+    open: &dyn Fn(DVec2) -> bool,
     out: &mut Vec<Placed>,
 ) {
     for &id in nodes {
@@ -389,13 +388,15 @@ fn cabinets(
         let turn = (0..n).map(|k| spots[(first + k) % n]);
         let back = turn.clone().filter_map(|(p, right, [curb, back])| {
             let at = p + right * (back - CABINET[1] - 0.25);
-            let behind = [0.4, 1.4, 2.4, 3.4].iter().any(|&d| {
-                [-1.0, 1.0].iter().any(|&w| {
-                    let q = p + right * (back + d);
-                    walled(flat(q) + flat(right.cross(DVec3::Y)) * w)
+            let behind: Vec<DVec2> = [0.4, 1.4, 2.4, 3.4, 4.4]
+                .iter()
+                .flat_map(|&d| {
+                    let q = flat(p + right * (back + d));
+                    [-1.0, 1.0].map(|w| q + flat(right.cross(DVec3::Y)) * w)
                 })
-            });
-            (back - curb > 2.0 * CABINET[1] + 1.8 && !behind).then_some((at, right))
+                .collect();
+            let open_behind = !behind.iter().any(|&q| built(q)) && behind.iter().any(|&q| open(q));
+            (back - curb > 2.0 * CABINET[1] + 1.8 && open_behind).then_some((at, right))
         });
         let curb = turn.filter_map(|(p, right, [curb, back])| {
             let at = p + right * (curb + CABINET[1] + 0.45);
@@ -886,24 +887,11 @@ mod tests {
         assert!(spots.len() >= 2, "{spots:?}");
     }
 
-    /// `shaped_city(2)` moved to the middle of tile (0, 0).
-    fn city_in_a_tile() -> RoadGraph {
-        let mut graph = pitstop_map::fixtures::shaped_city(2);
-        let by = DVec3::new(256.0, 0.0, 256.0);
-        for node in &mut graph.nodes {
-            node.pos += by;
-            node.outline.iter_mut().for_each(|p| *p += flat(by));
-        }
-        let lines = (graph.segments.iter_mut().map(|s| &mut s.centerline))
-            .chain(graph.lanes.iter_mut().map(|l| &mut l.path))
-            .chain(graph.connections.iter_mut().map(|c| &mut c.path));
-        lines.flatten().for_each(|p| *p += by);
-        graph
-    }
-
+    /// Lawns behind every walk round the junction take the cabinet to the
+    /// back of its walk; buildings on them, or no lawn, to the curb.
     #[test]
     fn a_cabinet_backs_onto_open_ground_else_keeps_to_the_curb() {
-        let graph = city_in_a_tile();
+        let graph = pitstop_map::fixtures::shaped_city(2);
         let id = graph
             .nodes
             .iter()
@@ -917,13 +905,24 @@ mod tests {
                 .find(|p| p.item == Item::Cabinet)
                 .unwrap()
         };
-        let open = cabinet(&tile);
-        // Buildings on every block round the junction, to the walks' backs.
         let node = graph.nodes[id as usize].pos;
-        for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let block = |sx: f64, sz: f64| {
             let at = |x: f64, z: f64| DVec2::new(node.x + sx * x, node.z + sz * z);
+            vec![at(6.1, 6.1), at(60.0, 6.1), at(60.0, 60.0), at(6.1, 60.0)]
+        };
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let bare = cabinet(&tile);
+        for (sx, sz) in corners {
+            tile.areas.push(Area {
+                kind: AreaKind::Grass,
+                outline: block(sx, sz),
+                name: None,
+            });
+        }
+        let open = cabinet(&tile);
+        for (sx, sz) in corners {
             tile.buildings.push(pitstop_map::tile::Building {
-                footprint: vec![at(6.1, 6.1), at(60.0, 6.1), at(60.0, 60.0), at(6.1, 60.0)],
+                footprint: block(sx, sz),
                 base_y: 0.0,
                 height: 10.0,
                 kind: Default::default(),
@@ -938,6 +937,7 @@ mod tests {
         };
         assert!(from_curb(&open) > 1.9, "{}", from_curb(&open));
         assert!(from_curb(&walled) < 0.9, "{}", from_curb(&walled));
+        assert!(from_curb(&bare) < 0.9, "{}", from_curb(&bare));
     }
 
     /// On the map pack at `PITSTOP_PACK`, with the campus's driveways, no
@@ -967,6 +967,7 @@ mod tests {
                 continue;
             };
             placed += 1;
+
             let p = flat(c.at);
             assert!(!on_landing(&graph, id as NodeId, p), "{p} on a landing");
             assert!(graph.driveways.iter().all(|d| !in_mouth(d, p)), "{p}");
