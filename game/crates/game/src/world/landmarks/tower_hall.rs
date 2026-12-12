@@ -43,6 +43,25 @@ const GLASS: Finish = Finish::Glass {
     ground: 3.7,
 };
 const ROOF: Finish = Finish::Deck(0);
+/// The lighter tile ring round the door, the shadow deep in its arch, the
+/// golden wood of its leaves and their panels' shadow lines, its
+/// fanlight's glass onto the foyer, and the handrails' iron.
+const TILE_RING: Finish = Finish::Paint(0xB0603E, 0.8, 0.0);
+const SHADE: Finish = Finish::Paint(0x3A2E28, 0.9, 0.0);
+const GOLD: Finish = Finish::Paint(0xB8893F, 0.45, 0.35);
+const GOLD_SHADE: Finish = Finish::Ink {
+    rgb: 0x6A4A22,
+    under: 0xB8893F,
+    rough: 0.6,
+    metal: 0.1,
+};
+const FANLIGHT: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x3A4044,
+    floor: 3.7,
+    ground: 3.7,
+};
+const IRON: Finish = Finish::Paint(0x2A2A2A, 0.5, 0.4);
 
 /// The bearing of the campus grid, the length of the lawn front.
 const GRID: f64 = 148.6;
@@ -151,6 +170,75 @@ fn build(kit: &mut Kit) {
     tower(kit);
     wings(kit);
     auditorium(kit);
+    entrance(kit);
+}
+
+/// The auditorium's door in the porch: a pair of golden wooden leaves
+/// under a fanlight, deep in rings of brick and tile that step in to it,
+/// up three brick steps between handrails.
+fn entrance(kit: &mut Kit) {
+    const SILL: f64 = 0.45;
+    const SPRING: f64 = 2.6;
+    const FACE: f64 = 30.4;
+    let at = |out: f64, y: f64| {
+        let [x, z] = p(0.0, FACE + out);
+        [x, y, z]
+    };
+    let f = &mut kit.fine;
+    // The rings, the widest furthest back, each standing a little proud
+    // of the one behind, down to the shadow of the reveal.
+    // Their tops stop under the porch's windows.
+    for (k, (width, rise, finish)) in [
+        (4.6, 1.9, BRICK),
+        (4.0, 1.8, TILE_RING),
+        (3.4, 1.7, BRICK),
+        (2.8, 1.4, SHADE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ring = arch(width, [SILL, SPRING], rise);
+        f.upright(&ring, at(0.04 + 0.06 * k as f64, 0.0), FRONT, 0.06, finish);
+    }
+    // The leaves, their meeting stile and panels, and the fanlight.
+    let leaves = [[-1.1, SILL], [1.1, SILL], [1.1, SPRING], [-1.1, SPRING]];
+    f.upright(&leaves, at(0.28, 0.0), FRONT, 0.06, GOLD);
+    let fan = arch(2.2, [SPRING, SPRING], 1.1);
+    f.upright(&fan, at(0.28, 0.0), FRONT, 0.06, FANLIGHT);
+    let lines = [
+        [[0.0, SILL], [0.0, SPRING]],
+        [[-1.1, SPRING], [1.1, SPRING]],
+        [[-0.85, 0.75], [-0.25, 0.75]],
+        [[0.25, 0.75], [0.85, 0.75]],
+        [[-0.85, 1.5], [-0.25, 1.5]],
+        [[0.25, 1.5], [0.85, 1.5]],
+        [[-0.85, 0.75], [-0.85, 2.35]],
+        [[-0.25, 0.75], [-0.25, 2.35]],
+        [[0.25, 0.75], [0.25, 2.35]],
+        [[0.85, 0.75], [0.85, 2.35]],
+        [[-0.85, 2.35], [-0.25, 2.35]],
+        [[0.25, 2.35], [0.85, 2.35]],
+    ];
+    f.strokes(at(0.33, 0.0), FRONT, &lines, 0.04, GOLD_SHADE);
+    // Three brick steps up to the sill, and a rail each side.
+    for k in 1..=3 {
+        let deep = 0.35 * f64::from(4 - k);
+        let step = block([-2.6, 2.6], [FACE, FACE + deep]);
+        kit.body
+            .extrude(&step, 0.0, 0.15 * f64::from(k), BRICK, BRICK);
+    }
+    kit.solid(&block([-2.6, 2.6], [FACE, FACE + 1.05]));
+    let f = &mut kit.fine;
+    for a in [-1.7, 1.7] {
+        let rail = |b: f64, y: f64| {
+            let [x, z] = p(a, b);
+            [x, y, z]
+        };
+        f.bar(rail(FACE + 1.45, 0.95), rail(FACE + 0.3, 1.4), 0.05, IRON);
+        for (b, y) in [(FACE + 1.45, 0.0), (FACE + 0.3, 0.45)] {
+            f.bar(rail(b, y), rail(b, y + 0.95), 0.05, IRON);
+        }
+    }
 }
 
 /// The tower: walls to 20 m with a buttress at each corner rising past
@@ -259,11 +347,10 @@ fn wings(kit: &mut Kit) {
     for base in &bases {
         f.extrude(base, 0.0, 0.8, BRICK, BRICK);
     }
-    // The porch: five arched windows over an arched door, framed in brick.
+    // The porch: five arched windows over its door.
     for k in [-4.4, -2.2, 0.0, 2.2, 4.4] {
         window(f, p(k, 30.4), FRONT, 1.15, [4.6, 6.4], true, true);
     }
-    window(f, p(0.0, 30.4), FRONT, 2.4, [0.0, 3.0], true, true);
     // Between the tower and the porch: a balcony and small windows.
     slab(f, p(-9.8, 30.0), FRONT, [3.2, 0.6], [4.0, 4.9], BRICK);
     for k in [-0.9, 0.0, 0.9] {

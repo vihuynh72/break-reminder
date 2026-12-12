@@ -562,7 +562,7 @@ mod tests {
 
     /// Landmarks that have parts too thin to draw, and how many: a list
     /// that may only shrink.
-    const DROPPED: &[(&str, usize)] = &[("Spartan Complex", 2)];
+    const DROPPED: &[(&str, usize)] = &[];
 
     #[test]
     fn no_landmark_has_a_part_too_thin_to_draw() {

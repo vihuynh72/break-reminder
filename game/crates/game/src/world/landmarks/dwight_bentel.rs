@@ -44,6 +44,13 @@ const GLASS: Finish = Finish::Glass {
     ground: 4.0,
 };
 const SASH: Finish = Finish::Paint(0xE8E6DE, 0.6, 0.0);
+/// The sashes' muntins on the glass, fading into it where too fine.
+const MUNTIN: Finish = Finish::Ink {
+    rgb: 0xE8E6DE,
+    under: 0x4E5A64,
+    rough: 0.6,
+    metal: 0.0,
+};
 /// The sunk panels, and the raised letters: in the stucco's shade in the
 /// photograph, where they read by their shadow; darker here, which has
 /// none.
@@ -209,9 +216,9 @@ fn skin(face: f64, out: f64, depth: f64) -> [f64; 2] {
 }
 
 /// One bay at `u` on the face `face` m toward San Salvador Street, looking
-/// `out`: a tall multi-paned window on each floor, with a sash rail and a
-/// mullion, and a sunk panel between them; with `door`, a wooden door from
-/// the terrace in place of the lower window.
+/// `out`: a tall window on each floor, three panes across and six up, with
+/// a heavier rail half way, and a sunk panel between them; with `door`, a
+/// wooden door from the terrace in place of the lower window.
 fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
     let f = &mut kit.fine;
     let pane = [u - 0.75, u + 0.75];
@@ -232,10 +239,18 @@ fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
             GLASS,
             GLASS,
         );
-        let rail = block(pane, skin(face, out, 0.09));
-        f.extrude(&rail, sill + 1.0, sill + 1.07, SASH, SASH);
-        let mullion = block([u - 0.05, u + 0.05], skin(face, out, 0.09));
-        f.extrude(&mullion, sill, head, SASH, SASH);
+        // The muntins on the glass, about its middle.
+        let facing = if out > 0.0 { SOUTH } else { ALONG - 90.0 };
+        let row = (head - sill) / 6.0;
+        let mut lines: Vec<[[f64; 2]; 2]> = [-0.25, 0.25].map(|x| [[x, sill], [x, head]]).to_vec();
+        lines.extend([1, 2, 4, 5].map(|k| {
+            let y = sill + row * f64::from(k);
+            [[-0.75, y], [0.75, y]]
+        }));
+        let plane = on(u, 0.0, face + out * 0.08);
+        f.strokes(plane, facing, &lines, 0.03, MUNTIN);
+        let rail = [[-0.75, sill + 3.0 * row], [0.75, sill + 3.0 * row]];
+        f.strokes(plane, facing, &[rail], 0.07, MUNTIN);
     }
     let panel = block([u - 0.65, u + 0.65], skin(face, out, 0.06));
     f.extrude(&panel, 3.5, 4.1, PANEL, PANEL);

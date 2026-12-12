@@ -30,6 +30,14 @@ const GLASS: Finish = Finish::Glass {
 };
 const FRAME: Finish = Finish::Paint(0x6C7177, 0.5, 0.4);
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
+/// The entrance's glass onto the lobby, and its aluminium.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E373C,
+    floor: 4.2,
+    ground: 4.0,
+};
+const METAL: Finish = Finish::Paint(0xB4B8BA, 0.4, 0.6);
 
 /// The campus grid, toward 10th Street.
 const EAST: f64 = 58.9;
@@ -61,6 +69,16 @@ fn p(a: f64, b: f64) -> [f64; 2] {
     [v.x, v.y]
 }
 
+/// A pair of glass doors at `q` on the east face under a thin flat
+/// canopy.
+fn entrance(kit: &mut Kit, q: DVec2) {
+    let at = q + dir(EAST) * 0.1;
+    kit.fine
+        .doors([at.x, 0.0, at.y], EAST, [1.8, 2.4], [METAL, DOORS]);
+    let canopy = rect((q + dir(EAST) * 0.8).to_array(), [1.6, 3.0], EAST);
+    kit.fine.extrude(&canopy, 2.75, 2.95, METAL, METAL);
+}
+
 fn build(kit: &mut Kit) {
     let outline: Vec<[f64; 2]> = OUTLINE.iter().map(|&[a, b]| p(a, b)).collect();
     kit.body.extrude(&outline, 0.0, TOP, WALL, ROOF);
@@ -72,7 +90,16 @@ fn build(kit: &mut Kit) {
         for k in 0..windows {
             let at = s.lerp(e, (k as f64 + 0.5) / windows as f64);
             let q = DVec2::from(p(at.x, at.y));
+            // The entrance takes the middle bay of the east face, where the
+            // university's access map marks the door.
+            let door = facing == EAST && k == windows / 2;
+            if door {
+                entrance(kit, q);
+            }
             for sill in [1.0, 5.0] {
+                if door && sill < 2.0 {
+                    continue;
+                }
                 let pane = rect([0.0, sill + 0.9], [1.8, 1.8], 90.0);
                 kit.fine
                     .upright(&pane, [q.x, 0.0, q.y], facing, 0.16, GLASS);
