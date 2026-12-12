@@ -21,6 +21,7 @@ use crate::car::Player;
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::Received;
+use crate::menu::Menu;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
 use crate::traffic_view::Traffic;
@@ -196,7 +197,7 @@ impl Ear {
 fn feed(
     mut feed: ResMut<Feed>,
     (player, world, cars): (Res<Player>, Res<WorldGround>, Option<Res<Traffic>>),
-    (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
+    (view, switches, session, menu): (Res<View>, Res<Switches>, Res<Session>, Res<Menu>),
     (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
     lamps: Res<Time>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -209,9 +210,10 @@ fn feed(
             feed.volume = s.volume.clamp(0.0, 1.0);
         }
     }
-    let shown = window.is_some_and(|w| w.visible) || feed.tapping;
+    // Hushed while the player is in the menu or another app.
+    let shown = (window.is_some_and(|w| w.visible) || feed.tapping) && !menu.paused();
     let fade = match session.phase {
-        Phase::Fading { done, .. } => ((done - time.elapsed_secs_f64()) / FADE).clamp(0.0, 1.0),
+        Phase::Fading { done, .. } => ((done - crate::session::now(&time)) / FADE).clamp(0.0, 1.0),
         Phase::Over(_) => 0.0,
         _ => 1.0,
     };

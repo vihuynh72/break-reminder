@@ -1,10 +1,11 @@
 //! The pointer looks round. While the player drives in the shown, focused
 //! window, it is hidden and held still, and its movement and two-finger
 //! scrolling turn the view. It is let go when the window loses focus or
-//! hides, when the drive ends, on Escape until the next click, and as the
-//! game exits, even after a panic. Picture runs never take it.
+//! hides, while the menu is open, when the drive ends, and as the game
+//! exits, even after a panic. Picture runs never take it.
 
 use crate::ipc::READY;
+use crate::menu::Menu;
 use crate::session::{Phase, Session};
 use crate::Args;
 use bevy::{
@@ -39,8 +40,6 @@ pub struct Pointer {
     /// Whether macOS has made the window key. `Window::focused` also turns
     /// true when the game asks for focus, which macOS may refuse.
     focused: bool,
-    /// Escape let go of the pointer; a click takes it back.
-    let_go: bool,
     fingers: Fingers,
     /// How far the pointer turned the look this frame, rad: x left, y up.
     pub turn: DVec2,
@@ -51,8 +50,7 @@ pub struct Pointer {
 pub fn take(
     args: Res<Args>,
     session: Res<Session>,
-    keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    menu: Res<Menu>,
     motion: Res<AccumulatedMouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
     mut focus: MessageReader<WindowFocused>,
@@ -65,16 +63,13 @@ pub fn take(
     if let Some(f) = focus.read().last() {
         pointer.focused = f.focused;
     }
-    pointer.let_go = (pointer.let_go || keys.just_pressed(KeyCode::Escape))
-        && pointer.focused
-        && !buttons.just_pressed(MouseButton::Left);
     let driving = !matches!(session.phase, Phase::Fading { .. } | Phase::Over(_));
     let want = args.screenshot.is_none()
         && READY.load(Relaxed)
         && window.visible
         && pointer.focused
         && driving
-        && !pointer.let_go;
+        && !menu.open;
     if want != pointer.held {
         pointer.held = want;
         pointer.settle = SETTLE;
