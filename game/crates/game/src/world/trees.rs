@@ -237,7 +237,11 @@ impl Plant {
             Shape::Clump => 0.5,
             // Nothing that would stop a car.
             shape if shape.is_shrub() => 0.0,
-            _ => 0.1 + 0.012 * self.height,
+            Shape::Conifer | Shape::Column => 0.1 + 0.012 * self.height,
+            // The records give no trunk's diameter. A broadleaf trunk grows
+            // with its height and its crown: a 15 m plane with a 10 m crown
+            // stands on one 40 cm across.
+            _ => (0.006 * self.height + 0.01 * self.crown).max(0.06),
         }
     }
 
@@ -322,7 +326,12 @@ impl Plant {
         let (trunk, bark) = match self.shape {
             Shape::FanPalm | Shape::Clump => (&kit.fan_trunk, &kit.palm_bark),
             Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
-            _ => (&kit.trunk, &kit.bark),
+            // The trunk made for the nearest height.
+            _ => {
+                let tall = pose.trunk.scale.y;
+                let k = TRUNK_HEIGHTS.iter().filter(|&&t| t * 1.4 < tall).count();
+                (&kit.trunks[k.min(TRUNK_HEIGHTS.len() - 1)], &kit.bark)
+            }
         };
         let palm = &kit.palm_leaves[pose.tint % PALM_TINTS.len()];
         let (top, leaves) = match self.shape {
@@ -515,7 +524,8 @@ pub fn follow_camera(
 /// The meshes and materials every tree shares, made on first use.
 #[derive(Resource, Clone)]
 pub struct TreeKit {
-    trunk: Handle<Mesh>,
+    /// Broadleaf trunks, by [`TRUNK_HEIGHTS`].
+    trunks: [Handle<Mesh>; 3],
     fan_trunk: Handle<Mesh>,
     feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, full and with fewer cards, by [`CARD_SHAPES`].
@@ -572,17 +582,7 @@ impl TreeKit {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let cards =
             [FULL, LIGHT].map(|cards| CARD_SHAPES.map(|s| meshes.add(card_crown(s, cards))));
-        let bole = meshes.add(trunk(
-            &[
-                (0.0, 1.6),
-                (0.03, 1.3),
-                (0.08, 1.12),
-                (0.2, 1.02),
-                (0.6, 0.92),
-                (1.0, 0.8),
-            ],
-            4.0,
-        ));
+        let trunks = TRUNK_HEIGHTS.map(|tall| meshes.add(bole(tall)));
         let fan_trunk = meshes.add(trunk(
             &[
                 (0.0, 1.7),
@@ -591,11 +591,13 @@ impl TreeKit {
                 (0.2, 1.0),
                 (1.0, 0.82),
             ],
-            14.0,
+            [2.0, 14.0],
+            0.1,
         ));
         let feather_trunk = meshes.add(trunk(
             &[(0.0, 1.3), (0.04, 1.08), (0.3, 1.0), (1.0, 0.95)],
-            5.0,
+            [2.0, 5.0],
+            0.1,
         ));
         let fan = [false, true].map(|skirt| meshes.add(fan_palm(skirt)));
         let feather = meshes.add(feather_palm());
@@ -628,7 +630,7 @@ impl TreeKit {
             })
         };
         let kit = TreeKit {
-            trunk: bole,
+            trunks,
             fan_trunk,
             feather_trunk,
             cards,
@@ -772,18 +774,46 @@ impl Build {
 
 /// A trunk one meter wide and tall standing on the origin, as rings of
 /// (height, width), its bark repeating `repeat` times up it and twice round.
-fn trunk(rings: &[(f32, f32)], repeat: f32) -> Mesh {
-    const SIDES: u32 = 8;
+/// The heights broadleaf trunks are made for, m, so that each keeps its
+/// flare to its lowest half meter and its bark the size bark is.
+const TRUNK_HEIGHTS: [f32; 3] = [3.0, 6.0, 10.0];
+
+/// A broadleaf trunk `tall` meters high in a box one meter tall: flared at
+/// its lowest half meter, tapering above, its bark tiled three times round
+/// and about every 60 cm up.
+fn bole(tall: f32) -> Mesh {
+    let f = 0.5 / tall;
+    let rings = [
+        (0.0, 1.4),
+        (0.3 * f, 1.14),
+        (0.7 * f, 1.04),
+        (f, 1.0),
+        (0.5, 0.92),
+        (1.0, 0.8),
+    ];
+    trunk(&rings, [3.0, tall / 0.6], f)
+}
+
+/// A trunk through `rings`, (height, width) in a box one meter tall and
+/// wide, its picture tiled `repeat` times round and up, with buttresses up
+/// to the height `flare`.
+fn trunk(rings: &[(f32, f32)], repeat: [f32; 2], flare: f32) -> Mesh {
+    const SIDES: u32 = 10;
     let mut b = Build::default();
     for &(y, w) in rings {
         for k in 0..=SIDES {
             let a = (k % SIDES) as f32 / SIDES as f32 * TAU;
             // Buttresses at the foot: some sides flare further than others.
-            let foot = 1.0 + (1.0 - y / 0.1).max(0.0) * 0.25 * (3.0 * a).cos();
+            let foot = 1.0 + (1.0 - y / flare).max(0.0) * 0.2 * (3.0 * a).cos();
             let out = Vec3::new(a.cos(), 0.0, a.sin());
             let p = out * 0.5 * w * foot + Vec3::Y * y;
             let shade = 0.8 + 0.2 * y.min(1.0);
-            b.vertex(p, out, [2.0 * k as f32 / SIDES as f32, -repeat * y], shade);
+            b.vertex(
+                p,
+                out,
+                [repeat[0] * k as f32 / SIDES as f32, -repeat[1] * y],
+                shade,
+            );
         }
     }
     let ring = SIDES + 1;
@@ -871,7 +901,7 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     for (k, &end) in clusters.iter().take(limbs).enumerate() {
         let start = Vec3::new(0.0, 0.08 + 0.05 * k as f32, 0.0);
         let mid = start.lerp(end, 0.55) + Vec3::Y * 0.06;
-        b.tube(&[(start, 0.03), (mid, 0.02), (end * 0.9, 0.01)], 5, 0.7);
+        b.tube(&[(start, 0.013), (mid, 0.008), (end * 0.9, 0.004)], 7, 0.7);
     }
     let core = (0..cards.core).map(|k| {
         let a = k as f32 * TAU / cards.core as f32;
@@ -1375,6 +1405,31 @@ mod tests {
         assert!(kept[0].trunk() == 0.0 && kept[0].shape == Shape::Shrub);
         assert!(kept[1].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[1]);
         assert!(kept[2].crown > 3.5, "{:?}", kept[2]);
+    }
+
+    #[test]
+    fn broadleaf_trunks_suit_their_trees_and_flare_only_at_the_foot() {
+        let plane = Plant::new(&tree(15.0, 10.0, TreeKind::Broadleaf), DVec3::ZERO);
+        assert!((0.3..0.55).contains(&(2.0 * plane.trunk())), "{plane:?}");
+        for tall in TRUNK_HEIGHTS {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                bole(tall).attribute(Mesh::ATTRIBUTE_POSITION).cloned()
+            else {
+                panic!("a trunk has positions");
+            };
+            let out = |q: &[f32; 3]| Vec2::new(q[0], q[2]).length();
+            let foot = p
+                .iter()
+                .filter(|q| q[1] == 0.0)
+                .map(out)
+                .fold(0.0, f32::max);
+            let above = p
+                .iter()
+                .filter(|q| q[1] * tall > 0.5)
+                .map(out)
+                .fold(0.0, f32::max);
+            assert!(foot > 0.6 && above <= 0.5 + 1e-4, "{tall}: {foot} {above}");
+        }
     }
 
     #[test]
