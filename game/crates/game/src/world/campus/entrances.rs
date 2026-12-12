@@ -207,6 +207,14 @@ const MOUTHS: &[Mouth] = &[
     },
 ];
 
+/// Each mouth's point, the bearing of the line across it and its width.
+#[cfg(test)]
+pub(super) fn mouths() -> impl Iterator<Item = (DVec2, f64, f64)> {
+    MOUTHS
+        .iter()
+        .map(|m| (super::point(m.at), f64::from(m.along), f64::from(m.width)))
+}
+
 /// The mouth of the mall nearest `p`.
 pub fn nearest(p: DVec2) -> DVec2 {
     MOUTHS
