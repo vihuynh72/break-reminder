@@ -93,7 +93,10 @@
 mod arena;
 mod bank_of_italy;
 mod business_tower;
+mod campus_village_2;
+mod campus_village_a;
 mod campus_village_b;
+mod campus_village_c;
 mod cathedral_basilica;
 mod city_hall;
 mod clark_hall;
@@ -170,6 +173,9 @@ const LANDMARKS: &[Landmark] = &[
     south_garage::SOUTH_GARAGE,
     business_tower::BUSINESS_TOWER,
     student_union::STUDENT_UNION,
+    campus_village_2::CAMPUS_VILLAGE_2,
+    campus_village_c::CAMPUS_VILLAGE_C,
+    campus_village_a::CAMPUS_VILLAGE_A,
 ];
 
 pub struct Landmark {
