@@ -135,6 +135,14 @@ pub fn bays(lane: &Lane, graph: &RoadGraph) -> Vec<(f64, Bay)> {
             bays[k].1 = Bay::Empty;
         }
     }
+    // A car in the bay ahead would box in whoever parks in a free one: the
+    // bay after each bay laid out free holds no car either.
+    let boxed: Vec<usize> = (1..n)
+        .filter(|&k| bays[k - 1].1 == Bay::Empty && bays[k].1 == Bay::Car)
+        .collect();
+    for k in boxed {
+        bays[k].1 = Bay::Empty;
+    }
     bays
 }
 
@@ -158,12 +166,13 @@ pub fn kept_clear(graph: &RoadGraph, lane: &Lane, s: f64) -> bool {
 }
 
 /// How far along a parking lane to park near `s`: the middle of the free
-/// bay nearest it, if it has one.
+/// bay nearest it with no car in the bay ahead, if it has one, so the way
+/// out of it is clear.
 pub fn room(graph: &RoadGraph, lane: &Lane, s: f64) -> Option<f64> {
-    bays(lane, graph)
-        .into_iter()
-        .filter(|b| b.1 == Bay::Empty)
-        .map(|b| b.0)
+    let bays = bays(lane, graph);
+    (0..bays.len())
+        .filter(|&k| bays[k].1 == Bay::Empty && bays.get(k + 1).map_or(true, |b| b.1 != Bay::Car))
+        .map(|k| bays[k].0)
         .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
 }
 
@@ -588,6 +597,26 @@ mod tests {
         assert!(stop[1..BUS_BAYS].iter().all(|b| b.1 == Bay::Clear));
         for s in [0.0, 10.0, 20.0] {
             assert!(room(&graph, &lane, s).unwrap() > stop[BUS_BAYS - 1].0);
+        }
+    }
+
+    /// Wherever the car is sent to park, the bay ahead of it holds no car.
+    #[test]
+    fn the_bay_ahead_of_a_parking_place_holds_no_car() {
+        let (graph, id) = city();
+        let mut lane = graph.lanes[id as usize].clone();
+        for seed in 0..40 {
+            lane.path[0].x += 0.1;
+            let bays = bays(&lane, &graph);
+            for s in [0.0, 30.0, 60.0, 200.0] {
+                let at = room(&graph, &lane, s).unwrap();
+                let k = bays.iter().position(|b| (b.0 - at).abs() < 1e-9).unwrap();
+                assert_eq!(bays[k].1, Bay::Empty, "seed {seed}");
+                assert!(
+                    bays.get(k + 1).map_or(true, |b| b.1 != Bay::Car),
+                    "seed {seed}, bay {k}"
+                );
+            }
         }
     }
 
