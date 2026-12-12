@@ -4,6 +4,7 @@
 //! nearby and well-known places, so a destination is two keys away. While it
 //! is open the keys type instead of driving, and the car rolls on.
 
+use super::map::FullMap;
 use super::places::{Kind, Places};
 use super::{choose, Nav, RoadWays, LANDMARK};
 use crate::car::{Lanes, Player};
@@ -60,6 +61,7 @@ pub(super) fn keys(
     mut events: MessageReader<KeyboardInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut search: ResMut<SearchBox>,
+    map: Res<FullMap>,
 ) {
     let was_open = search.open;
     // Ending the route takes Command-Delete, as macOS deletes things, so a
@@ -71,7 +73,7 @@ pub(super) fn keys(
         }
         if !search.open {
             match event.key_code {
-                KeyCode::Slash => search.show(""),
+                KeyCode::Slash if !map.open => search.show(""),
                 KeyCode::Backspace if command && !event.repeat => {
                     search.chosen = Some(Choice::End);
                 }
@@ -199,10 +201,10 @@ pub(super) struct Typed;
 #[derive(Component)]
 pub(super) struct List;
 
-const GREY: Color = Color::srgb(0.66, 0.69, 0.73);
-const SELECTED: Color = Color::srgba(0.16, 0.48, 0.95, 0.42);
+pub(super) const GREY: Color = Color::srgb(0.66, 0.69, 0.73);
+pub(super) const SELECTED: Color = Color::srgba(0.16, 0.48, 0.95, 0.42);
 
-fn font(size: f32, bold: bool) -> TextFont {
+pub(super) fn font(size: f32, bold: bool) -> TextFont {
     TextFont {
         font: if bold { BOLD } else { default() }.into(),
         font_size: size.into(),
@@ -212,7 +214,7 @@ fn font(size: f32, bold: bool) -> TextFont {
 }
 
 /// A key as a small cap with its name, for the hints.
-fn key_cap(parent: &mut ChildSpawnerCommands, name: &str, what: &str) {
+pub(super) fn key_cap(parent: &mut ChildSpawnerCommands, name: &str, what: &str) {
     parent
         .spawn(Node {
             align_items: AlignItems::Center,
@@ -531,6 +533,7 @@ mod tests {
         world.init_resource::<Messages<KeyboardInput>>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<SearchBox>();
+        world.init_resource::<FullMap>();
         world
     }
 

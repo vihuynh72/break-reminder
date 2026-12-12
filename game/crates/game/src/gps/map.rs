@@ -1,0 +1,397 @@
+//! The map of the whole area, on M: north up, the roads, the route and its
+//! destination, and where the car is and which way it faces. M or Escape
+//! closes it. The drive waits while it is open, as the map covers the road.
+
+use super::places::Places;
+use super::search::font;
+use super::{Nav, SearchBox, GOAL, LANDMARK, ROUTE};
+use crate::car::Player;
+use crate::minimap::{arrow_mesh, background, flat, Shapes, ROADS};
+use bevy::{
+    camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
+    math::DVec2,
+    prelude::*,
+    render::{
+        render_resource::{Extent3d, TextureFormat},
+        view::{DebandDither, Msaa, Tonemapping},
+    },
+};
+
+/// The map's frame, points.
+const WIDTH: f32 = 960.0;
+const HEIGHT: f32 = 860.0;
+/// Pixels drawn to each point of the frame at a UI scale of one.
+const SHARPNESS: f32 = 1.5;
+/// The map spans at least this many meters from top to bottom, and this
+/// much more than the car and the places on it.
+const LEAST: f32 = 1_600.0;
+const ROOM: f32 = 1.3;
+/// The route's width, the car arrow's length and a pin's width, points.
+const ROUTE_WIDTH: f32 = 8.0;
+const CAR: f32 = 30.0;
+const PIN: f32 = 26.0;
+/// The map's own render layer, beside the roads it shares with the mini-map.
+const LAYER: usize = 3;
+
+#[derive(Resource, Default)]
+pub struct FullMap {
+    pub open: bool,
+    /// Whether opening the map paused the drive, so closing it goes on.
+    paused: bool,
+    /// The middle of the view on the map plane, and meters top to bottom.
+    middle: Vec2,
+    span: f32,
+}
+
+impl FullMap {
+    /// Opens on the landmarks near `from`, framing them with the car at
+    /// `car` and the destination, if any.
+    fn open(&mut self, places: &Places, from: DVec2, car: Vec2, goal: Option<Vec2>) {
+        let rows = places.landmarks(from);
+        let at = |k: usize| {
+            let p = places.list[k].nearest(from).0;
+            Vec2::new(p.x as f32, -p.y as f32)
+        };
+        let points = rows.iter().map(|&k| at(k)).chain(goal);
+        let (lo, hi) = points.fold((car, car), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let size = hi - lo;
+        *self = FullMap {
+            open: true,
+            paused: self.paused,
+            middle: (lo + hi) / 2.0,
+            span: (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST),
+        };
+    }
+
+    /// Where a point of the map plane falls in the frame, points from its
+    /// top left.
+    fn project(&self, p: Vec2) -> Vec2 {
+        let per = self.span / HEIGHT;
+        Vec2::new(
+            WIDTH / 2.0 + (p.x - self.middle.x) / per,
+            HEIGHT / 2.0 - (p.y - self.middle.y) / per,
+        )
+    }
+}
+
+#[derive(Component)]
+pub(super) struct FullCamera;
+
+#[derive(Component)]
+pub(super) struct Root;
+
+#[derive(Component)]
+pub(super) struct Pins;
+
+#[derive(Component)]
+pub(super) struct RouteMark;
+
+/// The car's arrow, and its size against [`CAR`].
+#[derive(Component)]
+pub(super) struct CarMark(f32);
+
+pub(super) fn spawn(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+) {
+    let image = images.add(Image::new_target_texture(
+        (WIDTH * SHARPNESS) as u32,
+        (HEIGHT * SHARPNESS) as u32,
+        TextureFormat::Rgba8Unorm,
+        Some(TextureFormat::Rgba8UnormSrgb),
+    ));
+    commands.spawn((
+        FullCamera,
+        Camera2d,
+        Camera {
+            order: -2,
+            // Drawn only while the map is open.
+            is_active: false,
+            clear_color: ClearColorConfig::Custom(background()),
+            ..default()
+        },
+        RenderTarget::Image(image.clone().into()),
+        Msaa::Off,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Projection::Orthographic(OrthographicProjection::default_2d()),
+        RenderLayers::from_layers(&[ROADS, LAYER]),
+    ));
+    let white = materials.add(Color::WHITE);
+    // The car: a white arrow on a blue disc ringed in white, unlike any pin.
+    let (disc, arrow) = (meshes.add(Circle::new(0.5)), meshes.add(arrow_mesh()));
+    for (shape, color, scale, z) in [
+        (&disc, Color::srgb(0.05, 0.05, 0.06), 1.4, 9.0),
+        (&disc, Color::WHITE, 1.25, 9.1),
+        (&disc, ROUTE, 1.0, 9.2),
+        (&arrow, Color::WHITE, 0.62, 9.3),
+    ] {
+        commands.spawn((
+            CarMark(scale),
+            Mesh2d(shape.clone()),
+            MeshMaterial2d(materials.add(color)),
+            Transform::from_xyz(0.0, 0.0, z),
+            RenderLayers::layer(LAYER),
+        ));
+    }
+    commands.spawn((
+        RouteMark,
+        Mesh2d::default(),
+        MeshMaterial2d(white),
+        Transform::default(),
+        RenderLayers::layer(LAYER),
+    ));
+
+    let px = Val::Px;
+    commands
+        .spawn((
+            Root,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::BLACK.with_alpha(0.6)),
+            GlobalZIndex(4),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    border_radius: BorderRadius::all(px(12.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BoxShadow::new(
+                    Color::BLACK.with_alpha(0.5),
+                    px(0.0),
+                    px(8.0),
+                    px(0.0),
+                    px(28.0),
+                ),
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Pins,
+                    ImageNode::new(image),
+                    Node {
+                        width: px(WIDTH),
+                        height: px(HEIGHT),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ));
+            });
+        });
+}
+
+/// Opens and closes the map and takes its keys: none but M reaches the car
+/// or anything else while it is open. Keys count when they go down, as a
+/// script holds them, too.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn keys(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut held: Local<Vec<KeyCode>>,
+    mut map: ResMut<FullMap>,
+    search: Res<SearchBox>,
+    mut drive: ResMut<Time<Virtual>>,
+    player: Res<Player>,
+    nav: Res<Nav>,
+) {
+    let mut tap = |key: KeyCode| {
+        let (down, was) = (keys.pressed(key), held.contains(&key));
+        if down && !was {
+            held.push(key);
+        } else if !down {
+            held.retain(|&k| k != key);
+        }
+        down && !was
+    };
+    let [m, escape] = [KeyCode::KeyM, KeyCode::Escape].map(&mut tap);
+    // Command-M is the system's, not the map's.
+    let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    if !map.open {
+        let Some(places) = nav.places.clone() else {
+            return;
+        };
+        if m && !command && !search.open {
+            let from = DVec2::new(player.now.pos.x, player.now.pos.z);
+            let goal = nav.trip.as_ref().map(|t| flat(t.point));
+            map.open(&places, from, flat(player.now.pos), goal);
+            if !drive.is_paused() {
+                drive.pause();
+                map.paused = true;
+            }
+        }
+        return;
+    }
+    map.open &= !(escape || m);
+    if !map.open && std::mem::take(&mut map.paused) {
+        drive.unpause();
+    }
+    let pressed: Vec<KeyCode> = keys.get_pressed().copied().collect();
+    for key in pressed.into_iter().filter(|&k| k != KeyCode::KeyM) {
+        keys.reset(key);
+    }
+}
+
+/// Draws the map while it is open: the view, the car and the route.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn show(
+    mut commands: Commands,
+    map: Res<FullMap>,
+    nav: Res<Nav>,
+    player: Res<Player>,
+    ui: Res<UiScale>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    camera: Single<(&mut Camera, &mut Transform, &mut Projection, &RenderTarget), With<FullCamera>>,
+    mut cars: Query<(&CarMark, &mut Transform), Without<FullCamera>>,
+    mut line: Single<&mut Mesh2d, With<RouteMark>>,
+    mut root: Single<&mut Node, With<Root>>,
+    pins: Single<Entity, With<Pins>>,
+    mut drawn: Local<Option<u32>>,
+) {
+    let (mut camera, mut view, mut projection, target) = camera.into_inner();
+    if !map.open {
+        if camera.is_active {
+            camera.is_active = false;
+            root.display = Display::None;
+            *drawn = None;
+        }
+        return;
+    }
+    if !camera.is_active {
+        camera.is_active = true;
+        root.display = Display::Flex;
+        if let RenderTarget::Image(target) = target {
+            let size = UVec2::new(
+                (WIDTH * SHARPNESS * ui.0).round() as u32,
+                (HEIGHT * SHARPNESS * ui.0).round() as u32,
+            );
+            if images.get(&target.handle).is_some_and(|i| i.size() != size) {
+                if let Some(mut image) = images.get_mut(&target.handle) {
+                    image.resize(Extent3d {
+                        width: size.x,
+                        height: size.y,
+                        depth_or_array_layers: 1,
+                    });
+                }
+            }
+        }
+    }
+    view.translation = map.middle.extend(0.0);
+    *projection = Projection::Orthographic(OrthographicProjection {
+        scaling_mode: ScalingMode::FixedVertical {
+            viewport_height: map.span,
+        },
+        ..OrthographicProjection::default_2d()
+    });
+    let per = map.span / HEIGHT;
+    let yaw = player.yaw() as f32;
+    for (&CarMark(scale), mut t) in &mut cars {
+        t.translation = flat(player.now.pos).extend(t.translation.z);
+        t.rotation = Quat::from_rotation_z(yaw);
+        t.scale = Vec3::splat(scale * CAR * per);
+    }
+    if *drawn == Some(nav.version) {
+        return;
+    }
+    *drawn = Some(nav.version);
+
+    let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
+    let mut shapes = Shapes::default();
+    if let Some(plan) = plan {
+        let mut points = vec![flat(plan.line.at(plan.done))];
+        let ahead = plan.line.s.iter().zip(&plan.line.points);
+        points.extend(
+            ahead
+                .filter(|(s, _)| **s > plan.done)
+                .map(|(_, &p)| flat(p)),
+        );
+        let half = ROUTE_WIDTH / 2.0 * per;
+        shapes.band(&points, half + 1.5 * per, 5.0, Color::srgb(0.02, 0.1, 0.25));
+        shapes.band(&points, half, 5.1, ROUTE);
+    }
+    line.0 = shapes
+        .into_mesh()
+        .map_or_else(Handle::default, |m| meshes.add(m));
+
+    let px = Val::Px;
+    commands
+        .entity(*pins)
+        .despawn_children()
+        .with_children(|pins| {
+            // North is up.
+            pins.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(WIDTH / 2.0 - 14.0),
+                    top: px(10.0),
+                    width: px(28.0),
+                    height: px(28.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(px(14.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.05, 0.05, 0.06, 0.9)),
+                children![(Text::new("N"), font(17.0, true), TextColor(LANDMARK))],
+            ));
+            if let Some(trip) = &nav.trip {
+                let at = map.project(flat(trip.point));
+                pins.spawn(dot(at, PIN * 0.8, GOAL, Color::WHITE));
+            }
+        });
+}
+
+/// A round pin `size` points across, centered on `at` in the frame.
+fn dot(at: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(at.x - size / 2.0),
+            top: Val::Px(at.y - size / 2.0),
+            width: Val::Px(size),
+            height: Val::Px(size),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(Val::Px(2.5)),
+            border_radius: BorderRadius::all(Val::Px(size / 2.0)),
+            ..default()
+        },
+        BorderColor::all(ring),
+        BackgroundColor(fill),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::places::tests::named_city;
+    use super::*;
+
+    #[test]
+    fn frames_the_car_and_the_landmarks_north_up() {
+        let (graph, tiles) = named_city();
+        let museum = ("Children's Discovery Museum", DVec2::ZERO);
+        let places = Places::build(&graph, &[], tiles, &[museum]);
+        let mut map = FullMap::default();
+        let (from, car) = (DVec2::new(300.0, 300.0), Vec2::new(300.0, -300.0));
+        map.open(&places, from, car, None);
+        assert!(map.open && map.span >= LEAST);
+        let frame = Vec2::new(WIDTH, HEIGHT);
+        let museum = places.list[places.landmarks(from)[0]].nearest(from).0;
+        for p in [car, Vec2::new(museum.x as f32, -museum.y as f32)] {
+            let at = map.project(p);
+            assert!(at.cmpgt(Vec2::ZERO).all() && at.cmplt(frame).all(), "{at}");
+        }
+        // North is up: a point north of the middle is straight above it.
+        let up = map.project(map.middle + Vec2::Y * 100.0) - frame / 2.0;
+        assert!(up.y < 0.0 && up.x.abs() < 1e-3, "{up}");
+    }
+}

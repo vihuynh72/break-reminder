@@ -1,15 +1,16 @@
-//! Navigation. `/` opens a search box over the game: type a street, a
-//! corner such as "1st and Santa Clara", a building, a park or a
-//! neighborhood, or pick a suggestion, and the quickest route there shows
-//! on the road ahead and on the mini-map, with the next turn over its
-//! intersection, across the top as it nears and above the map, and a beam
-//! of light over the place. Leaving the route plans a new one;
-//! Command-Delete ends it.
+//! Navigation. M opens a map of the whole area, and `/` opens a search box
+//! over the game: type a street, a corner such as "1st and Santa Clara", a
+//! building, a park or a neighborhood, or pick a suggestion. The quickest
+//! route there shows on the road ahead and on the mini-map, with the next
+//! turn over its intersection, across the top as it nears and above the
+//! map, and a beam of light over the place. Leaving the route plans a new
+//! one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
 
 mod guide;
+mod map;
 mod panel;
 pub mod places;
 mod prompt;
@@ -71,6 +72,7 @@ impl Plugin for GpsPlugin {
             .init_resource::<Nav>()
             .init_resource::<NextTurn>()
             .init_resource::<SearchBox>()
+            .init_resource::<map::FullMap>()
             .add_systems(
                 Startup,
                 (
@@ -79,9 +81,13 @@ impl Plugin for GpsPlugin {
                     beam_setup,
                     road::spawn,
                     prompt::spawn,
+                    map::spawn,
                 ),
             )
-            .add_systems(PreUpdate, search::keys.after(InputSystems))
+            .add_systems(
+                PreUpdate,
+                (search::keys, map::keys).chain().after(InputSystems),
+            )
             .add_systems(
                 Update,
                 (
@@ -93,6 +99,7 @@ impl Plugin for GpsPlugin {
                     search::show,
                     panel::show,
                     prompt::show,
+                    map::show,
                     beam,
                     road::band,
                     road::sign,
