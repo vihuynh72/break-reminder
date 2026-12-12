@@ -54,6 +54,8 @@ const TOP: f64 = 15.65;
 /// and how high its floor stands, level with the ledge along the front.
 const RECESS: f64 = 3.0;
 const LEDGE: f64 = 0.54;
+/// The paseo face's doors, in meters from its west corner.
+const DOOR_AT: [f64; 2] = [12.5, 24.0];
 /// The face toward the paseo, from its west corner to its north.
 const PASEO: [usize; 2] = [7, 8];
 /// How far the glass stands back behind the stucco round it.
@@ -246,7 +248,42 @@ fn paseo_front(kit: &mut Kit) {
     let f = &mut kit.fine;
     f.extrude(&wall(1.0, 9.0), 0.0, GROUND, TERRACOTTA, TERRACOTTA);
     f.extrude(&wall(9.0, length - 1.0), 0.3, GROUND - 0.4, GLASS, GLASS);
-    for u in [12.5, 24.0] {
+    // The glass as a storefront: dark mullions every 1.5 m but at the
+    // doors, a dark base along the floor and a transom over the doors.
+    let front = |u0: f64, u1: f64| {
+        [
+            at(u0, -RECESS + 0.12),
+            at(u1, -RECESS + 0.12),
+            at(u1, -RECESS + 0.18),
+            at(u0, -RECESS + 0.18),
+        ]
+        .map(|v| v.to_array())
+    };
+    f.extrude(&front(9.0, length - 1.0), 0.0, LEDGE + 0.35, RAILS, RAILS);
+    f.extrude(
+        &front(9.0, length - 1.0),
+        LEDGE + 2.85,
+        LEDGE + 2.95,
+        RAILS,
+        RAILS,
+    );
+    for p in stations(
+        &[at(9.0, 0.0).to_array(), at(length - 1.0, 0.0).to_array()],
+        1.5,
+    ) {
+        let u = (DVec2::from(p) - a).dot(along);
+        if DOOR_AT.iter().all(|&d| (u - d).abs() > 2.0) {
+            let q = at(u, -RECESS + 0.15).to_array();
+            f.extrude(
+                &rect(q, [0.06, 0.08], facing),
+                LEDGE,
+                GROUND - 0.4,
+                RAILS,
+                RAILS,
+            );
+        }
+    }
+    for u in DOOR_AT {
         door(kit, at(u, -RECESS), out, 3.0, LEDGE);
     }
     // The arcade's floor, up level with the ledge along the front, which is
@@ -268,7 +305,7 @@ fn paseo_front(kit: &mut Kit) {
         kit.solid(&ledge(u0, u1));
     }
     let f = &mut kit.fine;
-    for u in [12.5, 24.0] {
+    for u in DOOR_AT {
         for (k, v) in [1.6, 1.2, 0.8].into_iter().enumerate() {
             let rise = 0.18 * (k + 1) as f64;
             let step = rect(at(u, v).to_array(), [0.4, 4.0], facing);
