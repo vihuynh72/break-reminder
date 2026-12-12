@@ -72,8 +72,10 @@ const CHAIR: f64 = 0.7;
 /// The kinds of thing, each one mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    /// A paseo lamp: its lantern hangs toward its front.
+    /// A paseo lamp: its lantern hangs toward its front; its banner gold.
     Lantern,
+    /// A paseo lamp with a blue banner.
+    BlueLantern,
     Globe,
     Phone,
     Bollard,
@@ -92,8 +94,9 @@ pub enum Model {
     Cafe,
 }
 
-const MODELS: [Model; 12] = [
+const MODELS: [Model; 13] = [
     Model::Lantern,
+    Model::BlueLantern,
     Model::Globe,
     Model::Phone,
     Model::Bollard,
@@ -177,7 +180,7 @@ impl Model {
     /// The post that stops the car, m across, for those that do.
     fn post(self) -> Option<f64> {
         match self {
-            Model::Lantern | Model::Globe => Some(0.13),
+            Model::Lantern | Model::BlueLantern | Model::Globe => Some(0.13),
             Model::Phone => Some(0.13),
             Model::Bollard => Some(0.11),
             Model::Pylon => Some(0.3),
@@ -188,7 +191,7 @@ impl Model {
     /// How far from the camera it shows, m.
     fn shown(self) -> f32 {
         match self {
-            Model::Lantern | Model::Globe => 240.0,
+            Model::Lantern | Model::BlueLantern | Model::Globe => 240.0,
             Model::Phone => 170.0,
             _ => 110.0,
         }
@@ -197,18 +200,22 @@ impl Model {
 
 /// A row of paseo lamps: the line it follows, how far right of it the
 /// lamps stand (left when less than 0), m, and their spacing, m. Their
-/// lanterns hang toward the line's left side when `left`, else its right.
+/// lanterns hang toward the line's left side when `left`, else its right;
+/// `lamp` is the lamp with the mall's banner.
 struct Row {
     path: &'static [[f64; 2]],
     out: f64,
     spacing: f64,
     left: bool,
+    lamp: Model,
 }
 
 /// Paseo de San Carlos's main walk, west to east in two pieces, lamps on
-/// the lawn by its south edge, clear of the gates and the fountain; and the
-/// two edges of Paseo de César Chávez's plaza, north to south, lamps by
-/// the palms just inside it, lanterns over the plaza.
+/// the lawn by its south edge, clear of the gates and the fountain, with
+/// gold banners as in the 2010 and 2012 photographs; and the two edges of
+/// Paseo de César Chávez's plaza, north to south, lamps by the palms just
+/// inside it, lanterns over the plaza, with the blue banners of the 2020
+/// photographs.
 const ROWS: &[Row] = &[
     Row {
         path: &[
@@ -224,6 +231,7 @@ const ROWS: &[Row] = &[
         out: 3.6,
         spacing: 12.0,
         left: true,
+        lamp: Model::Lantern,
     },
     Row {
         path: &[
@@ -236,6 +244,7 @@ const ROWS: &[Row] = &[
         out: 3.6,
         spacing: 12.0,
         left: true,
+        lamp: Model::Lantern,
     },
     Row {
         path: &[
@@ -247,6 +256,7 @@ const ROWS: &[Row] = &[
         out: -1.5,
         spacing: 14.0,
         left: true,
+        lamp: Model::BlueLantern,
     },
     Row {
         path: &[
@@ -259,6 +269,7 @@ const ROWS: &[Row] = &[
         out: 1.5,
         spacing: 14.0,
         left: false,
+        lamp: Model::BlueLantern,
     },
 ];
 
@@ -315,7 +326,7 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
         for (at, along) in stations_along(row.path, row.spacing) {
             let p = DVec2::from(at) + dir(along + 90.0) * row.out;
             let facing = along + if row.left { -90.0 } else { 90.0 };
-            f(Model::Lantern, p, facing);
+            f(row.lamp, p, facing);
         }
     }
     // The first station of a spacing twice as long stands that far along.
@@ -619,7 +630,8 @@ impl Meshes {
 fn model(m: Model) -> Geometry {
     let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
     match m {
-        Model::Lantern => lantern(&mut kit),
+        Model::Lantern => lantern(&mut kit, [GOLD, BLUE, PALE]),
+        Model::BlueLantern => lantern(&mut kit, [BLUE, PALE, GOLD]),
         Model::Globe => globe(&mut kit),
         Model::Phone => phone(&mut kit),
         Model::Bollard => kit.body.cylinder([0.0, 0.0], 0.11, 0.0, 0.95, IRON, IRON),
@@ -657,8 +669,9 @@ fn model(m: Model) -> Geometry {
 }
 
 /// A black fluted post with a bell lantern on an arm to the north and a
-/// gold banner with blue and white discs on brackets to the south.
-fn lantern(kit: &mut Kit) {
+/// banner on brackets to the south: `cloth` with discs of `ink` and
+/// `light` on it.
+fn lantern(kit: &mut Kit, [cloth_ink, ink, light]: [Finish; 3]) {
     let s = &mut kit.body;
     s.frustum([0.0, 0.0], [0.17, 0.12], [0.0, 0.25], 12, [IRON, IRON]);
     s.frustum([0.0, 0.0], [0.12, 0.085], [0.25, 1.1], 12, [IRON, IRON]);
@@ -676,13 +689,13 @@ fn lantern(kit: &mut Kit) {
     // The banner hangs across the walk, seen from along it.
     let middle = [0.0, 0.0, 0.38];
     let cloth = [[-0.28, 3.1], [0.28, 3.1], [0.28, 4.3], [-0.28, 4.3]];
-    f.upright(&cloth, middle, 90.0, 0.02, GOLD);
-    for (u, v, r, ink) in [
-        (0.12, 4.08, 0.1, BLUE),
-        (0.0, 3.7, 0.15, PALE),
-        (-0.13, 3.3, 0.09, BLUE),
+    f.upright(&cloth, middle, 90.0, 0.02, cloth_ink);
+    for (u, v, r, disc) in [
+        (0.12, 4.08, 0.1, ink),
+        (0.0, 3.7, 0.15, light),
+        (-0.13, 3.3, 0.09, ink),
     ] {
-        f.disc([0.0, v, 0.38 - u], 90.0, r, 0.03, ink);
+        f.disc([0.0, v, 0.38 - u], 90.0, r, 0.03, disc);
     }
 }
 
@@ -957,7 +970,7 @@ mod tests {
     fn paseo_lamps_stand_in_rows() {
         let mut lamps = Vec::new();
         each(&[], |m, at, _| {
-            if m == Model::Lantern {
+            if matches!(m, Model::Lantern | Model::BlueLantern) {
                 lamps.push(at);
             }
         });
