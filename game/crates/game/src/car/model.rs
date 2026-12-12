@@ -80,6 +80,7 @@ pub fn build(
         .observe(tag)
         .observe(cockpit::tag)
         .observe(lights::tag)
+        .observe(lights::popups)
         .observe(paint::tag)
         .observe(glass::tag)
         .observe(mirrors::fit);
@@ -300,6 +301,13 @@ mod tests {
                 assert!(out >= 0.0, "{id}: glass at {a} faces the driver");
             }
 
+            for name in ["popup_left", "popup_right"] {
+                let open = node(name).map(|p| p["extras"]["open_deg"].as_f64());
+                assert!(
+                    open.is_none_or(|o| o > Some(0.0)),
+                    "{id}: {name} has no open_deg"
+                );
+            }
             for name in ["needle_tach", "needle_speed", "needle_boost"] {
                 let Some(needle) = node(name) else { continue };
                 let dial = &needle["extras"];

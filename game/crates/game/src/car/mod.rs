@@ -93,6 +93,7 @@ impl Plugin for CarPlugin {
                     cockpit::view,
                     cockpit::show_gear,
                     lights::glow,
+                    lights::raise,
                 ),
             )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));

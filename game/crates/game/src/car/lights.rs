@@ -4,7 +4,11 @@
 
 use super::Player;
 use crate::input::Switches;
-use bevy::{gltf::GltfMaterialName, prelude::*, world_serialization::WorldInstanceReady};
+use bevy::{
+    gltf::{GltfExtras, GltfMaterialName},
+    prelude::*,
+    world_serialization::WorldInstanceReady,
+};
 
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 pub enum Lamp {
@@ -50,6 +54,67 @@ pub fn tag(
         commands
             .entity(lens)
             .insert((lamp, MeshMaterial3d(materials.add(own))));
+    }
+}
+
+/// A pop-up headlamp: the `popup_left` or `popup_right` node, which turns
+/// about its local x from its rest by its `open_deg` while the headlights
+/// are on, and back when they go off; `share` is how far open it is.
+#[derive(Component)]
+pub struct Popup {
+    rest: Quat,
+    open: f32,
+    share: f32,
+}
+
+/// Seconds a pop-up headlamp takes to rise or fall.
+const POPUP_TIME: f32 = 0.7;
+
+pub fn popups(
+    ready: On<WorldInstanceReady>,
+    children: Query<&Children>,
+    nodes: Query<(&Name, &Transform, Option<&GltfExtras>)>,
+    mut commands: Commands,
+) {
+    for node in children.iter_descendants(ready.entity) {
+        let Ok((name, at, extras)) = nodes.get(node) else {
+            continue;
+        };
+        if !matches!(name.as_str(), "popup_left" | "popup_right") {
+            continue;
+        }
+        let extras: serde_json::Value = extras
+            .and_then(|e| serde_json::from_str(&e.value).ok())
+            .unwrap_or_default();
+        let open = extras["open_deg"].as_f64().unwrap_or_default() as f32;
+        commands.entity(node).insert(Popup {
+            rest: at.rotation,
+            open: open.to_radians(),
+            share: 0.0,
+        });
+    }
+}
+
+/// How far a pop-up `open` rad wide has turned at `share` of its way,
+/// easing in and out like a motor.
+fn popup_angle(open: f32, share: f32) -> f32 {
+    let s = share.clamp(0.0, 1.0);
+    open * s * s * (3.0 - 2.0 * s)
+}
+
+pub fn raise(
+    time: Res<Time>,
+    switches: Res<Switches>,
+    mut popups: Query<(&mut Popup, &mut Transform)>,
+) {
+    let step = time.delta_secs() / POPUP_TIME;
+    for (mut popup, mut transform) in &mut popups {
+        let goal = f32::from(u8::from(switches.headlights));
+        let share = popup.share + (goal - popup.share).clamp(-step, step);
+        if share != popup.share {
+            popup.share = share;
+            transform.rotation = popup.rest * Quat::from_rotation_x(popup_angle(popup.open, share));
+        }
     }
 }
 
@@ -105,6 +170,15 @@ pub fn glow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups_ease_open_and_shut() {
+        let open = 60f32.to_radians();
+        assert_eq!(popup_angle(open, 0.0), 0.0);
+        assert!((popup_angle(open, 1.0) - open).abs() < 1e-6);
+        assert!((popup_angle(open, 0.5) - open / 2.0).abs() < 1e-6);
+        assert!(popup_angle(open, 0.1) < open * 0.1);
+    }
 
     #[test]
     fn signals_flash_from_the_moment_they_are_switched_on() {
