@@ -107,6 +107,10 @@ pub enum Pattern {
     /// Stucco or render, mottled and grained; uv.x in 3 m bays, uv.y in
     /// meters up, as walls have them.
     Stucco = 8,
+    /// Woven awning canvas; uv in meters along and down it.
+    Canvas = 9,
+    /// Canvas striped with white every 0.3 m along it.
+    Stripes = 10,
 }
 
 /// The vertex color that tells the shader about a surface of a building of

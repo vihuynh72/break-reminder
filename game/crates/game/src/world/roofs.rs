@@ -434,9 +434,15 @@ fn clearance(outline: &[DVec2], p: DVec2) -> f64 {
         .fold(f64::MAX, f64::min)
 }
 
-/// A box standing on `bottom` over four corners given counter-clockwise
-/// seen from above, with its sides and top.
-fn block(geometry: &mut Geometry, corners: &[DVec2; 4], bottom: f64, top: f64, color: Color) {
+/// A box standing on `bottom` over four corners in either winding, with
+/// its sides and top.
+pub(super) fn block(
+    geometry: &mut Geometry,
+    corners: &[DVec2; 4],
+    bottom: f64,
+    top: f64,
+    color: Color,
+) {
     let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
     let rise = (top - bottom) as f32;
     let mut corners = *corners;
