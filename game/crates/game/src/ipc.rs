@@ -163,15 +163,23 @@ fn rest_when_loaded(
 /// Exits the process as soon as anything asks to. Bevy's own teardown can
 /// deadlock on macOS: the main thread waits for the render thread, which waits
 /// for the main thread to release the window.
-pub fn exit_on_request(mut exits: MessageReader<AppExit>) {
+pub fn exit_on_request(mut exits: MessageReader<AppExit>, args: Res<Args>) {
     if let Some(exit) = exits.read().last() {
         send(&FromGame::Exiting);
+        let late = crate::startup::LATE_PIPELINES.load(Relaxed);
         std::process::exit(match exit {
+            AppExit::Success if args.strict && late > 0 => {
+                error!("{late} pipelines were made after ready");
+                STRICT_FAILED
+            }
             AppExit::Success => 0,
             AppExit::Error(code) => i32::from(code.get()),
         });
     }
 }
+
+/// The exit code of a `--strict` run that made pipelines after `ready`.
+pub const STRICT_FAILED: i32 = 9;
 
 fn sky_kept(kept: Option<Res<crate::world::sky::KeptSky>>) {
     if kept.is_some() {
