@@ -109,7 +109,7 @@ fn pool_side(kit: &mut Kit) {
     }
     let [x, z] = at(GYM_BOX[1][0] + 0.05, -14.0);
     kit.signature
-        .letters([x, 12.2, z], ACROSS, "SPARTANS", 2.4, INK);
+        .letters([x, 12.9, z], ACROSS, "SPARTANS", 2.4, INK);
 }
 
 /// Glass doors `width` m wide in the wall at `[u, v]` facing `facing`, a
@@ -168,7 +168,7 @@ const MAIN: [[f64; 2]; 15] = [
     [53.9, -41.8],
 ];
 /// The gym, standing back from the soffit's edge, with three courts.
-const GYM_BOX: [[f64; 2]; 4] = [[-25.0, -36.0], [48.0, -36.0], [48.0, 8.0], [-25.0, 8.0]];
+const GYM_BOX: [[f64; 2]; 4] = [[-25.0, -36.0], [52.0, -36.0], [52.0, 8.0], [-25.0, 8.0]];
 /// The wing on Paseo de César Chávez, its upper floors standing out over
 /// the ground floor.
 const WING: [[f64; 2]; 4] = [[-58.4, -12.0], [-34.0, -12.0], [-34.0, 43.7], [-58.7, 43.7]];
