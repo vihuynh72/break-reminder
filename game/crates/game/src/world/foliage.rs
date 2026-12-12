@@ -310,7 +310,7 @@ fn noise_bark(w: usize, h: usize, seed: u64, rgb: [f32; 3]) -> Canvas {
             let crack = (ridge * 2.2).min(1.0);
             let fine = noise(fx / 4.0, fy / 8.0, (cells(w, 4), cells(h, 8)), seed + 1);
             let patch = noise(fx / 32.0, fy / 64.0, (cells(w, 32), cells(h, 64)), seed + 2);
-            let v = (0.35 + 0.65 * crack) * (0.8 + 0.4 * fine) * (0.85 + 0.3 * patch);
+            let v = (0.6 + 0.4 * crack) * (0.86 + 0.28 * fine) * (0.88 + 0.24 * patch);
             let p = &mut c.px[y * w + x];
             *p = [rgb[0] * v, rgb[1] * v, rgb[2] * v, 1.0];
         }
