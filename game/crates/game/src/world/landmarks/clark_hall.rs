@@ -28,9 +28,15 @@ pub const CLARK_HALL: Landmark = Landmark {
     build,
 };
 
-/// Board-formed concrete, and the same in the shade of the window bays.
-/// Painted cooler than it is, as the warm sun turns it beige.
-const CONCRETE: Finish = Finish::Paint(0xCACAC6, 0.9, 0.0);
+/// Board-formed concrete in the panels of its forms, and the same in the
+/// shade of the window bays. Painted cooler than it is, as the warm sun
+/// turns it beige.
+const CONCRETE: Finish = Finish::Panels {
+    rgb: 0xCACAC6,
+    size: [2.4, 1.2],
+    joint: 0.015,
+    tone: 0.15,
+};
 const LEDGE: Finish = Finish::Paint(0xC2C2BE, 0.9, 0.0);
 /// Glass that gives back the sky, in light aluminium frames, onto the
 /// student services' offices, and on the towers onto their stairs.
@@ -63,6 +69,8 @@ const DOORS: Finish = Finish::Glass {
     ground: FLOOR as f32,
 };
 const DOOR: Finish = Finish::Paint(0x5A5E60, 0.5, 0.4);
+/// The dark of a slot sunk in the concrete.
+const SHADE: Finish = Finish::Paint(0x3A3A38, 0.9, 0.0);
 
 /// The campus grid toward 10th Street, and toward San Salvador Street.
 const ALONG: f64 = 58.6;
@@ -134,8 +142,10 @@ fn bodies(kit: &mut Kit) {
 }
 
 /// The blank stair towers: two at each end, two on the north face and one
-/// at the south-west corner, each rising past the roof beside it, with a
-/// small window high on its outer face, `out` as [u, v].
+/// at the south-west corner, each rising past the roof beside it, its
+/// corners cut, with a small window high on its outer face, `out` as [u,
+/// v], a dark slot under its coping, and a pair of steel doors at its foot
+/// under a lamp.
 fn towers(kit: &mut Kit) {
     for (u, v, top, out) in [
         ([-42.6, -35.4], [-18.4, -10.1], WEST + 2.0, [-1.0, 0.0]),
@@ -146,7 +156,7 @@ fn towers(kit: &mut Kit) {
         ([36.5, 44.6], [-17.5, -9.4], EAST + 2.0, [1.0, 0.0]),
         ([36.5, 44.3], [5.0, 13.1], EAST + 2.0, [1.0, 0.0]),
     ] {
-        let outline = block(u, v);
+        let outline = chamfered(u, v, 0.9);
         kit.body.extrude(&outline, 0.0, top, CONCRETE, ROOF);
         kit.solid(&outline);
         let (mu, mv) = ((u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0);
@@ -156,9 +166,40 @@ fn towers(kit: &mut Kit) {
         let pane = rect(face, [0.9, 0.08], facing + 90.0);
         kit.fine
             .extrude(&pane, top - 4.2, top - 3.3, STAIR_GLASS, STAIR_GLASS);
-        let cap = block([u[0] - 0.15, u[1] + 0.15], [v[0] - 0.15, v[1] + 0.15]);
+        let cap = chamfered([u[0] - 0.15, u[1] + 0.15], [v[0] - 0.15, v[1] + 0.15], 1.0);
         kit.fine.extrude(&cap, top - 0.35, top, CONCRETE, ROOF);
+        let slot = rect(face, [1.8, 0.1], facing + 90.0);
+        kit.fine
+            .extrude(&slot, top - 1.25, top - 0.75, SHADE, SHADE);
+        let [x, z] = face;
+        let out = dir(facing) * 0.06;
+        kit.fine.doors(
+            [x + out.x, 0.0, z + out.y],
+            facing,
+            [1.8, 2.2],
+            [BRONZE, DOOR],
+        );
+        let lamp = dir(facing + 90.0) * 1.3 + dir(facing) * 0.1;
+        let lamp = rect([x + lamp.x, z + lamp.y], [0.18, 0.25], facing);
+        kit.fine.extrude(&lamp, 2.55, 2.85, WHITE, WHITE);
     }
+}
+
+/// The rectangle over `u` and `v`, each [from, to], with its corners cut
+/// `cut` m back.
+fn chamfered([u0, u1]: [f64; 2], [v0, v1]: [f64; 2], cut: f64) -> Vec<[f64; 2]> {
+    [
+        [u0 + cut, v0],
+        [u1 - cut, v0],
+        [u1, v0 + cut],
+        [u1, v1 - cut],
+        [u1 - cut, v1],
+        [u0 + cut, v1],
+        [u0, v1 - cut],
+        [u0, v0 + cut],
+    ]
+    .map(|[u, v]| at(u, v))
+    .to_vec()
 }
 
 /// A strip `depth` m out from a face: along `run` in u at `v` (a long
@@ -173,6 +214,24 @@ fn strip(run: [f64; 2], across: f64, long: bool, out: f64, depth: f64) -> Vec<[f
     } else {
         block(span, run)
     }
+}
+
+/// The point at the start of `run` just proud of the glass on the face at
+/// `across` (see [`strip`]), and the way the face looks.
+fn glass_plane(start: f64, across: f64, long: bool, out: f64) -> ([f64; 3], f64) {
+    let front = across + out * 0.09;
+    let [x, z] = if long {
+        at(start, front)
+    } else {
+        at(front, start)
+    };
+    let facing = match (long, out > 0.0) {
+        (true, true) => SOUTH,
+        (true, false) => NORTH,
+        (false, true) => ALONG,
+        (false, false) => ALONG + 180.0,
+    };
+    ([x, 0.0, z], facing)
 }
 
 /// Ribbon windows over a concrete ledge on every floor of the long faces
@@ -193,16 +252,28 @@ fn windows(kit: &mut Kit) {
             } else {
                 (y + 0.9, y + 3.0)
             };
-            let glass = strip(run, across, long, out, 0.05);
+            let glass = strip(run, across, long, out, 0.07);
             f.extrude(&glass, sill, head, GLASS, GLASS);
             // A light frame along the head and mullions every 2.4 m.
             let frame = strip(run, across, long, out, 0.09);
             f.extrude(&frame, head - 0.1, head, FRAME, FRAME);
             let bays = ((run[1] - run[0]) / 2.4).round().max(1.0) as usize;
-            for j in 0..=bays {
-                let s = run[0] + (run[1] - run[0]) * j as f64 / bays as f64;
-                let mullion = strip([s - 0.05, s + 0.05], across, long, out, 0.09);
-                f.extrude(&mullion, sill, head, FRAME, FRAME);
+            let stations = (0..=bays).map(|j| run[0] + (run[1] - run[0]) * j as f64 / bays as f64);
+            if k == 0 {
+                for s in stations {
+                    let mullion = strip([s - 0.05, s + 0.05], across, long, out, 0.09);
+                    f.extrude(&mullion, sill, head, FRAME, FRAME);
+                }
+            } else {
+                // Above the walks, flat on the glass.
+                let (face, facing) = glass_plane(run[0], across, long, out);
+                let lines: Vec<[[f64; 2]; 2]> = stations
+                    .map(|s| {
+                        let u = (s - run[0]) * if long == (out > 0.0) { 1.0 } else { -1.0 };
+                        [[u, sill], [u, head]]
+                    })
+                    .collect();
+                f.strokes(face, facing, &lines, 0.1, FRAME);
             }
             if k > 0 {
                 // The concrete planter ledge each floor's glass rises from.
