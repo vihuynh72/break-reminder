@@ -19,7 +19,7 @@ game's bundle). Its order is the order the player sees.
 {
   "id": "coupe90",
   "name": "Supero 3.0",
-  "voice": "twin_turbo_six",
+  "voice": "six-twin-turbo-90s",
   "paints": [
     { "name": "Red", "color": "#8a0a0a" },
     { "name": "Silver", "color": "#a7aaad" }
@@ -30,9 +30,9 @@ game's bundle). Its order is the order the player sees.
 - `id`: lower case letters and digits, the same as the folder, the model's
   file name and the spec's `id`.
 - `name`: the invented name the player sees.
-- `voice`: the name of the engine's sound in `game/crates/game/src/sound/`.
-  Until that voice exists, name the engine plainly (`na_v6`,
-  `twin_turbo_six`, `na_four`); the sound side picks it up by that name.
+- `voice`: the name of one of the engine voices in `VOICES` in
+  `game/crates/game/src/sound/engine.rs`, such as `six-twin-turbo-90s`,
+  `v6-mid`, `six-twin-turbo-awd` or `four-roadster`; a test checks it.
 - `paints`: the body colors the player can choose, the first being the
   default, as sRGB hex. The model's own `paint` color is only for Blender.
 - `fixture: true` marks a test car the player never sees.

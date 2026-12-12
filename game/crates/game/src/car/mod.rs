@@ -660,6 +660,15 @@ mod tests {
     }
 
     #[test]
+    fn every_car_names_an_engine_voice() {
+        use crate::sound::engine::VOICES;
+        for car in cars::catalogue() {
+            let found = VOICES.iter().any(|v| v.name == car.voice);
+            assert!(found, "{}: no engine voice {}", car.id, car.voice);
+        }
+    }
+
+    #[test]
     fn the_apps_car_wins_once_and_a_choice_in_the_game_stands() {
         let mut player = Player::new(DVec3::ZERO, 0.0);
         let mut s = GameSettings {

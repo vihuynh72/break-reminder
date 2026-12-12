@@ -6,7 +6,7 @@
 //! horn or a hit with `SoundCue`.
 
 mod dsp;
-mod engine;
+pub(crate) mod engine;
 mod knock;
 mod playhead;
 #[cfg(test)]
@@ -139,10 +139,10 @@ fn start(world: &mut World) {
     }
     // Room for the steps of a long stall and their cues.
     let (tx, rx) = sync_channel(512);
-    let spec = &world.resource::<Player>().spec;
-    // A car picks its voice by name; until the catalogue names one, its id
-    // stands in and the first car's voice answers.
-    let engine = engine::voice(spec.id);
+    let player = world.resource::<Player>();
+    let spec = &player.spec;
+    // A car picks its voice by the name in its catalogue entry.
+    let engine = engine::voice(&player.entry.voice);
     let voice = Voice {
         synth: Synth::new(spec.engine.redline_rpm as f32, engine),
         rx,
