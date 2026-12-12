@@ -5,6 +5,7 @@ mod buildings;
 pub mod campus;
 pub mod demo;
 mod facade;
+mod fronts;
 mod landcover;
 pub mod landmarks;
 mod markings;
@@ -309,8 +310,9 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     markings::build(&mut paint, graph, segments);
     add(Part::Marking, paint);
     let mut walls = Geometry::new(middle);
-    buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
+    let fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
+    add(Part::Detail, fine);
     landmarks::build(tile, middle, &mut add);
     campus::build(tile, middle, &mut add);
     BuiltTile {

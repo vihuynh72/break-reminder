@@ -3,6 +3,7 @@
 //! with windows laid out in meters (see `facade`).
 
 use super::facade::{tag, with_bay, Surface};
+use super::fronts::{self, Front};
 use super::landmarks;
 use super::roofs::{self, Flat, Frame, Pitched};
 use super::Geometry;
@@ -177,8 +178,15 @@ impl Style {
 }
 
 /// Adds the buildings of the tile at `corner`, standing on its `ground`,
-/// but for those a landmark stands in for.
-pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGrid, corner: DVec3) {
+/// but for those a landmark stands in for, and returns their lettering,
+/// which shows only near the camera.
+pub fn build(
+    geometry: &mut Geometry,
+    buildings: &[Building],
+    ground: &HeightGrid,
+    corner: DVec3,
+) -> Geometry {
+    let mut fine = Geometry::new(geometry.corner);
     let mut drawn = HashSet::new();
     let mut outlines = Vec::new();
     let replaced = landmarks::replaced(buildings);
@@ -239,7 +247,7 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
                     color: tag(id, hash, surface),
                     plain: tag(id, hash, Surface::Plain),
                 };
-                walls(
+                let runs = walls(
                     geometry,
                     outline,
                     &wall,
@@ -253,6 +261,16 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
                     tag(id, hash, Surface::Roof),
                     tag(id, hash, Surface::Plain),
                 );
+                let front = Front {
+                    outline,
+                    runs: &runs,
+                    kind,
+                    hash,
+                    base,
+                    ground,
+                    top: roof.eave - base,
+                };
+                fronts::build(geometry, &mut fine, &front);
             }
             None => {
                 let parapet = style.parapet.min(height * 0.2);
@@ -270,7 +288,7 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
                     color: tag(id, hash, surface),
                     plain: tag(id, hash, Surface::Plain),
                 };
-                walls(geometry, outline, &wall, |_| top, |_, _| Vec::new());
+                let runs = walls(geometry, outline, &wall, |_| top, |_, _| Vec::new());
                 let units = match kind {
                     Kind::House | Kind::Shed | Kind::Garage => 0,
                     _ if area < 150.0 => 0,
@@ -286,9 +304,20 @@ pub fn build(geometry: &mut Geometry, buildings: &[Building], ground: &HeightGri
                     units,
                     penthouse,
                 );
+                let front = Front {
+                    outline,
+                    runs: &runs,
+                    kind,
+                    hash,
+                    base,
+                    ground,
+                    top: height,
+                };
+                fronts::build(geometry, &mut fine, &front);
             }
         }
     }
+    fine
 }
 
 /// A pitched roof for houses and other small low buildings: hipped when the

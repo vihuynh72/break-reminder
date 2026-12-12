@@ -47,6 +47,8 @@ const PAINT: i32 = 5;
 const SLATS: i32 = 6;
 const TILE: i32 = 7;
 const STUCCO: i32 = 8;
+const CANVAS: i32 = 9;
+const STRIPES: i32 = 10;
 
 // Rooms behind glass.
 const HOME: u32 = 0u;
@@ -1076,6 +1078,14 @@ fn slats(blade: Look, v: f32, dv: f32) -> Look {
     return blend(blade, glass, mix(0.3, gap, near));
 }
 
+// Awning canvas: woven and a little mottled. uv in
+// meters along the awning and down its slope.
+fn canvas(color: vec3<f32>, uv: vec2<f32>, dv: f32) -> Look {
+    let fine = 1.0 - smoothstep(0.01, 0.04, dv);
+    let weave = 1.0 - 0.05 * fine * step(0.5, fract(uv.x / 0.02));
+    return matte(color * weave * (0.92 + 0.08 * noise(uv * 2.0, 3u)), 0.95);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -1106,6 +1116,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if surface == STUCCO {
         let p = vec2(in.uv.x * 3.0, in.uv.y);
         look = stucco(paint(in.color.r, 0.0, 0.0).color, p, id, dv);
+    } else if surface == CANVAS {
+        look = canvas(paint(in.color.r, 0.0, 0.0).color, in.uv, dv);
+    } else if surface == STRIPES {
+        let c = paint(in.color.r, 0.0, 0.0).color;
+        let stripe = span(fract(in.uv.x / 0.6), 0.5, 1.0, max(du / 0.6, 1e-3));
+        look = canvas(mix(c, srgb(vec3(0.92, 0.91, 0.87)), stripe), in.uv, dv);
     } else if surface == PLAIN {
         let kind = id / 256u;
         let s = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
