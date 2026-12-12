@@ -211,8 +211,12 @@ def build():
         box("column", (-0.32, 0.30, 0.80), (-0.28, 0.52, 0.84), M["trim"]),
         tach, speed,
     ])
-    glass = box("glass", (-0.56, 0.60, 0.93), (0.56, 0.62, 1.06), M["glass"])
-    glass.data.name = "glass"
+    # One pane, its front face outward, as the game draws glass.
+    me = bpy.data.meshes.new("glass")
+    me.from_pydata([(-0.56, 0.61, 0.93), (-0.56, 0.61, 1.06), (0.56, 0.61, 1.06), (0.56, 0.61, 0.93)], [],
+                   [(0, 1, 2, 3)])
+    me.materials.append(M["glass"])
+    link(bpy.data.objects.new("glass", me))
     steering_wheel(M)
     lamps = {
         "lights_head": [box("lamp", (sx * 0.48, 1.80, 0.50), (sx * 0.30, 1.81, 0.60), M["head"]) for sx in (-1, 1)],

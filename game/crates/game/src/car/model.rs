@@ -184,30 +184,51 @@ mod tests {
     }
 
     /// Each mesh node's name and vertices, in the model's frame.
-    fn vertices(json: &Value, bin: &[u8]) -> Vec<(String, Vec<Vec3>)> {
+    /// Each mesh's node name, material name and triangles, corners in the
+    /// model's frame in the order that makes their front face.
+    fn triangles(json: &Value, bin: &[u8]) -> Vec<(String, String, Vec<[Vec3; 3]>)> {
         let at = |v: &Value| v.as_u64().unwrap_or(0) as usize;
-        let nodes = json["nodes"].as_array().unwrap();
-        let meshes = nodes.iter().filter(|n| n.get("mesh").is_some());
-        meshes
-            .map(|node| {
-                let place = transform(node);
-                let mut out = Vec::new();
-                for p in json["meshes"][at(&node["mesh"])]["primitives"]
-                    .as_array()
-                    .unwrap()
-                {
-                    let accessor = &json["accessors"][at(&p["attributes"]["POSITION"])];
-                    let view = &json["bufferViews"][at(&accessor["bufferView"])];
-                    let start = at(&view["byteOffset"]) + at(&accessor["byteOffset"]);
-                    for v in bin[start..].chunks_exact(12).take(at(&accessor["count"])) {
-                        let f =
-                            |k: usize| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().unwrap());
-                        out.push(place.transform_point(Vec3::new(f(0), f(1), f(2))));
-                    }
-                }
-                (node["name"].as_str().unwrap_or_default().to_string(), out)
-            })
-            .collect()
+        let data = |accessor: &Value| {
+            let view = &json["bufferViews"][at(&accessor["bufferView"])];
+            &bin[at(&view["byteOffset"]) + at(&accessor["byteOffset"])..]
+        };
+        let mut out = Vec::new();
+        for node in json["nodes"].as_array().unwrap() {
+            let Some(mesh) = node.get("mesh") else {
+                continue;
+            };
+            let place = transform(node);
+            for p in json["meshes"][at(mesh)]["primitives"].as_array().unwrap() {
+                let positions = &json["accessors"][at(&p["attributes"]["POSITION"])];
+                let f = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+                let corners: Vec<Vec3> = data(positions)
+                    .chunks_exact(12)
+                    .take(at(&positions["count"]))
+                    .map(|v| place.transform_point(Vec3::new(f(&v[..4]), f(&v[4..8]), f(&v[8..]))))
+                    .collect();
+                let indices = &json["accessors"][at(&p["indices"])];
+                let wide = indices["componentType"] == 5125;
+                let index: Vec<usize> = data(indices)
+                    .chunks_exact(if wide { 4 } else { 2 })
+                    .take(at(&indices["count"]))
+                    .map(|b| match b.len() {
+                        4 => u32::from_le_bytes(b.try_into().unwrap()) as usize,
+                        _ => usize::from(u16::from_le_bytes(b.try_into().unwrap())),
+                    })
+                    .collect();
+                let tris = index
+                    .chunks_exact(3)
+                    .map(|t| [corners[t[0]], corners[t[1]], corners[t[2]]])
+                    .collect();
+                let material = json["materials"][at(&p["material"])]["name"].as_str();
+                out.push((
+                    node["name"].as_str().unwrap_or_default().to_string(),
+                    material.unwrap_or_default().to_string(),
+                    tris,
+                ));
+            }
+        }
+        out
     }
 
     #[test]
@@ -261,14 +282,22 @@ mod tests {
                 eye.cmpgt(lo).all() && eye.cmplt(hi).all(),
                 "{id}: eye out of its room"
             );
-            for (name, points) in vertices(&json, &bin) {
-                for v in points {
+            let meshes = triangles(&json, &bin);
+            for (name, _, tris) in &meshes {
+                for &v in tris.iter().flatten() {
                     let gap = (lo - v).max(v - hi).max(Vec3::ZERO).length();
                     assert!(
                         gap > 0.05,
                         "{id}: {name} at {v} is {gap} m from the head room"
                     );
                 }
+            }
+            // Glass is drawn from outside on its front faces and from inside
+            // on its back faces, so every pane must face away from the eye.
+            let glass = meshes.iter().filter(|(_, material, _)| material == "glass");
+            for [a, b, c] in glass.flat_map(|(_, _, tris)| tris) {
+                let out = (b - a).cross(c - a).dot((a + b + c) / 3.0 - eye);
+                assert!(out >= 0.0, "{id}: glass at {a} faces the driver");
             }
 
             for name in ["needle_tach", "needle_speed", "needle_boost"] {
