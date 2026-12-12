@@ -141,8 +141,9 @@ fn shrub(kind: TreeKind) -> bool {
 /// building, so a tree in its courtyard stands (see
 /// [`super::landmarks::solids`]). Others stand
 /// close to a wall with a crown wider than the room they have, which would
-/// show through the wall with no trunk below it: those crowns are cut back
-/// to the wall, as pruning does. Shrubs are planted against walls, which
+/// show through the wall with no trunk below it: those crowns grow away
+/// from the wall, as trees by walls do, by up to a third of their width,
+/// and are cut back to it beyond that, as pruning does. Shrubs are planted against walls, which
 /// hide what of them reaches in, so all of them stand as recorded.
 pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
     const WALL: f64 = 0.5;
@@ -166,7 +167,7 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
             continue;
         }
         let p = DVec2::new(tree.pos.x, tree.pos.z);
-        let mut room = f64::INFINITY;
+        let (mut room, mut away) = (f64::INFINITY, DVec2::ZERO);
         for (f, &(lo, hi)) in walls.iter().zip(&boxes) {
             if !(p.cmpge(lo - near).all() && p.cmple(hi + near).all()) {
                 continue;
@@ -177,14 +178,25 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
             for k in 0..f.len() {
                 let (a, b) = (f[k], f[(k + 1) % f.len()]);
                 let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
-                room = room.min(p.distance(a + (b - a) * t));
+                let on = a + (b - a) * t;
+                if p.distance(on) < room {
+                    (room, away) = (p.distance(on), (p - on).normalize_or_zero());
+                }
             }
         }
         if room < WALL {
             continue;
         }
         let mut plant = Plant::new(tree, corner);
-        plant.crown = plant.crown.min(room as f32 / REACH).max(1.5);
+        // shortcut: it grows away from the nearest wall only, so a crown in
+        // a narrow gap may still reach the wall behind; fine on the campus.
+        let shift = (plant.crown * REACH - room as f32).clamp(0.0, plant.crown / 3.0);
+        if !plant.shape.is_palm() {
+            plant.shift = away.as_vec2() * shift;
+            plant.crown = plant.crown.min((room as f32 + shift) / REACH).max(1.5);
+        } else {
+            plant.crown = plant.crown.min(room as f32 / REACH).max(1.5);
+        }
         plants.push(plant);
     }
     plants
@@ -198,6 +210,8 @@ pub struct Plant {
     pub crown: f32,
     pub shape: Shape,
     pub seed: u64,
+    /// How far its crown stands off its trunk, away from a wall, `[x, z]`.
+    pub shift: Vec2,
 }
 
 impl Plant {
@@ -225,6 +239,7 @@ impl Plant {
             crown,
             shape: shape(tree, seed),
             seed,
+            shift: Vec2::ZERO,
         }
     }
 
@@ -238,7 +253,9 @@ impl Plant {
             Shape::Clump => 0.5,
             // Nothing that would stop a car.
             shape if shape.is_shrub() => 0.0,
-            Shape::Conifer | Shape::Column => 0.1 + 0.012 * self.height,
+            // A conifer's trunk is stouter for its crown than a broadleaf's:
+            // a 27 m redwood with an 8 m crown stands on one 70 cm across.
+            Shape::Conifer => (0.012 * self.height + 0.004 * self.crown).max(0.08),
             // The records give no trunk's diameter. A broadleaf trunk grows
             // with its height and its crown: a 15 m plane with a 10 m crown
             // stands on one 40 cm across.
@@ -268,6 +285,8 @@ impl Plant {
         };
         let trunk_h = match self.shape {
             Shape::FanPalm | Shape::FeatherPalm => self.height,
+            // Its leader runs up through its tiers nearly to its tip.
+            Shape::Conifer => self.height * 0.95,
             // The middle trunk of a clump, under its heads.
             Shape::Clump => self.height * 0.4,
             _ => self.height - crown_h * 0.5,
@@ -302,7 +321,9 @@ impl Plant {
                     .with_rotation(spin)
                     .with_scale(Vec3::new(self.crown, self.height, self.crown)),
                 _ => Transform::from_translation(
-                    self.base + lean * Vec3::Y * (self.height - crown_h),
+                    self.base
+                        + lean * Vec3::Y * (self.height - crown_h)
+                        + Vec3::new(self.shift.x, 0.0, self.shift.y),
                 )
                 .with_rotation(turn)
                 .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
@@ -327,6 +348,7 @@ impl Plant {
         let (trunk, bark) = match self.shape {
             Shape::FanPalm | Shape::Clump => (&kit.fan_trunk, &kit.palm_bark),
             Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
+            Shape::Conifer => (&kit.spire, &kit.bark),
             // The trunk made for the nearest height.
             _ => {
                 let tall = pose.trunk.scale.y;
@@ -527,6 +549,8 @@ pub fn follow_camera(
 pub struct TreeKit {
     /// Broadleaf trunks, by [`TRUNK_HEIGHTS`].
     trunks: [Handle<Mesh>; 3],
+    /// A conifer's trunk, tapering to its tip.
+    spire: Handle<Mesh>,
     fan_trunk: Handle<Mesh>,
     feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, full and with fewer cards, by [`CARD_SHAPES`].
@@ -584,6 +608,19 @@ impl TreeKit {
         let cards =
             [FULL, LIGHT].map(|cards| CARD_SHAPES.map(|s| meshes.add(card_crown(s, cards))));
         let trunks = TRUNK_HEIGHTS.map(|tall| meshes.add(bole(tall)));
+        // Made for a leader 15 m tall, flared in its lowest half meter.
+        let spire = meshes.add(trunk(
+            &[
+                (0.0, 1.35),
+                (0.01, 1.1),
+                (0.033, 1.0),
+                (0.4, 0.72),
+                (0.8, 0.3),
+                (1.0, 0.05),
+            ],
+            [3.0, 25.0],
+            0.033,
+        ));
         let fan_trunk = meshes.add(trunk(
             &[
                 (0.0, 1.7),
@@ -632,6 +669,7 @@ impl TreeKit {
         };
         let kit = TreeKit {
             trunks,
+            spire,
             fan_trunk,
             feather_trunk,
             cards,
@@ -855,6 +893,9 @@ fn profile(shape: Shape, y: f32) -> f32 {
 /// drawn, there are more of them, and they reach to its foot and its tip.
 /// A weeping crown's outer clusters hang curtains of leaves.
 fn card_crown(shape: Shape, cards: Cards) -> Mesh {
+    if shape == Shape::Conifer {
+        return conifer_crown(cards);
+    }
     let seed = shape as u64 * 977 + 13;
     let r = |k: u64| hash(seed ^ k.wrapping_mul(0x9e37)) as f32;
     let middle = Vec3::new(0.0, 0.55, 0.0);
@@ -876,7 +917,13 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     } else {
         (1.0, 0.18, 0.9)
     };
-    let outer = (cards.outer as f32 * tall.sqrt()) as u64;
+    // A cypress is dense: as many clusters as its column is tall.
+    let outer = (cards.outer as f32
+        * if shape == Shape::Column {
+            tall
+        } else {
+            tall.sqrt()
+        }) as u64;
     let mut b = Build::default();
     let mut clusters = Vec::new();
     let grow = (FULL.outer as f32 / cards.outer as f32).powf(0.3);
@@ -960,6 +1007,65 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
                     normal,
                     |p| 0.5 + 0.4 * depth(p),
                 );
+            }
+        }
+    }
+    b.mesh()
+}
+
+/// A conifer's crown in a unit box twice as tall as it is wide, which
+/// [`Shape::depth`] stands it in: tiers of boughs round the leader, each a
+/// drooping arc of needle sprays reaching the cone of [`profile`], fewer
+/// and shorter up the tree so sky shows between the top tiers.
+fn conifer_crown(cards: Cards) -> Mesh {
+    let tall = Shape::Conifer.depth();
+    let r = |k: u64| hash(0xc0f1 ^ k.wrapping_mul(0x9e37)) as f32;
+    let middle = Vec3::Y * 0.45;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.5;
+    let (tiers, most) = if cards.outer >= FULL.outer {
+        (12, 8.0)
+    } else {
+        (8, 5.0)
+    };
+    let steps = 2;
+    let mut b = Build::default();
+    for i in 0..tiers {
+        let up = i as f32 / (tiers - 1) as f32;
+        let y = 0.05 + 0.88 * up.powf(0.9);
+        let length = 1.15 * profile(Shape::Conifer, y);
+        let boughs = (most - 4.0 * up).max(3.0).round() as u32;
+        for k in 0..boughs {
+            let key = u64::from(i * 16 + k);
+            let a = k as f32 / boughs as f32 * TAU + i as f32 * 2.4 + 0.4 * r(key);
+            let flat = Vec3::new(a.cos(), 0.0, a.sin());
+            let side = flat.cross(Vec3::Y) * -0.5;
+            // Rising a little from the leader, then drooping to its tip;
+            // heights in the box are over `tall`, to be meters as across.
+            let at = |t: f32| {
+                flat * (0.02 + length * t)
+                    + Vec3::Y * (y + length * (0.1 * t - 0.55 * t * t) / tall)
+            };
+            let shade = |p: Vec3| 0.5 + 0.35 * (p.with_y(0.0).length() / 0.5) + 0.15 * p.y;
+            for s in 0..steps as u64 {
+                let (t0, t1) = (s as f32 / steps as f32, (s + 1) as f32 / steps as f32);
+                let (p0, p1) = (at(t0), at(t1));
+                // Its sprays hang from the bough either side, so it is a
+                // ridge of a needle cluster split down its middle.
+                let down = Vec3::Y * (-0.35 / tall);
+                let spray = CLUSTERS[((key + s) % 2) as usize];
+                for (u0, u1, dir) in [(0.0, 0.5, -1.0), (0.5, 1.0, 1.0)] {
+                    let w0 = length * (0.45 - 0.2 * t0);
+                    let w1 = length * (0.45 - 0.2 * t1);
+                    let e0 = p0 + (side * dir + down) * w0;
+                    let e1 = p1 + (side * dir + down) * w1;
+                    let region = Region::sub(spray, u0, u1);
+                    let corners = if dir < 0.0 {
+                        [e0, p0, p1, e1]
+                    } else {
+                        [p0, e0, e1, p1]
+                    };
+                    b.quad(corners, region, normal, shade);
+                }
             }
         }
     }
@@ -1401,10 +1507,14 @@ mod tests {
         let xs: Vec<f32> = kept.iter().map(|p| p.base.x).collect();
         assert_eq!(xs, [29.9, 32.0, 0.0]);
         // The shrub stands with nothing a car would hit; the tree 2 m from
-        // the wall keeps its crown out of it; the one in the open keeps its
-        // own.
+        // the wall keeps its crown out of it, grown away from it; the one in
+        // the open keeps its own.
         assert!(kept[0].trunk() == 0.0 && kept[0].shape == Shape::Shrub);
-        assert!(kept[1].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[1]);
+        let by = &kept[1];
+        assert!(
+            by.shift.x > 0.0 && by.crown * 0.6 <= 2.0 + by.shift.x + 1e-3,
+            "{by:?}"
+        );
         assert!(kept[2].crown > 3.5, "{:?}", kept[2]);
     }
 
