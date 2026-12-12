@@ -114,6 +114,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     (streaming::stream, props::place_some).chain(),
+                    props::follow_quality.after(sky::settings),
                     signals::light,
                 ),
             )

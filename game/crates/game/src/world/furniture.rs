@@ -8,7 +8,7 @@
 //! the sturdy pieces are solid to the car.
 
 use super::parked::{bays, Bay};
-use super::props::{shown, Part};
+use super::props::{Band, Part};
 use super::roads::hash;
 use super::trees::paint_mesh;
 use bevy::math::{DVec2, DVec3};
@@ -17,11 +17,6 @@ use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId}
 use pitstop_map::street::{self, Walks, WALK};
 use pitstop_map::tile::{inside, Tile};
 
-/// Small pieces are drawn this far from the camera, poles and shelters
-/// further; both fade over the last part.
-const SMALL: f32 = 140.0;
-const LARGE: f32 = 320.0;
-const FADE: f32 = 30.0;
 /// Nothing stands within this of a segment's ends, where walks turn the
 /// corner and crosswalks meet them.
 const ENDS: f64 = 9.0;
@@ -92,10 +87,12 @@ impl Item {
         }
     }
 
-    fn range(self) -> f32 {
+    fn band(self) -> Band {
         match self {
-            Item::Shelter | Item::UtilityPole | Item::Wires | Item::Hedge | Item::Fence => LARGE,
-            _ => SMALL,
+            Item::Shelter | Item::UtilityPole | Item::Wires | Item::Hedge | Item::Fence => {
+                Band::Large
+            }
+            _ => Band::Small,
         }
     }
 }
@@ -393,7 +390,7 @@ impl FurnitureKit {
             Transform::from_translation((p.at - corner).as_vec3())
                 .with_rotation(Quat::from_rotation_y(p.yaw as f32))
                 .with_scale(Vec3::new(stretch, 1.0, 1.0)),
-            shown(p.item.range(), FADE),
+            p.item.band(),
             ChildOf(root),
         )
     }
