@@ -17,10 +17,12 @@ mod rides;
 mod riding;
 
 use crate::car::Player;
+use crate::clock::WorldClock;
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::WORLD_LOADED;
 use crate::origin::WorldPos;
+use crate::traffic_view::Traffic;
 use crate::world::sky::Graphics;
 use bevy::{
     camera::{primitives::Aabb, visibility::VisibilityRange},
@@ -32,11 +34,13 @@ use bevy::{
 use gait::{Act, Frame, Mind, JOINTS, TALL};
 use pitstop_core::ipc::Quality;
 use pitstop_crowd::{Car, Config, Crowd, Doing, Person, Ride};
-use pitstop_traffic::PlayerObs;
+use pitstop_map::graph::{ConnId, Light, RoadGraph};
+use pitstop_traffic::{PlayerObs, Vehicle};
 use pitstop_vehicle::collide::{self, Post};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Fine figures nearer the camera than this, m, and coarse ones beyond.
@@ -52,6 +56,7 @@ impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
         let (most, riders, radius) = budget(app.world().resource::<crate::Args>().quality);
         let graph = app.world().resource::<crate::world::Roads>().0.clone();
+        let (walkways, crosswalks) = places::walkways(&graph);
         let cfg = Config {
             most,
             riders,
@@ -59,7 +64,9 @@ impl Plugin for PeoplePlugin {
             seed: 11,
         };
         app.insert_resource(People {
-            crowd: Crowd::new(places::walkways(&graph), places::seats(), cfg),
+            crowd: Crowd::new(walkways, places::seats(), cfg),
+            crosswalks,
+            graph: graph.clone(),
             warm: false,
             drawn: HashMap::new(),
             stamp: 0,
@@ -103,6 +110,9 @@ struct People {
     /// frames posed.
     took: [Duration; 2],
     frames: u32,
+    /// The crosswalks people use, by number, and the roads they cross.
+    crosswalks: Vec<places::Crosswalk>,
+    graph: Arc<RoadGraph>,
 }
 
 /// Where a person stands, which way they face and how far through their
@@ -318,6 +328,34 @@ impl Looks {
     }
 }
 
+/// Whether people may step onto `crosswalk` now: the street it crosses has
+/// a red long enough for them to cross before it turns green, and no car
+/// is on the crosswalk or about to drive over it.
+fn walk(graph: &RoadGraph, crosswalk: &places::Crosswalk, cars: &[Vehicle], t: f64) -> bool {
+    let signal = &graph.signals[crosswalk.signal as usize];
+    let [a, b] = crosswalk.ends;
+    // At a slow walk, with a moment to spare.
+    let needed = a.distance(b) / 1.0 + 2.0;
+    let red = |dt: f64| {
+        let all = |c: &ConnId| signal.light(*c, t + dt) == Light::Red;
+        crosswalk.along.iter().all(all)
+    };
+    // Where each car will be over the next three seconds; one waiting at
+    // its line stays where it is.
+    let clear = cars.iter().all(|v| {
+        let ahead = DVec2::new(-v.yaw.sin(), -v.yaw.cos()) * v.speed;
+        let p = DVec2::new(v.pos.x, v.pos.z);
+        (0..=6).all(|k| apart(p + ahead * (f64::from(k) * 0.5), a, b) > 2.5)
+    });
+    clear && [0.0, needed / 2.0, needed].into_iter().all(red)
+}
+
+/// How far `p` is from the piece from `a` to `b`.
+fn apart(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let d = b - a;
+    p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0))
+}
+
 /// What people see of the car.
 fn car(obs: &PlayerObs) -> Car {
     let ahead = DVec3::new(-obs.yaw.sin(), 0.0, -obs.yaw.cos());
@@ -349,6 +387,7 @@ fn step(
     looks: Option<Res<Looks>>,
     mut people: ResMut<People>,
     mut walkers: Query<&mut Walker>,
+    (clock, mut traffic): (Res<WorldClock>, Option<ResMut<Traffic>>),
 ) {
     let Some(looks) = looks.filter(|_| WORLD_LOADED.load(Relaxed)) else {
         return;
@@ -380,18 +419,39 @@ fn step(
             people.crowd.step(dt, &car);
         }
     }
+    let cars = traffic.as_ref().map_or(&[][..], |t| t.sim.vehicles());
+    let mut opened = 0;
+    for (k, crosswalk) in people.crosswalks.iter().enumerate() {
+        let open = walk(&people.graph, crosswalk, cars, clock.0);
+        people.crowd.open(k as u32, open);
+        opened += usize::from(open);
+    }
     let start = Instant::now();
     people.crowd.step(dt, &car);
     people.took[0] += start.elapsed();
+    // Cars wait at their lines while anyone is out on a crosswalk they would
+    // drive through.
+    if let Some(traffic) = traffic.as_mut() {
+        let used = people.crowd.crossings_in_use();
+        let held: Vec<ConnId> = used
+            .iter()
+            .flat_map(|&k| people.crosswalks[k as usize].across.iter().copied())
+            .collect();
+        traffic.sim.hold(&held);
+    }
     people.stamp += 1;
     let stamp = people.stamp;
-    if stamp % 600 == 0 {
+    if stamp.is_multiple_of(600) {
         let [step, posed] = people.took.map(|t| t.as_secs_f64() * 1000.0);
         info!(
-            "people: {} near the car, {:.2} ms a step, {:.2} ms a frame posing them",
+            "people: {} near the car, {:.2} ms a step, {:.2} ms a frame posing them; \
+             {} of {} crosswalks open, {} in use",
             people.crowd.people().len(),
             step / 600.0,
             posed / f64::from(people.frames.max(1)),
+            opened,
+            people.crosswalks.len(),
+            people.crowd.crossings_in_use().len(),
         );
         (people.took, people.frames) = (Default::default(), 0);
     }

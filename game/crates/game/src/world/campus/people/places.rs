@@ -6,15 +6,37 @@ use super::super::osm::{AREAS, LINES, PRECINCT};
 use super::super::plan::Stroke;
 use bevy::math::{DVec2, DVec3};
 use pitstop_crowd::{Seat, Walkways, Way};
-use pitstop_map::graph::{NodeId, RoadGraph, SegId};
-use pitstop_map::street;
+use pitstop_map::graph::{ConnId, Control, NodeId, RoadGraph, SegId, SignalId, Turn};
+use pitstop_map::street::{self, CROSSWALK};
 
 /// How far out from the grounds the streets' walks people use run, m.
 const STREETS: f64 = 40.0;
 /// How busy a street's walk is, beside a main mall's 1.
-const STREET_BUSY: f64 = 0.15;
+const STREET_BUSY: f64 = 0.2;
+/// Walks within this of a mall's mouth are busier, up to twice and more
+/// at the mouth itself, m.
+const BUSIER: f64 = 80.0;
 /// The farthest a path's end at the grounds' edge is joined to a walk, m.
 const JOIN: f64 = 15.0;
+/// How far inside the grounds' edge a mall may stop at its gate, m.
+const MOUTH: f64 = 6.0;
+/// How near a walk each end of a crosswalk is, or the end of another
+/// across a median, m.
+const KERB: f64 = 3.0;
+const MEDIAN: f64 = 6.0;
+/// Signalled crossings this near a mall's mouth have crosswalks people
+/// use, m.
+const GATE: f64 = 50.0;
+
+/// A crosswalk over a street at a signal: its two ends on the walks, the
+/// signal, the street's through movements, which must all be red for
+/// people to walk, and every movement whose path crosses it.
+pub(super) struct Crosswalk {
+    pub ends: [DVec2; 2],
+    pub signal: SignalId,
+    pub along: Vec<ConnId>,
+    pub across: Vec<ConnId>,
+}
 
 /// The height of a bench's seat, as the campus objects are drawn, m.
 const BENCH: f64 = 0.45;
@@ -25,24 +47,82 @@ const MALLS: [&str; 3] = [
     "9th Street Mall",
 ];
 
-/// The campus's paths and steps, the malls the busiest, and the walks of
-/// the streets round it, each path that reaches the edge of the grounds
-/// joined to the nearest of them.
-pub(super) fn walkways(graph: &RoadGraph) -> Walkways {
+/// The campus's paths and steps, the malls the busiest, the walks of the
+/// streets round it, each path that reaches the edge of the grounds joined
+/// to the nearest of them, and the crosswalks by the malls' mouths.
+pub(super) fn walkways(graph: &RoadGraph) -> (Walkways, Vec<Crosswalk>) {
     let edge: Vec<DVec2> = PRECINCT.iter().map(|&p| super::super::point(p)).collect();
     let mut ways = ways();
-    let walks = street_walks(graph, &edge);
+    let mut walks = street_walks(graph, &edge);
     let ends = ways
         .iter()
-        .flat_map(|w| [w.points[0], w.points[w.points.len() - 1]]);
-    let on_edge: Vec<DVec2> = ends.filter(|&p| outline(&edge, p) < 0.05).collect();
-    for p in on_edge {
-        let nearest = walks.iter().flat_map(|w| w.points.windows(2)).map(|w| {
+        .flat_map(|w| [w.points[0], w.points[w.points.len() - 1]].map(|p| (p, w.busy)));
+    let reach = |busy: f64| if busy >= 1.0 { MOUTH } else { 0.05 };
+    let on_edge: Vec<(DVec2, f64)> = ends
+        .filter(|&(p, busy)| outline(&edge, p) < reach(busy))
+        .collect();
+    let mouths: Vec<DVec2> = on_edge.iter().filter(|e| e.1 >= 1.0).map(|e| e.0).collect();
+    let nearest = |p: DVec2| {
+        let on = walks.iter().flat_map(|w| w.points.windows(2)).map(|w| {
             let d = w[1] - w[0];
             w[0] + d * ((p - w[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
         });
-        let to = nearest.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)));
-        if let Some(to) = to.filter(|to| to.distance(p) < JOIN) {
+        on.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+    };
+    // Each end of a crosswalk meets a walk, or another crosswalk over the
+    // median; one that would leave people in the road is left out.
+    let all = crosswalks(graph, &mouths);
+    let joins = |kept: &[bool]| -> Vec<Option<[DVec2; 2]>> {
+        let across = |p: DVec2, me: usize| {
+            let others = all.iter().enumerate().filter(|&(k, _)| k != me && kept[k]);
+            others
+                .flat_map(|(_, c)| c.ends)
+                .find(|e| e.distance(p) < MEDIAN)
+        };
+        let join = |p: DVec2, k| nearest(p).filter(|q| q.distance(p) < KERB).or(across(p, k));
+        let ends = all
+            .iter()
+            .enumerate()
+            .map(|(k, c)| c.ends.map(|p| join(p, k)));
+        ends.map(|[a, b]| Some([a?, b?])).collect()
+    };
+    // Leaving one out can strand the crosswalk over the median from it.
+    let mut kept = vec![true; all.len()];
+    let to = loop {
+        let to = joins(&kept);
+        let now: Vec<bool> = to
+            .iter()
+            .zip(&kept)
+            .map(|(t, &k)| k && t.is_some())
+            .collect();
+        if now == kept {
+            break to;
+        }
+        kept = now;
+    };
+    let mut crosswalks = Vec::new();
+    for (c, to) in all.into_iter().zip(to) {
+        let Some(to) = to else { continue };
+        for (p, q) in c.ends.into_iter().zip(to) {
+            ways.push(Way {
+                points: vec![p, q],
+                width: 2.4,
+                busy: 0.3,
+                crossing: None,
+            });
+        }
+        crosswalks.push(c);
+    }
+    for (k, c) in crosswalks.iter().enumerate() {
+        ways.push(Way {
+            points: c.ends.to_vec(),
+            width: CROSSWALK,
+            busy: 0.3,
+            crossing: Some(k as u32),
+        });
+    }
+    for &(p, _) in &on_edge {
+        if let Some(to) = nearest(p).filter(|to| to.distance(p) < JOIN) {
             ways.push(Way {
                 points: vec![p, to],
                 width: 2.4,
@@ -51,8 +131,65 @@ pub(super) fn walkways(graph: &RoadGraph) -> Walkways {
             });
         }
     }
+    for w in &mut walks {
+        let middle = w.points[w.points.len() / 2];
+        let near = mouths
+            .iter()
+            .map(|m| m.distance(middle))
+            .fold(f64::MAX, f64::min);
+        w.busy += 0.4 * (1.0 - near / BUSIER).max(0.0);
+    }
     ways.extend(walks);
-    Walkways::new(&ways).with_streets(&edge)
+    (Walkways::new(&ways).with_streets(&edge), crosswalks)
+}
+
+/// The crosswalks over each street into every signalled crossing within
+/// `GATE` of a mall's mouth, from walk to walk, as the streets draw them.
+fn crosswalks(graph: &RoadGraph, mouths: &[DVec2]) -> Vec<Crosswalk> {
+    let mut out = Vec::new();
+    for (n, node) in graph.nodes.iter().enumerate() {
+        let Control::Signal(signal) = node.control else {
+            continue;
+        };
+        let at = DVec2::new(node.pos.x, node.pos.z);
+        if !mouths.iter().any(|m| m.distance(at) < GATE) {
+            continue;
+        }
+        for &s in &node.segments {
+            let segment = &graph.segments[s as usize];
+            let line = &segment.centerline;
+            let (end, before) = if segment.to == n as NodeId {
+                (line[line.len() - 1], line[line.len() - 2])
+            } else {
+                (line[0], line[1])
+            };
+            let into = DVec2::new(end.x - before.x, end.z - before.z).normalize_or_zero();
+            let middle = DVec2::new(end.x, end.z) - into * CROSSWALK / 2.0;
+            // Out to the middle of the walk each side.
+            let reach = into.perp() * (f64::from(segment.width) / 2.0 + 1.8);
+            let conns = graph.connections.iter().enumerate();
+            let mine = |l: u32| graph.lanes[l as usize].segment == s;
+            let here: Vec<(ConnId, bool)> = conns
+                .filter(|(_, c)| c.node == n as NodeId && (mine(c.from) || mine(c.to)))
+                .map(|(k, c)| (k as ConnId, c.turn == Turn::Straight))
+                .collect();
+            let across: Vec<ConnId> = here.iter().map(|c| c.0).collect();
+            // The street's through movements, or at the stem of a T, all of
+            // its movements.
+            let through: Vec<ConnId> = here.iter().filter(|c| c.1).map(|c| c.0).collect();
+            out.push(Crosswalk {
+                ends: [middle - reach, middle + reach],
+                signal,
+                along: if through.is_empty() {
+                    across.clone()
+                } else {
+                    through
+                },
+                across,
+            });
+        }
+    }
+    out
 }
 
 /// The middle of each walk along the streets and round the corners near
@@ -229,7 +366,10 @@ fn lawn() -> Vec<Seat> {
                 let p = lo + DVec2::new(f64::from(i), f64::from(j)) * 5.0 + jitter;
                 let clear =
                     |line: &Vec<DVec2>, by: f64| line.windows(2).all(|w| apart(p, w[0], w[1]) > by);
-                if h % 3 != 0 || !pitstop_map::tile::inside(&rings, p) || !clear(&edge, 2.5) {
+                if !h.is_multiple_of(3)
+                    || !pitstop_map::tile::inside(&rings, p)
+                    || !clear(&edge, 2.5)
+                {
                     continue;
                 }
                 if !paths.iter().all(|l| clear(l, 3.0)) {
@@ -279,7 +419,8 @@ mod tests {
             "{lawn} on the lawn of {seats}"
         );
         let seats = super::seats();
-        let mut crowd = Crowd::new(walkways(&RoadGraph::default()), seats, Config::default());
+        let (walkways, _) = walkways(&RoadGraph::default());
+        let mut crowd = Crowd::new(walkways, seats, Config::default());
         // Parked on Paseo de San Carlos, between the lawns west of the Student Union.
         let car = Car {
             pos: DVec2::new(670.0, 127.0),
@@ -380,5 +521,34 @@ mod tests {
                 .any(|p| (p.y - z).abs() < 4.0 && p.x > a && p.x < b)
         };
         assert!(north(-7.0) && north(7.0));
+    }
+
+    #[test]
+    fn crosswalks_by_a_mouth_span_their_street_from_walk_to_walk() {
+        let graph = pitstop_map::fixtures::shaped_city(2);
+        let signals = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.control, Control::Signal(_)));
+        let at: Vec<DVec2> = signals.map(|n| DVec2::new(n.pos.x, n.pos.z)).collect();
+        assert!(!at.is_empty());
+        let walks = crosswalks(&graph, &[at[0] + DVec2::new(20.0, 20.0)]);
+        assert!(walks.len() >= 3, "{}", walks.len());
+        // At a four-way crossing the turns are left out of the through
+        // movements.
+        assert!(walks.iter().any(|c| c.along.len() < c.across.len()));
+        for c in &walks {
+            assert!(!c.along.is_empty() && c.along.iter().all(|k| c.across.contains(k)));
+            for p in c.ends {
+                for segment in &graph.segments {
+                    let road = segment
+                        .centerline
+                        .windows(2)
+                        .map(|w| apart(p, DVec2::new(w[0].x, w[0].z), DVec2::new(w[1].x, w[1].z)));
+                    let d = road.fold(f64::MAX, f64::min);
+                    assert!(d > f64::from(segment.width) / 2.0 + 0.3, "{p} {d}");
+                }
+            }
+        }
     }
 }
