@@ -4,6 +4,7 @@
 //! each in the ground shader's photographed surfaces.
 
 use super::plan::{Cover, Stroke};
+use super::planted::DOORS;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
 use bevy::math::DVec2;
@@ -104,27 +105,25 @@ pub fn build(lot: &mut Lot) {
         }
     }
     let ours = |p: DVec2| inside(std::slice::from_ref(&precinct), p);
-    for &(cover, middle, [length, width], along) in PAVED_BY_HAND {
+    // Paving by hand, and a landing of pavers before each entrance,
+    // squared to its wall.
+    let landings = DOORS
+        .iter()
+        .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along));
+    for (cover, middle, [length, width], along) in PAVED_BY_HAND.iter().copied().chain(landings) {
         if !ours(point(middle)) {
             continue;
         }
-        let b = f64::from(along).to_radians();
-        let (l, w) = (
-            DVec2::new(b.sin(), -b.cos()) * f64::from(length) / 2.0,
-            DVec2::new(b.cos(), b.sin()) * f64::from(width) / 2.0,
+        let along = f64::from(along);
+        let outline = rectangle(point(middle), [f64::from(length), f64::from(width)], along);
+        lot.lay(
+            &outline,
+            PATH + 0.01,
+            finish(cover, along, outline[0], None),
         );
-        let m = point(middle);
-        let outline = [m - l - w, m + l - w, m + l + w, m - l + w];
-        let finish = finish(cover, f64::from(along), outline[0], None);
-        lot.lay(&outline, PATH + 0.01, finish);
     }
     for &(trunk, along, grate) in wells().iter().filter(|w| ours(w.0)) {
-        let b = along.to_radians();
-        let (l, w) = (
-            DVec2::new(b.sin(), -b.cos()) * WELL / 2.0,
-            DVec2::new(b.cos(), b.sin()) * WELL / 2.0,
-        );
-        let square = [trunk - l - w, trunk + l - w, trunk + l + w, trunk - l + w];
+        let square = rectangle(trunk, [WELL; 2], along);
         let finish = Finish {
             paving: if grate { Paving::Grate } else { Paving::Well },
             bearing: along,
@@ -133,6 +132,22 @@ pub fn build(lot: &mut Lot) {
         };
         lot.lay(&square, PATH + 0.02, finish);
     }
+}
+
+/// The corners of a rectangle round `middle`, its length along `bearing`
+/// (degrees clockwise from north) and its width across.
+fn rectangle(middle: DVec2, [length, width]: [f64; 2], bearing: f64) -> [DVec2; 4] {
+    let b = bearing.to_radians();
+    let (l, w) = (
+        DVec2::new(b.sin(), -b.cos()) * length / 2.0,
+        DVec2::new(b.cos(), b.sin()) * width / 2.0,
+    );
+    [
+        middle - l - w,
+        middle + l - w,
+        middle + l + w,
+        middle - l + w,
+    ]
 }
 
 /// A tree well's side, m: mulch, or an iron grate on a mall, in a
@@ -456,9 +471,22 @@ mod tests {
 
     #[test]
     fn planting_seen_from_the_air_keeps_off_paths_gates_and_doors() {
-        use super::super::{plan::Thing, planted::DOORS};
+        use super::super::plan::Thing;
         let main = &PRECINCTS[0];
-        let mut clear: Vec<DVec2> = DOORS.iter().map(|&p| point(p)).collect();
+        // Each landing before a door, its middle and a little in from its
+        // corners.
+        let mut clear: Vec<DVec2> = DOORS
+            .iter()
+            .flat_map(|&(middle, [l, w], along)| {
+                let m = point(middle);
+                let inner = rectangle(
+                    m,
+                    [f64::from(l) - 0.2, f64::from(w) - 0.2],
+                    f64::from(along),
+                );
+                std::iter::once(m).chain(inner)
+            })
+            .collect();
         let gates = main.points.iter().filter(|p| p.thing == Thing::Gate);
         clear.extend(gates.map(|p| point(p.at)));
         for line in main.lines {

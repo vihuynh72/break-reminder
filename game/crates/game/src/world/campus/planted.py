@@ -50,6 +50,10 @@ SMOOTH, NARROWEST, REACH = 0.5, 1.5, 1.5
 # lies beyond the ground along a wall is read this far past it, m.
 STRIP, BEYOND = 6.0, 2.0
 SMALLEST = 12.0
+# An entrance stands on the wall drawn within this of it, m; its landing
+# runs half a meter past its doors either side, this deep, before doors
+# this wide, a main entrance's pair or another's single leaf, m.
+ON_WALL, LANDING, DOORWAY = 1.5, 2.4, {"main": 2.4}
 
 
 def cell(p):
@@ -105,6 +109,43 @@ def along_walls(band, walls):
         labels[side > 0] = side[side > 0] + n
         n += m
     return labels, n
+
+
+def landing(door, walls):
+    """The landing before an entrance on a wall drawn: its middle, its
+    length along the wall and depth out from it, and the wall's bearing;
+    None if the entrance is on no wall drawn, as a gate's is."""
+    at, kind = door
+    best = None
+    for o in walls:
+        for a, b in zip(o, o[1:] + o[:1]):
+            dx, dz = b[0] - a[0], b[1] - a[1]
+            length = math.hypot(dx, dz)
+            if length < 1e-6:
+                continue
+            t = max(0.0, min(length, ((at[0] - a[0]) * dx + (at[1] - a[1]) * dz) / length))
+            foot = (a[0] + dx / length * t, a[1] + dz / length * t)
+            d = math.dist(at, foot)
+            if d < ON_WALL and (best is None or d < best[0]):
+                best = (d, foot, (dx / length, dz / length), o)
+    if best is None:
+        return None
+    _, foot, (ux, uz), o = best
+    out = (uz, -ux)
+    if osm.inside((foot[0] + out[0] * 0.1, foot[1] + out[1] * 0.1), o):
+        out = (-out[0], -out[1])
+    middle = (foot[0] + out[0] * LANDING / 2, foot[1] + out[1] * LANDING / 2)
+    return middle, (DOORWAY.get(kind, 1.2) + 1.0, LANDING), math.degrees(math.atan2(ux, -uz)) % 360
+
+
+def corners(middle, size, bearing):
+    """A rectangle's corners: its middle, its length along `bearing`
+    (degrees clockwise from north) and its width across."""
+    b = math.radians(bearing)
+    along = (math.sin(b) * size[0] / 2, -math.cos(b) * size[0] / 2)
+    across = (math.cos(b) * size[1] / 2, math.sin(b) * size[1] / 2)
+    return [(middle[0] + sa * along[0] + sc * across[0], middle[1] + sa * along[1] + sc * across[1])
+            for sa, sc in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 def greenness(red, nir):
@@ -187,9 +228,9 @@ def main():
     precinct = [nodes[n] for n in next(w for w in ways if w["id"] == osm.PRECINCT)["nodes"]]
     fill(g, precinct)
     # The walls drawn, not OpenStreetMap's outlines, which miss them by meters.
-    for outlines in json.load(open(args.walls)).values():
-        for o in outlines:
-            fill(b, o)
+    walls = [o for outlines in json.load(open(args.walls)).values() for o in outlines]
+    for o in walls:
+        fill(b, o)
     for e in ways:
         tags, pts = e.get("tags", {}), [nodes[n] for n in e["nodes"] if n in nodes]
         if tags.get("building") or tags.get("building:part"):
@@ -203,15 +244,20 @@ def main():
             stroke(m, pts, osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0)) + 2 * CLEAR)
         elif kind == "Wall":
             stroke(m, pts, 0.3 + 2 * CLEAR)
-    doors = []
+    landings = []
     for e in els:
         tags = e.get("tags", {})
         if e["type"] == "node" and tags.get("barrier") == "gate":
             disk(m, nodes[e["id"]], GATE)
         elif e["type"] == "node" and "entrance" in tags:
             disk(m, nodes[e["id"]], DOOR)
-            if osm.inside(nodes[e["id"]], precinct):
-                doors.append(nodes[e["id"]])
+            if tags.get("indoor") == "door":
+                continue
+            found = landing((nodes[e["id"]], tags["entrance"]), walls)
+            if (found and all(osm.inside(p, precinct) for p in corners(*found))
+                    and not any(math.dist(found[0], other[0]) < 1.0 for other in landings)):
+                landings.append(found)
+                fill(m, corners(found[0], (found[1][0] + 2 * CLEAR, found[1][1] + 2 * CLEAR), found[2]))
     for p, crown in trees():
         disk(c, p, crown / 2)
     grounds, mapped, buildings, crowns, lawns = map(mask, (grounds, mapped, buildings, crowns, lawns))
@@ -311,9 +357,13 @@ def main():
         "/// grounds' paving showing through it, beds, and what shows through\n"
         "/// those.\n"
         "pub const LAYERS: &[&[Area]] = &[PLANTED, PAVED, BEDS, CLEARINGS];\n\n"
-        "/// The buildings' entrances on the grounds, kept clear of planting.\n"
-        "#[cfg(test)]\n"
-        f"pub const DOORS: &[[f32; 2]] = {osm.rust(doors)};\n"
+        "/// The landings before the buildings' entrances on the grounds, kept\n"
+        "/// clear of planting: each one's middle, its length along the wall and\n"
+        "/// depth out from it, and the wall's bearing, m and degrees clockwise\n"
+        "/// from north.\n"
+        "pub const DOORS: &[([f32; 2], [f32; 2], f32)] = &["
+        + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})" for (x, z), (l, d), b in landings)
+        + "];\n"
     )
     for name, areas in layers.items():
         out.write(f"\nconst {name}: &[Area] = &[\n")
