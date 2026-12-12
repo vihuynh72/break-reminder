@@ -9,10 +9,12 @@ const ABS_GAIN: f64 = 60.0;
 /// Traction control's integral and proportional gains per unit of slip error.
 const TC_GAIN: f64 = 15.0;
 const TC_PROPORTION: f64 = 3.0;
-/// The automatic clutch starts to bite this far above idle, rpm, and this
-/// much higher at full throttle, so a hard launch holds the revs up.
+/// The automatic clutch starts to bite this far above idle, rpm, and at full
+/// throttle where the engine first makes this share of its peak torque, so a
+/// hard launch holds the revs where that engine pulls rather than where a
+/// small one would.
 const BITE: f64 = 150.0;
-const LAUNCH_BITE: f64 = 500.0;
+const LAUNCH_TORQUE: f64 = 0.85;
 /// While the engine runs faster than the gearbox, the automatic clutch
 /// carries at most this share of its torque, slipping rather than dumping
 /// the flywheel's speed into the tires.
@@ -129,7 +131,8 @@ pub fn auto_clutch(
         };
         return (most, held);
     }
-    let lo = spec.idle_rpm + BITE + LAUNCH_BITE * throttle * throttle;
+    let bite = spec.idle_rpm + BITE;
+    let lo = bite + (launch_rpm(spec) - bite).max(0.0) * throttle * throttle;
     let span = 500.0 + 2000.0 * throttle;
     let mut throttle = throttle;
     if rpm > gearbox_rpm + 100.0 {
@@ -140,6 +143,16 @@ pub fn auto_clutch(
         throttle = throttle.min((hold - rpm) / HOLD_BAND).max(0.0);
     }
     (((rpm - lo) / span).clamp(0.0, most), throttle)
+}
+
+/// Where the engine first makes `LAUNCH_TORQUE` of its peak torque, rpm.
+fn launch_rpm(spec: &EngineSpec) -> f64 {
+    let curve = &spec.torque_curve;
+    let want = LAUNCH_TORQUE * curve.iter().map(|p| p.1).fold(0.0, f64::max);
+    curve.windows(2).find(|w| w[1].1 >= want).map_or(0.0, |w| {
+        let ((r0, t0), (r1, t1)) = (w[0], w[1]);
+        r0 + (r1 - r0) * ((want - t0) / (t1 - t0)).clamp(0.0, 1.0)
+    })
 }
 
 /// Stability control: its share, and the front wheel it brakes (0 left, 1
