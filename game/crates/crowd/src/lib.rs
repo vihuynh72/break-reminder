@@ -13,7 +13,7 @@ mod sim;
 mod zone;
 
 pub use net::{Walkways, Way};
-pub use sim::{Car, Config, Crowd, Doing, Person, Seat};
+pub use sim::{Car, Config, Crowd, Doing, Person, Ride, Seat};
 
 /// Meters walked in a cycle of two steps by a person `height` tall at
 /// `speed` m/s: about 0.86 of their height at an easy walk, longer as

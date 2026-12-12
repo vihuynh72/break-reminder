@@ -3,7 +3,7 @@
 
 use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR, SIGHT};
 use crate::zone::Zone;
-use crate::Car;
+use crate::{Car, Ride};
 use glam::DVec2;
 use std::f64::consts::TAU;
 
@@ -19,10 +19,13 @@ impl Crowd {
             // Out of sight, but for the first.
             let near = if fill { 4.0 } else { 0.75 * self.cfg.radius };
             let roll = self.rng.f64();
+            let riders = self.people.iter().filter(|p| p.ride.is_some()).count();
             if roll < 0.12 {
                 self.sit(car, near);
             } else if roll < 0.2 {
                 self.stand(car, near);
+            } else if roll > 0.94 && riders < self.cfg.riders {
+                self.ride(car, fill);
             } else {
                 self.walk(car, fill);
             }
@@ -46,6 +49,7 @@ impl Crowd {
             stride: crate::stride(height, pace),
             doing,
             look: None,
+            ride: None,
             route: Vec::new(),
             next: 0,
             from: pos,
@@ -77,7 +81,7 @@ impl Crowd {
         let Some((pos, a, width)) = start else {
             return;
         };
-        if Zone::of(car).gap(pos) < 3.0 {
+        if Zone::of(car).gap(pos) < 3.0 || self.crowded(pos, 1.0) {
             return;
         }
         let Some(route) = self.way_out(a, pos) else {
@@ -112,6 +116,42 @@ impl Crowd {
             (friend.leader, friend.slot, friend.pace, friend.vel) = (Some(id), slot, pace, vel);
             self.people.push(friend);
         }
+    }
+
+    /// Whether anyone is within `room` of `pos`.
+    fn crowded(&self, pos: DVec2, room: f64) -> bool {
+        self.people.iter().any(|q| q.pos.distance(pos) < room)
+    }
+
+    /// Someone riding a bike, a board or a scooter, alone along a wide way.
+    fn ride(&mut self, car: &Car, fill: bool) {
+        let r = self.cfg.radius;
+        let lo = if fill { 0.0 } else { 0.75 * r };
+        let wide = |l: &crate::net::Link| if l.width >= 4.5 { l.busy } else { 0.0 };
+        let Some((pos, a, width)) = self.on_way(car.pos, lo, r, wide) else {
+            return;
+        };
+        if Zone::of(car).gap(pos) < 6.0 || self.crowded(pos, 2.0) {
+            return;
+        }
+        let Some(route) = self.way_out(a, pos) else {
+            return;
+        };
+        let ride = [Ride::Bike, Ride::Board, Ride::Scooter][self.rng.usize(0..3)];
+        let mut p = self.person(pos, 0.0, Doing::Walk);
+        let fast = self.rng.f64();
+        (p.ride, p.route, p.width) = (Some(ride), route, width);
+        p.pace = match ride {
+            Ride::Bike => 3.2 + 1.2 * fast,
+            Ride::Board => 3.0 + fast,
+            Ride::Scooter => 3.5 + 1.3 * fast,
+        };
+        p.stride = ride.cycle();
+        // Riders keep to the right, nearer the middle than walkers.
+        p.keep = 0.2 + 0.3 * fast;
+        let dir = (self.aim(&p) - pos).normalize_or_zero();
+        (p.yaw, p.vel) = (yaw_of(dir), dir * if fill { p.pace } else { 0.0 });
+        self.people.push(p);
     }
 
     /// A few friends standing talking at the edge of a wide way.

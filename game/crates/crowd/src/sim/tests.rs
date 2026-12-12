@@ -43,6 +43,7 @@ fn car(x: f64, speed: f64) -> Car {
 fn crowd(seats: Vec<Seat>) -> Crowd {
     let cfg = Config {
         most: 200,
+        riders: 0,
         radius: 160.0,
         seed: 7,
     };
@@ -254,4 +255,53 @@ fn friends_stand_in_a_ring_facing_in_and_look_at_whoever_speaks() {
         rings += usize::from(group.len() >= 3);
     }
     assert!(rings > 0, "no group of three or more");
+}
+
+#[test]
+fn riders_pass_people_and_the_car_with_room_and_keep_time_with_the_ground() {
+    for seed in [3, 4, 5] {
+        let cfg = Config {
+            most: 200,
+            riders: 8,
+            radius: 160.0,
+            seed,
+        };
+        let mut c = Crowd::new(campus(), Vec::new(), cfg);
+        let dt = 1.0 / 60.0;
+        let mut most = 0;
+        for k in 0..5400 {
+            // The car drives slowly along the mall for 40 s, then waits there.
+            let x = -40.0 + 2.0 * f64::from(k.min(2400)) * dt;
+            let at = car(x, if k < 2400 { 2.0 } else { 0.0 });
+            let before: Vec<(u32, DVec2, f64)> =
+                c.people().iter().map(|p| (p.id, p.pos, p.phase)).collect();
+            c.step(dt, &at);
+            let zone = Zone::of(&at);
+            let riders: Vec<&Person> = c.people().iter().filter(|p| p.ride.is_some()).collect();
+            most = most.max(riders.len());
+            for p in riders {
+                let gap = zone.gap(p.pos);
+                assert!(
+                    gap > 0.45,
+                    "seed {seed}: rider {} {gap} m from the car",
+                    p.id
+                );
+                for q in c.people().iter().filter(|q| q.id != p.id) {
+                    let d = p.pos.distance(q.pos);
+                    assert!(
+                        d > 0.45,
+                        "seed {seed} step {k}: rider {} {d} m from {}",
+                        p.id,
+                        q.id
+                    );
+                }
+                // The cranks or the pushes turn with the distance ridden.
+                if let Some(&(_, was, phase)) = before.iter().find(|b| b.0 == p.id) {
+                    let ridden = p.pos.distance(was);
+                    assert!(((p.phase - phase) * p.stride - ridden).abs() < 1e-9);
+                }
+            }
+        }
+        assert!(most > 0 && most <= 8, "seed {seed}: {most} riders");
+    }
 }
