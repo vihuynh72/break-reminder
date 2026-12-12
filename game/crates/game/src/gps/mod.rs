@@ -143,7 +143,15 @@ pub fn load(source: &dyn WorldSource) -> Places {
         .flat_map(|tx| (a.1..=b.1).map(move |tz| (tx, tz)))
         .filter_map(|(tx, tz)| source.tile(tx, tz));
     let landmarks: Vec<_> = crate::world::landmarks::sights().collect();
-    Places::build(&graph, &source.neighborhoods(), tiles, &landmarks)
+    let mut places = Places::build(&graph, &source.neighborhoods(), tiles, &landmarks);
+    // The campus's malls are not roads: routes to places on it end at a
+    // mall's mouth.
+    for place in &mut places.list {
+        if let Target::Point(p) = &mut place.target {
+            *p = crate::world::campus::way_in(*p).unwrap_or(*p);
+        }
+    }
+    places
 }
 
 #[derive(Resource, Default)]

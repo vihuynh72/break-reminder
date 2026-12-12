@@ -34,8 +34,9 @@
 //! # Adding to it
 //!
 //! A layer is a file with `pub fn build(lot: &mut Lot)`, listed in
-//! [`LAYERS`]: `ground.rs` lays the paving, lawns, paths, water, steps and
-//! low walls; `plants.rs` the trees, hedges and beds; `objects.rs` what
+//! [`LAYERS`]: `ground.rs` lays the paving, lawns, paths and water;
+//! `steps.rs` raises the steps and low walls; `plants.rs` the trees,
+//! hedges and beds; `objects.rs` what
 //! stands on the ground: gates, lamps, benches, signs. Add a file rather
 //! than growing another's. Make a thing that stands at one point only in
 //! the lot that [`Lot::owns`] it, so one on a tile's edge is not made
@@ -52,6 +53,7 @@
 //! here), along the malls: Paseo de San Carlos looking east from Boccardo
 //! Gate, `--fly --at 552,28.2,198,-60,0`.
 
+mod entrances;
 mod gates;
 mod ground;
 mod objects;
@@ -60,6 +62,7 @@ mod objects;
 mod osm;
 mod plan;
 mod plants;
+mod steps;
 
 use super::landmarks::kit::Kit;
 use super::shape::triangulate;
@@ -76,7 +79,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Every layer, in the order they draw.
-const LAYERS: &[fn(&mut Lot)] = &[ground::build, plants::build, objects::build, gates::build];
+const LAYERS: &[fn(&mut Lot)] = &[
+    ground::build,
+    steps::build,
+    entrances::build,
+    plants::build,
+    objects::build,
+    gates::build,
+];
 
 /// A map with the campus on it.
 pub struct Grounds<S>(pub S);
@@ -88,7 +98,7 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
         let mut tile = self.0.tile(tx, tz)?;
-        let added = Lot::run(&tile, Want::Data).map(|lot| (lot.trees, lot.lights));
+        let added = Lot::run(&tile, Want::Data, None).map(|lot| (lot.trees, lot.lights));
         if let Some((trees, lights)) = added {
             tile.trees.extend(trees);
             tile.lights.extend(lights);
@@ -101,9 +111,10 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
     }
 }
 
-/// Adds the campus meshes of `tile`, relative to its `middle`.
-pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
-    if let Some(lot) = Lot::run(tile, Want::Meshes(middle)) {
+/// Adds the campus meshes of `tile`, on the streets of `graph`, relative
+/// to its `middle`.
+pub fn build(tile: &Tile, graph: &RoadGraph, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
+    if let Some(lot) = Lot::run(tile, Want::Meshes(middle), Some(graph)) {
         add(Part::Campus, lot.ground);
         add(Part::Detail, lot.detail);
     }
@@ -112,9 +123,27 @@ pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
 /// What stops the car on the campus in `tile`, in world meters: closed
 /// outlines, and posts with their radius.
 pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
-    Lot::run(tile, Want::Solids)
+    Lot::run(tile, Want::Solids, None)
         .map(|lot| (lot.outlines, lot.posts))
         .unwrap_or_default()
+}
+
+/// Where a route to the ground point `p` should end when `p` lies on the
+/// grounds away from their streets: at the street mouth of the mall
+/// nearest it, from which the place is driven to at walking pace.
+pub fn way_in(p: DVec2) -> Option<DVec2> {
+    let ring: Vec<DVec2> = osm::PRECINCT.iter().map(|&q| point(q)).collect();
+    let n = ring.len();
+    let to_edge = (0..n)
+        .map(|k| {
+            let (a, d) = (ring[k], ring[(k + 1) % n] - ring[k]);
+            let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            p.distance(a + d * t)
+        })
+        .fold(f64::INFINITY, f64::min);
+    // Places near a street are reached from it.
+    const NEAR_STREET: f64 = 40.0;
+    (inside(&[ring], p) && to_edge > NEAR_STREET).then(|| entrances::nearest(p))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,6 +157,8 @@ enum Want {
 /// The part of the campus in one map tile, as the layers make it.
 pub struct Lot<'a> {
     tile: &'a Tile,
+    /// The streets, while meshes are built.
+    graph: Option<&'a RoadGraph>,
     corner: DVec3,
     want: Want,
     ground: Geometry,
@@ -140,7 +171,7 @@ pub struct Lot<'a> {
 
 impl<'a> Lot<'a> {
     /// Runs every layer on `tile`, if the campus reaches it.
-    fn run(tile: &'a Tile, want: Want) -> Option<Lot<'a>> {
+    fn run(tile: &'a Tile, want: Want, graph: Option<&'a RoadGraph>) -> Option<Lot<'a>> {
         let corner = corner((tile.tx, tile.tz));
         let (lo, hi) = bounds(osm::PRECINCT.iter().map(|&p| point(p)));
         let far = DVec2::new(corner.x, corner.z) + TILE_SIZE;
@@ -153,6 +184,7 @@ impl<'a> Lot<'a> {
         };
         let mut lot = Lot {
             tile,
+            graph,
             corner,
             want,
             ground: Geometry::new(middle),
@@ -172,6 +204,42 @@ impl<'a> Lot<'a> {
     pub fn owns(&self, p: [f32; 2]) -> bool {
         let p = point(p);
         tile_of(p.x, p.y) == (self.tile.tx, self.tile.tz)
+    }
+
+    /// The streets, while meshes are built.
+    pub fn graph(&self) -> Option<&'a RoadGraph> {
+        self.graph
+    }
+
+    /// Lays a surface over the polygon `outline` (world points, either
+    /// winding) at the points' own heights, as over the street's walks.
+    pub fn lay_at(&mut self, outline: &[DVec3], color: Color) {
+        if !matches!(self.want, Want::Meshes(_)) {
+            return;
+        }
+        let plan: Vec<DVec2> = outline.iter().map(|p| DVec2::new(p.x, p.z)).collect();
+        let first = self.ground.vertex_count();
+        for &p in outline {
+            self.ground
+                .vertex(p, Vec3::Y, DVec2::new(p.x, p.z).as_vec2(), color);
+        }
+        for [a, b, c] in triangulate(&plan) {
+            self.ground
+                .triangle(first + a as u32, first + b as u32, first + c as u32);
+        }
+    }
+
+    /// Whether `p` lies within `reach` m of one of the tile's buildings.
+    pub fn at_building(&self, p: DVec2, reach: f64) -> bool {
+        self.tile.buildings.iter().any(|b| {
+            let f = &b.footprint;
+            inside(std::slice::from_ref(f), p)
+                || (0..f.len()).any(|k| {
+                    let (a, d) = (f[k], f[(k + 1) % f.len()] - f[k]);
+                    let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    p.distance(a + d * t) < reach
+                })
+        })
     }
 
     /// The height of the ground at `p`, in world meters.
@@ -594,6 +662,7 @@ mod tests {
     fn lot(tile: &Tile) -> Lot<'_> {
         Lot {
             tile,
+            graph: None,
             corner: corner((tile.tx, tile.tz)),
             want: Want::Meshes(DVec3::ZERO),
             ground: Geometry::new(DVec3::ZERO),
@@ -721,9 +790,14 @@ mod tests {
     fn the_campus_ground_keeps_to_its_budget() {
         let mut triangles = [0; 2];
         for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
-            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
-                triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
-            });
+            build(
+                &sloping(tx, tz),
+                &RoadGraph::default(),
+                DVec3::ZERO,
+                &mut |part, g: Geometry| {
+                    triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
+                },
+            );
         }
         println!("campus: {triangles:?} ground and solid triangles");
         assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
@@ -761,9 +835,12 @@ mod tests {
         let (tx, tz) = tile_of(606.0, -33.0);
         let tower_hall = grounds.tile(tx, tz).unwrap();
         let mut meshes = Vec::new();
-        build(&tower_hall, DVec3::ZERO, &mut |part, g: Geometry| {
-            meshes.push((part, g.indices.len()))
-        });
+        build(
+            &tower_hall,
+            &RoadGraph::default(),
+            DVec3::ZERO,
+            &mut |part, g: Geometry| meshes.push((part, g.indices.len())),
+        );
         assert!(meshes.iter().any(|&(p, n)| p == Part::Campus && n > 0));
     }
 }

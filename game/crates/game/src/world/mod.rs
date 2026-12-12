@@ -312,7 +312,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
     landmarks::build(tile, middle, &mut add);
-    campus::build(tile, middle, &mut add);
+    campus::build(tile, graph, middle, &mut add);
     BuiltTile {
         meshes,
         props: props::Props::new(tile, corner),

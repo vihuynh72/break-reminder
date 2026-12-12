@@ -31,4 +31,6 @@ Map packs are baked from open data and keep each source's terms:
 
 The university campus's ground plan, `game/crates/game/src/world/campus/osm.rs`,
 is derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
-`osm.py` beside it.
+`osm.py` beside it. What the campus layers place by hand, such as its
+entrances and Boccardo Gate's forecourt, was measured on USGS National
+Agriculture Imagery Program (NAIP) aerial imagery (public domain).
