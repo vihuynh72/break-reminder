@@ -116,6 +116,7 @@ mod macquarrie_hall;
 mod moorhead_hall;
 mod museum_of_art;
 mod old_courthouse;
+mod old_science_building;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
@@ -133,6 +134,7 @@ mod ten_almaden;
 mod tower_hall;
 mod uchida_hall;
 mod washburn_hall;
+mod washington_square_hall;
 mod wellness_center;
 mod west_garage;
 
@@ -203,6 +205,8 @@ const LANDMARKS: &[Landmark] = &[
     stadium_ends::SOUTH_STAND,
     stadium_ends::NORTH_END,
     athletics_center::ATHLETICS_CENTER,
+    washington_square_hall::WASHINGTON_SQUARE_HALL,
+    old_science_building::OLD_SCIENCE_BUILDING,
 ];
 
 pub struct Landmark {
