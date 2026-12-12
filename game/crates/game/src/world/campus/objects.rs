@@ -85,9 +85,11 @@ pub enum Model {
     Picnic,
     /// A round café table with four chairs under a blue umbrella.
     Patio,
+    /// A directory pylon, its faces to its front and back.
+    Pylon,
 }
 
-const MODELS: [Model; 10] = [
+const MODELS: [Model; 11] = [
     Model::Lantern,
     Model::Globe,
     Model::Phone,
@@ -98,7 +100,27 @@ const MODELS: [Model; 10] = [
     Model::Rack,
     Model::Picnic,
     Model::Patio,
+    Model::Pylon,
 ];
+
+/// The directory pylon on Paseo de San Carlos stands among the lamps on
+/// the lawn by the main walk's south edge, about this far east of Boccardo
+/// Gate, m, as "San José State University - DSC03954.JPG" shows it: a cream
+/// pylon with a maroon face listing the buildings, here those along the
+/// mall.
+const PYLON_AT: f64 = 48.0;
+const DIRECTORY: &[&str] = &[
+    "SPARTAN COMPLEX",
+    "UCHIDA HALL",
+    "TOWER HALL",
+    "MACQUARRIE HALL",
+    "SWEENEY HALL",
+    "STUDENT UNION",
+    "EVENT CENTER",
+];
+const CREAM: Finish = Finish::Paint(0xE6DECB, 0.7, 0.0);
+const MAROON: Finish = Finish::Paint(0x6A2230, 0.6, 0.0);
+const WHITE: Finish = Finish::Paint(0xF2F2EE, 0.6, 0.0);
 
 /// The Student Union's dining terrace by the César Chávez arch, which
 /// OpenStreetMap maps as outdoor seating (way 762193698): café tables under
@@ -123,6 +145,7 @@ impl Model {
             Model::Lantern | Model::Globe => Some(0.13),
             Model::Phone => Some(0.13),
             Model::Bollard => Some(0.11),
+            Model::Pylon => Some(0.3),
             _ => None,
         }
     }
@@ -259,6 +282,14 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
             let facing = along + if row.left { -90.0 } else { 90.0 };
             f(Model::Lantern, p, facing);
         }
+    }
+    // The first station of a spacing twice as long stands that far along.
+    if let Some(&(at, along)) = stations_along(ROWS[0].path, 2.0 * PYLON_AT).first() {
+        f(
+            Model::Pylon,
+            DVec2::from(at) + dir(along + 90.0) * 3.2,
+            along - 90.0,
+        );
     }
     for k in 0..4 {
         let bearing = 58.6 + 45.0 + 90.0 * f64::from(k);
@@ -577,6 +608,7 @@ fn model(m: Model) -> Geometry {
         Model::Rack => rack(&mut kit),
         Model::Picnic => picnic(&mut kit),
         Model::Patio => patio(&mut kit),
+        Model::Pylon => pylon(&mut kit),
     }
     let mut g = Geometry::new(DVec3::ZERO);
     for shapes in [kit.body, kit.fine, kit.signature] {
@@ -737,6 +769,46 @@ fn bike(s: &mut Shapes, x: f64, paint: Finish) {
     }
     s.bar([x - 0.25, 1.0, -0.42], [x + 0.25, 1.0, -0.42], 0.03, DARK);
     s.bar([x, 0.97, 0.12], [x, 0.97, 0.26], 0.07, DARK);
+}
+
+/// A cream directory pylon on a concrete foot, a maroon face front and
+/// back with the university's name over the buildings' in white.
+fn pylon(kit: &mut Kit) {
+    let s = &mut kit.body;
+    s.extrude(
+        &rect([0.0, 0.0], [0.78, 0.42], 90.0),
+        0.0,
+        0.3,
+        CONCRETE,
+        CONCRETE,
+    );
+    s.extrude(
+        &rect([0.0, 0.0], [0.62, 0.28], 90.0),
+        0.3,
+        2.55,
+        CREAM,
+        CREAM,
+    );
+    s.extrude(
+        &rect([0.0, 0.0], [0.7, 0.36], 90.0),
+        2.55,
+        2.68,
+        CREAM,
+        CREAM,
+    );
+    let face = [[-0.25, 0.45], [0.25, 0.45], [0.25, 2.4], [-0.25, 2.4]];
+    kit.fine.upright(&face, [0.0, 0.0, 0.0], 0.0, 0.3, MAROON);
+    for facing in [0.0, 180.0] {
+        let out = dir(facing) * 0.152;
+        let mut line = |v: f64, text: &str, height: f64| {
+            kit.fine
+                .letters([out.x, v, out.y], facing, text, height, WHITE);
+        };
+        line(2.2, "SAN JOSE STATE", 0.045);
+        for (k, name) in DIRECTORY.iter().enumerate() {
+            line(1.95 - 0.12 * k as f64, name, 0.038);
+        }
+    }
 }
 
 /// A round metal café table with a chair on each side and a blue umbrella
