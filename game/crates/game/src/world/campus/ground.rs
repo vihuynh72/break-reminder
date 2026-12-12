@@ -93,6 +93,13 @@ const PAVED_BY_HAND: &[(Cover, [f32; 2], [f32; 2], f32)] = &[
     (Cover::Brick, [551.0, 213.0], [12.0, 16.0], 58.6),
 ];
 
+/// Paseo de César Chávez between its palm rows beside the Student Union,
+/// from the walk across its north end to the pavers' crossing, its slabs
+/// scored on the diagonal as photographs of it there show (Wikimedia
+/// Commons, "El paseo de chavez (50017589496)" and "(50017847917)"):
+/// middle, [length along, width across], bearing.
+const SCORED: ([f32; 2], [f32; 2], f32) = ([743.1, -80.3], [88.7, 13.5], 150.0);
+
 pub fn build(lot: &mut Lot) {
     let plan = lot.precinct();
     let precinct: Vec<DVec2> = plan.outline.iter().map(|&p| point(p)).collect();
@@ -161,6 +168,13 @@ pub fn build(lot: &mut Lot) {
         }
     }
     let ours = |p: DVec2| inside(std::slice::from_ref(&precinct), p);
+    let (middle, size, along) = SCORED;
+    if ours(point(middle)) {
+        let along = f64::from(along);
+        let outline = rectangle(point(middle), size.map(f64::from), along);
+        let finish = finish(Cover::Concrete, along + 45.0, outline[0], None);
+        lot.lay(&outline, PATH + 0.01, finish);
+    }
     // Paving by hand, and a landing of pavers before each door, squared to
     // its wall, with a walk of them out to the nearest paving where
     // planting lies before it.
