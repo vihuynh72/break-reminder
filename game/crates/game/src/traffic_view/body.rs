@@ -4,10 +4,11 @@
 //! body runs from the sill up the door to a character line and over the
 //! shoulder to the hood, the trunk or the bed. The wheel arches are cut,
 //! lined and lipped, and the wheels stand in them on rounded tires. The
-//! cabin holds the glass on the deck; lamps and plates, which are blank,
-//! mark the ends, and there are no badges. Wheels are drawn on their own so
-//! they can turn. Meshes are in the car's frame: x right, y up from the
-//! ground, z back, with the middle of the box at z = 0.
+//! cabin's glass is set in between its pillars. Lamps wrap round the
+//! corners, bumpers stand proud of the ends, fine dark lines mark the doors,
+//! the plates are blank and there are no badges. Wheels are drawn on their
+//! own so they can turn. Meshes are in the car's frame: x right, y up from
+//! the ground, z back, with the middle of the box at z = 0.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -207,8 +208,12 @@ struct Shape {
     backlight: f32,
     /// The open bed of a pickup.
     bed: Option<(f32, f32)>,
-    /// Tail lamp: inset from the side, middle height, width and height.
-    tail: [f32; 4],
+    /// Each door's front and back.
+    doors: &'static [(f32, f32)],
+    /// Head lamps' width and height, and tail lamps' middle height, width
+    /// and height.
+    head: [f32; 2],
+    tail: [f32; 3],
     trim: Trim,
 }
 
@@ -229,7 +234,9 @@ const SEDAN: Shape = Shape {
     glass: [1.72, 3.42],
     backlight: 0.0,
     bed: None,
-    tail: [0.05, 0.77, 0.36, 0.14],
+    doors: &[(1.62, 2.8), (2.8, 3.5)],
+    head: [0.34, 0.13],
+    tail: [0.78, 0.3, 0.13],
     trim: Trim::Car,
 };
 
@@ -250,7 +257,9 @@ const HATCHBACK: Shape = Shape {
     glass: [1.45, 3.62],
     backlight: 0.12,
     bed: None,
-    tail: [0.04, 0.8, 0.28, 0.14],
+    doors: &[(1.38, 2.7), (2.7, 3.28)],
+    head: [0.32, 0.12],
+    tail: [0.8, 0.3, 0.14],
     trim: Trim::Car,
 };
 
@@ -271,7 +280,9 @@ const SUV: Shape = Shape {
     glass: [1.62, 4.45],
     backlight: 0.14,
     bed: None,
-    tail: [0.05, 0.88, 0.2, 0.24],
+    doors: &[(1.6, 2.95), (2.95, 3.9)],
+    head: [0.33, 0.14],
+    tail: [0.9, 0.24, 0.2],
     trim: Trim::Suv,
 };
 
@@ -292,7 +303,9 @@ const PICKUP: Shape = Shape {
     glass: [1.68, 3.32],
     backlight: 0.3,
     bed: Some((3.5, 5.52)),
-    tail: [0.04, 0.9, 0.14, 0.34],
+    doors: &[(1.6, 2.82), (2.82, 3.44)],
+    head: [0.3, 0.2],
+    tail: [0.9, 0.16, 0.3],
     trim: Trim::Truck,
 };
 
@@ -313,7 +326,9 @@ const VAN: Shape = Shape {
     glass: [0.98, 2.3],
     backlight: 0.38,
     bed: None,
-    tail: [0.04, 0.8, 0.14, 0.4],
+    doors: &[(1.02, 1.95), (2.45, 3.8)],
+    head: [0.3, 0.17],
+    tail: [0.82, 0.14, 0.4],
     trim: Trim::Van,
 };
 
@@ -343,6 +358,8 @@ struct Skin(Part, [f32; 3]);
 
 const BODY: Skin = Skin(Part::Paint, [1.0, 1.0, 1.0]);
 const GLASS: Skin = Skin(Part::Gloss, [0.03, 0.035, 0.04]);
+const MIRROR: Skin = Skin(Part::Gloss, [0.3, 0.32, 0.34]);
+const CHROME: Skin = Skin(Part::Gloss, [0.45, 0.46, 0.47]);
 const BLACK: Skin = Skin(Part::Matte, [0.035, 0.035, 0.035]);
 /// Liners, wells and the gaps between spokes.
 const DARK: Skin = Skin(Part::Matte, [0.01, 0.01, 0.01]);
@@ -555,16 +572,8 @@ fn build(style: Style) -> Body {
     let between = |s: f32| {
         let (w, top) = (half(s), along(&deck, s));
         match shape.bed {
-            Some(_) if in_bed(s) => vec![
-                (0.91 * w - 0.05, top),
-                (0.84 * w, top - 0.45),
-                (0.0, top - 0.45),
-            ],
-            Some(_) => vec![
-                (0.91 * w - 0.05, top + 0.004),
-                (0.84 * w, top + 0.008),
-                (0.0, top + 0.02),
-            ],
+            Some(_) if in_bed(s) => vec![(0.84 * w, top - 0.45), (0.0, top - 0.45)],
+            Some(_) => vec![(0.84 * w, top + 0.01), (0.0, top + 0.02)],
             None => vec![(0.0, top + 0.025)],
         }
     };
@@ -603,7 +612,7 @@ fn build(style: Style) -> Body {
     // the foot of a bed's walls.
     let mut creases = vec![1, 3, 5];
     if shape.bed.is_some() {
-        creases.push(sides + 1);
+        creases.push(sides);
     }
     let mirrored: Vec<usize> = creases.iter().map(|&c| n - 1 - c).collect();
     creases.extend(mirrored);
@@ -612,7 +621,7 @@ fn build(style: Style) -> Body {
         let s = (stations[i] + stations[i + 1]) / 2.0;
         match k.min(n - 2 - k) {
             0 if rugged => BLACK,
-            k if k >= sides && in_bed(s) => BLACK,
+            k if k + 1 >= sides && in_bed(s) => BLACK,
             _ => BODY,
         }
     });
@@ -734,66 +743,241 @@ fn build(style: Style) -> Body {
         }
     }
 
-    let mut b = |skin: Skin, lo: Vec3, hi: Vec3| cuboid(&mut body, skin, lo, hi);
-    let (front, back) = (-length / 2.0, length / 2.0);
+    // The ends: lamps on the skin wrapping round the corners, a bumper
+    // standing proud of each end, a grille between the head lamps and blank
+    // plates.
     let nose = along(&deck, 0.0);
-    let (we, wt) = (half(0.0), half(length));
-    let low = shape.clearance;
-    // Head lamps, grille, front signals, plate and bumper.
-    for side in [-1.0, 1.0] {
-        let x = |a: f32, b: f32| (side * a).min(side * b)..=(side * a).max(side * b);
-        let (lx, rx) = (x(we - 0.48, we - 0.08), x(we - 0.3, we - 0.08));
-        b(
-            HEAD,
-            Vec3::new(*lx.start(), nose - 0.16, front - 0.015),
-            Vec3::new(*lx.end(), nose + 0.02, front + 0.12),
-        );
-        let signal = if side < 0.0 { LEFT } else { RIGHT };
-        b(
-            signal,
-            Vec3::new(*rx.start(), nose - 0.25, front - 0.015),
-            Vec3::new(*rx.end(), nose - 0.18, front + 0.05),
-        );
-        let [inset, mid, w, h] = shape.tail;
-        let tx = x(wt - inset - w, wt - inset);
-        b(
-            TAIL,
-            Vec3::new(*tx.start(), mid - h / 2.0, back - 0.05),
-            Vec3::new(*tx.end(), mid + h / 2.0, back + 0.02),
-        );
-        b(
-            signal,
-            Vec3::new(*tx.start(), mid - h / 2.0 - 0.09, back - 0.05),
-            Vec3::new(*tx.end(), mid - h / 2.0 - 0.01, back + 0.02),
-        );
-        // Mirrors by the windshield's foot.
-        let foot = cabin_from + 0.2;
-        let wb = 0.88 * half(foot);
-        let mx = x(wb, wb + 0.2);
-        let belt = along(&deck, foot);
-        b(
-            BODY,
-            Vec3::new(*mx.start(), belt + 0.06, foot - length / 2.0),
-            Vec3::new(*mx.end(), belt + 0.2, foot + 0.1 - length / 2.0),
-        );
+    let [head_w, head_h] = shape.head;
+    let [tail_mid, tail_w, tail_h] = shape.tail;
+    let (head_lo, head_hi) = (nose - 0.03 - head_h, nose - 0.03);
+    let (tail_lo, tail_hi) = (tail_mid - tail_h / 2.0, tail_mid + tail_h / 2.0);
+    // The stations within `reach` of an end, furthest first: things laid on
+    // the skin round a corner follow it there, as chords across the bend
+    // between them would cut inside it.
+    let round = |e: f32, reach: f32| {
+        let mut near: Vec<f32> = stations
+            .iter()
+            .copied()
+            .filter(|&s| (0.001..=reach + 0.001).contains(&(s - e).abs()))
+            .collect();
+        near.sort_by(|a, b| (b - e).abs().total_cmp(&(a - e).abs()));
+        near
+    };
+    // A patch lifted off the skin at an end: `wrap` m round the corner onto
+    // the side and `inner` m in along the end, between heights `y0` and `y1`.
+    let patch = |back: bool, sx: f32, wrap: f32, inner: f32, y0: f32, y1: f32| {
+        let e = if back { length } else { 0.0 };
+        let into = if back { -1.0 } else { 1.0 };
+        let y1 = y1.min(along(&deck, e) - 0.015);
+        let lift = 0.005;
+        let cols = |y: f32| {
+            let mut cols = Vec::new();
+            for s in round(e, wrap) {
+                cols.push(at(sx * (skin_x(s, y) + lift), y, s));
+            }
+            let edge = skin_x(e, y);
+            cols.push(at(sx * (edge + 0.7 * lift), y, e - into * 0.7 * lift));
+            if inner > 0.0 {
+                cols.push(at(sx * (edge - inner).max(0.0), y, e - into * lift));
+            }
+            cols
+        };
+        let (lo, hi) = (cols(y0), cols(y1));
+        let centre = at(0.0, (y0 + y1) / 2.0, e + into * 0.8);
+        (0..lo.len() - 1)
+            .map(|k| {
+                let quad = [lo[k], lo[k + 1], hi[k + 1], hi[k]];
+                (quad, quad.iter().sum::<Vec3>() / 4.0 - centre)
+            })
+            .collect::<Vec<_>>()
+    };
+    for sx in [-1.0, 1.0] {
+        let signal = if sx < 0.0 { LEFT } else { RIGHT };
+        for (skin, quads) in [
+            (HEAD, patch(false, sx, 0.0, head_w, head_lo, head_hi)),
+            (signal, patch(false, sx, 0.15, 0.0, head_lo, head_hi)),
+            (TAIL, patch(true, sx, 0.12, tail_w, tail_lo, tail_hi)),
+            (
+                signal,
+                patch(true, sx, 0.0, tail_w, tail_lo - 0.075, tail_lo - 0.015),
+            ),
+        ] {
+            for (quad, out) in quads {
+                body.face(skin, &quad, out);
+            }
+        }
     }
-    let grille = (we - 0.5).max(0.2);
-    b(
-        BLACK,
-        Vec3::new(-grille, nose - 0.22, front - 0.01),
-        Vec3::new(grille, nose - 0.05, front + 0.05),
-    );
-    for (z, w, plate_y) in [(front, we, low + 0.2), (back, wt, low + 0.3)] {
-        b(
-            BLACK,
-            Vec3::new(-0.96 * w, low, z - 0.02),
-            Vec3::new(0.96 * w, low + 0.08, z + 0.02),
-        );
-        b(
-            PLATE,
-            Vec3::new(-0.155, plate_y - 0.075, z - 0.025),
-            Vec3::new(0.155, plate_y + 0.075, z + 0.025),
-        );
+
+    // Bumpers: a band round each end and onto the sides as far as the
+    // arches, standing 2 to 4 cm proud, its foot a black valance tucked in
+    // under it and its top a ledge back to the body.
+    let bumper = match shape.trim {
+        Trim::Truck => CHROME,
+        Trim::Van => BLACK,
+        _ => BODY,
+    };
+    let base = (shape.clearance - 0.06).max(0.12);
+    let valance = base + 0.09;
+    let front_top = (head_lo - 0.03).min(shape.clearance + 0.32);
+    let rear_top = (tail_lo - 0.1).min(shape.clearance + 0.36);
+    for (back, top) in [(false, front_top), (true, rear_top)] {
+        let (e, into) = if back { (length, -1.0) } else { (0.0, 1.0) };
+        let room = if back {
+            length - shape.axles[1]
+        } else {
+            shape.axles[0]
+        };
+        let wrap = (room - arch - 0.03).min(0.55);
+        let y = (valance + top) / 2.0;
+        let mut left: Vec<(f32, f32)> = round(e, wrap)
+            .into_iter()
+            .map(|s| (skin_x(s, y) + 0.018, s))
+            .collect();
+        left.extend([
+            (skin_x(e, y) + 0.018, e - into * 0.02),
+            (0.6 * skin_x(e, y), e - into * 0.035),
+            (0.0, e - into * 0.04),
+        ]);
+        let path = left.iter().map(|&(x, s)| (-x, s));
+        let path = path.chain(left[..left.len() - 1].iter().rev().copied());
+        let heart = Vec2::new(0.0, e + into * 0.9);
+        let rows: Vec<Vec<Vec3>> = path
+            .map(|(x, s)| {
+                let tuck = (heart - Vec2::new(x, s)).normalize() * 0.03;
+                vec![
+                    at(x + tuck.x, base, s + tuck.y),
+                    at(x, valance, s),
+                    at(x, top, s),
+                    at(x + tuck.x, top + 0.004, s + tuck.y),
+                ]
+            })
+            .collect();
+        let inside = at(0.0, y, heart.y);
+        body.surface(&rows, &[2], false, inside, |_, k| {
+            if k == 0 {
+                BLACK
+            } else {
+                bumper
+            }
+        });
+    }
+    // The grille, barred on SUVs and pickups, and the plates.
+    let gx = (skin_x(0.0, head_hi) - head_w - 0.02).max(0.12);
+    let (glo, ghi) = match shape.trim {
+        Trim::Car => (head_lo + 0.03, head_hi - 0.02),
+        _ => (front_top + 0.015, nose - 0.035),
+    };
+    let flat = |x: f32, y0: f32, y1: f32, s: f32| {
+        [at(-x, y0, s), at(x, y0, s), at(x, y1, s), at(-x, y1, s)]
+    };
+    body.face(DARK, &flat(gx, glo, ghi, -0.006), -Vec3::Z);
+    if rugged {
+        for f in [0.33, 0.66] {
+            let y = glo + f * (ghi - glo);
+            body.face(CHROME, &flat(gx, y, y + 0.018, -0.01), -Vec3::Z);
+        }
+    }
+    for (y, s, out) in [
+        ((valance + front_top) / 2.0, -0.045, -Vec3::Z),
+        (rear_top + 0.11, length + 0.012, Vec3::Z),
+    ] {
+        body.face(BLACK, &flat(0.167, y - 0.089, y + 0.089, s), out);
+        let s = s + out.z * 0.003;
+        body.face(PLATE, &flat(0.155, y - 0.077, y + 0.077, s), out);
+    }
+
+    // Mirrors on the black sail before the side glass: a tapered housing,
+    // the glass at its back.
+    let sail = shape.glass[0] - 0.06;
+    let belt = along(&deck, sail);
+    let root = 0.885 * half(sail);
+    for sx in [-1.0, 1.0] {
+        let p = |d: f32, y: f32, s: f32| at(sx * (root + d), belt + y, s);
+        let inner = [
+            p(0.0, 0.07, sail - 0.06),
+            p(0.0, 0.2, sail - 0.06),
+            p(0.0, 0.2, sail + 0.06),
+            p(0.0, 0.07, sail + 0.06),
+        ];
+        let outer = [
+            p(0.19, 0.09, sail - 0.02),
+            p(0.19, 0.19, sail - 0.02),
+            p(0.19, 0.19, sail + 0.06),
+            p(0.19, 0.09, sail + 0.06),
+        ];
+        let middle = inner.iter().chain(&outer).sum::<Vec3>() / 8.0;
+        for (k, skin) in [(0, BODY), (1, BODY), (2, MIRROR), (3, BODY)] {
+            let quad = [inner[k], inner[(k + 1) % 4], outer[(k + 1) % 4], outer[k]];
+            body.face(skin, &quad, quad.iter().sum::<Vec3>() / 4.0 - middle);
+        }
+        body.face(BODY, &outer, Vec3::X * sx);
+    }
+
+    // Door seams from the sill to the belt line, and a handle near the back
+    // of each door: a body-colored grip over a dark pocket.
+    let mut seams: Vec<f32> = shape.doors.iter().flat_map(|d| [d.0, d.1]).collect();
+    seams.dedup();
+    for sx in [-1.0, 1.0] {
+        for &s in &seams {
+            let pts = side(s);
+            for k in 1..pts.len() - 1 {
+                let ((x0, y0), (x1, y1)) = (pts[k], pts[k + 1]);
+                if y1 - y0 < 0.005 {
+                    continue;
+                }
+                let p = |x: f32, y: f32, ds: f32| at(sx * (x + 0.0025), y, s + ds);
+                let quad = [
+                    p(x0, y0, -0.004),
+                    p(x0, y0, 0.004),
+                    p(x1, y1, 0.004),
+                    p(x1, y1, -0.004),
+                ];
+                body.face(DARK, &quad, Vec3::X * sx);
+            }
+        }
+        for &(_, to) in shape.doors {
+            let s = to - 0.24;
+            let y = along(&deck, s) - 0.14;
+            for (skin, lift, reach, lo, hi) in [
+                (DARK, 0.002, 0.11, y - 0.012, y + 0.037),
+                (BODY, 0.007, 0.09, y, y + 0.025),
+            ] {
+                let p = |ds: f32, y: f32| at(sx * (skin_x(s + ds, y) + lift), y, s + ds);
+                let quad = [p(-reach, lo), p(reach, lo), p(reach, hi), p(-reach, hi)];
+                body.face(skin, &quad, Vec3::X * sx);
+            }
+        }
+    }
+
+    // Rails on an SUV's roof; a rubbing strip down a van's sides and a seam
+    // between its rear doors.
+    if shape.trim == Trim::Suv {
+        let level: Vec<f32> = roof
+            .iter()
+            .filter(|p| p.1 >= peak - 1e-3)
+            .map(|p| p.0)
+            .collect();
+        let (s0, s1) = (level[0] + 0.1, level[level.len() - 1] - 0.1);
+        let x = 0.72 * shape.roof_width * side_x;
+        for sx in [-1.0, 1.0] {
+            let (a, b) = (sx * x - 0.016, sx * x + 0.016);
+            cuboid(&mut body, BLACK, at(a, peak, s0), at(b, peak + 0.05, s1));
+        }
+    }
+    if shape.trim == Trim::Van {
+        let (s0, s1) = (shape.axles[0] + arch + 0.05, shape.axles[1] - arch - 0.05);
+        let x = skin_x((s0 + s1) / 2.0, 0.56);
+        for sx in [-1.0, 1.0] {
+            let (a, b) = (sx * (x - 0.01), sx * (x + 0.012));
+            cuboid(
+                &mut body,
+                BLACK,
+                at(a.min(b), 0.52, s0),
+                at(a.max(b), 0.6, s1),
+            );
+        }
+        let top = along(&deck, length);
+        body.face(DARK, &flat(0.004, rear_top, top, length + 0.004), Vec3::Z);
     }
     body
 }
