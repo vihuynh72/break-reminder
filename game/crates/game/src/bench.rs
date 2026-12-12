@@ -16,8 +16,9 @@
 //!
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
 //! car was, how long the main thread worked in all and in each of its
-//! stages and the render thread worked, and what arrived in it and the two
-//! frames before: tiles, meshes, images and mesh entities.
+//! stages, how long the render thread worked and its slowest frame since
+//! the last by stage, and what arrived in it and the two frames before:
+//! tiles, meshes, images and mesh entities.
 //!
 //! Any run drawn off screen (`--bench`, `--screenshot`, `--shots`) ends with
 //! an error as soon as a shader fails to load or to be made into a
@@ -125,6 +126,9 @@ static VIEW_NAMES: Mutex<Vec<(Entity, String)>> = Mutex::new(Vec::new());
 static COMPILING: AtomicU64 = AtomicU64::new(0);
 /// The render thread's last whole frame, µs.
 static RENDER_US: AtomicU64 = AtomicU64::new(0);
+/// The render thread's slowest frame since the main thread last logged a
+/// frame, by stage, ms.
+static SLOWEST_RENDER: Mutex<[f32; 9]> = Mutex::new([0.0; 9]);
 /// How long each timed frame that brought new mesh entities took, ms.
 static ARRIVALS: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
@@ -223,6 +227,11 @@ impl Plugin for BenchPlugin {
                     RENDER_AT[9].store(now_us(), Relaxed);
                     let at = |k: usize| RENDER_AT[k].load(Relaxed);
                     RENDER_US.store(at(9).saturating_sub(at(0)), Relaxed);
+                    let split: [f32; 9] = stages(&RENDER_AT);
+                    let mut slowest = SLOWEST_RENDER.lock().unwrap();
+                    if split.iter().sum::<f32>() > slowest.iter().sum::<f32>() {
+                        *slowest = split;
+                    }
                     COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
                     if TIMING.load(Relaxed) {
                         RENDER_FRAMES.lock().unwrap().push(stages(&RENDER_AT));
@@ -726,20 +735,23 @@ fn watch(
     if TIMING.load(Relaxed) && recent[2].entities > 0 {
         ARRIVALS.lock().unwrap().push(ms);
     }
+    let slowest = std::mem::take(&mut *SLOWEST_RENDER.lock().unwrap());
     if ms < SLOW || !ipc::READY.load(Relaxed) {
         return;
     }
     let p = player.now.pos;
     let render = RENDER_US.load(Relaxed) as f64 / 1000.0;
+    let slowest: Vec<String> = slowest.iter().map(|ms| format!("{ms:.1}")).collect();
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
     // This frame's main-thread stages so far, through `Last`.
     let split: [f32; 8] = stages(&MAIN_AT[..9]);
     let split: Vec<String> = split.iter().map(|ms| format!("{ms:.1}")).collect();
     info!(
-        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
+        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, slowest render frame since the last ({}), {} compiling, at {:.0},{:.0}; arrived {}",
         time.elapsed_secs_f64(),
         split.join("/"),
+        slowest.join("/"),
         COMPILING.load(Relaxed),
         p.x,
         p.z,
