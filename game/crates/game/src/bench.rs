@@ -10,7 +10,7 @@
 //! A census follows: the entities of each kind and how many each view
 //! draws, and the draws and instances of each view's passes. It does not
 //! depend on how busy the machine is, and it warns of any tile with more
-//! entities than [`TILE_BUDGET`].
+//! entities than [`tile_budget`] allows.
 //!
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
 //! car was, how long the main thread worked in all and in each of its
@@ -56,6 +56,7 @@ use bevy::{
     shader::{Shader, ShaderCacheError},
     transform::TransformSystems,
 };
+use pitstop_core::ipc::Quality;
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -67,8 +68,16 @@ use std::time::Instant;
 const SETTLE: f64 = 5.0;
 /// Frames slower than this, ms, are logged one by one.
 const SLOW: f64 = 25.0;
-/// Mesh entities a tile may hold; the census warns of any with more.
-pub const TILE_BUDGET: usize = 6_000;
+/// Mesh entities a tile may hold at each quality level; the census warns of
+/// any with more. The fullest tiles, downtown and on the campus, held about
+/// 770, 1,300 and 2,250 in December 2026.
+fn tile_budget(q: Quality) -> usize {
+    match q {
+        Quality::Low => 1_200,
+        Quality::Medium => 2_000,
+        Quality::High => 3_400,
+    }
+}
 
 /// The main thread's frame between its stamps: its start, then the end of
 /// `PreUpdate`, of the fixed steps, of `Update`, of `PostUpdate` up to
@@ -448,8 +457,9 @@ fn census(world: &mut World) -> String {
         counts.len(),
         counts.get(counts.len() / 2).copied().unwrap_or(0),
     ));
-    if most > TILE_BUDGET {
-        warn!("a tile holds {most} mesh entities, over the budget of {TILE_BUDGET}");
+    let budget = tile_budget(world.resource::<Graphics>().0);
+    if most > budget {
+        warn!("a tile holds {most} mesh entities, over the budget of {budget}");
     }
     lines.join("\n")
 }
