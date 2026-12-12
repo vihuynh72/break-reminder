@@ -3,7 +3,9 @@
 //! of the next `<seconds>` are timed. Then one line goes to the log with the
 //! frame times' percentiles, the main thread's time by stage and the render
 //! thread's, and the game exits. Other work on the machine slows the slow
-//! frames most, so the 10th percentile is the steadiest. With
+//! frames most, so the 10th percentile is the steadiest. Given no `--size`,
+//! the picture is the main display's size in pixels, as a break's covering
+//! window is, and the line names that size in points and the scale. With
 //! `PITSTOP_BENCH_GO=<path>` the car waits parked until that file exists,
 //! so the timing can run in a window when the machine is quiet.
 //!
@@ -55,6 +57,7 @@ use bevy::{
     },
     shader::{Shader, ShaderCacheError},
     transform::TransformSystems,
+    window::PrimaryWindow,
 };
 use pitstop_core::ipc::Quality;
 use std::any::TypeId;
@@ -561,6 +564,23 @@ struct Run {
     frames: Vec<f64>,
 }
 
+/// The main display's size in pixels and its pixels per point, which a
+/// timing given no `--size` stands for.
+#[cfg(target_os = "macos")]
+pub fn main_display() -> Option<([u32; 2], f32)> {
+    let mtm = objc2_foundation::MainThreadMarker::new()?;
+    // The first screen is the one with the menu bar.
+    let screen = objc2_app_kit::NSScreen::screens(mtm).first_retained()?;
+    let (points, scale) = (screen.frame().size, screen.backingScaleFactor());
+    let pixels = |points: f64| (points * scale).round() as u32;
+    Some(([pixels(points.width), pixels(points.height)], scale as f32))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn main_display() -> Option<([u32; 2], f32)> {
+    None
+}
+
 /// With `PITSTOP_BENCH_GO=<path>`, timing waits until that file exists, so
 /// it can start in a window when the machine is quiet.
 fn go() -> bool {
@@ -605,9 +625,17 @@ fn measure(world: &mut World, mut run: Local<Option<Run>>) {
         return;
     }
     TIMING.store(false, Relaxed);
+    // The pixels per point the overlays and the world's share are sized by.
+    let scale = args.scale.unwrap_or_else(|| {
+        world
+            .query_filtered::<&Window, With<PrimaryWindow>>()
+            .iter(world)
+            .next()
+            .map_or(1.0, |w| w.resolution.base_scale_factor())
+    });
     info!(
         "{}",
-        summary(&args, world, &mut run.frames, now - run.start)
+        summary(&args, scale, world, &mut run.frames, now - run.start)
     );
     if let Some(render) = RENDER_CENSUS.lock().unwrap().take() {
         info!("draws by view and pass:\n{render}");
@@ -616,7 +644,7 @@ fn measure(world: &mut World, mut run: Local<Option<Run>>) {
 }
 
 /// One line on the frames timed: their percentiles and the stages' medians.
-fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String {
+fn summary(args: &Args, scale: f32, world: &World, frames: &mut [f64], span: f64) -> String {
     let n = frames.len();
     let [p10, median, p95, p99, worst] = percentiles(frames, [0.1, 0.5, 0.95, 0.99, 1.0]);
     let drawn = world.resource::<Drawn>().0;
@@ -636,12 +664,14 @@ fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String 
     let arrivals = std::mem::take(&mut *ARRIVALS.lock().unwrap());
     let slowest = arrivals.iter().copied().fold(0.0, f64::max);
     format!(
-        "bench {}x{} drawn {}x{} {:?} {}: {n} frames, 10% {p10:.1} ms, median {median:.1} ms, \
-         95% {p95:.1} ms, 99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps; {} brought new mesh \
-         entities, the slowest of them {slowest:.1} ms; {} pipelines made after ready\n  \
-         main: {}\n  render: {}",
+        "bench {}x{} ({:.0}x{:.0} points at {scale}x) drawn {}x{} {:?} {}: {n} frames, \
+         10% {p10:.1} ms, median {median:.1} ms, 95% {p95:.1} ms, 99% {p99:.1} ms, worst \
+         {worst:.1} ms, {:.0} fps; {} brought new mesh entities, the slowest of them \
+         {slowest:.1} ms; {} pipelines made after ready\n  main: {}\n  render: {}",
         args.size[0],
         args.size[1],
+        args.size[0] as f32 / scale,
+        args.size[1] as f32 / scale,
         drawn.x,
         drawn.y,
         world.resource::<Graphics>().0,
