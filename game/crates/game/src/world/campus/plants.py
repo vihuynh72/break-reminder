@@ -68,6 +68,14 @@ KNOWN = [
     # The big layered cedar on the lawn north-west of Tower Hall
     # ("USA-San Jose State University-Tower Hall-1.jpg").
     ([(557, -57), (567, -57), (567, -47), (557, -47)], ("Broadleaf",), 10.0, "Conifer"),
+    # Weeping California pepper trees: over the Student Union's terrace by
+    # the César Chávez arch ("Arch (50017847777).jpg"), before Washington
+    # Square Hall's door ("Washington Square Hall 1 2016-08-30.jpg"), and
+    # along the lawn across from Campus Village's fan palms ("Avenue of
+    # Green (2535821980).jpg", "San José State University - DSC03954.JPG").
+    ([(750, -109), (775, -109), (775, -95), (750, -95)], ("Broadleaf",), 2.5, "Pepper"),
+    ([(480, 101), (493, 101), (493, 113), (480, 113)], ("Broadleaf",), 6.0, "Pepper"),
+    ([(992.2, -61.3), (1079.3, -99.3), (1074.5, -110.3), (987.4, -72.3)], ("Broadleaf",), 2.5, "Pepper"),
 ]
 # The bed of white roses along Tower Hall's front to the lawn, from the
 # tower to the auditorium's door ("USA-San Jose State University-Tower
@@ -447,11 +455,11 @@ def main():
             crown = max(crown * 1.25, 7.0)
         elif k == "FanPalm":
             crown = min(max(crown, 3.0), 4.5)
-        elif k in ("Broadleaf", "Conifer"):
+        elif k in ("Broadleaf", "Conifer", "Pepper"):
             crown = max(crown, t["spread"])
         # A trunk found from its crown's middle may stand anywhere under
         # the crown; one found at its top is within a meter.
-        placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer") else 1.0)
+        placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer", "Pepper") else 1.0)
         if placed is None:
             dropped += 1
             continue
