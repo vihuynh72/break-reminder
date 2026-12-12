@@ -400,14 +400,16 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
 }
 
 /// Each body's meshes for parked cars: the paint; the glass and bright
-/// trim; the black trim, plates, lamps and wheels; and the boxes that stand
-/// in for them all further out.
+/// trim; the black trim, plates, lamps and wheels; and, for each paint, the
+/// whole car in one mesh as it is drawn further out.
 #[derive(Resource, Clone)]
 pub struct CarKit {
-    bodies: Vec<[Handle<Mesh>; 4]>,
+    bodies: Vec<[Handle<Mesh>; 3]>,
+    far: Vec<Vec<Handle<Mesh>>>,
     paints: Vec<Handle<StandardMaterial>>,
     gloss: Handle<StandardMaterial>,
     matte: Handle<StandardMaterial>,
+    far_paint: Handle<StandardMaterial>,
 }
 
 impl CarKit {
@@ -418,9 +420,13 @@ impl CarKit {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let bodies = body::STYLES
             .iter()
+            .map(|&style| style_meshes(style).map(|mesh| meshes.add(mesh)))
+            .collect();
+        let far = body::STYLES
+            .iter()
             .map(|&style| {
-                let [paint, gloss, matte] = style_meshes(style);
-                [paint, gloss, matte, far_model(style)].map(|mesh| meshes.add(mesh))
+                let far = body::far_meshes(style).into_iter();
+                far.map(|mesh| meshes.add(mesh)).collect()
             })
             .collect();
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
@@ -429,24 +435,26 @@ impl CarKit {
             .collect();
         let kit = CarKit {
             bodies,
+            far,
             paints,
             gloss: materials.add(body::gloss_material()),
             matte: materials.add(body::matte_material()),
+            far_paint: materials.add(body::far_material()),
         };
         world.insert_resource(kit.clone());
         kit
     }
 
     /// A parked car at `transform`: its paint, glass and trim near the
-    /// camera, crossfading to its boxes further out.
+    /// camera, crossfading to its far mesh further out.
     pub fn parts(&self, car: &Parked, transform: Transform, parts: &mut Vec<Part>) {
-        let [paint, gloss, matte, far] = &self.bodies[car.style as usize];
-        let color = &self.paints[car.paint];
+        let [paint, gloss, matte] = &self.bodies[car.style as usize];
+        let far = &self.far[car.style as usize][car.paint];
         for (mesh, material, band) in [
-            (paint, color, Band::CarNear),
+            (paint, &self.paints[car.paint], Band::CarNear),
             (gloss, &self.gloss, Band::CarNear),
             (matte, &self.matte, Band::CarNear),
-            (far, color, Band::CarFar),
+            (far, &self.far_paint, Band::CarFar),
         ] {
             parts.push((
                 Mesh3d(mesh.clone()),
@@ -458,7 +466,6 @@ impl CarKit {
     }
 }
 
-/// A body's paint, and its other parts and wheels in one mesh, each part
 /// A body's paint; its glass and bright trim; and its black trim, plates,
 /// unlit lamps and wheels: each a mesh, the last two colored by vertex.
 fn style_meshes(style: Style) -> [Mesh; 3] {
@@ -480,62 +487,6 @@ fn style_meshes(style: Style) -> [Mesh; 3] {
         add(2, body::wheel_mesh(w.radius, w.side).translated_by(w.at));
     }
     sets.map(|set| set.expect("a body has every part"))
-}
-
-/// A body seen from further than its details tell: a box for the body
-/// and one for the cabin, painted, the cabin's sides dark as glass, on
-/// dark wheels, in a tenth of the vertices.
-fn far_model(style: Style) -> Mesh {
-    let (length, width) = kind(style).size();
-    // The deck and roof heights, and where the cabin starts and ends as
-    // shares of the length from the front.
-    let (deck, roof, from, to) = match style {
-        Style::Sedan => (0.95, 1.42, 0.3, 0.76),
-        Style::Hatchback => (0.95, 1.48, 0.34, 0.95),
-        Style::Suv => (1.05, 1.75, 0.28, 0.96),
-        Style::Pickup => (1.05, 1.85, 0.3, 0.56),
-        Style::Van => (1.1, 1.95, 0.14, 0.99),
-    };
-    // Colored by which way each face looks: up, or to the side.
-    let block = |lo: Vec3, hi: Vec3, side: f32, top: f32| {
-        let mut mesh = Cuboid::from_size(hi - lo)
-            .mesh()
-            .build()
-            .translated_by((lo + hi) / 2.0);
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)) =
-            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
-        {
-            let colors: Vec<[f32; 4]> = normals
-                .iter()
-                .map(|n| {
-                    let v = if n[1] > 0.5 { top } else { side };
-                    [v, v, v, 1.0]
-                })
-                .collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        }
-        mesh
-    };
-    let front = -length / 2.0;
-    let mut mesh = block(
-        Vec3::new(-width / 2.0, 0.3, front),
-        Vec3::new(width / 2.0, deck, -front),
-        1.0,
-        1.0,
-    );
-    let cabin = block(
-        Vec3::new(-0.43 * width, deck, front + from * length),
-        Vec3::new(0.43 * width, roof, front + to * length),
-        0.06,
-        1.0,
-    );
-    mesh.merge(&cabin).expect("boxes share attributes");
-    for w in body::wheels(style).0 {
-        let size = Vec3::new(0.22, 2.0 * w.radius, 2.0 * w.radius);
-        let wheel = block(w.at - size / 2.0, w.at + size / 2.0, 0.03, 0.03);
-        mesh.merge(&wheel).expect("boxes share attributes");
-    }
-    mesh
 }
 
 #[cfg(test)]
@@ -759,26 +710,6 @@ mod tests {
              the mouths ({lots_before} before); {crossing} posts on a crosswalk"
         );
         assert_eq!(crossing, 0);
-    }
-
-    #[test]
-    fn far_cars_are_a_few_boxes_the_length_of_the_body() {
-        for style in body::STYLES {
-            let far = far_model(style);
-            let near: usize = style_meshes(style).iter().map(Mesh::count_vertices).sum();
-            assert!(10 * far.count_vertices() < near);
-            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
-                far.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                panic!("a model has positions");
-            };
-            let span = p.iter().map(|q| q[2]).fold(f32::MIN, f32::max)
-                - p.iter().map(|q| q[2]).fold(f32::MAX, f32::min);
-            assert!(
-                (span - kind(style).size().0).abs() < 0.01,
-                "{style:?} {span}"
-            );
-        }
     }
 
     #[test]

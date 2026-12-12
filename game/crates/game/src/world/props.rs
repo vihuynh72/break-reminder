@@ -45,13 +45,13 @@ pub type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform, Band);
 pub struct CampusObject;
 
 /// What a prop's part is, for how far from the camera it is drawn at each
-/// quality level. Low draws parked cars as boxes from 25 m and none past
+/// quality level. Low draws parked cars plainer from 25 m and none past
 /// 90 m, and furniture only near the car; Medium sits between.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Band {
     /// A parked car's body and its glass, lamps and wheels.
     CarNear,
-    /// The boxes that stand in for a parked car further out.
+    /// A parked car in one plainer mesh, further out.
     CarFar,
     /// Meters, hydrants, bins, benches and racks.
     Small,
@@ -79,10 +79,10 @@ impl Band {
             use_aabb: false,
         };
         match self {
-            Band::CarNear => shown(at([25.0, 40.0, 55.0]), at([7.0, 10.0, 10.0])),
+            Band::CarNear => shown(at([25.0, 40.0, 55.0]), at([4.0, 6.0, 6.0])),
             Band::CarFar => between(
                 at([25.0, 40.0, 55.0]),
-                at([7.0, 10.0, 10.0]),
+                at([4.0, 6.0, 6.0]),
                 at([90.0, 140.0, 170.0]),
                 at([25.0, 35.0, 40.0]),
             ),
