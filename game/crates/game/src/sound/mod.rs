@@ -88,7 +88,7 @@ struct Feed {
 /// Opens the sound device and starts the stream on it. Runs that only take
 /// a picture stay silent.
 fn start(world: &mut World) {
-    if world.resource::<Args>().screenshot.is_some() {
+    if world.resource::<Args>().offscreen() {
         return;
     }
     let (tx, rx) = sync_channel(64);
