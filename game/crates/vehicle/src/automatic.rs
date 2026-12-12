@@ -7,10 +7,13 @@
 //! down, so a key tapped to hold a speed reads as the steady foot it stands
 //! for. What keeps it from hunting: a gear is held a while after each
 //! shift, an upshift lands well above the next downshift point, and a
-//! downshift well below the next upshift point. It kicks down, two gears at
-//! most, once the throttle has been held down a moment, longer than a tap,
-//! and keeps the lower gear while the foot keeps coming back down; and it
-//! holds its gear through a corner and a moment after.
+//! downshift well below the next upshift point. A key held down pulls in
+//! the gear it is in, as a press to hold a speed in town should: it kicks
+//! down, two gears at most, into the gear that turns the engine nearest its
+//! most torque, a moment after the key goes down if the engine would lug,
+//! and otherwise only once the key has been held well past such a press, and
+//! not again while the key keeps coming back down. It holds its gear through
+//! a corner and a moment after.
 
 use crate::engine::Engine;
 use crate::gearbox::Gearbox;
@@ -22,12 +25,16 @@ const HOLD: f64 = 1.0;
 /// How quickly the demand follows the throttle up and down, s.
 const DEMAND_UP: f64 = 0.5;
 const DEMAND_DOWN: f64 = 3.0;
-/// A throttle held down this long, s, kicks down, two gears if need be.
+/// A throttle held down this long, s, kicks down when the engine is below
+/// `USEFUL` of its most torque, and otherwise when held `LONG`.
 const KICKDOWN: f64 = 0.6;
+const LONG: f64 = 1.5;
+const USEFUL: f64 = 0.8;
 /// After a kickdown the upshift points stay a floored throttle's while the
 /// throttle keeps going back down, and fade back over this long once it
-/// stops, s.
+/// stops, s; until under `KEEP` a long press does not kick down again.
 const KICKED: f64 = 4.0;
+const KEEP: f64 = 0.05;
 /// Sideways acceleration that holds the gear, m/s², and for how long after, s.
 const CORNER: f64 = 3.0;
 const CORNER_HOLD: f64 = 1.5;
@@ -37,10 +44,11 @@ const CREEP: f64 = 0.2;
 
 #[derive(Debug, Clone, Default)]
 pub struct Automatic {
-    /// The throttle as the shift points read it, 0 to 1, and how long it
-    /// has been held down, s.
+    /// The throttle as the shift points read it, 0 to 1, how long it has
+    /// been held down, s, and the engine speed when it went down, rpm.
     demand: f64,
     floored: f64,
+    pressed_at: f64,
     /// 1 just after a kickdown, fading.
     kicked: f64,
     /// The gear last seen, and the time since it changed, s.
@@ -71,12 +79,15 @@ impl Automatic {
             DEMAND_DOWN
         };
         self.demand += (throttle - self.demand) * (1.0 - (-dt / tau).exp());
+        if throttle > 0.9 && self.floored == 0.0 {
+            self.pressed_at = rpm;
+        }
         self.floored = if throttle > 0.9 {
             self.floored + dt
         } else {
             0.0
         };
-        self.kicked = if throttle > 0.9 && self.kicked > 0.2 {
+        self.kicked = if throttle > 0.9 && self.kicked > KEEP {
             1.0
         } else {
             self.kicked * (-dt / KICKED).exp()
@@ -110,9 +121,23 @@ impl Automatic {
             let lower = (1..gear).rev().find(|&g| rpm_in(g) > idle + 300.0);
             return Some(lower.unwrap_or(1));
         }
-        if self.floored > KICKDOWN && rpm < down(1.0) && self.held > KICKDOWN {
-            let fits = |g: i8| g >= 1 && rpm_in(g) < 0.8 * up(1.0);
-            if let Some(g) = [gear - 2, gear - 1].into_iter().find(|&g| fits(g)) {
+        let (peak, useful) = torque_band(spec);
+        let lugging = self.pressed_at < useful;
+        let wait = if lugging { KICKDOWN } else { LONG };
+        if self.floored > wait
+            && self.pressed_at < down(1.0)
+            && self.held > KICKDOWN
+            && (lugging || self.kicked < KEEP)
+        {
+            // Into the gear that turns the engine nearest its most torque,
+            // if nearer than now.
+            let off = |g: i8| (rpm_in(g) - peak).abs();
+            let fits = |g: i8| g >= 1 && rpm_in(g) < 0.8 * up(1.0) && off(g) < off(gear);
+            let best = [gear - 2, gear - 1]
+                .into_iter()
+                .filter(|&g| fits(g))
+                .min_by(|&a, &b| off(a).total_cmp(&off(b)));
+            if let Some(g) = best {
                 self.kicked = 1.0;
                 return Some(g);
             }
@@ -129,12 +154,34 @@ impl Automatic {
             && rpm_in(gear + 1) > down(firmer) + 100.0
         {
             Some(gear + 1)
-        } else if gear > 1 && rpm < down(demand) && rpm_in(gear - 1) < 0.85 * up(demand) {
+        } else if gear > 1
+            // Held down, only a kickdown shifts down; let go, it never does.
+            && self.floored == 0.0
+            && rpm < down(demand.min(throttle))
+            && rpm_in(gear - 1) < 0.85 * up(demand)
+        {
             Some(gear - 1)
         } else {
             None
         }
     }
+}
+
+/// The engine speed of its most torque, and the lowest at which it makes
+/// `USEFUL` of that, rpm.
+fn torque_band(spec: &CarSpec) -> (f64, f64) {
+    let curve = &spec.engine.torque_curve;
+    let (peak, most) = curve
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or_default();
+    let want = USEFUL * most;
+    let useful = curve.windows(2).find(|w| w[1].1 >= want).map_or(0.0, |w| {
+        let ((r0, t0), (r1, t1)) = (w[0], w[1]);
+        r0 + (r1 - r0) * ((want - t0) / (t1 - t0)).clamp(0.0, 1.0)
+    });
+    (peak, useful)
 }
 
 /// The share of the clutch's torque the converter carries at rest.
@@ -208,6 +255,74 @@ mod tests {
         car
     }
 
+    /// From rest, the throttle held until `hi` mph and let go until `lo`,
+    /// over and over for 40 s, as a key is in town: the gears engaged in
+    /// the last 20 s.
+    fn on_and_off(spec: CarSpec, lo: f64, hi: f64) -> Vec<i8> {
+        let mut car = Car::new(spec, DVec3::ZERO, 0.0);
+        let mut on = true;
+        let run = drive(&mut car, 40.0, |t| {
+            let mph = t.speed / MPH;
+            on = if on { mph < hi } else { mph < lo };
+            pedals(f64::from(u8::from(on)), 0.0)
+        });
+        gears(&run[run.len() / 2..])
+    }
+
+    #[test]
+    fn every_car_keeps_its_gear_on_a_key_pressed_and_let_go() {
+        for entry in catalogue() {
+            for (lo, hi) in [(13.0, 18.0), (25.0, 32.0), (32.0, 40.0), (45.0, 55.0)] {
+                let id = &entry.id;
+                let order = on_and_off(entry.spec(), lo, hi);
+                assert!(order.len() <= 3, "{id} {lo}-{hi} mph: {order:?}");
+                // Never more than a gear below a steady cruise between.
+                let mid = (lo + hi) / 2.0;
+                let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+                drive(&mut car, 30.0, |t| pedals(cruise(t, mid * MPH), 0.0));
+                let steady = car.telemetry().gear;
+                assert!(
+                    order.iter().all(|&g| g >= steady - 1),
+                    "{id} {lo}-{hi} mph: {order:?}, {steady} cruising"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_car_kicks_down_at_once_from_below_its_useful_revs() {
+        for entry in catalogue() {
+            let id = &entry.id;
+            let (_, useful) = torque_band(&entry.spec());
+            let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+            drive(&mut car, 30.0, |t| pedals(cruise(t, 40.0 * MPH), 0.0));
+            // Coasting until the engine is well below its useful revs.
+            let below = (0..3600).any(|_| {
+                drive(&mut car, DT, |_| pedals(0.0, 0.0));
+                car.telemetry().rpm < useful - 50.0
+            });
+            assert!(below, "{id}");
+            let gear = car.telemetry().gear;
+            let run = drive(&mut car, 0.7, |_| pedals(1.0, 0.0));
+            let kicked = run.iter().map(|(t, _)| t.gear).min().unwrap();
+            assert!(kicked < gear, "{id}: still in {gear}");
+        }
+    }
+
+    #[test]
+    fn every_car_holds_its_gear_cruising() {
+        for entry in catalogue() {
+            for mph in (2..=14).map(|k| f64::from(k) * 5.0) {
+                let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+                drive(&mut car, 30.0, |t| pedals(cruise(t, mph * MPH), 0.0));
+                let order = gears(&drive(&mut car, 20.0, |t| {
+                    pedals(cruise(t, mph * MPH), 0.0)
+                }));
+                assert_eq!(order.len(), 1, "{} at {mph} mph: {order:?}", entry.id);
+            }
+        }
+    }
+
     #[test]
     fn every_car_pulls_away_and_shifts_up_late_when_floored() {
         for entry in catalogue() {
@@ -265,7 +380,9 @@ mod tests {
         let gear = car.telemetry().gear;
         assert!(gear >= 4, "cruising in {gear}");
         let run = drive(&mut car, 3.0, |_| pedals(1.0, 0.0));
-        let kicked = run[..40].iter().map(|(t, _)| t.gear).min().unwrap();
+        // The engine pulls well at a cruise, so held longer than a press
+        // to hold a speed.
+        let kicked = run[..96].iter().map(|(t, _)| t.gear).min().unwrap();
         assert!(
             (gear - 2..gear).contains(&kicked),
             "{gear} down to {kicked}"
