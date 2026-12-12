@@ -19,6 +19,7 @@ use super::kit::{arch, dir, inset, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
+use pitstop_map::tile::inside;
 
 pub const CAMPUS_VILLAGE_B: Landmark = Landmark {
     name: "Campus Village B",
@@ -46,13 +47,12 @@ const CREAM: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The wings' two floors of brick.
-const BRICK: Finish = Finish::Windows {
-    kind: Kind::Office,
-    look: 24,
-    floor: FLOOR as f32,
-    ground: GROUND as f32,
-};
+/// The wings' two floors of brick; their windows and doors are drawn.
+const BRICK: Finish = Finish::Wall(Kind::Office, 24);
+/// The brick floors' windows about this far apart, and the length of wall
+/// that has a door in its middle.
+const BAY: f64 = 4.5;
+const ENTRY: f64 = 20.0;
 /// The glass in the slots either side of the middle bay.
 const GLASS: Finish = Finish::Windows {
     kind: Kind::Tower,
@@ -211,6 +211,47 @@ pub(super) fn village(
             true,
             [TILES, EAVE],
         );
+    }
+    brick_floors(kit, outline);
+}
+
+/// The windows of the two brick floors, about [`BAY`] m apart along every
+/// wall of `outline` long enough for one, standing out of it; in the
+/// middle of each wall over [`ENTRY`] m long a door instead, in a cream
+/// surround under a canopy.
+fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
+    let ring: Vec<DVec2> = outline.iter().map(|&p| DVec2::from(p)).collect();
+    let n = ring.len();
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + 1) % n]);
+        let length = a.distance(b);
+        let count = ((length - 3.0) / BAY).floor();
+        if count < 1.0 {
+            continue;
+        }
+        let along = (b - a) / length;
+        // Of the two sides, the one away from the block's inside.
+        let mut out = along.perp();
+        if inside(std::slice::from_ref(&ring), (a + b) / 2.0 + out * 0.5) {
+            out = -out;
+        }
+        let facing = super::kit::bearing([0.0, 0.0], out.to_array());
+        let door = (length > ENTRY).then_some((count / 2.0).floor() as i32);
+        for j in 0..=count as i32 {
+            let s = 1.5 + (length - 3.0) * f64::from(j) / count;
+            let at = |ahead: f64| (a + along * s + out * ahead).to_array();
+            if Some(j) == door {
+                let f = &mut kit.fine;
+                f.extrude(&rect(at(0.1), [0.3, 3.6], facing), 0.0, 3.7, TRIM, TRIM);
+                f.extrude(&rect(at(0.3), [0.2, 2.2], facing), 0.0, 3.0, DARK, DARK);
+                f.extrude(&rect(at(1.0), [1.8, 3.9], facing), 3.8, 4.05, TRIM, TRIM);
+                continue;
+            }
+            for (sill, head) in [(0.8, 3.4), (GROUND + 0.8, GROUND + 2.4)] {
+                let pane = rect(at(0.05), [0.2, 1.5], facing);
+                kit.fine.extrude(&pane, sill, head, DARK, DARK);
+            }
+        }
     }
 }
 
