@@ -151,13 +151,13 @@ const LOBBY: Finish = Finish::Glass {
 };
 /// Painted block, smoother and paler than the split-face.
 const PAINTED_BLOCK: Finish = Finish::Panels {
-    rgb: 0xC9BFAE,
+    rgb: 0xBDB09A,
     size: [0.4, 0.2],
     joint: 0.01,
     tone: 0.1,
 };
 /// The athletic building's warmer beige stucco.
-const ADMIN_STUCCO: Finish = Finish::Stucco(0xB9AB94);
+const ADMIN_STUCCO: Finish = Finish::Stucco(0xAC9878);
 const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
 const TURF: Finish = Finish::Paint(0x2F6E45, 0.95, 0.0);
 /// The shed's rust-red steel frame inside, and the black netting of the
