@@ -99,8 +99,13 @@ pub fn animate(
                 rest * Quat::from_rotation_z(-share * sweep)
             }
             Part::Lever(rest) => {
+                let automatic = player.assists.auto_shift;
                 let knob = |t: &Telemetry| {
-                    let p = gate(t.shift_from, t.gear, t.shift_progress as f32);
+                    let p = if automatic {
+                        selector(t.gear)
+                    } else {
+                        gate(t.shift_from, t.gear, t.shift_progress as f32)
+                    };
                     Vec3::new(p.x * PLANE, KNOB, p.y * THROW)
                 };
                 let lean = knob(before).lerp(knob(now), a as f32).normalize();
@@ -122,6 +127,12 @@ fn slot(gear: i8) -> Vec2 {
             if g % 2 == 1 { -1.0 } else { 1.0 },
         ),
     }
+}
+
+/// An automatic's lever, in a straight gate down the middle: R forward, N
+/// in the middle row and D back, whichever gear the gearbox is in.
+fn selector(gear: i8) -> Vec2 {
+    Vec2::new(0.0, f32::from(gear.signum()))
 }
 
 /// Where the lever is `progress` of the way from `from` to `to`: out to the
@@ -226,5 +237,8 @@ mod tests {
         assert!(path.windows(2).all(|w| w[0].distance(w[1]) < 0.4));
         // Reverse is forward in the far left plane.
         assert_eq!(gate(0, -1, 1.0), Vec2::new(-3.0, -1.0));
+        // An automatic's lever stays in D through every gear.
+        assert_eq!(selector(1), selector(5));
+        assert_eq!([-1, 0, 3].map(selector), [Vec2::NEG_Y, Vec2::ZERO, Vec2::Y]);
     }
 }
