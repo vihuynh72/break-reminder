@@ -39,6 +39,11 @@ use std::f32::consts::TAU;
 /// corner.
 pub type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform, Band);
 
+/// A campus object, drawn as far as the street's props of its size, and
+/// counted apart from them.
+#[derive(Component)]
+pub struct CampusObject;
+
 /// What a prop's part is, for how far from the camera it is drawn at each
 /// quality level. Low draws parked cars as boxes from 25 m and none past
 /// 90 m, and furniture only near the car; Medium sits between.

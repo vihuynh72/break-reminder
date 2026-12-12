@@ -39,9 +39,9 @@ use crate::world::landmarks::{
     self,
     kit::{bearing, dir, rect, Dome, Finish, Kit, Shapes},
 };
-use crate::world::{corner, Geometry, Palette, Part};
+use crate::world::props::{Band, CampusObject};
+use crate::world::{corner, sky::Graphics, Geometry, Palette, Part};
 use bevy::{
-    camera::visibility::VisibilityRange,
     math::{DVec2, DVec3},
     prelude::*,
 };
@@ -198,12 +198,12 @@ impl Model {
         }
     }
 
-    /// How far from the camera it shows, m.
-    fn shown(self) -> f32 {
+    /// How far from the camera it shows, as the street's props of its size.
+    fn band(self) -> Band {
         match self {
-            Model::Lantern | Model::BlueLantern | Model::Globe => 240.0,
-            Model::Phone => 170.0,
-            _ => 110.0,
+            Model::Lantern | Model::BlueLantern | Model::Globe => Band::Pole,
+            Model::Phone => Band::Large,
+            _ => Band::Small,
         }
     }
 }
@@ -579,21 +579,18 @@ pub fn spawn(placed: Vec<Placed>, commands: &mut Commands, root: Entity, palette
     let material = palette.material(Part::Detail);
     commands.queue(move |world: &mut World| {
         let meshes = Meshes::get(world);
+        let q = world.resource::<Graphics>().0;
         let parts: Vec<_> = placed
             .into_iter()
             .map(|p| {
                 let k = MODELS.iter().position(|&m| m == p.model).unwrap_or(0);
-                let end = p.model.shown();
+                let band = p.model.band();
                 (
                     Mesh3d(meshes.0[k].clone()),
                     MeshMaterial3d(material.clone()),
                     Transform::from_translation(p.at)
                         .with_rotation(Quat::from_rotation_y(-(p.facing.to_radians() as f32))),
-                    VisibilityRange {
-                        start_margin: 0.0..0.0,
-                        end_margin: end - 20.0..end,
-                        use_aabb: false,
-                    },
+                    (band, band.range(q), CampusObject),
                     ChildOf(root),
                 )
             })

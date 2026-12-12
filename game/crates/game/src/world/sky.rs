@@ -46,7 +46,26 @@ const FAR_GROUND: f32 = 60_000.0;
 const FAR_GROUND_HEIGHT: f64 = 8.0;
 
 /// The quality the picture is drawn at: from `--quality` until the app's
-/// settings say otherwise.
+/// settings say otherwise. What each level draws, Low being the one that
+/// must hold 60 frames a second on a base M1:
+///
+/// | | Low | Medium | High |
+/// |---|---|---|---|
+/// | World's pixels a point of the window (`screen`) | 1 | 1.5 | 2 |
+/// | Sun's shadow map; cascades; reach, m | 1024; 2; 120 | 2048; 2; 200 | 4096; 4; 450 |
+/// | Ambient occlusion, contact shadows | off | lower preset | 6 slices |
+/// | Bloom | off | off | on |
+/// | Edge smoothing (SMAA) | low | medium | high |
+/// | Mirrors: pixels a degree; reach, m; shadows; drawn (`mirrors`) | 6; 100; none; every other frame | 12; 150; yes; every frame | 24; 300; yes; every frame |
+/// | Parked cars in detail, then as boxes, to m (`props::Band`) | 25, 90 | 40, 140 | 55, 170 |
+/// | Meters, hydrants, bins, benches, campus objects, m | 60 | 100 | 140 |
+/// | Shelters, utility poles and wires, hedges, fences, phones, m | 150 | 220 | 320 |
+/// | Light poles, campus lanterns, m | 160 | 220 | 260 |
+/// | Signals, m | 290 | 480 | 600 |
+/// | Trees in full, then as cards, to m (`trees`) | 50, 300 | 120, 450 | 400, 600 |
+/// | People about the car, and how far out, m (`campus::people`) | 40, 110 | 80, 150 | 130, 190 |
+///
+/// Each module's tests hold its numbers falling from High to Low.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Graphics(pub Quality);
 
@@ -267,6 +286,16 @@ pub fn keep_own_cascades(
     }
 }
 
+/// The sun's shadow map size and cascades, and how far shadows reach, m.
+/// The engine needs the size a power of two, or the cascades shift about.
+fn shadow_settings(q: Quality) -> (usize, usize, f32) {
+    match q {
+        Quality::Low => (1024, 2, 120.0),
+        Quality::Medium => (2048, 2, 200.0),
+        Quality::High => (4096, 4, 450.0),
+    }
+}
+
 /// Takes the quality from the app's settings.
 pub fn settings(mut received: MessageReader<Received>, mut graphics: ResMut<Graphics>) {
     for Received(message) in received.read() {
@@ -295,12 +324,7 @@ pub fn apply(
         return;
     }
     let q = graphics.0;
-    // Shadow map size and cascades, and how far shadows reach, m.
-    let (size, cascades, reach) = match q {
-        Quality::Low => (1024, 2, 120.0),
-        Quality::Medium => (2048, 2, 200.0),
-        Quality::High => (4096, 4, 450.0),
-    };
+    let (size, cascades, reach) = shadow_settings(q);
     shadow_map.size = size;
     commands.entity(*sun).insert(
         CascadeShadowConfigBuilder {
@@ -339,9 +363,10 @@ pub fn apply(
                 Quality::High => SmaaPreset::High,
             },
         });
-        // Fewer samples than these leave grain on the car's paint and trim,
-        // which fill much of the driver's view.
-        let slice_count = match q {
+        // Fewer samples than High's leave grain on the car's paint and trim,
+        // which fill much of the driver's view; Medium takes the engine's
+        // own lower setting for its cost. Bloom at 0.06 shows only at High.
+        let quality_level = match q {
             Quality::Low => {
                 camera.remove::<(
                     Bloom,
@@ -352,19 +377,24 @@ pub fn apply(
                 )>();
                 continue;
             }
-            Quality::Medium => 4,
-            Quality::High => 6,
+            Quality::Medium => {
+                camera.remove::<Bloom>();
+                ScreenSpaceAmbientOcclusionQualityLevel::Medium
+            }
+            Quality::High => {
+                camera.insert(Bloom {
+                    intensity: 0.06,
+                    ..Bloom::NATURAL
+                });
+                ScreenSpaceAmbientOcclusionQualityLevel::Custom {
+                    slice_count: 6,
+                    samples_per_slice_side: 3,
+                }
+            }
         };
         camera.insert((
-            Bloom {
-                intensity: 0.06,
-                ..Bloom::NATURAL
-            },
             ScreenSpaceAmbientOcclusion {
-                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Custom {
-                    slice_count,
-                    samples_per_slice_side: 3,
-                },
+                quality_level,
                 radius: 1.2,
                 ..default()
             },
@@ -382,6 +412,18 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadows_cost_less_at_each_lower_level() {
+        let [low, medium, high] =
+            [Quality::Low, Quality::Medium, Quality::High].map(shadow_settings);
+        for (lower, higher) in [(low, medium), (medium, high)] {
+            assert!(lower.0 <= higher.0 && lower.1 <= higher.1 && lower.2 <= higher.2);
+        }
+        for (size, ..) in [low, medium, high] {
+            assert!(size.is_power_of_two(), "{size}");
+        }
+    }
 
     #[test]
     fn suns_keep_cascades_only_for_the_cameras_they_light() {

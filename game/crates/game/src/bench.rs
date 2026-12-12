@@ -28,7 +28,10 @@ use crate::{
     ipc,
     origin::OriginFocus,
     screen::Drawn,
-    world::{props::Band, props::Grove, signals, sky::Graphics, sky::Sun, TileRoot, Tiles},
+    world::{
+        props::Band, props::CampusObject, props::Grove, signals, sky::Graphics, sky::Sun, TileRoot,
+        Tiles,
+    },
     Args,
 };
 use bevy::{
@@ -335,6 +338,7 @@ fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
         Has<Grove>,
         Has<signals::Lamp>,
         Has<signals::Post>,
+        Has<CampusObject>,
         Has<SkinnedMesh>,
         Has<bevy::camera::visibility::VisibilityRange>,
         Option<&ChildOf>,
@@ -342,11 +346,12 @@ fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
     query
         .iter(world)
         .map(
-            |(e, mesh, band, grove, lamp, post, skinned, ranged, parent)| {
+            |(e, mesh, band, grove, lamp, post, campus, skinned, ranged, parent)| {
                 let tile = parent.map(ChildOf::parent).filter(|p| roots.contains(p));
                 let shared = uses[&mesh.id()] > 1;
                 let kind = match band {
                     _ if lamp || post => Kind::Signals,
+                    _ if campus => Kind::Campus,
                     Some(Band::CarNear) => Kind::ParkedNear,
                     Some(Band::CarFar) => Kind::ParkedFar,
                     Some(Band::Small) => Kind::Small,
