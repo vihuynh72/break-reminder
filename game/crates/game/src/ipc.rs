@@ -162,6 +162,7 @@ fn report_ready(mut frames: Local<u32>, cache: Res<PipelineCache>) {
     }
     *frames += 1;
     if *frames == 2 {
+        crate::startup::mark("ready");
         send(&FromGame::Ready);
         READY.store(true, Relaxed);
     }

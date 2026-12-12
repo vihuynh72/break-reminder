@@ -36,6 +36,7 @@ mod save;
 mod screen;
 mod session;
 mod sound;
+mod startup;
 mod street_names;
 mod traffic_view;
 mod world;
@@ -165,6 +166,7 @@ fn main() -> AppExit {
         eprintln!("pitstop-game: {err}");
         std::process::exit(2);
     }
+    startup::mark("main");
     let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| fail(err));
     let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
     // Runs drawn off screen keep the window out of sight and must not be
@@ -202,13 +204,14 @@ fn main() -> AppExit {
             .set(AssetPlugin {
                 file_path: assets,
                 ..default()
-            }),
+            })
+            .set(startup::log()),
     )
     .insert_resource(winit)
     // The simulation steps at 60 Hz; Bevy defaults to 64.
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
-    .add_plugins((ipc::IpcPlugin, place::PlacePlugin))
+    .add_plugins((ipc::IpcPlugin, place::PlacePlugin, startup::StartupPlugin))
     .add_plugins((origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.
@@ -228,8 +231,9 @@ fn main() -> AppExit {
         (car::mirrors::follow_quality, car::mirrors::check_drawn),
     )
     .add_systems(PostStartup, screen::setup)
-    .add_systems(Update, (screen::fit, screenshot))
-    .run()
+    .add_systems(Update, (screen::fit, screenshot));
+    startup::built();
+    app.run()
 }
 
 /// With `--screenshot`, logs the frame rate over the 4 s (or `--shot-after`)
