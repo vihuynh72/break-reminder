@@ -8,6 +8,7 @@ use super::places::Kind;
 use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
+use crate::session::{Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
 use crate::{ipc, Args};
@@ -187,6 +188,12 @@ fn pick(away: &[(usize, f64, u8)], seed: usize) -> Option<(usize, f64)> {
     pool.get(seed % pool.len()).map(|a| (a.0, a.1))
 }
 
+/// Whether a drive in `phase` still has somewhere to go. Once it is ending
+/// its own message stands where the card would.
+fn driving(phase: Phase) -> bool {
+    matches!(phase, Phase::Free | Phase::Driving { .. })
+}
+
 /// Return takes the offer while it shows. The key counts when it goes
 /// down, as a script holds it, too.
 #[allow(clippy::too_many_arguments)]
@@ -198,6 +205,7 @@ pub(super) fn take(
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     mut nav: ResMut<Nav>,
     mut offer: ResMut<Offer>,
+    session: Res<Session>,
 ) {
     let down = keys.pressed(KeyCode::Enter);
     let tapped = down && !*held;
@@ -206,7 +214,7 @@ pub(super) fn take(
     let Some((k, at, _)) = offer.place else {
         return;
     };
-    if nav.trip.is_some() || now - at > OFFER_FOR {
+    if nav.trip.is_some() || now - at > OFFER_FOR || !driving(session.phase) {
         offer.place = None;
         return;
     }
@@ -218,10 +226,11 @@ pub(super) fn take(
 }
 
 /// Shows the offer while it stands, then the arrival when there is one.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn show(
     nav: Res<Nav>,
     offer: Res<Offer>,
+    session: Res<Session>,
     player: Res<Player>,
     mut cues: MessageWriter<SoundCue>,
     time: Res<Time<Real>>,
@@ -251,7 +260,8 @@ pub(super) fn show(
             },
         ]),
         _ => None,
-    };
+    }
+    .filter(|_| driving(session.phase));
     if *shown == words {
         return;
     }
