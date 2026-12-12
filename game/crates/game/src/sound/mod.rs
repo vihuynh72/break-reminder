@@ -91,6 +91,8 @@ enum Packet {
     Frame(Frame),
     /// A one-off sound, at a time on the fixed clock, s.
     Cue(f64, Cue),
+    /// The synthesizer for another car, which takes over the stream.
+    Voice(Box<Synth>),
 }
 
 /// The car's steps since the last frame: the time each ended on the fixed
@@ -117,6 +119,8 @@ struct Feed {
     tx: SyncSender<Packet>,
     volume: f32,
     watch: Watch,
+    /// The car the stream is voiced for, and its engine's voice.
+    car: &'static str,
     engine: &'static engine::EngineVoice,
     /// The newest step's time on the fixed clock, s.
     newest: f64,
@@ -140,11 +144,10 @@ fn start(world: &mut World) {
     // Room for the steps of a long stall and their cues.
     let (tx, rx) = sync_channel(512);
     let player = world.resource::<Player>();
-    let spec = &player.spec;
-    // A car picks its voice by the name in its catalogue entry.
-    let engine = engine::voice(&player.entry.voice);
+    let car = player.entry.id.as_str();
+    let (engine, synth) = voiced(player);
     let voice = Voice {
-        synth: Synth::new(spec.engine.redline_rpm as f32, engine),
+        synth,
         rx,
         count: 0,
         right: None,
@@ -170,6 +173,7 @@ fn start(world: &mut World) {
         tx,
         volume: 1.0,
         watch: Watch::default(),
+        car,
         engine,
         newest: 0.0,
         switches: Switches::default(),
@@ -178,6 +182,28 @@ fn start(world: &mut World) {
         tapping,
         voices: [None; traffic::VOICES],
     });
+}
+
+/// The voice the player's car names in its catalogue entry, and a
+/// synthesizer that plays it.
+fn voiced(player: &Player) -> (&'static engine::EngineVoice, Synth) {
+    let engine = engine::voice(&player.entry.voice);
+    let redline = player.spec.engine.redline_rpm as f32;
+    (engine, Synth::new(redline, engine))
+}
+
+impl Feed {
+    /// Voices the stream for the player's car once it has been swapped,
+    /// trying again next frame if the stream's queue is full.
+    fn follow(&mut self, player: &Player) {
+        if self.car == player.entry.id {
+            return;
+        }
+        let (engine, synth) = voiced(player);
+        if self.tx.try_send(Packet::Voice(Box::new(synth))).is_ok() {
+            (self.car, self.engine) = (player.entry.id.as_str(), engine);
+        }
+    }
 }
 
 /// Where the view hears from: its place and the way its right points.
@@ -219,6 +245,7 @@ fn feed(
     };
     let dt = fixed.timestep().as_secs_f64();
     let p = &*player;
+    feed.follow(p);
     let ear = camera.map_or_else(
         || Ear {
             at: p.now.pos,
@@ -409,6 +436,7 @@ impl Iterator for Voice {
                     }
                     Packet::Frame(f) => self.synth.set(f),
                     Packet::Cue(t, c) => self.synth.cue(t, c),
+                    Packet::Voice(synth) => self.synth = *synth,
                 }
             }
             if let Some(tap) = &mut self.tap {
@@ -443,5 +471,37 @@ impl Source for Voice {
 
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_swapped_car_is_heard_in_its_own_voice() {
+        let (tx, rx) = sync_channel(8);
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        let (engine, _) = voiced(&player);
+        let mut feed = Feed {
+            tx,
+            volume: 1.0,
+            watch: Watch::default(),
+            car: player.entry.id.as_str(),
+            engine,
+            newest: 0.0,
+            switches: Switches::default(),
+            handbrake: false,
+            flasher: None,
+            tapping: false,
+            voices: [None; traffic::VOICES],
+        };
+        feed.follow(&player);
+        assert!(rx.try_recv().is_err(), "revoiced for the same car");
+        assert!(player.choose("wedge91", 0));
+        feed.follow(&player);
+        assert!(matches!(rx.try_recv(), Ok(Packet::Voice(_))));
+        assert_eq!((feed.car, feed.engine.name), ("wedge91", "v6-mid"));
+        assert_ne!(engine.name, feed.engine.name);
     }
 }
