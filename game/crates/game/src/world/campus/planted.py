@@ -308,7 +308,9 @@ def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
     or a mapped plaza, squared to the campus's grid: none on the car's way
     along a walk, through a gate or a mouth or to a door, and none leaving
     a gap against a wall, low wall, flight of steps or another planter that
-    a car could wedge in: either they read as one or the car passes."""
+    a car could wedge in: either they read as one or the car passes. Also
+    the clusters left without one, each with its planter's footprint, and
+    the car's way and the landings and walks, kept clear."""
     paving = (allowed & ~planted) | plazas
     clear = canvas()
     for middle, (length, width), bearing, *_ in landings + walks:
@@ -328,7 +330,7 @@ def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
             if math.dist(p, q) < r + s + 1.0:
                 group[root(i)] = root(j)
     grid = (math.radians(56.7), math.radians(146.7))
-    planters, crowded, in_way, pockets = [], 0, 0, 0
+    planters, others, crowded, in_way, pockets = [], [], 0, 0, 0
     for g0 in sorted({root(i) for i in range(len(loose))}):
         cluster = [loose[i] for i in range(len(loose)) if root(i) == g0]
         u = [[(p[0] * math.sin(g) - p[1] * math.cos(g)) for p, _ in cluster] for g in grid]
@@ -344,9 +346,11 @@ def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
         # Not over a walk, a wall or a lawn.
         if (footprint & ~paving).sum() > 0.05 * footprint.sum():
             crowded += 1
+            others.append((cluster, footprint))
             continue
         if (footprint & clear).any():
             in_way += 1
+            others.append((cluster, footprint))
             continue
         # Against the walls drawn, the low walls and steps (a line and its
         # half width) and the planters already placed.
@@ -355,12 +359,36 @@ def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
                 if min(math.dist(q, ring[0]) for q in o) < 60.0]
         if any(POCKET[0] <= gap(ring, o, closed) - half < POCKET[1] for o, closed, half in near):
             pockets += 1
+            others.append((cluster, footprint))
             continue
         planters.append(box)
     print(f"{len(loose)} shrubs on open paving: {len(planters)} raised planters; none for {crowded} clusters "
           f"over a walk, wall or lawn, {in_way} in the car's way, {pockets} that would leave a pocket",
           file=sys.stderr)
-    return planters
+    return planters, others, clear
+
+
+def shrub_beds(others, green, allowed, clear):
+    """Of the clusters of shrubs on paving with no planter, those the
+    imagery shows planting under are real: each in a bed flush with the
+    paving, its planter's footprint clear of the walks, walls, areas and
+    the car's way. The rest stood where the lidar saw something low, a
+    bench or a cart: gone. The beds, and the shrubs gone."""
+    beds, bare, kept = np.zeros_like(allowed), [], 0
+    for cluster, footprint in others:
+        under = canvas()
+        for p, r in cluster:
+            disk(ImageDraw.Draw(under), p, r)
+        bed = opening(footprint & allowed & ~clear, NARROWEST / 2)
+        if green[mask(under)].mean() < 0.5 or not bed.any():
+            bare += [p for p, _ in cluster]
+            continue
+        kept += 1
+        beds |= bed
+        bare += [p for p, _ in cluster if not bed[int(cell(p)[1]), int(cell(p)[0])]]
+    print(f"{len(others)} clusters of shrubs on paving with no planter: {kept} planted as the imagery shows, "
+          f"in beds; {len(others) - kept} gone; {len(bare)} shrubs gone", file=sys.stderr)
+    return beds, bare
 
 
 def rings(m):
@@ -633,7 +661,9 @@ def main():
         fill(ImageDraw.Draw(cleared), corners(walk[0], (long, width + 2 * CLEAR), walk[2]))
         planted &= ~mask(cleared)
         beds &= ~mask(cleared)
-    planters = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
+    planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
+    shrubbery, bare = shrub_beds(others, green, allowed, clear)
+    beds |= shrubbery
     print(f"{len(walks)} walks laid out to landings; no paving within {WALK:.0f} m of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
@@ -677,6 +707,11 @@ def main():
         "/// length.\n"
         "pub const PLANTERS: &[([f32; 2], [f32; 2], f32)] = &["
         + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {w:.1f}], {b:.1f})" for (x, z), (l, w), b in planters)
+        + "];\n\n"
+        "/// The shrubs the lidar found standing on paving where the imagery\n"
+        "/// shows no planting, or where no bed fits: not planted.\n"
+        "pub const BARE_SHRUBS: &[[f32; 2]] = &["
+        + ", ".join(f"[{x:.1f}, {z:.1f}]" for x, z in bare)
         + "];\n"
     )
     for name, areas in layers.items():

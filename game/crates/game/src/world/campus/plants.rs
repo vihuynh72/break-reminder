@@ -13,6 +13,7 @@ pub(super) mod data;
 pub(super) mod south;
 
 use super::plan::Stroke;
+use super::planted::BARE_SHRUBS;
 use super::{point, Lot};
 use pitstop_map::tile::TreeKind;
 
@@ -43,19 +44,26 @@ pub struct Plant(pub Kind, pub [f32; 2], pub f32, pub f32);
 /// make it stand, m.
 const HEDGE: [f32; 3] = [1.2, 1.0, 0.5];
 
-/// The main campus's planting.
+/// The main campus's planting, less the shrubs the lidar found on paving
+/// where the imagery shows none (`planted.py`).
 pub fn build(lot: &mut Lot) {
-    plant(lot, data::TREES, [data::SHRUBS, data::ROSES]);
+    plant(lot, data::TREES, [data::SHRUBS, data::ROSES], BARE_SHRUBS);
 }
 
 /// The South Campus's planting.
 pub fn build_south(lot: &mut Lot) {
-    plant(lot, south::TREES, [south::SHRUBS, south::ROSES]);
+    plant(lot, south::TREES, [south::SHRUBS, south::ROSES], &[]);
+}
+
+/// Whether the shrub at `[x, z]` is one of `bare`, not planted.
+fn bare_at(bare: &[[f32; 2]], x: f32, z: f32) -> bool {
+    bare.iter()
+        .any(|b| (b[0] - x).abs() < 0.05 && (b[1] - z).abs() < 0.05)
 }
 
 /// Plants `trees`, beds of shrubs and of roses as mounds, `[x, z]`, radius
-/// and height, and the precinct's hedges.
-fn plant(lot: &mut Lot, trees: &[Plant], beds: [&[[f32; 4]]; 2]) {
+/// and height, but for those at `bare`, and the precinct's hedges.
+fn plant(lot: &mut Lot, trees: &[Plant], beds: [&[[f32; 4]]; 2], bare: &[[f32; 2]]) {
     for &Plant(kind, at, height, crown) in trees {
         let (kind, crown) = match kind {
             Kind::Broadleaf => (TreeKind::Broadleaf, crown),
@@ -74,7 +82,9 @@ fn plant(lot: &mut Lot, trees: &[Plant], beds: [&[[f32; 4]]; 2]) {
         .zip([TreeKind::Shrub, TreeKind::FloweringShrub])
     {
         for &[x, z, radius, height] in bed {
-            lot.tree([x, z], height, 2.0 * radius, kind);
+            if !bare_at(bare, x, z) {
+                lot.tree([x, z], height, 2.0 * radius, kind);
+            }
         }
     }
     let [tall, wide, apart] = HEDGE;
@@ -127,9 +137,10 @@ mod tests {
         assert!(south::TREES.len() > 150 && !south::SHRUBS.is_empty());
     }
 
-    /// Every tree and shrub the data lists is planted: run over the real
-    /// map, the street module's building check leaves none out, as the
-    /// script leaves out those it would. `PITSTOP_PACK=<pack> cargo test
+    /// Every tree and shrub the data lists is planted, but for the shrubs
+    /// left bare: run over the real map, the street module's building
+    /// check leaves none out, as the script leaves out those it would.
+    /// `PITSTOP_PACK=<pack> cargo test
     /// -p pitstop-game every_listed_plant -- --ignored`.
     #[test]
     #[ignore = "needs the downtown pack"]
@@ -147,6 +158,7 @@ mod tests {
                 [data::SHRUBS, data::ROSES, south::SHRUBS, south::ROSES]
                     .concat()
                     .iter()
+                    .filter(|&&[x, z, ..]| !bare_at(BARE_SHRUBS, x, z))
                     .map(|&[x, z, ..]| [x, z]),
             )
             .collect();
