@@ -18,7 +18,7 @@
 //! threes are carried along the rest of the front. The gyms' high windows
 //! are inferred, as no photograph shows them.
 
-use super::kit::{arch, arch_curve, dir, rect, Finish, Kit};
+use super::kit::{arch, arch_curve, dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const SPARTAN_COMPLEX: Landmark = Landmark {
@@ -38,7 +38,29 @@ const TILE: Finish = Finish::Tile(0xB55E48);
 /// of the sashes inside the frames.
 const RED: Finish = Finish::Paint(0xA8402E, 0.7, 0.0);
 const SASH: Finish = Finish::Paint(0xECE8DE, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x23292E, 0.2, 0.6);
+/// The wings' windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x23292E,
+    floor: 3.4,
+    ground: 3.4,
+};
+/// The gyms' high windows' glass, onto the courts.
+const GYM_GLASS: Finish = Finish::Glass {
+    room: Room::Gym,
+    tint: 0x23292E,
+    floor: 4.5,
+    ground: 9.0,
+};
+/// The fanlights' glass over the porch doors, onto the lobby.
+const FANLIGHT: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x23292E,
+    floor: 3.4,
+    ground: 4.1,
+};
+/// The vent's dark opening.
+const OPENING: Finish = Finish::Paint(0x23292E, 0.8, 0.0);
 /// The porch's wooden doors.
 const WOOD: Finish = Finish::Paint(0x7A5233, 0.7, 0.0);
 /// The brick of the steps, the terrace and the cheek walls' caps: meant as
@@ -126,7 +148,7 @@ fn halls(kit: &mut Kit) {
     for k in 0..19 {
         let u = -72.7 + 6.0 * k as f64;
         let pane = block([u - 1.2, u + 1.2], [GYM_FRONT - 0.03, GYM_FRONT + 0.06]);
-        f.extrude(&pane, 6.6, 8.4, GLASS, GLASS);
+        f.extrude(&pane, 6.6, 8.4, GYM_GLASS, GYM_GLASS);
         let across = [GYM_FRONT - 0.03, GYM_FRONT + 0.09];
         for s in [u - 0.4, u + 0.4] {
             f.extrude(&block([s - 0.04, s + 0.04], across), 6.6, 8.4, SASH, SASH);
@@ -334,7 +356,7 @@ fn porch(kit: &mut Kit) {
         FRONT,
         radius,
         0.06,
-        GLASS,
+        OPENING,
     );
     for turn in [45_f64, -45.0] {
         let (cos, sin) = (turn.to_radians().cos(), turn.to_radians().sin());
@@ -377,7 +399,7 @@ fn porch(kit: &mut Kit) {
             on(m, 0.0, DOORS + 0.03),
             FRONT,
             0.06,
-            GLASS,
+            FANLIGHT,
         );
         f.extrude(
             &block([m - 0.02, m + 0.02], [DOORS, DOORS + 0.09]),

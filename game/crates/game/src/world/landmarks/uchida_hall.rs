@@ -17,7 +17,7 @@
 //! Jose State University)" DSC03872, 03874, 03947, 03950 and 03951), for
 //! shape and color only.
 
-use super::kit::{arch_curve, circle, dir, inset, rect, Finish, Kit, Shapes};
+use super::kit::{arch_curve, circle, dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -37,7 +37,35 @@ const TILE: Finish = Finish::Tile(0xA8604E);
 /// The red frames and panels of the renovated windows.
 const RED: Finish = Finish::Paint(0xA63A2C, 0.6, 0.0);
 const WHITE: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.0);
-const GLASS: Finish = Finish::Paint(0x262B2E, 0.2, 0.6);
+/// The glass of the block toward the paseo and of the renovated block's
+/// windows and ribbon, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x262B2E,
+    floor: 3.9,
+    ground: 5.2,
+};
+/// The glass of the gyms' windows, onto the courts.
+const GYM_GLASS: Finish = Finish::Glass {
+    room: Room::Gym,
+    tint: 0x262B2E,
+    floor: 4.0,
+    ground: 9.5,
+};
+/// The glass of the glazed ground floor and of the doors, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x262B2E,
+    floor: 3.9,
+    ground: 5.2,
+};
+/// The turrets' slot windows' glass, onto their stairs.
+const STAIR_GLASS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x262B2E,
+    floor: 3.2,
+    ground: 6.4,
+};
 /// The canopy over the glazed ground floor.
 const METAL: Finish = Finish::Paint(0xC9CCCD, 0.4, 0.6);
 /// Concrete sills and steps.
@@ -148,7 +176,8 @@ fn build(kit: &mut Kit) {
             let facing = if c[1] > 0.0 { WEST } else { SOUTH } + turn;
             let q = DVec2::from(middle) + dir(facing) * (radius - 0.05);
             let slot = rect([0.0, 5.0], [0.35, 2.4], 90.0);
-            kit.fine.upright(&slot, [q.x, 0.0, q.y], facing, 0.2, GLASS);
+            kit.fine
+                .upright(&slot, [q.x, 0.0, q.y], facing, 0.2, STAIR_GLASS);
         }
         kit.solid(&circle(middle, radius + 0.1, 12));
     }
@@ -178,17 +207,19 @@ fn on([a, b]: [f64; 2], facing: f64, out: f64) -> [f64; 3] {
 }
 
 /// A window `width` m wide from `sill` to `head` at `at` [a, b] on the
-/// outline of a wall facing `facing`, in a frame of `frame` if given.
+/// outline of a wall facing `facing`, of `glass`, in a frame of `frame` if
+/// given.
 fn window(
     s: &mut Shapes,
     at: [f64; 2],
     facing: f64,
     width: f64,
     [sill, head]: [f64; 2],
+    glass: Finish,
     frame: Option<Finish>,
 ) {
     let pane = rect([0.0, (sill + head) / 2.0], [width, head - sill], 90.0);
-    s.upright(&pane, on(at, facing, -0.02), facing, 0.2, GLASS);
+    s.upright(&pane, on(at, facing, -0.02), facing, 0.2, glass);
     // A concrete sill under it, standing out of the stucco.
     let [x, _, z] = on(at, facing, 0.0);
     let ledge = rect([x, z], [width + 0.3, 0.24], facing + 90.0);
@@ -218,22 +249,14 @@ fn gym(kit: &mut Kit) {
     let f = &mut kit.fine;
     for k in 0..7 {
         let at = [a0, b0 + 4.0 + 6.0 * f64::from(k)];
-        window(f, at, WEST, 1.4, [3.2, 4.8], Some(RED));
-        window(f, at, WEST, 1.4, [6.0, 7.8], Some(RED));
+        window(f, at, WEST, 1.4, [3.2, 4.8], GYM_GLASS, Some(RED));
+        window(f, at, WEST, 1.4, [6.0, 7.8], GYM_GLASS, Some(RED));
     }
     // A side door on 4th Street between two bays: glass doors in a white
     // frame through the brick base, a flat canopy and a concrete step.
     let door = [a0, b0 + 25.0];
-    window(f, door, WEST, 1.8, [0.15, 2.6], Some(WHITE));
-    let [x, _, z] = on(door, WEST, 0.13);
-    let up = dir(WEST + 90.0) * 0.9;
-    f.bar([x, 0.15, z], [x, 2.6, z], 0.1, WHITE);
-    f.bar(
-        [x - up.x, 1.2, z - up.y],
-        [x + up.x, 1.2, z + up.y],
-        0.08,
-        WHITE,
-    );
+    let [x, _, z] = on(door, WEST, 0.06);
+    f.doors([x, 0.15, z], WEST, [1.8, 2.45], [WHITE, LOBBY]);
     let [x, _, z] = on(door, WEST, 0.7);
     kit.body.extrude(
         &rect([x, z], [3.0, 1.4], EAST + 90.0),
@@ -282,7 +305,7 @@ fn vaulted_gym(kit: &mut Kit) {
     let f = &mut kit.fine;
     for k in -2..=2 {
         let at = [middle[0] + 2.0 * f64::from(k), b1];
-        window(f, at, NORTH, 1.2, [3.4, 6.9], None);
+        window(f, at, NORTH, 1.2, [3.4, 6.9], GYM_GLASS, None);
         // The sashes tipped open at their foot.
         let sash = rect([0.0, 4.3], [1.2, 0.12], 90.0);
         let q = on(at, NORTH, 0.3);
@@ -311,14 +334,15 @@ fn porch(kit: &mut Kit) {
             let at = on([along, b0], facing, 0.25);
             f.upright(&corbel, [at[0], 4.9, at[2]], facing, 0.5, STUCCO);
         }
-        window(f, [a, b0], facing, 2.4, [6.6, 8.0], Some(WHITE));
-        window(f, [a, b0], facing, 1.6, [2.8, 4.3], Some(RED));
+        window(f, [a, b0], facing, 2.4, [6.6, 8.0], GLASS, Some(WHITE));
+        window(f, [a, b0], facing, 1.6, [2.8, 4.3], GLASS, Some(RED));
     }
     // The entrance between the block and the turret to its east.
     let door = [a1 + 1.4, -15.1];
     let brick = rect([0.0, 1.7], [2.6, 3.4], 90.0);
     f.upright(&brick, on(door, SOUTH, 0.02), SOUTH, 0.1, BRICK);
-    window(f, door, SOUTH, 1.8, [0.0, 2.6], Some(WHITE));
+    let [x, _, z] = on(door, SOUTH, 0.06);
+    f.doors([x, 0.0, z], SOUTH, [1.8, 2.6], [WHITE, LOBBY]);
     let [x, _, z] = on(door, SOUTH, 0.9);
     let canopy = rect([x, z], [3.2, 1.8], EAST);
     kit.body.extrude(&canopy, 3.4, 3.6, STUCCO, STUCCO);
@@ -335,7 +359,7 @@ fn renovated(kit: &mut Kit) {
     let (from, to) = (22.0, 48.5);
     let glazing = rect([0.0, 1.75], [to - from, 2.5], 90.0);
     let middle = (from + to) / 2.0;
-    f.upright(&glazing, on(lawn(middle), NORTH, -0.02), NORTH, 0.2, GLASS);
+    f.upright(&glazing, on(lawn(middle), NORTH, -0.02), NORTH, 0.2, LOBBY);
     let [x, _, z] = on(lawn(middle), NORTH, 0.8);
     let canopy = rect([x, z], [to - from + 1.0, 1.6], EAST);
     kit.body.extrude(&canopy, 3.3, 3.4, METAL, METAL);
@@ -353,24 +377,8 @@ fn renovated(kit: &mut Kit) {
             METAL,
         );
     }
-    let door = on(lawn(middle + 1.3), NORTH, 0.04);
-    let frame = rect([0.0, 1.3], [2.0, 2.6], 90.0);
-    f.upright(&frame, door, NORTH, 0.2, WHITE);
-    let leaves = rect([0.0, 1.25], [1.8, 2.4], 90.0);
-    f.upright(
-        &leaves,
-        on(lawn(middle + 1.3), NORTH, 0.08),
-        NORTH,
-        0.2,
-        GLASS,
-    );
-    let post = on(lawn(middle + 1.3), NORTH, 0.22);
-    f.bar(
-        [post[0], 0.1, post[2]],
-        [post[0], 2.5, post[2]],
-        0.08,
-        WHITE,
-    );
+    let [x, _, z] = on(lawn(middle + 1.3), NORTH, 0.06);
+    f.doors([x, 0.0, z], NORTH, [1.8, 2.5], [WHITE, LOBBY]);
     let mut a = from;
     while a <= to + 1e-6 {
         let q = on(lawn(a), NORTH, 0.02);
@@ -431,8 +439,8 @@ fn renovated(kit: &mut Kit) {
             ];
             // The lawn side has its glazing and the name instead.
             if facing != NORTH {
-                window(f, at, facing, 1.3, [3.4, 5.0], Some(RED));
-                window(f, at, facing, 1.3, [6.0, 7.6], Some(RED));
+                window(f, at, facing, 1.3, [3.4, 5.0], GLASS, Some(RED));
+                window(f, at, facing, 1.3, [6.0, 7.6], GLASS, Some(RED));
             }
         }
     }

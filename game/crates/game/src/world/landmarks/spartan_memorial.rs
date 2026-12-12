@@ -9,7 +9,7 @@
 //! photograph (public domain). San José State's archives date the chapel's
 //! file to 1944 to 1952. No photograph of its walls was found.
 
-use super::kit::{arch, dir, Finish, Kit};
+use super::kit::{arch, dir, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -25,7 +25,13 @@ pub const SPARTAN_MEMORIAL: Landmark = Landmark {
 const STUCCO: Finish = Finish::Paint(0xCFC6AE, 0.9, 0.0);
 const TILE: Finish = Finish::Tile(0xA8604E);
 const DOOR: Finish = Finish::Paint(0x4E3424, 0.7, 0.0);
-const GLASS: Finish = Finish::Paint(0x2A3134, 0.3, 0.4);
+/// The tall windows' glass, onto the nave.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2A3134,
+    floor: 3.0,
+    ground: 4.7,
+};
 
 /// The bearing of the chapel's width; its length runs square to it.
 const ACROSS: f64 = 51.1;
