@@ -71,6 +71,37 @@ pub fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
     }
 }
 
+/// What the keys mean with the automatic, from `keys` now and `last` step,
+/// in `gear` at `ahead` m/s: W drives and S brakes. Stopped, a fresh press
+/// of S, not one held from braking, as at a red light, selects reverse,
+/// where S drives and W brakes; stopped in reverse, W selects drive. The
+/// gear keys do nothing; the gearbox picks the forward gears.
+pub fn automatic(keys: Controls, last: &Controls, gear: i8, ahead: f64) -> Controls {
+    let stopped = ahead.abs() < 0.3;
+    let fresh = keys.brake > 0.0 && last.brake == 0.0;
+    let select = if stopped && gear >= 0 && fresh && keys.throttle == 0.0 {
+        Some(-1)
+    } else if stopped && gear < 0 && keys.throttle > 0.0 && keys.brake == 0.0 {
+        Some(1)
+    } else {
+        None
+    };
+    let reverse = select.map_or(gear < 0, |g| g < 0);
+    let (throttle, brake) = if reverse {
+        (keys.brake, keys.throttle)
+    } else {
+        (keys.throttle, keys.brake)
+    };
+    Controls {
+        throttle,
+        brake,
+        shift_up: false,
+        shift_down: false,
+        gear: select,
+        ..keys
+    }
+}
+
 /// Flips the switches whose keys went down this frame. The horn sounds
 /// while H is held.
 pub fn flip(keys: &ButtonInput<KeyCode>, s: &mut Switches) {
@@ -130,6 +161,35 @@ mod tests {
         // Steering both ways cancels out.
         keys.press(KeyCode::KeyA);
         assert_eq!(controls(&keys).steer, 0.0);
+    }
+
+    #[test]
+    fn with_the_automatic_s_reverses_on_a_fresh_press_at_rest() {
+        let keys = |w: f64, s: f64| Controls {
+            throttle: w,
+            brake: s,
+            shift_up: true,
+            gear: Some(3),
+            ..Default::default()
+        };
+        let none = keys(0.0, 0.0);
+        // Rolling, S brakes and the gear keys do nothing.
+        let c = automatic(keys(0.0, 1.0), &none, 2, 8.0);
+        assert_eq!(
+            (c.throttle, c.brake, c.gear, c.shift_up),
+            (0.0, 1.0, None, false)
+        );
+        // Stopped with S held from braking: still the brake.
+        let held = automatic(keys(0.0, 1.0), &keys(0.0, 1.0), 1, 0.0);
+        assert_eq!((held.brake, held.gear), (1.0, None));
+        // Pressed again: reverse, and S drives.
+        let back = automatic(keys(0.0, 1.0), &none, 1, 0.0);
+        assert_eq!((back.throttle, back.brake, back.gear), (1.0, 0.0, Some(-1)));
+        // In reverse W brakes, and held on to a stop it selects drive.
+        let c = automatic(keys(1.0, 0.0), &keys(1.0, 0.0), -1, -2.0);
+        assert_eq!((c.throttle, c.brake, c.gear), (0.0, 1.0, None));
+        let c = automatic(keys(1.0, 0.0), &keys(1.0, 0.0), -1, -0.1);
+        assert_eq!((c.throttle, c.brake, c.gear), (1.0, 0.0, Some(1)));
     }
 
     #[test]

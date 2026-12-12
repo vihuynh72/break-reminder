@@ -79,6 +79,7 @@ impl Plugin for CarPlugin {
             .init_resource::<PlayerState>()
             .init_resource::<CockpitView>()
             .init_resource::<mirrors::MirrorQuality>()
+            .add_systems(Startup, cockpit::spawn_gear)
             .add_systems(FixedUpdate, drive)
             .add_systems(
                 Update,
@@ -89,6 +90,7 @@ impl Plugin for CarPlugin {
                     model::place.after(model::build),
                     cockpit::animate,
                     cockpit::view,
+                    cockpit::show_gear,
                     lights::glow,
                 ),
             )
@@ -295,6 +297,17 @@ impl Player {
     }
 }
 
+/// The gear as the gauges show it: D or M for the automatic or the manual
+/// gearbox, and the gear; R and N with either.
+pub fn gear_label(player: &Player) -> String {
+    match player.now.gear {
+        -1 => "R".into(),
+        0 => "N".into(),
+        g if player.assists.auto_shift => format!("D{g}"),
+        g => format!("M{g}"),
+    }
+}
+
 /// Takes the app's settings: the helpers, the gearbox, and the car it asks
 /// for unless the player already got that one from it.
 pub fn apply(player: &mut Player, s: &GameSettings) {
@@ -346,16 +359,29 @@ fn drive(
     roads: Res<Roads>,
     switches: Res<Switches>,
     mut state: ResMut<PlayerState>,
+    mut last_keys: Local<Controls>,
 ) {
     // Nothing moves until the ground around the car has loaded.
     if !READY.load(Relaxed) {
         return;
     }
-    let controls = if auto.on {
+    let automatic = player.assists.auto_shift;
+    let mut controls = if auto.on {
         auto.drive(&player, &roads.0, &lanes.0)
     } else {
-        input::controls(&keys)
+        let keys = input::controls(&keys);
+        let last = std::mem::replace(&mut *last_keys, keys);
+        if automatic {
+            let ahead = player.now.vel.dot(player.now.rot * DVec3::NEG_Z);
+            input::automatic(keys, &last, player.now.gear, ahead)
+        } else {
+            keys
+        }
     };
+    if automatic {
+        // The autopilot's shifts too are the gearbox's to make.
+        (controls.shift_up, controls.shift_down) = (false, false);
+    }
     let was_parked = player.parked();
     player.step(time.delta_secs_f64(), controls, &world, &lanes.0, &roads.0);
     if player.parked() && !was_parked {
