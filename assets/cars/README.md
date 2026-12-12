@@ -103,7 +103,7 @@ Principled BSDF only; colors as in `coupe90/common.py`.
   facing the driver, or a box of glass, looks wrong from both sides.
 - `frit` and `heater_line`: the black band round the windscreen and the
   rear window, and the heater lines across the rear window, just inside
-  the glass. `glazing.marks(glass)` in `coupe90/glazing.py` makes them
+  the glass and seen from outside only. `glazing.marks(glass)` in `coupe90/glazing.py` makes them
   from the glass; join its object into the body. Every car has the band,
   and a car with a rear window its lines.
 - `mirror_glass`: the mirror quads (the game replaces it).

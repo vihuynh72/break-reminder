@@ -5,10 +5,11 @@ windscreen and the rear window, and heater lines across the rear window.
 
 A pane that faces up, forward or back rather than across the car is the windscreen or the rear
 window, by which way it leans; side glass gets neither. Both marks are laid just inside the pane
-at a fixed width whatever its mesh: from outside they show under the glass's reflection, as a
-print on the glass does, and they reflect nothing themselves, so the lines stay dark from the
-seats rather than mirror the sky. The band is seen from outside only: in a real car the cabin's
-trim hides most of it, and drawn from the seat it walled in the view out.
+at a fixed width whatever its mesh, and with no sheen of their own: from outside they show under
+the glass's reflection, as a print on the glass does. They are seen from outside only. In a real
+car the cabin's trim hides most of the band and the lines are a hair wide; drawn from the seat at
+a width that shows from outside, the band walled in the view out and the lines barred the view
+back and the mirror.
 """
 import bmesh
 from mathutils import Vector
@@ -169,6 +170,7 @@ def marks(glass):
     frit = mat("frit", "#060606", rough=0.6, specular=0.0)
     frit.use_backface_culling = True
     lines = mat("heater_line", "#24170f", rough=0.6, specular=0.0)
+    lines.use_backface_culling = True
     bm = bmesh.new()
     bm.from_mesh(glass.data)
     bm.transform(glass.matrix_world)
