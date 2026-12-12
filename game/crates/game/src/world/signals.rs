@@ -35,6 +35,10 @@ pub struct Head {
     conn: ConnId,
 }
 
+/// A signal's pole, arm or head.
+#[derive(Component)]
+pub struct Post;
+
 /// Which signal and connection a lamp shows, and its color when lit.
 #[derive(Component)]
 pub struct Lamp {
@@ -187,6 +191,7 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
                         MeshMaterial3d(material.clone()),
                         transform,
                         ChildOf(root),
+                        Post,
                     ))
                     .id()
             };

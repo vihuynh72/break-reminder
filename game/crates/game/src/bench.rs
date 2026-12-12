@@ -1,20 +1,55 @@
 //! `--bench <seconds>`: the car drives itself, the picture is drawn off
 //! screen as fast as it can be, and after a few seconds to settle the frames
 //! of the next `<seconds>` are timed. Then one line goes to the log with the
-//! frame times' percentiles, and the game exits. Other work on the machine
-//! slows the slow frames most, so the 10th percentile is the steadiest.
+//! frame times' percentiles, the main thread's time by stage and the render
+//! thread's, and the game exits. Other work on the machine slows the slow
+//! frames most, so the 10th percentile is the steadiest. With
+//! `PITSTOP_BENCH_GO=<path>` the car waits parked until that file exists,
+//! so the timing can run in a window when the machine is quiet.
+//!
+//! A census follows: the entities of each kind and how many each view
+//! draws, and the draws and instances of each view's passes. It does not
+//! depend on how busy the machine is, and it warns of any tile with more
+//! entities than [`TILE_BUDGET`].
 //!
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
 //! car was, how long the main and render threads worked, and what arrived in
 //! it and the two frames before: tiles, meshes, images and mesh entities.
 
-use crate::{car::Player, ipc, screen::Drawn, world::sky::Graphics, world::Tiles, Args};
-use bevy::{
-    prelude::*,
-    render::{render_resource::PipelineCache, Render, RenderApp, RenderSystems},
+use crate::{
+    autodrive::Autodrive,
+    car::mirrors::{MirrorSun, MirrorView},
+    car::Player,
+    ipc,
+    origin::OriginFocus,
+    screen::Drawn,
+    world::{props::Band, props::Grove, signals, sky::Graphics, sky::Sun, TileRoot, Tiles},
+    Args,
 };
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
+use bevy::{
+    app::MainScheduleOrder,
+    camera::visibility::{CascadesVisibleEntities, VisibilitySystems, VisibleEntities},
+    core_pipeline::{
+        core_3d::{AlphaMask3d, Opaque3d, Transparent3d},
+        prepass::{AlphaMask3dPrepass, Opaque3dPrepass},
+    },
+    ecs::schedule::ScheduleLabel,
+    light::SimulationLightSystems,
+    mesh::skinning::SkinnedMesh,
+    pbr::Shadow,
+    prelude::*,
+    render::{
+        render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases},
+        render_resource::PipelineCache,
+        view::RetainedViewEntity,
+        Render, RenderApp, RenderSystems,
+    },
+    transform::TransformSystems,
+};
+use std::any::TypeId;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 /// Seconds after `ready` before timing starts, for the car to get going and
@@ -22,99 +57,524 @@ use std::time::Instant;
 const SETTLE: f64 = 5.0;
 /// Frames slower than this, ms, are logged one by one.
 const SLOW: f64 = 25.0;
+/// Mesh entities a tile may hold; the census warns of any with more.
+pub const TILE_BUDGET: usize = 6_000;
 
-/// The render thread's work on its last frame, µs, and the pipelines it had
-/// left to compile.
-static RENDER_US: AtomicU64 = AtomicU64::new(0);
+/// The main thread's frame between its stamps: its start, then the end of
+/// `PreUpdate`, of `Update`, of `PostUpdate` up to culling, of culling for
+/// the cameras and for the shadows, of `PostUpdate`, of `Last`, and the next
+/// frame's start. Between frames the render world is handed its share.
+const MAIN_STAGES: [&str; 8] = [
+    "pre-update",
+    "update",
+    "to culling",
+    "culling",
+    "shadow culling",
+    "post-update",
+    "last",
+    "between",
+];
+/// Where the render thread's frame is split, after each of these.
+const RENDER_STAGES: [&str; 9] = [
+    "extract+assets",
+    "views",
+    "specialize",
+    "prepare views",
+    "queue",
+    "sort",
+    "prepare",
+    "render",
+    "cleanup",
+];
+static MAIN_AT: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static RENDER_AT: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+/// Each timed frame's stages, ms, while `TIMING` is set.
+static TIMING: AtomicBool = AtomicBool::new(false);
+static MAIN_FRAMES: Mutex<Vec<[f32; 8]>> = Mutex::new(Vec::new());
+static RENDER_FRAMES: Mutex<Vec<[f32; 9]>> = Mutex::new(Vec::new());
+/// The render world's half of the census, asked for and then written there.
+static CENSUS_WANTED: AtomicBool = AtomicBool::new(false);
+static RENDER_CENSUS: Mutex<Option<String>> = Mutex::new(None);
+/// The views by their main-world entity, for naming them in the render world.
+static VIEW_NAMES: Mutex<Vec<(Entity, String)>> = Mutex::new(Vec::new());
+/// The compile counts the slow-frame line reports.
 static COMPILING: AtomicU64 = AtomicU64::new(0);
-/// The main thread's time between its last frame's end and this one's
-/// start, µs: the event loop and handing the frame to the render thread.
-static BETWEEN_US: AtomicU64 = AtomicU64::new(0);
-/// When the main and the render thread began their current frames, and
-/// when the main thread ended its last.
-static MAIN_START: Mutex<Option<Instant>> = Mutex::new(None);
-static RENDER_START: Mutex<Option<Instant>> = Mutex::new(None);
-static MAIN_END: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn stamp(start: &Mutex<Option<Instant>>) {
-    *start.lock().unwrap() = Some(Instant::now());
+/// Microseconds since the first stamp.
+fn now_us() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
-/// Milliseconds since `start` was stamped.
-fn since(start: &Mutex<Option<Instant>>) -> f64 {
-    start
-        .lock()
-        .unwrap()
-        .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0)
+/// The stages of one frame, ms, from its stamps.
+fn stages<const N: usize>(at: &[AtomicU64]) -> [f32; N] {
+    std::array::from_fn(|k| {
+        at[k + 1].load(Relaxed).saturating_sub(at[k].load(Relaxed)) as f32 / 1000.0
+    })
 }
+
+macro_rules! stamp_schedule {
+    ($($name:ident),*) => {$(
+        #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+        struct $name;
+    )*};
+}
+stamp_schedule!(AfterPreUpdate, AfterUpdate, AfterPostUpdate);
 
 pub struct BenchPlugin;
 
 impl Plugin for BenchPlugin {
     fn build(&self, app: &mut App) {
-        if app.world().resource::<Args>().bench.is_none() {
+        let args = app.world().resource::<Args>().clone();
+        if args.bench.is_none() {
             return;
         }
-        app.add_systems(First, || {
-            BETWEEN_US.store((since(&MAIN_END) * 1000.0) as u64, Relaxed);
-            stamp(&MAIN_START);
-        })
-        .add_systems(Update, measure)
-        .add_systems(Last, watch);
-        app.sub_app_mut(RenderApp)
+        // A bench waiting to go waits parked.
+        if !go() {
+            if let Some(mut auto) = app.world_mut().get_resource_mut::<Autodrive>() {
+                auto.on = false;
+            }
+        }
+        let main = |k: usize| move || MAIN_AT[k].store(now_us(), Relaxed);
+        let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+        order.insert_after(PreUpdate, AfterPreUpdate);
+        order.insert_after(Update, AfterUpdate);
+        order.insert_after(PostUpdate, AfterPostUpdate);
+        app.add_systems(AfterPreUpdate, main(1))
+            .add_systems(AfterUpdate, main(2))
+            .add_systems(AfterPostUpdate, main(6))
+            .add_systems(First, start_frame)
             .add_systems(
-                Render,
-                (|| stamp(&RENDER_START)).in_set(RenderSystems::ExtractCommands),
+                PostUpdate,
+                (
+                    main(3)
+                        .after(TransformSystems::Propagate)
+                        .after(VisibilitySystems::CalculateBounds)
+                        .after(VisibilitySystems::VisibilityPropagate)
+                        .before(VisibilitySystems::CheckVisibility),
+                    main(4)
+                        .after(VisibilitySystems::CheckVisibility)
+                        .before(SimulationLightSystems::CheckLightVisibility),
+                    main(5).after(SimulationLightSystems::CheckLightVisibility),
+                ),
             )
-            .add_systems(
+            .add_systems(Update, measure)
+            .add_systems(Last, watch);
+        let render = |k: usize| move || RENDER_AT[k].store(now_us(), Relaxed);
+        type S = RenderSystems;
+        let order = [
+            S::PrepareMeshes,
+            S::CreateViews,
+            S::Specialize,
+            S::PrepareViews,
+            S::Queue,
+            S::PhaseSort,
+            S::Prepare,
+            S::Render,
+            S::Cleanup,
+        ];
+        let render_app = app.sub_app_mut(RenderApp);
+        render_app.add_systems(Render, render(0).in_set(S::ExtractCommands));
+        for (k, pair) in order.windows(2).enumerate() {
+            render_app.add_systems(
                 Render,
-                (|cache: Res<PipelineCache>| {
-                    RENDER_US.store((since(&RENDER_START) * 1000.0) as u64, Relaxed);
-                    COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
-                })
-                .in_set(RenderSystems::Cleanup),
+                render(k + 1).after(pair[0].clone()).before(pair[1].clone()),
             );
+        }
+        render_app.add_systems(
+            Render,
+            (
+                (|cache: Res<PipelineCache>| {
+                    RENDER_AT[9].store(now_us(), Relaxed);
+                    COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
+                    if TIMING.load(Relaxed) {
+                        RENDER_FRAMES.lock().unwrap().push(stages(&RENDER_AT));
+                    }
+                })
+                .in_set(S::Cleanup),
+                render_census.after(S::PhaseSort).before(S::Prepare),
+            ),
+        );
     }
 }
 
-fn measure(
-    args: Res<Args>,
-    time: Res<Time<Real>>,
-    graphics: Res<Graphics>,
-    drawn: Res<Drawn>,
-    mut start: Local<Option<f64>>,
-    mut frames: Local<Vec<f64>>,
-    mut exit: MessageWriter<AppExit>,
+/// Closes the last frame's main-thread stages and opens this one's.
+fn start_frame() {
+    MAIN_AT[8].store(now_us(), Relaxed);
+    if TIMING.load(Relaxed) && MAIN_AT[0].load(Relaxed) > 0 {
+        MAIN_FRAMES.lock().unwrap().push(stages(&MAIN_AT));
+    }
+    MAIN_AT[0].store(now_us(), Relaxed);
+}
+
+/// What each mesh entity is, for counting them by kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Kind {
+    /// A tile's own meshes: ground, roads, paint, buildings, landmarks.
+    Tile,
+    /// Trees as cards by the square, and drawn in full near the camera.
+    TreeCards,
+    TreeParts,
+    Signals,
+    ParkedNear,
+    ParkedFar,
+    Small,
+    Large,
+    Poles,
+    /// The campus's free-standing objects.
+    Campus,
+    People,
+    /// The player's car, the traffic, and anything else.
+    Cars,
+}
+
+impl Kind {
+    const ALL: [Kind; 12] = [
+        Kind::Tile,
+        Kind::TreeCards,
+        Kind::TreeParts,
+        Kind::Signals,
+        Kind::ParkedNear,
+        Kind::ParkedFar,
+        Kind::Small,
+        Kind::Large,
+        Kind::Poles,
+        Kind::Campus,
+        Kind::People,
+        Kind::Cars,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Tile => "tiles",
+            Kind::TreeCards => "tree-cards",
+            Kind::TreeParts => "tree-parts",
+            Kind::Signals => "signals",
+            Kind::ParkedNear => "parked",
+            Kind::ParkedFar => "parked-far",
+            Kind::Small => "small",
+            Kind::Large => "large",
+            Kind::Poles => "poles",
+            Kind::Campus => "campus",
+            Kind::People => "people",
+            Kind::Cars => "cars",
+        }
+    }
+}
+
+/// Every mesh entity's kind, and the tile it stands in if any.
+fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
+    let roots: std::collections::HashSet<Entity> = world
+        .query_filtered::<Entity, With<TileRoot>>()
+        .iter(world)
+        .collect();
+    let mut uses: HashMap<AssetId<Mesh>, u32> = HashMap::new();
+    for mesh in world.query::<&Mesh3d>().iter(world) {
+        *uses.entry(mesh.id()).or_default() += 1;
+    }
+    let mut query = world.query::<(
+        Entity,
+        &Mesh3d,
+        Option<&Band>,
+        Has<Grove>,
+        Has<signals::Lamp>,
+        Has<signals::Post>,
+        Has<SkinnedMesh>,
+        Has<bevy::camera::visibility::VisibilityRange>,
+        Option<&ChildOf>,
+    )>();
+    query
+        .iter(world)
+        .map(
+            |(e, mesh, band, grove, lamp, post, skinned, ranged, parent)| {
+                let tile = parent.map(ChildOf::parent).filter(|p| roots.contains(p));
+                let shared = uses[&mesh.id()] > 1;
+                let kind = match band {
+                    Some(Band::CarNear) => Kind::ParkedNear,
+                    Some(Band::CarFar) => Kind::ParkedFar,
+                    Some(Band::Small) => Kind::Small,
+                    Some(Band::Large) => Kind::Large,
+                    Some(Band::Pole) => Kind::Poles,
+                    None if grove => Kind::TreeCards,
+                    None if lamp || post => Kind::Signals,
+                    None if skinned => Kind::People,
+                    None if tile.is_none() => Kind::Cars,
+                    None if !shared => Kind::Tile,
+                    None if ranged => Kind::Campus,
+                    None => Kind::TreeParts,
+                };
+                (e, (kind, tile))
+            },
+        )
+        .collect()
+}
+
+/// The main world's half of the census, one line a kind.
+fn census(world: &mut World) -> String {
+    let kinds = kinds(world);
+    // Every camera and sun by name; 2D cameras count too, as the suns cast
+    // shadows for them.
+    let mut names: Vec<(Entity, String)> = Vec::new();
+    let mut seen: BTreeMap<String, Vec<Entity>> = BTreeMap::new();
+    let mesh = TypeId::of::<Mesh3d>();
+    let mut cameras = world.query::<(
+        Entity,
+        &Camera,
+        &VisibleEntities,
+        Has<OriginFocus>,
+        Has<MirrorView>,
+    )>();
+    for (e, camera, visible, main, mirror) in cameras.iter(world) {
+        let name = match (main, mirror) {
+            (true, _) => "main".to_string(),
+            (_, true) => "mirrors".to_string(),
+            _ => format!("2d#{}", camera.order),
+        };
+        if camera.is_active && (main || mirror) {
+            seen.insert(name.clone(), visible.get(mesh).to_vec());
+        }
+        names.push((e, name));
+    }
+    let mut suns = world.query::<(Entity, &CascadesVisibleEntities, Has<Sun>, Has<MirrorSun>)>();
+    for (e, cascades, sun, mirror) in suns.iter(world) {
+        let name = match (sun, mirror) {
+            (true, _) => "sun",
+            (_, true) => "mirror sun",
+            _ => continue,
+        };
+        for (view, views) in &cascades.entities {
+            let view = names.iter().find(|n| n.0 == *view).map_or("?", |n| &n.1);
+            for (k, cascade) in views.iter().enumerate() {
+                seen.insert(format!("{name}/{view} c{k}"), cascade.entities.clone());
+            }
+        }
+        names.push((e, name.to_string()));
+    }
+    *VIEW_NAMES.lock().unwrap() = names;
+    let mut lines = Vec::new();
+    let total_entities = world.query::<Entity>().iter(world).count();
+    lines.push(format!(
+        "census: {total_entities} entities, {} with meshes; columns: entities, then drawn in {}",
+        kinds.len(),
+        seen.keys().cloned().collect::<Vec<_>>().join(", ")
+    ));
+    for kind in Kind::ALL {
+        let count = kinds.values().filter(|k| k.0 == kind).count();
+        let drawn: Vec<String> = seen
+            .values()
+            .map(|v| {
+                v.iter()
+                    .filter(|e| kinds.get(e).is_some_and(|k| k.0 == kind))
+                    .count()
+                    .to_string()
+            })
+            .collect();
+        lines.push(format!(
+            "  {:<11}{count:>7}  {}",
+            kind.name(),
+            drawn.join(" ")
+        ));
+    }
+    let mut per_tile: HashMap<Entity, usize> = HashMap::new();
+    for tile in kinds.values().filter_map(|k| k.1) {
+        *per_tile.entry(tile).or_default() += 1;
+    }
+    let mut counts: Vec<usize> = per_tile.values().copied().collect();
+    counts.sort_unstable();
+    let most = counts.last().copied().unwrap_or(0);
+    lines.push(format!(
+        "  {} tiles, mesh entities a tile: median {}, most {most}",
+        counts.len(),
+        counts.get(counts.len() / 2).copied().unwrap_or(0),
+    ));
+    if most > TILE_BUDGET {
+        warn!("a tile holds {most} mesh entities, over the budget of {TILE_BUDGET}");
+    }
+    lines.join("\n")
+}
+
+/// Counts each view's draws and instances, once asked.
+#[allow(clippy::too_many_arguments)]
+fn render_census(
+    opaque: Option<Res<ViewBinnedRenderPhases<Opaque3d>>>,
+    alpha: Option<Res<ViewBinnedRenderPhases<AlphaMask3d>>>,
+    opaque_pre: Option<Res<ViewBinnedRenderPhases<Opaque3dPrepass>>>,
+    alpha_pre: Option<Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>>,
+    shadow: Option<Res<ViewBinnedRenderPhases<Shadow>>>,
+    transparent: Option<Res<ViewSortedRenderPhases<Transparent3d>>>,
 ) {
+    if !CENSUS_WANTED.swap(false, Relaxed) {
+        return;
+    }
+    let names = VIEW_NAMES.lock().unwrap().clone();
+    // A view by its camera, or a shadow view by its sun, camera and cascade.
+    let label = |view: &RetainedViewEntity| {
+        let name = |e: Entity| {
+            names
+                .iter()
+                .find(|n| n.0 == e)
+                .map_or("?", |n| n.1.as_str())
+        };
+        match view.auxiliary_entity {
+            Some(camera) => format!(
+                "{}/{} c{}",
+                name(view.main_entity.id()),
+                name(camera.id()),
+                view.subview_index
+            ),
+            None => name(view.main_entity.id()).to_string(),
+        }
+    };
+    // Per view, per pass: draws and instances.
+    let mut views: BTreeMap<String, BTreeMap<&str, (usize, usize)>> = BTreeMap::new();
+    fn binned<I: BinnedPhaseItem>(
+        pass: &'static str,
+        phases: Option<Res<ViewBinnedRenderPhases<I>>>,
+        label: &dyn Fn(&RetainedViewEntity) -> String,
+        views: &mut BTreeMap<String, BTreeMap<&str, (usize, usize)>>,
+    ) {
+        let Some(phases) = phases else { return };
+        for (view, phase) in phases.0.iter() {
+            let batched: usize = phase
+                .batchable_meshes
+                .values()
+                .map(|b| b.entities().len())
+                .sum();
+            let single: usize = phase
+                .unbatchable_meshes
+                .values()
+                .map(|u| u.entities.len())
+                .sum();
+            let draws = phase.multidrawable_meshes.len() + phase.batchable_meshes.len() + single;
+            let entry = views
+                .entry(label(view))
+                .or_default()
+                .entry(pass)
+                .or_default();
+            entry.0 += draws;
+            entry.1 += batched + single;
+        }
+    }
+    binned("opaque", opaque, &label, &mut views);
+    binned("alpha", alpha, &label, &mut views);
+    binned("prepass", opaque_pre, &label, &mut views);
+    binned("alpha prepass", alpha_pre, &label, &mut views);
+    binned("shadow", shadow, &label, &mut views);
+    if let Some(phases) = transparent {
+        for (view, phase) in phases.0.iter() {
+            let entry = views
+                .entry(label(view))
+                .or_default()
+                .entry("transparent")
+                .or_default();
+            entry.0 += phase.items.len();
+            entry.1 += phase.items.len();
+        }
+    }
+    let lines: Vec<String> = views
+        .into_iter()
+        .map(|(view, passes)| {
+            let passes: Vec<String> = passes
+                .into_iter()
+                .map(|(pass, (draws, instances))| format!("{pass} {draws} draws {instances} items"))
+                .collect();
+            format!("  view {view}: {}", passes.join(", "))
+        })
+        .collect();
+    *RENDER_CENSUS.lock().unwrap() = Some(lines.join("\n"));
+}
+
+/// The state of a bench run.
+struct Run {
+    start: f64,
+    frames: Vec<f64>,
+}
+
+/// With `PITSTOP_BENCH_GO=<path>`, timing waits until that file exists, so
+/// it can start in a window when the machine is quiet.
+fn go() -> bool {
+    std::env::var_os("PITSTOP_BENCH_GO").is_none_or(|p| std::path::Path::new(&p).exists())
+}
+
+fn measure(world: &mut World, mut run: Local<Option<Run>>) {
+    let args = world.resource::<Args>().clone();
     let Some(seconds) = args.bench else {
         return;
     };
     if !ipc::READY.load(Relaxed) {
         return;
     }
-    let now = time.elapsed_secs_f64();
-    let start = *start.get_or_insert(now + SETTLE);
-    if now < start {
+    let time = world.resource::<Time<Real>>();
+    let (now, ms) = (time.elapsed_secs_f64(), time.delta_secs_f64() * 1000.0);
+    let run = run.get_or_insert_with(|| Run {
+        start: now + SETTLE,
+        frames: Vec::new(),
+    });
+    if !go() {
+        if run.start < now + 1e8 {
+            info!("bench waiting to go");
+        }
+        run.start = now + 1e9;
         return;
     }
-    frames.push(time.delta_secs_f64() * 1000.0);
-    if now - start < seconds {
+    if run.start > now + 1e8 {
+        world.resource_mut::<Autodrive>().on = true;
+        run.start = now + SETTLE;
+    }
+    if now < run.start {
         return;
     }
-    let [p10, median, p95, p99, worst] = percentiles(&mut frames, [0.1, 0.5, 0.95, 0.99, 1.0]);
+    if run.frames.is_empty() {
+        TIMING.store(true, Relaxed);
+        info!("{}", census(world));
+        CENSUS_WANTED.store(true, Relaxed);
+    }
+    run.frames.push(ms);
+    if now - run.start < seconds {
+        return;
+    }
+    TIMING.store(false, Relaxed);
     info!(
-        "bench {}x{} drawn {}x{} {:?} {}: {} frames, 10% {p10:.1} ms, median {median:.1} ms, 95% {p95:.1} ms, \
-         99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps",
+        "{}",
+        summary(&args, world, &mut run.frames, now - run.start)
+    );
+    if let Some(render) = RENDER_CENSUS.lock().unwrap().take() {
+        info!("draws by view and pass:\n{render}");
+    }
+    world.write_message(AppExit::Success);
+}
+
+/// One line on the frames timed: their percentiles and the stages' medians.
+fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String {
+    let n = frames.len();
+    let [p10, median, p95, p99, worst] = percentiles(frames, [0.1, 0.5, 0.95, 0.99, 1.0]);
+    let drawn = world.resource::<Drawn>().0;
+    let medians = |names: &[&str], rows: Vec<Vec<f32>>| -> String {
+        names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let mut column: Vec<f64> = rows.iter().map(|r| f64::from(r[k])).collect();
+                format!("{name} {:.2}", percentiles(&mut column, [0.5])[0])
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let main = std::mem::take(&mut *MAIN_FRAMES.lock().unwrap());
+    let render = std::mem::take(&mut *RENDER_FRAMES.lock().unwrap());
+    format!(
+        "bench {}x{} drawn {}x{} {:?} {}: {n} frames, 10% {p10:.1} ms, median {median:.1} ms, \
+         95% {p95:.1} ms, 99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps\n  main: {}\n  render: {}",
         args.size[0],
         args.size[1],
-        drawn.0.x,
-        drawn.0.y,
-        graphics.0,
+        drawn.x,
+        drawn.y,
+        world.resource::<Graphics>().0,
         if args.chase { "chase" } else { "seat" },
-        frames.len(),
-        frames.len() as f64 / (now - start),
-    );
-    exit.write(AppExit::Success);
+        n as f64 / span,
+        medians(&MAIN_STAGES, main.iter().map(|r| r.to_vec()).collect()),
+        medians(&RENDER_STAGES, render.iter().map(|r| r.to_vec()).collect()),
+    )
 }
 
 /// What arrived in one frame.
@@ -137,8 +597,11 @@ fn watch(
     spawned: Query<(), Added<Mesh3d>>,
     mut recent: Local<[Arrived; 3]>,
 ) {
-    let main = since(&MAIN_START);
-    stamp(&MAIN_END);
+    MAIN_AT[7].store(now_us(), Relaxed);
+    let main = MAIN_AT[7]
+        .load(Relaxed)
+        .saturating_sub(MAIN_AT[0].load(Relaxed)) as f64
+        / 1000.0;
     recent.rotate_left(1);
     recent[2] = Arrived {
         tiles: if tiles.is_changed() { tiles.0.len() } else { 0 },
@@ -157,13 +620,15 @@ fn watch(
         return;
     }
     let p = player.now.pos;
+    let render = (RENDER_AT[9]
+        .load(Relaxed)
+        .saturating_sub(RENDER_AT[0].load(Relaxed))) as f64
+        / 1000.0;
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
     info!(
-        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms, between {:.1} ms, render {:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
+        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms, render {render:.1} ms, {} compiling, at {:.0},{:.0}; arrived {}",
         time.elapsed_secs_f64(),
-        BETWEEN_US.load(Relaxed) as f64 / 1000.0,
-        RENDER_US.load(Relaxed) as f64 / 1000.0,
         COMPILING.load(Relaxed),
         p.x,
         p.z,
