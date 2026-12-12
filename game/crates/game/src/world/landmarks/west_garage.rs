@@ -117,7 +117,7 @@ fn nearest_face(tower: &[[f64; 2]; 4], facing: f64) -> usize {
 
 /// A pair of glass doors in a dark frame under a concrete hood, in the
 /// middle of the face of a stair `tower` that faces nearest `facing`.
-pub(super) fn stair_door(kit: &mut Kit, tower: &[[f64; 2]; 4], facing: f64) {
+fn stair_door(kit: &mut Kit, tower: &[[f64; 2]; 4], facing: f64) {
     let (on, out) = face(tower, nearest_face(tower, facing));
     let facing = bearing([0.0, 0.0], out.to_array());
     let at = |d: f64| (on + out * d).to_array();

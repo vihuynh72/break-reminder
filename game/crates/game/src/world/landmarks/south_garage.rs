@@ -1,6 +1,7 @@
 //! The South Garage of San José State University, at San Salvador and 7th
 //! Streets: a broad concrete parking garage of open floors with a stair
-//! tower at each corner, and along 7th Street the offices of the campus
+//! tower in precast panels at each corner, dressed as the West Garage's,
+//! and along 7th Street the offices of the campus
 //! police and parking services, silver panels and glass over a tan base
 //! under a maroon roof edge.
 //!
@@ -11,10 +12,10 @@
 //! 836189644 and 764633059) meet the faces. The offices are by eye from
 //! street photographs on Wikimedia Commons (Mapillary, South 7th Street,
 //! January 2020), for shape and color only. No photograph of the garage's
-//! name sign was found, so it carries none.
+//! name sign or its stair towers was found: it carries no sign.
 
 use super::kit::{bearing, inset, Finish, Kit, Room};
-use super::west_garage::{entrance, stair_door};
+use super::west_garage::{entrance, stair_tower};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -40,7 +41,6 @@ const DECKS: Finish = Finish::Windows {
     floor: 3.05,
     ground: 3.4,
 };
-const CONCRETE: Finish = Finish::Paint(0xCFCBC0, 0.85, 0.0);
 /// The offices: silver panels, their glass, onto the offices, the tan base
 /// and the maroon roof edge.
 const SILVER: Finish = Finish::Paint(0xB4BAC0, 0.4, 0.6);
@@ -69,9 +69,6 @@ const DOORS: Finish = Finish::Glass {
 fn build(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&OUTLINE, 0.0, 13.3, DECKS, ROOF);
-    for tower in &STAIRS {
-        b.extrude(tower, 0.0, 16.2, CONCRETE, ROOF);
-    }
     // The offices: a tan base, two floors of silver panels with bands of
     // glass, and a maroon roof edge overhanging them.
     b.extrude(&OFFICES, 0.0, 4.2, TAN, ROOF);
@@ -88,14 +85,11 @@ fn build(kit: &mut Kit) {
     // A door out of each stair: onto San Salvador Street from the two on
     // its face, and toward Sweeney Hall and the paths from the other two.
     for (tower, facing) in STAIRS.iter().zip([149.0, 149.0, 329.0, 329.0]) {
-        stair_door(kit, tower, facing);
+        stair_tower(kit, tower, 16.2, facing);
     }
     seventh_street(kit);
     kit.solid(&OUTLINE);
     kit.solid(&OFFICES);
-    for tower in &STAIRS {
-        kit.solid(tower);
-    }
 }
 
 /// The offices' ground floor along 7th Street: a wainscot of grey tile,
