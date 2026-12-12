@@ -101,6 +101,8 @@ const RAIL: Finish = Finish::Ink {
 };
 /// Cornices, bands and the pediment.
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
+/// The Resident Activity Center's cream render.
+const PAVILION: Finish = Finish::Stucco(0xE6D9C2);
 const TILES: Finish = Finish::Tile(0x9A4230);
 /// The dark brown eaves of the blocks under their hip roofs.
 const EAVE: Finish = Finish::Paint(0x4D3B31, 0.7, 0.0);
@@ -189,20 +191,100 @@ fn tower(kit: &mut Kit) {
         ]);
         b.extrude(&slot, BASE + 0.4, TOWER, GLASS, ROOF);
     }
-    // The middle bay: cream, standing out of the salmon face, with the
-    // arched entrance and the name over it.
+    // The middle bay: cream, standing out of the salmon face.
     let bay = plan(&[[-20.2, -2.9], [-19.0, -2.9], [-19.0, 4.0], [-20.2, 4.0]]);
     b.extrude(&bay, 0.0, TOWER, CREAM, ROOF);
-    let facing = ACROSS + 180.0;
-    let [x, z] = at(-20.25, 0.55);
-    b.upright(&arch(3.6, [0.0, 3.2], 1.8), [x, 0.0, z], facing, 0.1, DARK);
     kit.solid(&bay);
-    let [x, z] = at(-20.21, 0.55);
+    activity_center(kit);
+}
+
+/// The Resident Activity Center's front at the foot of the middle bay: a
+/// cream pavilion of two floors, glass doors between glazed bays, over
+/// them an arched window behind a railing between two square ones, and the
+/// name on the frieze under its cornice.
+fn activity_center(kit: &mut Kit) {
+    let facing = ACROSS + 180.0;
+    let front = -22.8;
+    let pavilion = plan(&[[front, -6.0], [-19.3, -6.0], [-19.3, 7.1], [front, 7.1]]);
+    kit.solid(&pavilion);
+    kit.body.extrude(&pavilion, 0.0, 9.6, PAVILION, ROOF);
+    kit.body.extrude(
+        &proud(
+            &[[front, -6.0], [-19.6, -6.0], [-19.6, 7.1], [front, 7.1]],
+            0.25,
+        ),
+        9.6,
+        10.1,
+        TRIM,
+        TRIM,
+    );
+    let on = |v: f64, ahead: f64| {
+        let [x, z] = at(front - ahead, v);
+        [x, 0.0, z]
+    };
+    let f = &mut kit.fine;
+    // The ground floor: doors in the middle, a glazed bay either side.
+    f.doors(on(0.55, 0.02), facing, [2.4, 2.8], [FRAME, LOBBY]);
+    let transom = rect([0.0, 3.3], [2.6, 0.8], 90.0);
+    f.pane(&transom, on(0.55, 0.01), facing, FRAME);
+    f.pane(
+        &rect([0.0, 3.3], [2.4, 0.6], 90.0),
+        on(0.55, 0.02),
+        facing,
+        LOBBY,
+    );
+    for v in [-3.6, 4.7] {
+        f.pane(
+            &rect([0.0, 1.9], [2.8, 3.4], 90.0),
+            on(v, 0.01),
+            facing,
+            FRAME,
+        );
+        f.pane(
+            &rect([0.0, 1.95], [2.6, 3.2], 90.0),
+            on(v, 0.02),
+            facing,
+            LOBBY,
+        );
+        let bars = [[[0.0, 0.35], [0.0, 3.55]], [[-1.3, 2.7], [1.3, 2.7]]];
+        f.strokes(on(v, 0.03), facing, &bars, 0.07, BARS);
+        // A lantern on the pier beside the doors.
+        let side = if v < 0.0 { -1.9 } else { 1.9 };
+        let [x, _, z] = on(0.55 + side, 0.1);
+        f.extrude(&rect([x, z], [0.22, 0.22], facing), 2.3, 2.75, DARK, DARK);
+    }
+    // The floor above: an arched window behind a railing, and a square one
+    // either side.
+    let mut arched = vec![[2.6, 4.9]];
+    arched.extend(arch_curve(5.2, [7.0, 1.1], 6).into_iter().rev());
+    arched.push([-2.6, 4.9]);
+    f.pane(&arched, on(0.55, 0.01), facing, FRAME);
+    let glass: Vec<[f64; 2]> = inset(&arched, 0.1);
+    f.pane(&glass, on(0.55, 0.02), facing, LOBBY);
+    let bars: Vec<[[f64; 2]; 2]> = [-1.25, 0.0, 1.25]
+        .map(|u| [[u, 5.0], [u, 7.9]])
+        .into_iter()
+        .chain([[[-2.5, 7.0], [2.5, 7.0]]])
+        .collect();
+    f.strokes(on(0.55, 0.03), facing, &bars, 0.08, BARS);
+    let mut rail = vec![[[-2.7, 5.95], [2.7, 5.95]]];
+    rail.extend((0..=18).map(|k| {
+        let u = -2.6 + 5.2 * f64::from(k) / 18.0;
+        [[u, 4.9], [u, 5.95]]
+    }));
+    f.strokes(on(0.55, 0.3), facing, &rail, 0.05, RAIL);
+    let [x, _, z] = on(0.55, 0.17);
+    f.extrude(&rect([x, z], [0.36, 5.8], facing), 4.72, 4.9, TRIM, TRIM);
+    for v in [-3.95, 5.05] {
+        let [x, _, z] = on(v, 0.0);
+        window(f, [x, z], facing, [5.0, 7.2], false);
+    }
     for (line, y) in [
-        ("SAN JOSE STATE UNIVERSITY", 6.0),
-        ("RESIDENT ACTIVITY CENTER", 5.45),
+        ("SAN JOSE STATE UNIVERSITY", 8.85),
+        ("RESIDENT ACTIVITY CENTER", 8.3),
     ] {
-        kit.fine.letters([x, y, z], facing, line, 0.36, DARK);
+        let [x, _, z] = on(0.55, 0.02);
+        f.letters([x, y, z], facing, line, 0.36, DARK);
     }
 }
 
