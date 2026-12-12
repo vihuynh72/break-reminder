@@ -1,19 +1,26 @@
 //! The campus planting: every tree on the grounds where it stands, as tall
-//! and as wide as it is, from the lidar survey and aerial imagery
-//! (`plants.py` writes `plants/data.rs`; its header says how).
+//! and as wide as it is, and the shrubs and hedges between them, from the
+//! lidar survey and aerial imagery (`plants.py` writes `plants/data.rs`;
+//! its header says how), and the hedges OpenStreetMap maps.
 //!
-//! Trees, palms and conifers join the map's, so the street props draw
-//! them as they draw the city's and their trunks stop the car while their
-//! crowns do not. Clumping fan palms stand as a few short palms of falling
-//! heights close together. What only the campus has is drawn here: the
-//! Italian cypresses, as dark green spindles.
+//! A tile's whole planting is built into its one detail mesh (`forms`), so
+//! a thousand trees cost the frame no more than a building does; trunks
+//! stop the car, crowns, shrubs and hedges do not.
+//!
+//! shortcut: the trees are low-poly shapes of their own rather than the
+//! street trees' models, because those are drawn one entity a tree; join
+//! them through `lot.tree` once the street props draw a tile's trees as a
+//! batch.
 
 #[rustfmt::skip]
 mod data;
+mod forms;
 
-use super::Lot;
-use crate::world::landmarks::kit::Finish;
-use pitstop_map::tile::TreeKind;
+use super::osm::LINES;
+use super::plan::Stroke;
+use super::{point, Lot, Want};
+use crate::world::Geometry;
+use bevy::math::DVec3;
 
 /// What a tree is, as far as its drawing goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,51 +43,50 @@ pub enum Kind {
 /// its crown's width in meters.
 pub struct Plant(pub Kind, pub [f32; 2], pub f32, pub f32);
 
-/// The dark, slightly blue green of an Italian cypress in sun.
-const CYPRESS: Finish = Finish::Paint(0x2E4A2C, 0.95, 0.0);
-const BARK: Finish = Finish::Paint(0x4A3B30, 0.95, 0.0);
-
 pub fn build(lot: &mut Lot) {
+    let meshes = matches!(lot.want, Want::Meshes(_));
+    if lot.want == Want::Data {
+        return;
+    }
+    let mut kit = lot.kit([lot.corner.x as f32, lot.corner.z as f32]);
+    let o = kit.origin();
+    let ground = |lot: &Lot, at: [f32; 2]| {
+        let p = point(at);
+        DVec3::new(p.x, lot.ground_at(p), p.y)
+    };
     for &Plant(kind, at, height, crown) in data::TREES {
-        match kind {
-            Kind::Broadleaf => lot.tree(at, height, crown, TreeKind::Broadleaf),
-            Kind::FanPalm | Kind::DatePalm => lot.tree(at, height, crown, TreeKind::Palm),
-            Kind::Conifer => lot.tree(at, height, crown, TreeKind::Conifer),
-            Kind::Clump => clump(lot, at, height, crown),
-            Kind::Cypress if lot.owns(at) => cypress(lot, at, height, crown),
-            Kind::Cypress => {}
+        if !lot.owns(at) {
+            continue;
+        }
+        let base = ground(lot, at);
+        kit.posts(&[[base.x - o.x, base.z - o.z]], forms::trunk(kind, height));
+        if meshes {
+            forms::tree(&mut kit.fine.geometry, kind, base, height, crown);
         }
     }
-}
-
-/// Three to five palms of falling heights round the clump's middle, each
-/// as a fan palm of its own.
-fn clump(lot: &mut Lot, [x, z]: [f32; 2], height: f32, crown: f32) {
-    let stems = 3 + (x * 7.0 + z * 13.0).rem_euclid(3.0) as usize;
-    let spread = (crown / 4.0).clamp(0.4, 1.0);
-    for k in 0..stems {
-        let a = k as f32 / stems as f32 * std::f32::consts::TAU + x;
-        let tall = height * (1.0 - 0.12 * k as f32);
-        let at = [x + spread * a.cos(), z + spread * a.sin()];
-        lot.tree(at, tall, 2.0, TreeKind::Palm);
+    if meshes {
+        type Draw = fn(&mut Geometry, DVec3, f64, f64);
+        let beds = [
+            (data::SHRUBS, forms::mound as Draw),
+            (data::ROSES, forms::roses),
+        ];
+        for (bed, draw) in beds {
+            for &[x, z, radius, height] in bed {
+                if lot.owns([x, z]) {
+                    let base = ground(lot, [x, z]);
+                    draw(&mut kit.fine.geometry, base, radius.into(), height.into());
+                }
+            }
+        }
+        for line in LINES.iter().filter(|l| l.stroke == Stroke::Hedge) {
+            if lot.owns(line.path[0]) {
+                for w in line.path.windows(2) {
+                    let (a, b) = (ground(lot, w[0]), ground(lot, w[1]));
+                    forms::hedge(&mut kit.fine.geometry, a, b, 0.9, 1.2);
+                }
+            }
+        }
     }
-}
-
-/// An Italian cypress: a short trunk under a column of foliage that
-/// swells a little a third of the way up and closes to a point.
-fn cypress(lot: &mut Lot, at: [f32; 2], height: f32, crown: f32) {
-    let (h, r) = (f64::from(height), f64::from(crown / 2.0).clamp(0.6, 1.6));
-    let mut kit = lot.kit(at);
-    let fine = &mut kit.fine;
-    fine.cylinder([0.0, 0.0], 0.15, 0.0, 0.6, BARK, BARK);
-    let sides = 10;
-    let spindle = [(0.4, 0.8), (0.35 * h, 1.0), (0.75 * h, 0.7)];
-    for w in spindle.windows(2) {
-        let [(from, a), (to, b)] = [w[0], w[1]];
-        fine.frustum([0.0, 0.0], [a * r, b * r], [from, to], sides, [CYPRESS; 2]);
-    }
-    fine.cone([0.0, 0.0], 0.7 * r, 0.75 * h, 0.25 * h, sides, CYPRESS);
-    kit.posts(&[[0.0, 0.0]], 0.2);
     lot.keep(kit);
 }
 
@@ -92,21 +98,21 @@ mod tests {
     fn every_plant_stands_on_the_campus_and_is_plausible() {
         let campus: Vec<_> = super::super::osm::PRECINCT
             .iter()
-            .map(|&p| super::super::point(p))
+            .map(|&p| point(p))
             .collect();
+        let on_campus = |at| pitstop_map::tile::inside(std::slice::from_ref(&campus), point(at));
         for &Plant(kind, at, height, crown) in data::TREES {
-            let p = super::super::point(at);
-            assert!(
-                pitstop_map::tile::inside(std::slice::from_ref(&campus), p),
-                "{kind:?} at {at:?}"
-            );
+            assert!(on_campus(at), "{kind:?} at {at:?}");
             assert!((3.0..60.0).contains(&height), "{kind:?} at {at:?}");
             assert!((0.5..30.0).contains(&crown), "{kind:?} at {at:?}");
+        }
+        for &[x, z, radius, height] in data::SHRUBS {
+            assert!(on_campus([x, z]) && radius < 2.0 && height <= 2.5);
         }
         let count = |k| data::TREES.iter().filter(|t| t.0 == k).count();
         // The campus's character: hundreds of trees, rows of palms, a few
         // cypresses and conifers.
-        assert!(data::TREES.len() > 800);
+        assert!(data::TREES.len() > 800 && data::SHRUBS.len() > 500 && !data::ROSES.is_empty());
         assert!(count(Kind::FanPalm) + count(Kind::DatePalm) > 100);
         assert!(count(Kind::Cypress) > 0 && count(Kind::Conifer) > 20);
     }
