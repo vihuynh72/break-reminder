@@ -3,9 +3,13 @@
 on it, from lidar and aerial imagery: the main campus into plants/data.rs,
 the South Campus into plants/south.rs.
 
-    python3 plants.py <cache folder> [saved osm.json] > plants/data.rs
-    python3 plants.py <cache folder> --precinct 301341390 \
+    python3 plants.py <cache folder> [saved osm.json] --walls walls.json > plants/data.rs
+    python3 plants.py <cache folder> --walls walls.json --precinct 301341390 \
         --box 37.3140,-121.8745,37.3260,-121.8600 > plants/south.rs
+
+walls.json is what the game tests trees against, written from the map by
+`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
+write_the_walls -- --ignored`.
 
 Needs numpy, scipy, Pillow and laspy with LAZ support (pip install numpy
 scipy pillow "laspy[lazrs]"). The downloads, about 200 MB, are kept in the
@@ -23,9 +27,10 @@ Sources:
   are left out.
 - City of San José street tree inventory: trees it records are drawn by the
   map already and are left out here.
-- Santa Clara County building outlines of 2020 (public domain), which the
-  map's buildings are: a tree inside one, or within reach of its wall, the
-  map leaves out (`world::trees::plants`), so it is left out here too.
+- The walls the game draws: a map building's outline, or a landmark's own
+  walls where it stands in for one. A tree inside one, or within reach of
+  its wall, the game leaves out (`world::trees::plants`), so it is left out
+  here too.
 
 How: the returns give the ground and the top of the vegetation every half
 meter. Tree tops are the highest points within a reach that grows with
@@ -56,7 +61,6 @@ import osm  # noqa: E402  the plan's projection, outline and Overpass query
 UA = {"User-Agent": "map-data-client/1.0"}
 EPT = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/CA_SantaClaraCounty_2020/"
 NAIP = "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage"
-COUNTY = "https://maps.santaclaracounty.gov/server/rest/services/basic/SCCBuildings2020/MapServer/0/query"
 CITY = "https://geo.sanjoseca.gov/server/rest/services/OPN/OPN_OpenDataService/MapServer/510/query"
 R = 6378137.0  # the web Mercator sphere the lidar and imagery come in
 CELL = 0.5
@@ -198,48 +202,56 @@ def city_trees(cache, box, name):
     return np.array(keep)
 
 
-def county_buildings(cache, box, name):
-    """The county's building outlines over the box, as the map keeps them:
-    each one's first ring, from 4 m² up."""
-    (s, w), (n, e) = unlocal(box[0], box[3]), unlocal(box[2], box[1])
-    outlines, offset = [], 0
-    while True:
-        query = urllib.parse.urlencode({
-            "where": "1=1", "geometry": f"{w},{s},{e},{n}", "geometryType": "esriGeometryEnvelope",
-            "inSR": 4326, "outSR": 4326, "outFields": "OBJECTID", "orderByFields": "OBJECTID",
-            "resultOffset": offset, "resultRecordCount": 1000, "f": "json",
-        })
-        page = json.load(open(cached(cache, f"county-buildings{name}-{offset}.json", lambda: get(f"{COUNTY}?{query}"))))
-        for f in page["features"]:
-            rings = (f.get("geometry") or {}).get("rings")
-            if not rings:
-                continue
-            ring = [osm.local(lat, lon) for lon, lat in rings[0]]
-            if ring[0] == ring[-1]:
-                ring.pop()
-            area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2
-            if len(ring) >= 3 and area >= 4.0:
-                outlines.append(ring)
-        if not page.get("exceededTransferLimit"):
-            return outlines
-        offset += len(page["features"])
-
-
 class Walls:
-    """The county's outlines, for the trees the map would leave out: inside
-    one, or nearer its wall than `world::trees::plants` allows, with a
-    little to spare."""
+    """The walls the game tests each tile's trees against: it leaves out a
+    tree inside one or within half a meter of its wall
+    (`world::trees::plants`)."""
 
-    REACH = 0.6
+    CLEAR = 0.5
+    TILE = 512.0
 
-    def __init__(self, outlines):
-        self.outlines = [(o, min(p[0] for p in o), min(p[1] for p in o), max(p[0] for p in o), max(p[1] for p in o))
-                         for o in outlines]
+    def __init__(self, path):
+        self.tiles = {}
+        for key, outlines in json.load(open(path)).items():
+            self.tiles[tuple(int(v) for v in key.split(","))] = [
+                (o, min(p[0] for p in o), min(p[1] for p in o), max(p[0] for p in o), max(p[1] for p in o))
+                for o in outlines]
 
-    def reach(self, p):
-        r = self.REACH
-        return any(x0 - r <= p[0] <= x1 + r and z0 - r <= p[1] <= z1 + r and (osm.inside(p, o) or osm.near(p, o, r))
-                   for o, x0, z0, x1, z1 in self.outlines)
+    def need(self, p):
+        """How far `p` must move to stand clear of its tile's walls by a
+        little more than the game asks, and which way, from the nearest."""
+        tile = (math.floor(p[0] / self.TILE), math.floor(p[1] / self.TILE))
+        clear = self.CLEAR + 0.1
+        worst, away = 0.0, (0.0, 0.0)
+        for o, x0, z0, x1, z1 in self.tiles[tile]:
+            if not (x0 - clear <= p[0] <= x1 + clear and z0 - clear <= p[1] <= z1 + clear):
+                continue
+            # The nearest point of this wall, and the way from it to `p`.
+            d, (ox, oz) = min(
+                (math.hypot(p[0] - ax - (bx - ax) * t, p[1] - az - (bz - az) * t),
+                 (p[0] - ax - (bx - ax) * t, p[1] - az - (bz - az) * t))
+                for (ax, az), (bx, bz) in zip(o, o[1:] + o[:1])
+                for t in [max(0.0, min(1.0, ((p[0] - ax) * (bx - ax) + (p[1] - az) * (bz - az))
+                                       / max((bx - ax) ** 2 + (bz - az) ** 2, 1e-9)))])
+            inside = osm.inside(p, o)
+            need = d + clear if inside else clear - d
+            if need > worst and d > 1e-6:
+                worst = need
+                away = (-ox / d, -oz / d) if inside else (ox / d, oz / d)
+        return worst, away
+
+    def place(self, p, reach):
+        """`p` moved within `reach` to stand clear of the walls by enough
+        that it still does once the data rounds it to a tenth, or None."""
+        q = p
+        for _ in range(4):
+            if self.need((round(q[0], 1), round(q[1], 1)))[0] <= 0.09:
+                return q
+            need, (ux, uz) = self.need(q)
+            q = (q[0] + ux * need, q[1] + uz * need)
+            if math.hypot(q[0] - p[0], q[1] - p[1]) > reach:
+                return None
+        return None
 
 
 def rasterize(polygons, box, shape):
@@ -479,6 +491,7 @@ def main():
     args.add_argument("saved", nargs="?")
     args.add_argument("--precinct", type=int, default=osm.PRECINCT)
     args.add_argument("--box", default=osm.BOX)
+    args.add_argument("--walls", required=True)
     args = args.parse_args()
     cache = args.cache
     os.makedirs(cache, exist_ok=True)
@@ -494,8 +507,7 @@ def main():
                  if "building" in w.get("tags", {}) and w["tags"]["building"] != "roof"]
     # No trunk stands on a field, a court or in a stadium.
     played = [[nodes[n] for n in w["nodes"] if n in nodes] for w in ways.values()
-              if osm.area_kind(w.get("tags", {})) in ("Field", "Court", "Sand")
-              or w.get("tags", {}).get("leisure") in ("stadium", "track")]
+              if w.get("tags", {}).get("leisure") in ("pitch", "stadium", "track")]
     xs, zs = [p[0] for p in ring], [p[1] for p in ring]
     box = (min(xs) - 20, min(zs) - 20, max(xs) + 20, max(zs) + 20)
     shape = (int((box[3] - box[1]) / CELL), int((box[2] - box[0]) / CELL))
@@ -511,7 +523,7 @@ def main():
     hedged = ndimage.binary_dilation(rasterize_lines(hedges, box, shape), iterations=3)
     keep = rasterize([ring], box, shape) & ~built & ~hedged
     paths = Ways(data, nodes)
-    walls = Walls(county_buildings(cache, box, name))
+    walls = Walls(args.walls)
     moved = dropped = walled = 0
 
     found = []
@@ -549,10 +561,16 @@ def main():
         if placed is None or not osm.inside(placed, ring) or osm.near(placed, ring, 0.5):
             dropped += 1
             continue
-        if walls.reach(placed):
+        # Moved out from a wall it stands in or against, as off a path.
+        cleared = walls.place(placed, t["crown"] / 2 if k in ("Broadleaf", "Conifer", "Pepper") else 1.0)
+        if (cleared is None or paths.clear(cleared)[0] > 0 or not osm.inside(cleared, ring)
+                or osm.near(cleared, ring, 0.5)):
             print(f"by a wall: {k} at ({placed[0]:.1f}, {placed[1]:.1f}), {t['height']:.1f} m", file=sys.stderr)
             walled += 1
             continue
+        if cleared != placed:
+            print(f"off a wall: {k} at ({placed[0]:.1f}, {placed[1]:.1f}), {t['height']:.1f} m", file=sys.stderr)
+        placed = cleared
         moved += placed != at
         found.append((k, placed, t["height"], crown))
 
@@ -587,7 +605,7 @@ def main():
     for f in found:
         counts[f[0]] = counts.get(f[0], 0) + 1
     print(f"{len(found)} trees: {counts}; {len(low)} shrubs", file=sys.stderr)
-    print(f"trunks moved off a path: {moved}; left out on a path, in a gate or on the edge: {dropped}; "
+    print(f"trunks moved off a path or a wall: {moved}; left out on a path, in a gate or on the edge: {dropped}; "
           f"by a wall: {walled}", file=sys.stderr)
 
 

@@ -135,8 +135,11 @@ fn shrub(kind: TreeKind) -> bool {
 }
 
 /// The tile's trees as drawn, relative to `corner`. The records put a few
-/// inside a building's outline or against its wall, where only a crown
-/// would show, sticking out of the wall: those are left out. Others stand
+/// inside a building or against its wall, where only a crown would show,
+/// sticking out of the wall: those are left out. A building is what is
+/// drawn there: a landmark's own walls where it stands in for a map
+/// building, so a tree in its courtyard stands (see
+/// [`super::landmarks::solids`]). Others stand
 /// close to a wall with a crown wider than the room they have, which would
 /// show through the wall with no trunk below it: those crowns are cut back
 /// to the wall, as pruning does. Shrubs are planted against walls, which
@@ -146,12 +149,11 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
     // How far a crown's leaves reach from its trunk, per meter across.
     const REACH: f32 = 0.6;
     let near = f64::from(WIDEST_CROWN * REACH);
-    let boxes: Vec<(DVec2, DVec2)> = tile
-        .buildings
+    let (walls, _) = super::landmarks::solids(tile);
+    let boxes: Vec<(DVec2, DVec2)> = walls
         .iter()
-        .map(|b| {
-            b.footprint
-                .iter()
+        .map(|f| {
+            f.iter()
                 .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
                     (lo.min(*p), hi.max(*p))
                 })
@@ -165,11 +167,10 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
         }
         let p = DVec2::new(tree.pos.x, tree.pos.z);
         let mut room = f64::INFINITY;
-        for (b, &(lo, hi)) in tile.buildings.iter().zip(&boxes) {
+        for (f, &(lo, hi)) in walls.iter().zip(&boxes) {
             if !(p.cmpge(lo - near).all() && p.cmple(hi + near).all()) {
                 continue;
             }
-            let f = &b.footprint;
             if inside(std::slice::from_ref(f), p) {
                 continue 'trees;
             }

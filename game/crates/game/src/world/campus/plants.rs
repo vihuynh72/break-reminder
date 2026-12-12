@@ -166,4 +166,36 @@ mod tests {
             .collect();
         assert!(missing.is_empty(), "left out: {missing:?}");
     }
+
+    /// Writes, for `plants.py --walls`, the walls the street module tests
+    /// each tile's trees against over both campuses: a JSON object from
+    /// `"tx,tz"` to outlines of `[x, z]` in world meters. `PITSTOP_PACK=<pack>
+    /// PITSTOP_WALLS=<file> cargo test -p pitstop-game write_the_walls --
+    /// --ignored`.
+    #[test]
+    #[ignore = "needs the downtown pack, and writes a file"]
+    fn write_the_walls() {
+        use crate::world::WorldSource;
+        use pitstop_map::tile::tile_of;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = super::super::Grounds::new(pack);
+        let mut walls = serde_json::Map::new();
+        for outline in [super::super::osm::PRECINCT, super::super::south::PRECINCT] {
+            let (lo, hi) = super::super::bounds(outline.iter().map(|&p| point(p)));
+            let ((x0, z0), (x1, z1)) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
+            for (tx, tz) in (x0..=x1).flat_map(|x| (z0..=z1).map(move |z| (x, z))) {
+                let Some(tile) = grounds.tile(tx, tz) else {
+                    continue;
+                };
+                let (outlines, _) = crate::world::landmarks::solids(&tile);
+                let outlines: Vec<Vec<[f64; 2]>> = outlines
+                    .iter()
+                    .map(|f| f.iter().map(|p| [p.x, p.y]).collect())
+                    .collect();
+                walls.insert(format!("{tx},{tz}"), serde_json::json!(outlines));
+            }
+        }
+        let text = serde_json::to_string(&walls).unwrap();
+        std::fs::write(std::env::var("PITSTOP_WALLS").unwrap(), text).unwrap();
+    }
 }
