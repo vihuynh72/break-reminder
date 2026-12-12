@@ -382,7 +382,9 @@ impl Car {
         let mut rolling = [0.0; 4];
         // Driven wheels before the tires pull on them: the speed a closed
         // clutch held the engine to at the end of the last substep.
-        let carrier = (self.wheels[2].omega + self.wheels[3].omega) / 2.0;
+        let carrier = self
+            .drivetrain
+            .shaft(self.wheels.each_ref().map(|w| w.omega));
         for i in 0..4 {
             let axle = if i < 2 {
                 &self.spec.front
@@ -421,14 +423,19 @@ impl Car {
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
         let limiter = ((self.spec.speed_limit - ahead) / LIMITER_BAND).clamp(0.0, 1.0);
         let gearbox = &self.drivetrain.gearbox;
-        let rear = [self.wheels[2].omega, self.wheels[3].omega];
+        let driven = self.drivetrain.driven();
+        let driven = || {
+            self.wheels
+                .iter()
+                .zip(driven)
+                .filter(|(_, d)| *d)
+                .map(|(w, _)| w)
+        };
         let mut cut = 0.0;
         if assists.traction_control {
             let drive = if gearbox.gear() < 0 { -1.0 } else { 1.0 };
-            let slip = self.wheels[2..]
-                .iter()
-                .fold(f64::MIN, |a, w| a.max(w.slip * drive));
-            let peak = self.spec.rear.tire.peak_slip;
+            let slip = driven().fold(f64::MIN, |a, w| a.max(w.slip * drive));
+            let peak = self.spec.driven_axle().tire.peak_slip;
             (self.cut, cut) = assists::traction(self.cut, slip, peak, h);
         } else {
             self.cut = 0.0;
@@ -450,9 +457,9 @@ impl Car {
             0.0
         } else {
             self.since_shift += h;
-            let (spec, tire) = (&self.spec, &self.spec.rear.tire);
+            let (spec, tire) = (&self.spec, &self.spec.driven_axle().tire);
             let ratio = Gearbox::ratio_of(&spec.gearbox, gearbox.gear()).abs();
-            let road: f64 = self.wheels[2..].iter().map(|w| w.load * w.grip).sum();
+            let road: f64 = driven().map(|w| w.load * w.grip).sum();
             let grip = road * tire.mu_x * tire.radius
                 / (ratio * spec.gearbox.efficiency * spec.clutch_torque).max(1e-9);
             let since = self.since_shift;
@@ -469,9 +476,11 @@ impl Car {
                 e
             }
         };
-        let t = self.drivetrain.step(h, throttle, engagement, rear);
-        self.wheels[2].omega += t.left / self.spec.rear.wheel_inertia * h;
-        self.wheels[3].omega += t.right / self.spec.rear.wheel_inertia * h;
+        let spins = self.wheels.each_ref().map(|w| w.omega);
+        let t = self.drivetrain.step(h, throttle, engagement, spins);
+        for (i, torque) in t.into_iter().enumerate() {
+            self.wheels[i].omega += torque / self.axle(i).wheel_inertia * h;
+        }
 
         // Brakes, which can hold a wheel still, with ABS letting off.
         for i in 0..4 {

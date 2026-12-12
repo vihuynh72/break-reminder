@@ -4,6 +4,7 @@ pub mod assists;
 pub mod automatic;
 pub mod body;
 pub mod car;
+pub mod cars;
 pub mod clutch;
 pub mod collide;
 pub mod differential;
