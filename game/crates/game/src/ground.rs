@@ -161,6 +161,22 @@ impl WorldGround {
         self.tiles.insert((tile.tx, tile.tz), solids);
     }
 
+    /// More posts on a loaded tile: its parked cars and street furniture,
+    /// worked out with its meshes.
+    pub fn add_posts(&mut self, id: TileId, posts: Vec<(DVec2, f32)>) {
+        if let Some(Solids {
+            walls, posts: old, ..
+        }) = self.tiles.remove(&id)
+        {
+            let new = posts.into_iter().map(|(at, r)| Post {
+                at,
+                radius: f64::from(r),
+            });
+            self.tiles
+                .insert(id, Solids::new(walls, old.into_iter().chain(new).collect()));
+        }
+    }
+
     pub fn remove(&mut self, (tx, tz): TileId) {
         self.ground.remove_tile(tx, tz);
         self.tiles.remove(&(tx, tz));

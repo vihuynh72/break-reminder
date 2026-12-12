@@ -1,0 +1,333 @@
+//! Cars parked along the curbs where the map lets cars park: the traffic's
+//! bodies standing still, in a mix of shapes and paints. A curb is cut into bays; some stand empty, and the
+//! curb is kept clear at hydrants, at bus stops and round the corners of
+//! junctions, always leaving one free. Each car is solid to the player's
+//! car, as a row of posts.
+
+use super::props::{shown, Part};
+use super::roads::hash;
+use super::trees::paint_mesh;
+use crate::traffic_view::body::{self, Part as Piece, Style};
+use bevy::math::{DVec2, DVec3};
+use bevy::prelude::*;
+use pitstop_map::graph::{Lane, LaneKind, RoadClass, RoadGraph, SegId};
+use pitstop_map::tile::Tile;
+
+/// A marked stall along a curb is 20 to 22 ft.
+const BAY: f64 = 6.4;
+/// No bay within this of either end of a lane: crosswalks and corners.
+const CORNER: f64 = 6.0;
+/// Bays a bus stop keeps clear from the start of its lane, past the junction.
+const BUS_BAYS: usize = 3;
+/// Parked cars are drawn this far from the camera, fading over the last part.
+const SHOWN: f32 = 170.0;
+const FADE: f32 = 40.0;
+
+/// What a bay along a curb holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bay {
+    Car,
+    Empty,
+    /// Red curb either side of a hydrant on the walk.
+    Hydrant,
+    /// The first bay of a bus stop, with the shelter on the walk.
+    Bus,
+}
+
+/// A number in `[0, 1)` fixed by where a lane starts and `salt`.
+fn roll(lane: &Lane, salt: u64) -> f64 {
+    let p = lane.path[0];
+    let key = (p.x * 10.0) as i64 as u64 ^ ((p.z * 10.0) as i64 as u64).rotate_left(29);
+    hash(key ^ salt.wrapping_mul(0x9e37_79b9))
+}
+
+/// The bays along a parking lane: how far along its middle is and what it
+/// holds. Busy streets fill more of their bays than quiet ones; some
+/// arterial and collector lanes start with a bus stop; and at least one bay
+/// is always free.
+pub fn bays(lane: &Lane, class: RoadClass) -> Vec<(f64, Bay)> {
+    let length = f64::from(lane.length);
+    let n = ((length - 2.0 * CORNER) / BAY).floor().max(0.0) as usize;
+    let first = (length - n as f64 * BAY) / 2.0 + BAY / 2.0;
+    let (full, bus) = match class {
+        RoadClass::Arterial => (0.72, 0.35),
+        RoadClass::Collector => (0.7, 0.25),
+        RoadClass::Residential => (0.6, 0.0),
+        _ => (0.45, 0.0),
+    };
+    let bus = n >= 8 && roll(lane, 1) < bus;
+    let mut bays: Vec<(f64, Bay)> = (0..n)
+        .map(|k| {
+            let r = roll(lane, 100 + k as u64);
+            let bay = match k {
+                0 if bus => Bay::Bus,
+                k if bus && k < BUS_BAYS => Bay::Empty,
+                _ if r < 0.05 => Bay::Hydrant,
+                _ if r < 0.05 + 0.95 * (1.0 - full) => Bay::Empty,
+                _ => Bay::Car,
+            };
+            (first + k as f64 * BAY, bay)
+        })
+        .collect();
+    if n > 0 && !bays.iter().any(|b| b.1 == Bay::Empty) {
+        bays[n / 2].1 = Bay::Empty;
+    }
+    bays
+}
+
+/// One parked car: the ground point under its middle, the way it faces,
+/// its body and paint.
+#[derive(Clone, Copy, Debug)]
+pub struct Parked {
+    pub pos: DVec3,
+    pub yaw: f64,
+    pub style: Style,
+    pub paint: usize,
+}
+
+impl Parked {
+    fn new(pos: DVec3, yaw: f64, seed: u64, residential: bool) -> Self {
+        let r = hash(seed ^ 0x5a1e);
+        // Pickups and vans are commoner where people live.
+        let style = match (r, residential) {
+            (r, _) if r < 0.33 => Style::Sedan,
+            (r, _) if r < 0.48 => Style::Hatchback,
+            (r, _) if r < 0.74 => Style::Suv,
+            (_, true) if r < 0.9 => Style::Pickup,
+            (r, false) if r < 0.85 => Style::Pickup,
+            _ => Style::Van,
+        };
+        Self {
+            pos,
+            yaw,
+            style,
+            paint: body::paint(style, (hash(seed ^ 0xc010) * 100.0) as u32),
+        }
+    }
+
+    /// Posts down the car's length, as wide as it is, for the player's car
+    /// to hit: four, so its sides are nearly straight.
+    pub fn posts(&self) -> [(DVec2, f32); 4] {
+        let (length, width) = kind(self.style).size();
+        let r = f64::from(width) / 2.0;
+        let reach = f64::from(length) / 2.0 - r;
+        let ahead = DVec2::new(-self.yaw.sin(), -self.yaw.cos());
+        let middle = DVec2::new(self.pos.x, self.pos.z);
+        [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0].map(|t| (middle + ahead * reach * t, r as f32))
+    }
+}
+
+fn kind(style: Style) -> pitstop_traffic::Kind {
+    use pitstop_traffic::Kind;
+    match style {
+        Style::Sedan => Kind::Sedan,
+        Style::Hatchback => Kind::Hatchback,
+        Style::Suv => Kind::Suv,
+        Style::Pickup => Kind::Pickup,
+        Style::Van => Kind::Van,
+    }
+}
+
+/// Every car parked along the curbs of `segments`.
+pub fn cars(_tile: &Tile, graph: &RoadGraph, segments: &[SegId]) -> Vec<Parked> {
+    let mut cars = Vec::new();
+    for &id in segments {
+        let segment = &graph.segments[id as usize];
+        let residential = segment.class == RoadClass::Residential;
+        for &l in segment.lanes_fwd.iter().chain(&segment.lanes_back) {
+            let lane = &graph.lanes[l as usize];
+            if lane.kind != LaneKind::Parking {
+                continue;
+            }
+            for (k, (s, bay)) in bays(lane, segment.class).into_iter().enumerate() {
+                if bay != Bay::Car {
+                    continue;
+                }
+                let r = |salt: u64| roll(lane, salt + 31 * k as u64);
+                let (p, dir) = crate::route::at(&lane.path, s + (r(7) - 0.5) * 0.8);
+                let right = DVec3::new(-dir.z, 0.0, dir.x);
+                let yaw = crate::route::yaw_of(dir) + (r(8) - 0.5) * 0.04;
+                let seed = (r(9) * u64::MAX as f64) as u64;
+                cars.push(Parked::new(
+                    p + right * (r(10) - 0.5) * 0.2,
+                    yaw,
+                    seed,
+                    residential,
+                ));
+            }
+        }
+    }
+    cars
+}
+
+/// Each body's meshes for parked cars: the paint, and the rest, glass,
+/// trim, lamps and wheels, in one mesh colored by vertex.
+#[derive(Resource, Clone)]
+pub struct CarKit {
+    bodies: Vec<[Handle<Mesh>; 2]>,
+    paints: Vec<Handle<StandardMaterial>>,
+    rest: Handle<StandardMaterial>,
+}
+
+impl CarKit {
+    pub fn get(world: &mut World) -> CarKit {
+        if let Some(kit) = world.get_resource::<CarKit>() {
+            return kit.clone();
+        }
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let bodies = body::STYLES
+            .iter()
+            .map(|&style| {
+                let [paint, rest] = style_meshes(style);
+                [meshes.add(paint), meshes.add(rest)]
+            })
+            .collect();
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let paints = body::PAINTS
+            .iter()
+            .map(|&(_, rgb, metal, rough)| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
+                    metallic: metal,
+                    perceptual_roughness: rough,
+                    ..default()
+                })
+            })
+            .collect();
+        let rest = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.25,
+            reflectance: 0.6,
+            ..default()
+        });
+        let kit = CarKit {
+            bodies,
+            paints,
+            rest,
+        };
+        world.insert_resource(kit.clone());
+        kit
+    }
+
+    /// A parked car's paint and the rest, at `transform` under `root`.
+    pub fn parts(&self, car: &Parked, transform: Transform, root: Entity, parts: &mut Vec<Part>) {
+        let [paint, rest] = &self.bodies[car.style as usize];
+        for (mesh, material) in [(paint, &self.paints[car.paint]), (rest, &self.rest)] {
+            parts.push((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                transform,
+                shown(SHOWN, FADE),
+                ChildOf(root),
+            ));
+        }
+    }
+}
+
+/// A body's paint, and its other parts and wheels in one mesh, each part
+/// colored as the traffic's materials color it, lamps unlit.
+fn style_meshes(style: Style) -> [Mesh; 2] {
+    let mut paint = None;
+    let mut rest: Option<Mesh> = None;
+    let mut add = |mesh: Mesh| match &mut rest {
+        Some(r) => r.merge(&mesh).expect("parts share attributes"),
+        None => rest = Some(mesh),
+    };
+    for (piece, mesh) in body::meshes(style) {
+        let rgb = match piece {
+            Piece::Paint => {
+                paint = Some(mesh);
+                continue;
+            }
+            Piece::Glass => [0.04, 0.05, 0.06],
+            Piece::Trim => [0.03, 0.03, 0.03],
+            Piece::Plate => [0.85, 0.85, 0.8],
+            Piece::Head => [0.7, 0.7, 0.68],
+            Piece::Tail => [0.28, 0.02, 0.02],
+            Piece::Left | Piece::Right => [0.45, 0.2, 0.02],
+        };
+        add(paint_mesh(mesh, |_| Color::srgb(rgb[0], rgb[1], rgb[2])));
+    }
+    let (wheels, _) = body::wheels(style);
+    for w in wheels {
+        add(body::wheel_mesh(w.radius, w.side).translated_by(w.at));
+    }
+    [
+        paint.expect("a body has paint"),
+        rest.expect("a body has glass and wheels"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_map::fixtures::grid_city;
+
+    /// A city whose first street has a parking lane along its right curb.
+    fn city() -> (RoadGraph, u32) {
+        let mut graph = grid_city(2);
+        let drive = graph.segments[0].lanes_fwd[0];
+        let mut parking = graph.lanes[drive as usize].clone();
+        parking.kind = LaneKind::Parking;
+        parking.path.iter_mut().for_each(|p| p.z += 2.85);
+        graph.lanes.push(parking);
+        let id = graph.lanes.len() as u32 - 1;
+        graph.segments[0].lanes_fwd.push(id);
+        graph.segments[0].class = RoadClass::Arterial;
+        (graph, id)
+    }
+
+    #[test]
+    fn bays_fill_the_curb_clear_of_corners_and_always_leave_one_free() {
+        let (graph, id) = city();
+        let lane = &graph.lanes[id as usize];
+        let bays = bays(lane, RoadClass::Arterial);
+        assert_eq!(
+            bays.len(),
+            ((f64::from(lane.length) - 2.0 * CORNER) / BAY) as usize
+        );
+        assert!(bays[0].0 - BAY / 2.0 >= CORNER - 1e-9);
+        assert!(bays[bays.len() - 1].0 + BAY / 2.0 <= f64::from(lane.length) - CORNER + 1e-9);
+        assert!(bays.iter().any(|b| b.1 == Bay::Car));
+        // Even a short lane full of cars keeps one bay free.
+        let mut short = lane.clone();
+        short.length = 2.0 * CORNER as f32 + 2.5 * BAY as f32;
+        for seed in 0..40 {
+            short.path[0].x += f64::from(seed);
+            assert!(super::bays(&short, RoadClass::Arterial)
+                .iter()
+                .any(|b| b.1 == Bay::Empty));
+        }
+    }
+
+    #[test]
+    fn parked_cars_stand_in_the_parking_lane_and_are_solid() {
+        let (graph, id) = city();
+        let tile = Tile {
+            tx: 0,
+            tz: 0,
+            terrain: pitstop_map::tile::HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        };
+        let cars = cars(&tile, &graph, &[0]);
+        assert!(!cars.is_empty());
+        let lane = &graph.lanes[id as usize].path;
+        for car in &cars {
+            // In the lane, facing along it, and solid down its length.
+            assert!((car.pos.z - lane[0].z).abs() < 0.15, "{}", car.pos);
+            assert!((car.yaw - crate::route::yaw_of(lane[1] - lane[0])).abs() < 0.05);
+            let posts = car.posts();
+            let (length, width) = kind(car.style).size();
+            let span = posts[0].0.distance(posts[3].0) + 2.0 * f64::from(posts[0].1);
+            assert!((span - f64::from(length)).abs() < 1e-6 && posts[0].1 == width / 2.0);
+        }
+    }
+}
