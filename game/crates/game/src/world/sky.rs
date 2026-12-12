@@ -59,7 +59,7 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 /// | Mirrors: pixels a degree; reach, m; shadows; drawn (`mirrors`) | 6; 100; none; every other frame | 12; 150; yes; every frame | 24; 300; yes; every frame |
 /// | Parked cars in detail, then as boxes, to m (`props::Band`) | 25, 90 | 40, 140 | 55, 170 |
 /// | Meters, hydrants, bins, benches, campus objects, m | 60 | 100 | 140 |
-/// | Shelters, utility poles and wires, hedges, fences, phones, m | 150 | 220 | 320 |
+/// | Shelters, utility poles and wires, hedges, fences, phones, pylons, umbrellas, m | 150 | 220 | 320 |
 /// | Light poles, campus lanterns, m | 160 | 220 | 260 |
 /// | Signals, m | 290 | 480 | 600 |
 /// | Trees in full, then as cards, to m (`trees`) | 50, 300 | 120, 450 | 400, 600 |
