@@ -36,11 +36,13 @@ const BAR: f64 = 0.6;
 const BUS_LANE: f64 = 2.5;
 /// Word markings: 8 ft letters stretched along the road, lines of words
 /// this far apart, at most this wide per unit of cap height, in strokes
-/// this wide, and repeated this often along a block.
+/// this wide in cap heights, stretched with the letter, so bars across the
+/// road stay as bold to a driver as strokes along it; and repeated this
+/// often along a block.
 const LETTER_HEIGHT: f64 = 2.4;
 const LETTER_GAP: f64 = 1.5;
 const LETTER_ACROSS: f64 = 0.75;
-const STROKE: f64 = 0.2;
+const STROKE: f64 = 0.17;
 const LEGEND_EVERY: f64 = 90.0;
 
 /// The paint as laid; the ground shader wears and dirties it.
@@ -211,31 +213,30 @@ fn word(geometry: &mut Geometry, path: &[DVec3], s: f64, offset: f64, width: f64
     use crate::street_names::signs::{advance, strokes};
     let wide: f32 = text.chars().map(advance).sum();
     let across = (LETTER_ACROSS).min((width - 0.6) / f64::from(wide));
+    // From the letters' own space, in cap heights across and along, to the
+    // road.
+    let at =
+        |g: DVec2| ground(path, s + g.y * LETTER_HEIGHT, offset + g.x * across) + DVec3::Y * LIFT;
     let mut x = -f64::from(wide) / 2.0;
     for c in text.chars() {
         let (glyph, lines) = strokes(c);
         let left = x + f64::from(advance(c) - glyph) / 2.0;
         for line in lines {
-            let points: Vec<DVec3> = line
-                .iter()
-                .map(|p| {
-                    ground(
-                        path,
-                        s + f64::from(p.y) * LETTER_HEIGHT,
-                        offset + (left + f64::from(p.x)) * across,
-                    )
-                })
-                .collect();
-            band(
-                geometry,
-                &points,
-                0.0,
-                length(&points),
-                0.0,
-                STROKE,
-                LIFT,
-                WHITE,
-            );
+            for w in line.windows(2) {
+                let [a, b] =
+                    [w[0], w[1]].map(|p| DVec2::new(left + f64::from(p.x), f64::from(p.y)));
+                // Squared off half a stroke past each end, so joints close.
+                let d = (b - a).normalize_or_zero() * STROKE / 2.0;
+                let n = d.perp();
+                let corners = [a - d - n, b + d - n, b + d + n, a - d + n].map(at);
+                let first = geometry.vertex_count();
+                for p in corners {
+                    geometry.vertex(p, Vec3::Y, Vec2::ZERO, WHITE);
+                }
+                let up = (corners[1] - corners[0]).cross(corners[2] - corners[0]).y > 0.0;
+                let order = if up { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
+                geometry.quad(order.map(|k| first + k));
+            }
         }
         x += f64::from(advance(c));
     }
@@ -530,6 +531,39 @@ mod tests {
             bars > 0 && lines > 0,
             "{bars} crosswalk bars, {lines} stop lines"
         );
+    }
+
+    #[test]
+    fn letters_are_8_ft_long_and_their_bars_as_bold_along_the_road() {
+        let path = [DVec3::ZERO, DVec3::new(0.0, 0.0, -60.0)];
+        let mut g = Geometry::new(DVec3::ZERO);
+        word(&mut g, &path, 10.0, 0.0, 3.3, "E");
+        // Running north, so along the road is -z.
+        let along = |p: &[f32; 3]| -f64::from(p[2]);
+        let (lo, hi) = g
+            .positions
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(along(p)), hi.max(along(p)))
+            });
+        assert!(
+            (hi - lo - (1.0 + STROKE) * LETTER_HEIGHT).abs() < 0.01,
+            "{lo}..{hi}"
+        );
+        // Every stroke, the bars across the road too, is at least a stretched
+        // stroke long.
+        for quad in g.positions.chunks(4) {
+            let (a, b) = quad
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                    (a.min(along(p)), b.max(along(p)))
+                });
+            assert!(
+                b - a > STROKE * LETTER_HEIGHT - 1e-3,
+                "a stroke {} long",
+                b - a
+            );
+        }
     }
 
     #[test]
