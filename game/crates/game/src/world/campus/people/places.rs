@@ -1,11 +1,20 @@
 //! Where people walk and sit on the campus: its paths and steps on its
-//! grounds, busiest on the main malls, and its benches, its tables and
-//! spots on the Tower Lawn's grass.
+//! grounds, busiest on the main malls, the walks of the streets round it,
+//! and its benches, its tables and spots on the Tower Lawn's grass.
 
 use super::super::osm::{AREAS, LINES, PRECINCT};
 use super::super::plan::Stroke;
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use pitstop_crowd::{Seat, Walkways, Way};
+use pitstop_map::graph::{NodeId, RoadGraph, SegId};
+use pitstop_map::street;
+
+/// How far out from the grounds the streets' walks people use run, m.
+const STREETS: f64 = 40.0;
+/// How busy a street's walk is, beside a main mall's 1.
+const STREET_BUSY: f64 = 0.15;
+/// The farthest a path's end at the grounds' edge is joined to a walk, m.
+const JOIN: f64 = 15.0;
 
 /// The height of a bench's seat, as the campus objects are drawn, m.
 const BENCH: f64 = 0.45;
@@ -16,10 +25,94 @@ const MALLS: [&str; 3] = [
     "9th Street Mall",
 ];
 
-/// The campus's paths and steps; the malls are the busiest.
-pub(super) fn walkways() -> Walkways {
+/// The campus's paths and steps, the malls the busiest, and the walks of
+/// the streets round it, each path that reaches the edge of the grounds
+/// joined to the nearest of them.
+pub(super) fn walkways(graph: &RoadGraph) -> Walkways {
     let edge: Vec<DVec2> = PRECINCT.iter().map(|&p| super::super::point(p)).collect();
-    Walkways::new(&ways()).with_streets(&edge)
+    let mut ways = ways();
+    let walks = street_walks(graph, &edge);
+    let ends = ways
+        .iter()
+        .flat_map(|w| [w.points[0], w.points[w.points.len() - 1]]);
+    let on_edge: Vec<DVec2> = ends.filter(|&p| outline(&edge, p) < 0.05).collect();
+    for p in on_edge {
+        let nearest = walks.iter().flat_map(|w| w.points.windows(2)).map(|w| {
+            let d = w[1] - w[0];
+            w[0] + d * ((p - w[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
+        });
+        let to = nearest.min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)));
+        if let Some(to) = to.filter(|to| to.distance(p) < JOIN) {
+            ways.push(Way {
+                points: vec![p, to],
+                width: 2.4,
+                busy: 0.3,
+            });
+        }
+    }
+    ways.extend(walks);
+    Walkways::new(&ways).with_streets(&edge)
+}
+
+/// The middle of each walk along the streets and round the corners near
+/// the outside of `edge`, both sides of each street, as the streets draw
+/// them.
+fn street_walks(graph: &RoadGraph, edge: &[DVec2]) -> Vec<Way> {
+    let rings = [edge.to_vec()];
+    let near = |p: DVec3| {
+        let p = DVec2::new(p.x, p.z);
+        !pitstop_map::tile::inside(&rings, p) && outline(edge, p) < STREETS
+    };
+    let segments: Vec<SegId> = (0..graph.segments.len() as SegId)
+        .filter(|&s| {
+            graph.segments[s as usize]
+                .centerline
+                .iter()
+                .any(|&p| near(p))
+        })
+        .collect();
+    let nodes: Vec<NodeId> = (0..graph.nodes.len() as NodeId)
+        .filter(|&n| near(graph.nodes[n as usize].pos))
+        .collect();
+    let mut ways = Vec::new();
+    for walk in street::walks(graph, &segments, &nodes) {
+        let middle = |k: usize| {
+            let ((at, right), across) = (walk.stations[k], walk.across[k]);
+            let p = at + right * walk.side * (across[1] + across[2]) / 2.0;
+            DVec2::new(p.x, p.z)
+        };
+        let width = (walk.across[0][2] - walk.across[0][1]).clamp(1.5, 4.0);
+        let mut run: Vec<DVec2> = Vec::new();
+        for k in 0..walk.stations.len().saturating_sub(1) {
+            if walk.kept(k) {
+                if run.is_empty() {
+                    run.push(middle(k));
+                }
+                run.push(middle(k + 1));
+            } else if run.len() > 1 {
+                ways.push((std::mem::take(&mut run), width));
+            } else {
+                run.clear();
+            }
+        }
+        if run.len() > 1 {
+            ways.push((run, width));
+        }
+    }
+    ways.into_iter()
+        .map(|(points, width)| Way {
+            points,
+            width,
+            busy: STREET_BUSY,
+        })
+        .collect()
+}
+
+/// How far `p` is from the outline `edge`.
+fn outline(edge: &[DVec2], p: DVec2) -> f64 {
+    (0..edge.len())
+        .map(|k| apart(p, edge[k], edge[(k + 1) % edge.len()]))
+        .fold(f64::MAX, f64::min)
 }
 
 /// The campus's paths and steps on its grounds, so people come and go at
@@ -183,7 +276,7 @@ mod tests {
             "{lawn} on the lawn of {seats}"
         );
         let seats = super::seats();
-        let mut crowd = Crowd::new(walkways(), seats, Config::default());
+        let mut crowd = Crowd::new(walkways(&RoadGraph::default()), seats, Config::default());
         // Parked on Paseo de San Carlos, between the lawns west of the Student Union.
         let car = Car {
             pos: DVec2::new(670.0, 127.0),
@@ -252,5 +345,37 @@ mod tests {
                 .fold(f64::MAX, f64::min);
             assert!(near < 15.0, "{near} m from {gate}");
         }
+    }
+
+    #[test]
+    fn the_streets_walks_run_behind_their_curbs_on_both_sides() {
+        let graph = pitstop_map::fixtures::shaped_city(2);
+        // Grounds filling most of the block south-east of the middle.
+        // The fixture's blocks are 120 m.
+        let (a, b) = (12.0, 120.0 - 12.0);
+        let edge = [(a, a), (b, a), (b, b), (a, b)].map(|(x, z)| DVec2::new(x, z));
+        let walks = street_walks(&graph, &edge);
+        let points: Vec<DVec2> = walks.iter().flat_map(|w| w.points.clone()).collect();
+        assert!(walks.len() >= 8, "{} walks", walks.len());
+        for p in &points {
+            for segment in &graph.segments {
+                let road = segment
+                    .centerline
+                    .windows(2)
+                    .map(|w| apart(*p, DVec2::new(w[0].x, w[0].z), DVec2::new(w[1].x, w[1].z)));
+                let d = road.fold(f64::MAX, f64::min);
+                assert!(
+                    d > f64::from(segment.width) / 2.0 + 0.3,
+                    "{p} is {d} m from a road"
+                );
+            }
+        }
+        // Both sides of the street along the grounds' north edge.
+        let north = |z: f64| {
+            points
+                .iter()
+                .any(|p| (p.y - z).abs() < 4.0 && p.x > a && p.x < b)
+        };
+        assert!(north(-7.0) && north(7.0));
     }
 }
