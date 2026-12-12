@@ -249,6 +249,7 @@ pub struct BuiltTile {
     meshes: Vec<(Part, Mesh)>,
     props: props::Props,
     signals: Vec<signals::Head>,
+    campus: Vec<campus::Placed>,
 }
 
 /// The segments and nodes each tile draws: those that start in it.
@@ -318,6 +319,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     BuiltTile {
         meshes,
         props: props::Props::new(tile, corner),
+        campus: campus::placed(tile),
         signals: signals::heads(graph, nodes, corner),
     }
 }
@@ -356,6 +358,7 @@ fn spawn(
         }
     }
     built.props.spawn(commands, root, palette);
+    campus::spawn(built.campus, commands, root, palette);
     signals::spawn(built.signals, commands, root, palette);
     root
 }

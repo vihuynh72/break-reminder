@@ -64,6 +64,8 @@ mod plan;
 mod plants;
 mod steps;
 
+pub use objects::{placed, spawn, Placed};
+
 use super::landmarks::kit::Kit;
 use super::shape::triangulate;
 use super::{corner, Geometry, Part, WorldSource};
