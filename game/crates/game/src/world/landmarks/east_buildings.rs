@@ -13,8 +13,8 @@
 //! yard's brick is OpenStreetMap's; the rest is by eye from an aerial
 //! photograph on the university's pages.
 
-use super::kit::{dir, Finish, Kit};
-use super::trim::bands;
+use super::kit::{dir, rect, Finish, Kit};
+use super::trim::{bands, bold, door, mullions};
 use super::{Landmark, Replace};
 
 pub const HEALTH_CENTER: Landmark = Landmark {
@@ -79,6 +79,10 @@ pub const PLANT_SHED: Landmark = Landmark {
 };
 
 const BUFF: Finish = Finish::Stucco(0xD6CDB8);
+/// The Health Building's salmon brick, its fascia and window frames.
+const SALMON: Finish = Finish::Paint(0xA8746A, 0.9, 0.0);
+const CREAM: Finish = Finish::Paint(0xE6E0D0, 0.7, 0.0);
+const FRAME: Finish = Finish::Paint(0xB8BCBE, 0.4, 0.6);
 const BRICK: Finish = Finish::Paint(0x9C5440, 0.9, 0.0);
 const TAN_BRICK: Finish = Finish::Paint(0xB89A78, 0.9, 0.0);
 const WHITE: Finish = Finish::Stucco(0xE6E4DE);
@@ -118,11 +122,40 @@ fn block(kit: &mut Kit, outline: &[[f64; 2]], top: f64, walls: Finish, rows: &[[
     }
 }
 
-/// Four floors of buff stucco with a band of windows on each.
+/// Four floors of salmon brick with aluminium-framed windows in a band on
+/// each, now the Health Building: its glass doors on Paseo de San Carlos
+/// under a cream fascia, lettered beside them.
 fn health_center(kit: &mut Kit) {
-    let outline = map(&[[-5.3, 21.9], [-5.2, -20.7], [16.0, -20.7], [15.9, 22.0]]);
+    let corners = [[-5.3, 21.9], [-5.2, -20.7], [16.0, -20.7], [15.9, 22.0]];
+    let outline = map(&corners);
     let rows = [[1.2, 3.4], [6.0, 8.2], [10.8, 13.0], [15.6, 17.8]];
-    block(kit, &outline, 19.4, BUFF, &rows);
+    block(kit, &outline, 19.4, SALMON, &rows);
+    for k in 0..4 {
+        let side = [g(corners[k]), g(corners[(k + 1) % 4])];
+        for row in &rows[1..] {
+            mullions(&mut kit.fine, side, *row, 1.8, FRAME);
+        }
+    }
+    // The entrance, two pairs of doors in a glass wall under a fascia.
+    let b = &mut kit.body;
+    let entry = rect(g([5.3, 22.0]), [9.0, 0.3], GRID);
+    b.extrude(&entry, 0.0, 3.6, GLASS, GLASS);
+    let fascia = rect(g([5.3, 22.4]), [10.0, 1.0], GRID);
+    b.extrude(&fascia, 3.6, 4.6, CREAM, CREAM);
+    for u in [3.1, 7.5] {
+        door(&mut kit.fine, g([u, 22.15]), GRID + 90.0, 2.4, FRAME);
+    }
+    // On the brick between the ground floor's windows and the first
+    // floor's.
+    let [x, z] = g([12.6, 22.05]);
+    bold(
+        &mut kit.fine,
+        [x, 3.8, z],
+        GRID + 90.0,
+        "HEALTH",
+        0.42,
+        FRAME,
+    );
 }
 
 /// Brick walls with high windows and louvred plant on the roof.
