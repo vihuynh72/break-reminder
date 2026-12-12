@@ -21,6 +21,7 @@ import ao  # noqa: E402
 import common  # noqa: E402
 import dash  # noqa: E402
 import dials  # noqa: E402
+import glazing  # noqa: E402
 import lamps  # noqa: E402
 import rims  # noqa: E402
 import screen  # noqa: E402
@@ -42,7 +43,7 @@ def build():
     gauges, needles = dials.build(M)
     dash_parts, steering, lever = dash.build(M)
     cabin = tub.build(body, M)
-    common.join("body", [body] + calipers + frame + details)
+    common.join("body", [body, glazing.marks(glass)] + calipers + frame + details)
     common.join("skin", strips + lamp_parts)
     common.join("interior", cabin + gauges + dash_parts + screen_inside)
     bpy.data.objects.remove(ref)

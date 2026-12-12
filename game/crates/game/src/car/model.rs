@@ -330,6 +330,32 @@ mod tests {
             ] {
                 assert!(materials.contains(&name), "{id}: no {name} material");
             }
+
+            // Seen from outside, a window lets through at most 60% of the
+            // cabin behind it, and the glass bonded in carries its black
+            // band, a rear window its heater lines too.
+            if car.fixture {
+                continue;
+            }
+            let glass = json["materials"].as_array().unwrap().iter();
+            let tint = glass
+                .filter(|m| m["name"] == "glass")
+                .map(|m| m["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64())
+                .next()
+                .flatten()
+                .unwrap_or(1.0);
+            assert!(tint >= 0.4, "{id}: glass lets {} through", 1.0 - tint);
+            assert!(materials.contains(&"frit"), "{id}: no band round its glass");
+            let rear: f32 = meshes
+                .iter()
+                .filter(|(_, material, _)| material == "glass")
+                .flat_map(|(_, _, tris)| tris)
+                .map(|[a, b, c]| (b - a).cross(c - a))
+                .filter(|n| n.z > 0.2 * n.length() && n.x.abs() < 0.3 * n.length())
+                .map(|n| n.length() / 2.0)
+                .sum();
+            let lines = materials.contains(&"heater_line");
+            assert_eq!(lines, rear > 0.4, "{id}: {rear} m² of rear glass");
         }
     }
 }

@@ -96,10 +96,16 @@ Principled BSDF only; colors as in `coupe90/common.py`.
 - `lamp_head`, `lamp_tail`, `lamp_brake`, `lamp_reverse`, `lamp_turn`: lamp
   lenses. Give them no emission; the game lights each lens on its own.
   Reverse lamps may be part of any node.
-- `glass`: the windows, about 0.3 alpha, its tint the base color. One
-  single-sided pane per window with its front face outward: the game
+- `glass`: the windows, 0.45 alpha (at least 0.4: from outside a window
+  lets through no more than 60% of the cabin), its tint the base color.
+  One single-sided pane per window with its front face outward: the game
   gives the outside a reflection and the inside a faint tint, so a pane
   facing the driver, or a box of glass, looks wrong from both sides.
+- `frit` and `heater_line`: the black band round the windscreen and the
+  rear window, and the heater lines across the rear window, just inside
+  the glass and seen from outside only. `glazing.marks(glass)` in `coupe90/glazing.py` makes them
+  from the glass; join its object into the body. Every car has the band,
+  and a car with a rear window its lines.
 - `mirror_glass`: the mirror quads (the game replaces it).
 
 ### Look and cost

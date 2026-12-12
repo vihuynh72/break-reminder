@@ -24,6 +24,7 @@ import common  # noqa: E402
 import details  # noqa: E402
 import gauges  # noqa: E402
 import glass_lights  # noqa: E402
+import glazing  # noqa: E402
 import mirrors  # noqa: E402
 import wheels  # noqa: E402
 
@@ -41,7 +42,7 @@ def build():
     dials, needles = gauges.build(M)
     dash_parts, steering, lever = cockpit.build(M)
     trim = cabin.build(ref, M)
-    common.join("body", [shell] + calipers + lamp_parts + detail_parts + mirror_out)
+    common.join("body", [shell, glazing.marks(glass)] + calipers + lamp_parts + detail_parts + mirror_out)
     common.join("interior", mirror_in + dials + dash_parts + trim)
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))

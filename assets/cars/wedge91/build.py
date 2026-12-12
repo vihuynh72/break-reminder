@@ -21,6 +21,7 @@ import cluster  # noqa: E402
 import common  # noqa: E402
 import dash  # noqa: E402
 import exterior  # noqa: E402
+import glazing  # noqa: E402
 import interior  # noqa: E402
 import lamps  # noqa: E402
 import layout  # noqa: E402
@@ -43,7 +44,7 @@ def build():
     dials, needles = cluster.build(M)
     dash_parts, steering, lever = dash.build(M)
     trim = interior.build(ref, M)
-    common.join("body", [body] + calipers + lamp_parts + detail_parts + mirror_out)
+    common.join("body", [body, glazing.marks(glass)] + calipers + lamp_parts + detail_parts + mirror_out)
     common.join("interior", mirror_in + dials + dash_parts + trim)
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))
