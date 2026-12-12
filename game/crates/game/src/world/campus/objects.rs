@@ -33,7 +33,7 @@
 //! shape and color only.
 
 use super::osm::{AREAS, LINES, POINTS};
-use super::plan::{Stroke, Thing};
+use super::plan::{Cover, Stroke, Thing};
 use super::{point, Lot, Want};
 use crate::world::landmarks::{
     self,
@@ -522,6 +522,18 @@ fn beside(p: DVec2, gap: f64) -> (DVec2, f64) {
         }
         _ => (p, 0.0),
     }
+}
+
+/// The outlines of the campus's car parks, whose stalls the ground paints
+/// from the start of each one's longest side.
+pub fn lots() -> Vec<Vec<DVec2>> {
+    let areas = super::PRECINCTS
+        .iter()
+        .flat_map(|p| p.areas.iter().chain(p.seen.iter().copied().flatten()));
+    areas
+        .filter(|a| a.cover == Cover::Lot)
+        .map(|a| a.outline.iter().map(|&p| point(p)).collect())
+        .collect()
 }
 
 /// The campus's buildings' outlines in `tile`.

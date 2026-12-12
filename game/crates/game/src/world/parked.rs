@@ -13,7 +13,7 @@ use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Driveway, Lane, LaneKind, RoadClass, RoadGraph, SegId, Segment};
 use pitstop_map::street;
-use pitstop_map::tile::{inside, AreaKind, Tile};
+use pitstop_map::tile::{inside, tile_of, AreaKind, Tile};
 
 /// A marked stall along a curb is 20 to 22 ft.
 const BAY: f64 = 6.4;
@@ -21,10 +21,12 @@ const BAY: f64 = 6.4;
 const CORNER: f64 = 6.0;
 /// Bays a bus stop keeps clear from the start of its lane, past the junction.
 const BUS_BAYS: usize = 3;
-/// Car park stalls: across, deep, and the aisle between rows, m.
-const STALL: f64 = 2.6;
-const DEPTH: f64 = 5.4;
-const AISLE: f64 = 7.0;
+/// Car park stalls: across, deep, and the aisle between rows, m, as the
+/// ground's shader paints them, from the start of the car park's longest
+/// side.
+const STALL: f64 = 2.75;
+const DEPTH: f64 = 5.5;
+const AISLE: f64 = 7.3;
 
 /// What a bay along a curb holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,8 +241,19 @@ pub fn cars(tile: &Tile, graph: &RoadGraph, segments: &[SegId]) -> Vec<Parked> {
             }
         }
     }
-    for area in tile.areas.iter().filter(|a| a.kind == AreaKind::Parking) {
-        lot(tile, graph, &area.outline, &mut cars);
+    // The campus paints its own car parks' stalls over the map's: cars stand
+    // in those, and in the map's car parks elsewhere.
+    let campus = super::campus::lots();
+    let overlap = |a: &[DVec2], b: &[DVec2]| {
+        a.iter().any(|&p| inside(&[b.to_vec()], p)) || b.iter().any(|&p| inside(&[a.to_vec()], p))
+    };
+    let map = tile.areas.iter().filter(|a| a.kind == AreaKind::Parking);
+    let outlines = map
+        .map(|a| &a.outline)
+        .filter(|a| !campus.iter().any(|c| overlap(a, c)))
+        .chain(&campus);
+    for outline in outlines {
+        lot(tile, graph, outline, &mut cars);
     }
     cars
 }
@@ -259,14 +272,15 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
             len(a).total_cmp(&len(b))
         })
         .expect("an outline has sides");
-    let u = (outline[(longest + 1) % n] - outline[longest]).normalize();
+    let start = outline[longest];
+    let u = (outline[(longest + 1) % n] - start).normalize();
     let v = u.perp();
     let (lo, hi) = outline
         .iter()
         .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
             (lo.min(*p), hi.max(*p))
         });
-    let (ulo, uhi, vlo, vhi) = outline.iter().fold(
+    let (ulo, uhi, vlo, vhi) = outline.iter().map(|&p| p - start).fold(
         (
             f64::INFINITY,
             f64::NEG_INFINITY,
@@ -322,40 +336,48 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     };
     let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * pitstop_map::tile::TILE_SIZE;
     let module = 2.0 * DEPTH + AISLE;
-    let mut row = vlo + 1.0 + DEPTH / 2.0;
     let mut k = 0u64;
-    while row < vhi - DEPTH / 2.0 {
-        for (offset, facing) in [(0.0, 1.0), (DEPTH, -1.0)] {
-            let along_v = row + offset;
-            let mut along_u = ulo + 1.0 + STALL / 2.0;
-            while along_u < uhi - STALL / 2.0 {
-                k += 1;
-                let middle = u * along_u + v * along_v;
-                along_u += STALL;
-                let seed =
-                    (middle.x * 10.0) as i64 as u64 ^ ((middle.y * 10.0) as i64 as u64) << 21;
-                if hash(seed) > 0.5 {
-                    continue;
-                }
-                let ends = [middle + v * DEPTH * 0.45, middle - v * DEPTH * 0.45];
-                let body = || ends.iter().chain([&middle]);
-                let clear = body().all(|&p| inside(&rings, p))
-                    && !body().any(|&p| graph.driveways.iter().any(|d| in_mouth(d, p, 0.0, FLARE)))
-                    && !on_road(middle)
-                    && !in_building(middle)
-                    && !near_tree(middle);
-                if !clear {
-                    continue;
-                }
-                let ahead = v * facing;
-                let local = middle - corner;
-                let ground = tile.terrain.sample(local.x, local.y);
-                let yaw = (-ahead.x).atan2(-ahead.y) + (hash(seed ^ 3) - 0.5) * 0.06;
-                let pos = DVec3::new(middle.x, ground, middle.y);
-                cars.push(Parked::new(pos, yaw, seed ^ k, false));
+    // Stalls either side of the longest side, in back-to-back rows whose
+    // cars face the line between them.
+    let rows = [(1.0, vhi), (-1.0, -vlo)]
+        .into_iter()
+        .flat_map(|(side, reach)| {
+            let pairs = (reach / module).ceil().max(0.0) as usize;
+            (0..pairs).flat_map(move |m| {
+                let row = m as f64 * module;
+                [(0.5, 1.0), (1.5, -1.0)]
+                    .map(|(at, facing)| (side * (row + at * DEPTH), side * facing))
+            })
+        });
+    for (along_v, facing) in rows {
+        let mut stall = (ulo / STALL).floor();
+        while stall * STALL < uhi {
+            k += 1;
+            let middle = start + u * (stall + 0.5) * STALL + v * along_v;
+            stall += 1.0;
+            let seed = (middle.x * 10.0) as i64 as u64 ^ ((middle.y * 10.0) as i64 as u64) << 21;
+            if hash(seed) > 0.5 {
+                continue;
             }
+            let ends = [middle + v * DEPTH * 0.45, middle - v * DEPTH * 0.45];
+            let body = || ends.iter().chain([&middle]);
+            let clear = tile_of(middle.x, middle.y) == (tile.tx, tile.tz)
+                && body().all(|&p| inside(&rings, p))
+                && !body().any(|&p| graph.driveways.iter().any(|d| in_mouth(d, p, 0.0, FLARE)))
+                && !on_road(middle)
+                && !in_building(middle)
+                && !near_tree(middle);
+            if !clear {
+                continue;
+            }
+            let ahead = v * facing;
+            let local = middle - corner;
+            let ground = tile.terrain.sample(local.x, local.y);
+            // Square to the stall, give or take a degree.
+            let yaw = (-ahead.x).atan2(-ahead.y) + (hash(seed ^ 3) - 0.5) * 0.03;
+            let pos = DVec3::new(middle.x, ground, middle.y);
+            cars.push(Parked::new(pos, yaw, seed ^ k, false));
         }
-        row += module;
     }
 }
 
@@ -613,6 +635,49 @@ mod tests {
     /// driveway's or mall's mouth, and none along a curb on a crosswalk.
     /// Run with `PITSTOP_PACK=<pack> cargo test -p pitstop-game
     /// parked_cars_on_the_map -- --ignored --nocapture`.
+    /// Every car in the campus's car parks stands in a stall the ground
+    /// paints there, square to it, none in an aisle, and there are cars.
+    #[test]
+    fn campus_cars_stand_in_their_painted_stalls() {
+        let lots = super::super::campus::lots();
+        let tiles: std::collections::BTreeSet<_> =
+            lots.iter().flatten().map(|p| tile_of(p.x, p.y)).collect();
+        let mut n = 0;
+        for (tx, tz) in tiles {
+            let tile = Tile {
+                tx,
+                tz,
+                ..empty_tile()
+            };
+            for car in cars(&tile, &RoadGraph::default(), &[]) {
+                let p = DVec2::new(car.pos.x, car.pos.z);
+                let outline = lots
+                    .iter()
+                    .find(|l| inside(&[l.to_vec()], p))
+                    .expect("in a car park");
+                let k = (0..outline.len())
+                    .max_by(|&a, &b| {
+                        let len = |k: usize| outline[k].distance(outline[(k + 1) % outline.len()]);
+                        len(a).total_cmp(&len(b))
+                    })
+                    .unwrap();
+                let start = outline[k];
+                let u = (outline[(k + 1) % outline.len()] - start).normalize();
+                let (along, out) = ((p - start).dot(u), (p - start).perp_dot(u).abs());
+                let row = out % (2.0 * DEPTH + AISLE);
+                assert!(((along / STALL).fract().abs() - 0.5).abs() < 1e-6, "{p}");
+                assert!(
+                    [0.5, 1.5].iter().any(|&r| (row - r * DEPTH).abs() < 1e-6),
+                    "{p}"
+                );
+                let ahead = DVec2::new(-car.yaw.sin(), -car.yaw.cos());
+                assert!(ahead.dot(u).abs() < 0.02, "{p} askew");
+                n += 1;
+            }
+        }
+        assert!(n > 50, "{n}");
+    }
+
     #[test]
     #[ignore = "needs the downtown pack"]
     fn parked_cars_on_the_map_keep_out_of_mouths_and_crosswalks() {
@@ -768,13 +833,25 @@ mod tests {
             rails: Vec::new(),
         };
         let cars = cars(&tile, &graph, &[]);
-        // About half of some 50 stalls in two double rows.
-        assert!((15..45).contains(&cars.len()), "{}", cars.len());
+        // About half of some 80 stalls in two double rows.
+        assert!((25..60).contains(&cars.len()), "{}", cars.len());
         for car in &cars {
             assert_eq!(car.pos.y, 3.0);
             for (p, r) in car.posts() {
                 assert!(inside(&[square.clone()], p) && r > 0.8);
             }
+            // In a painted stall, square to it: the stalls run west from
+            // the east end of the square's last long side, (160, 140).
+            let (along, out) = (160.0 - car.pos.x, 140.0 - car.pos.z);
+            let middle = (along / STALL).fract() - 0.5;
+            let row = out % (2.0 * DEPTH + AISLE);
+            assert!(middle.abs() < 1e-6, "{} off its stall", car.pos);
+            assert!(
+                [0.5, 1.5].iter().any(|&r| (row - r * DEPTH).abs() < 1e-6),
+                "{} in an aisle",
+                car.pos
+            );
+            assert!(car.yaw.sin().abs() < 0.02, "{} at {}", car.pos, car.yaw);
         }
     }
 }
