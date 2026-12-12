@@ -565,6 +565,7 @@ const C_GRATE: u32 = 16u;
 const C_BASEBALL: u32 = 17u;
 const C_SOFTBALL: u32 = 18u;
 const C_SURROUND: u32 = 19u;
+const C_GROUNDCOVER: u32 = 20u;
 
 // Of a ball diamond laid from home plate (q from it toward center
 // field, `base` its base path): how much is skinned infield clay, and how
@@ -762,6 +763,16 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
             return c;
         }
         return painted(c, markings(kind, q, size, w));
+    }
+    if kind == C_GROUNDCOVER {
+        // Low leafy cover: the grass photograph finer, darker and bluer,
+        // in clumps of light and shade, rough, never mown.
+        var g = tex(GRASS, p, dx, dy, GRASS_M * 0.6);
+        let clump = noise(p, 0.7, 159u) * 0.6 + noise(p, 0.25, 160u) * 0.4;
+        g.albedo *= vec3(0.55, 0.78, 0.5) * (0.6 + 0.6 * clump);
+        g.n *= 1.6;
+        g.rough = 0.95;
+        return g;
     }
     if kind == C_BED {
         var s = tex(SOIL, p, dx, dy, SOIL_M);
