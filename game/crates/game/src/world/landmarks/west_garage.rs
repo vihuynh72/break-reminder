@@ -8,7 +8,7 @@
 //! where its driveway (way 749675338) meets the face. No photograph of its
 //! name sign was found, so it carries none.
 
-use super::kit::{bearing, dir, rect, Finish, Kit};
+use super::kit::{bearing, dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -35,9 +35,14 @@ const ROOF: Finish = Finish::Deck(1);
 /// The dark of the entrance and the yellow of its clearance bar.
 const DARK: Finish = Finish::Paint(0x161616, 0.9, 0.0);
 const YELLOW: Finish = Finish::Paint(0xE6B422, 0.5, 0.2);
-/// The stair doors' dark metal frames and their glass.
+/// The stair doors' dark metal frames, and their glass onto the stair.
 const METAL: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
-const GLASS: Finish = Finish::Paint(0x2A3138, 0.1, 0.5);
+const GLASS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x5A6670,
+    floor: 3.05,
+    ground: 3.5,
+};
 
 fn build(kit: &mut Kit) {
     kit.body.extrude(&OUTLINE, 0.0, 13.7, DECKS, ROOF);
@@ -73,21 +78,8 @@ pub(super) fn stair_door(kit: &mut Kit, tower: &[[f64; 2]; 4], facing: f64) {
     let facing = bearing([0.0, 0.0], out.to_array());
     let at = |d: f64| (on + out * d).to_array();
     let f = &mut kit.fine;
-    f.extrude(&rect(at(0.05), [0.1, 2.2], facing), 0.0, 2.6, METAL, METAL);
-    f.extrude(
-        &rect(at(0.12), [0.06, 1.8], facing),
-        0.05,
-        2.4,
-        GLASS,
-        GLASS,
-    );
-    f.extrude(
-        &rect(at(0.16), [0.06, 0.08], facing),
-        0.05,
-        2.4,
-        METAL,
-        METAL,
-    );
+    let [x, z] = at(0.12);
+    f.doors([x, 0.0, z], facing, [1.8, 2.35], [METAL, GLASS]);
     f.extrude(
         &rect(at(0.6), [1.2, 2.8], facing),
         2.75,
