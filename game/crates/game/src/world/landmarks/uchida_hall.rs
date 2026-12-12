@@ -19,6 +19,7 @@
 
 use super::kit::{arch_curve, circle, dir, inset, rect, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
+use bevy::math::DVec2;
 
 pub const UCHIDA_HALL: Landmark = Landmark {
     name: "Yoshihiro Uchida Hall",
@@ -39,6 +40,8 @@ const WHITE: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.0);
 const GLASS: Finish = Finish::Paint(0x262B2E, 0.2, 0.6);
 /// The canopy over the glazed ground floor.
 const METAL: Finish = Finish::Paint(0xC9CCCD, 0.4, 0.6);
+/// Concrete sills and steps.
+const SILL: Finish = Finish::Paint(0xC9C3B0, 0.85, 0.0);
 /// The pale grey membrane of the flat roofs.
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
 
@@ -119,7 +122,7 @@ fn build(kit: &mut Kit) {
         (east, RENOVATED),
     ];
     for (outline, top) in &parts {
-        walls(&mut kit.body, outline, *top);
+        walls(kit, outline, *top);
         kit.solid(outline);
     }
     gym(kit);
@@ -127,20 +130,43 @@ fn build(kit: &mut Kit) {
     porch(kit);
     renovated(kit);
     for (c, radius, top) in TURRETS {
-        let c = p(c[0], c[1]);
+        let middle = p(c[0], c[1]);
         let b = &mut kit.body;
-        b.cylinder(c, radius + 0.1, 0.0, BASE, BRICK, BRICK);
-        b.cylinder(c, radius, BASE - 0.1, top, STUCCO, STUCCO);
-        b.cone(c, radius + 0.5, top, 0.5 * radius + 0.4, 12, TILE);
-        kit.solid(&circle(c, radius + 0.1, 12));
+        b.cylinder(middle, radius + 0.1, 0.0, BASE, BRICK, BRICK);
+        b.cylinder(middle, radius, BASE - 0.1, top, STUCCO, STUCCO);
+        b.cone(middle, radius + 0.5, top, 0.5 * radius + 0.4, 12, TILE);
+        kit.fine.cylinder(
+            middle,
+            radius + 0.18,
+            BASE - 0.08,
+            BASE + 0.08,
+            BRICK,
+            BRICK,
+        );
+        // Two slot windows in the drum, toward the walks.
+        for turn in [-25.0, 25.0] {
+            let facing = if c[1] > 0.0 { WEST } else { SOUTH } + turn;
+            let q = DVec2::from(middle) + dir(facing) * (radius - 0.05);
+            let slot = rect([0.0, 5.0], [0.35, 2.4], 90.0);
+            kit.fine.upright(&slot, [q.x, 0.0, q.y], facing, 0.2, GLASS);
+        }
+        kit.solid(&circle(middle, radius + 0.1, 12));
     }
 }
 
-/// Walls over `outline` up to `top`: brick to the base, stucco above set
-/// 0.1 m back, with a flat roof.
-fn walls(s: &mut Shapes, outline: &[[f64; 2]], top: f64) {
-    s.extrude(outline, 0.0, BASE, BRICK, BRICK);
-    s.extrude(&inset(outline, 0.1), BASE - 0.1, top, STUCCO, ROOF);
+/// Walls over `outline` up to `top`: brick to the base under a brick cap,
+/// stucco above set 0.1 m back, with a flat roof.
+fn walls(kit: &mut Kit, outline: &[[f64; 2]], top: f64) {
+    kit.body.extrude(outline, 0.0, BASE, BRICK, BRICK);
+    kit.body
+        .extrude(&inset(outline, 0.1), BASE - 0.1, top, STUCCO, ROOF);
+    kit.fine.extrude(
+        &inset(outline, -0.06),
+        BASE - 0.08,
+        BASE + 0.08,
+        BRICK,
+        BRICK,
+    );
 }
 
 /// The point on a wall: `at` [a, b] on the outline, `out` m out along
@@ -163,6 +189,10 @@ fn window(
 ) {
     let pane = rect([0.0, (sill + head) / 2.0], [width, head - sill], 90.0);
     s.upright(&pane, on(at, facing, -0.02), facing, 0.2, GLASS);
+    // A concrete sill under it, standing out of the stucco.
+    let [x, _, z] = on(at, facing, 0.0);
+    let ledge = rect([x, z], [width + 0.3, 0.24], facing + 90.0);
+    s.extrude(&ledge, sill - 0.14, sill - 0.04, SILL, SILL);
     if let Some(frame) = frame {
         let edge = rect(
             [0.0, (sill + head) / 2.0],
@@ -191,6 +221,35 @@ fn gym(kit: &mut Kit) {
         window(f, at, WEST, 1.4, [3.2, 4.8], Some(RED));
         window(f, at, WEST, 1.4, [6.0, 7.8], Some(RED));
     }
+    // A side door on 4th Street between two bays: glass doors in a white
+    // frame through the brick base, a flat canopy and a concrete step.
+    let door = [a0, b0 + 25.0];
+    window(f, door, WEST, 1.8, [0.15, 2.6], Some(WHITE));
+    let [x, _, z] = on(door, WEST, 0.13);
+    let up = dir(WEST + 90.0) * 0.9;
+    f.bar([x, 0.15, z], [x, 2.6, z], 0.1, WHITE);
+    f.bar(
+        [x - up.x, 1.2, z - up.y],
+        [x + up.x, 1.2, z + up.y],
+        0.08,
+        WHITE,
+    );
+    let [x, _, z] = on(door, WEST, 0.7);
+    kit.body.extrude(
+        &rect([x, z], [3.0, 1.4], EAST + 90.0),
+        2.9,
+        3.1,
+        STUCCO,
+        STUCCO,
+    );
+    let [x, _, z] = on(door, WEST, 0.5);
+    kit.body.extrude(
+        &rect([x, z], [2.6, 1.0], EAST + 90.0),
+        0.0,
+        0.15,
+        SILL,
+        SILL,
+    );
 }
 
 /// The vaulted gym: a segmental vault of tile between end walls that rise
@@ -281,6 +340,37 @@ fn renovated(kit: &mut Kit) {
     let canopy = rect([x, z], [to - from + 1.0, 1.6], EAST);
     kit.body.extrude(&canopy, 3.3, 3.4, METAL, METAL);
     let f = &mut kit.fine;
+    // Tie rods from the wall to the canopy's edge, and a pair of glass
+    // doors in a white frame at its middle.
+    for k in 0..5 {
+        let a = from + 0.5 + (to - from - 1.0) * f64::from(k) / 4.0;
+        let wall = on(lawn(a), NORTH, 0.0);
+        let edge = on(lawn(a), NORTH, 1.5);
+        f.bar(
+            [wall[0], 4.6, wall[2]],
+            [edge[0], 3.4, edge[2]],
+            0.06,
+            METAL,
+        );
+    }
+    let door = on(lawn(middle + 1.3), NORTH, 0.04);
+    let frame = rect([0.0, 1.3], [2.0, 2.6], 90.0);
+    f.upright(&frame, door, NORTH, 0.2, WHITE);
+    let leaves = rect([0.0, 1.25], [1.8, 2.4], 90.0);
+    f.upright(
+        &leaves,
+        on(lawn(middle + 1.3), NORTH, 0.08),
+        NORTH,
+        0.2,
+        GLASS,
+    );
+    let post = on(lawn(middle + 1.3), NORTH, 0.22);
+    f.bar(
+        [post[0], 0.1, post[2]],
+        [post[0], 2.5, post[2]],
+        0.08,
+        WHITE,
+    );
     let mut a = from;
     while a <= to + 1e-6 {
         let q = on(lawn(a), NORTH, 0.02);
