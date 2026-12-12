@@ -122,6 +122,9 @@ pub struct Precinct {
     /// them out to paving (`planted.py`): each one's middle, its length and
     /// width, and the bearing of its length.
     pub landings: &'static [([f32; 2], [f32; 2], f32)],
+    /// Plain concrete laid as the landings are: walks out from doors that
+    /// face ground the map does not pave.
+    pub aprons: &'static [([f32; 2], [f32; 2], f32)],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -138,6 +141,7 @@ const PRECINCTS: &[Precinct] = &[
         trees: plants::data::TREES,
         seen: planted::LAYERS,
         landings: planted::LANDINGS,
+        aprons: &[],
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -162,6 +166,7 @@ const PRECINCTS: &[Precinct] = &[
         trees: plants::south::TREES,
         seen: &[],
         landings: planted_south::LANDINGS,
+        aprons: planted_south::APRONS,
         base: None,
         layers: &[
             ground::build,

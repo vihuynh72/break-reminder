@@ -84,12 +84,17 @@ pub fn read_walks(graph: &pitstop_map::graph::RoadGraph) {
     });
 }
 
-/// Paved areas placed by hand, measured on the aerial imagery: what
-/// OpenStreetMap does not map.
+/// Paved areas placed by hand, measured on the aerial imagery or from a
+/// landmark's drawing: what OpenStreetMap does not map. Middle, [length
+/// along, width across], bearing.
 const PAVED_BY_HAND: &[(Cover, [f32; 2], [f32; 2], f32)] = &[
     // The brick forecourt of Boccardo Gate, at the west end of Paseo de
-    // San Carlos: middle, [length along, width across], bearing.
+    // San Carlos.
     (Cover::Brick, [551.0, 213.0], [12.0, 16.0], 58.6),
+    // Under the porch of the stadium center toward Seventh Street, from its
+    // doors out under the roof to the drive before it (way 500522677), as
+    // wide as the roof (landmarks/south_campus.rs, `porch`).
+    (Cover::Concrete, [1787.3, 1634.2], [6.6, 11.2], 59.3),
 ];
 
 /// Paseo de César Chávez between its palm rows beside the Student Union,
@@ -174,14 +179,23 @@ pub fn build(lot: &mut Lot) {
         let finish = finish(Cover::Concrete, along + 45.0, outline[0], None);
         lot.lay(&outline, PATH + 0.01, finish);
     }
-    // Paving by hand, and a landing of pavers before each door, squared to
-    // its wall, with a walk of them out to the nearest paving where
-    // planting lies before it.
+    // Paving by hand, under a landing of pavers before each door, squared
+    // to its wall, with a walk of them out to the nearest paving where
+    // planting lies before it; and plain concrete laid as they are, scored
+    // across its width, just under them.
+    let hand = PAVED_BY_HAND
+        .iter()
+        .map(|&(cover, middle, size, along)| (cover, middle, size, along, 0.005, None));
     let landings = plan
         .landings
         .iter()
-        .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along));
-    for (cover, middle, [length, width], along) in PAVED_BY_HAND.iter().copied().chain(landings) {
+        .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along, 0.01, None));
+    let aprons = plan.aprons.iter().map(|&(middle, size, along)| {
+        let across = Some(f64::from(size[1]));
+        (Cover::Concrete, middle, size, along, 0.008, across)
+    });
+    for (cover, middle, [length, width], along, lift, across) in hand.chain(landings).chain(aprons)
+    {
         if !ours(point(middle)) {
             continue;
         }
@@ -189,8 +203,8 @@ pub fn build(lot: &mut Lot) {
         let outline = rectangle(point(middle), [f64::from(length), f64::from(width)], along);
         lot.lay(
             &outline,
-            PATH + 0.01,
-            finish(cover, along, outline[0], None),
+            PATH + lift,
+            finish(cover, along, outline[0], across),
         );
     }
     for &(trunk, along, paving, side) in wells().iter().filter(|w| ours(w.0)) {
@@ -227,9 +241,10 @@ fn rectangle(middle: DVec2, [length, width]: [f64; 2], bearing: f64) -> [DVec2; 
 /// feet square on a mall; bark mulch elsewhere.
 fn wells() -> &'static [(DVec2, f64, Paving, f64)] {
     static WELLS: OnceLock<Vec<(DVec2, f64, Paving, f64)>> = OnceLock::new();
-    // Not on the pavers of a landing or a walk to one.
+    // Not on the pavers of a landing or a walk to one, or plain concrete.
     let landed = |plan: &Precinct, p: DVec2| {
-        plan.landings.iter().any(|&(middle, [l, w], along)| {
+        let laid = plan.landings.iter().chain(plan.aprons);
+        laid.into_iter().any(|&(middle, [l, w], along)| {
             let r = rectangle(point(middle), [l, w].map(f64::from), f64::from(along));
             inside(&[r.to_vec()], p)
         })
@@ -605,6 +620,7 @@ mod tests {
             let mut clear: Vec<DVec2> = plan
                 .landings
                 .iter()
+                .chain(plan.aprons)
                 .flat_map(|&(middle, [l, w], along)| {
                     let m = point(middle);
                     let inner = rectangle(
