@@ -51,7 +51,6 @@ impl Plugin for GroundPlugin {
 #[derive(Resource)]
 pub struct WorldGround {
     pub ground: MapGround,
-    graph: Arc<RoadGraph>,
     tiles: HashMap<TileId, Solids>,
     /// Signal poles and sign posts, which come with the road graph.
     streets: Solids,
@@ -173,23 +172,23 @@ impl WorldGround {
             })
             .collect();
         Self {
-            ground: MapGround::paved(graph.clone()),
-            graph,
+            ground: MapGround::paved(graph),
             tiles: HashMap::new(),
             streets: Solids::new(Vec::new(), streets),
         }
     }
 
-    /// `tile`'s ground with the posts of its parked cars and street
-    /// furniture, worked out on this thread.
-    pub fn part(&self, tile: &Tile, posts: Vec<(DVec2, f32)>) -> TileGround {
-        TileGround::build(self.ground.tile_part(tile), &self.graph, tile, posts)
-    }
-
-    /// Adds `tile`, with no parked cars or street furniture, for tests.
+    /// Adds `tile` on this thread, with no parked cars or street furniture,
+    /// for tests.
     #[cfg(test)]
     pub fn add(&mut self, tile: &Tile) {
-        self.file(self.part(tile, Vec::new()));
+        let part = TileGround::build(
+            self.ground.tile_part(tile),
+            self.ground.graph(),
+            tile,
+            Vec::new(),
+        );
+        self.file(part);
     }
 
     /// Files a tile's ground worked out on its loader thread.
@@ -404,7 +403,7 @@ mod tests {
             .iter()
             .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
             .chain(
-                deck_edges(&world.graph, (tile.tx, tile.tz))
+                deck_edges(world.ground.graph(), (tile.tx, tile.tz))
                     .into_iter()
                     .map(|e| e.wall()),
             );
