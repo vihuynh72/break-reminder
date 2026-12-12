@@ -70,9 +70,9 @@ use bevy::{
 };
 use pitstop_map::{
     graph::RoadGraph,
-    tile::{tile_of, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
+    tile::{inside, tile_of, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Every layer, in the order they draw.
@@ -238,6 +238,15 @@ impl<'a> Lot<'a> {
     /// meters over the ground, in `color` mottled a little, cut to this
     /// lot's tile. Later surfaces should lie higher than those they cover.
     pub fn lay(&mut self, outline: &[DVec2], lift: f64, color: Color) {
+        self.surface(outline, lift, color, None);
+    }
+
+    /// Lays a surface as [`Lot::lay`] does, jointed into `slabs`.
+    pub fn pave(&mut self, outline: &[DVec2], lift: f64, color: Color, slabs: Slabs) {
+        self.surface(outline, lift, color, Some(slabs));
+    }
+
+    fn surface(&mut self, outline: &[DVec2], lift: f64, color: Color, slabs: Option<Slabs>) {
         if !matches!(self.want, Want::Meshes(_)) || outline.len() < 3 {
             return;
         }
@@ -247,69 +256,269 @@ impl<'a> Lot<'a> {
         if b.x < lo.x || b.y < lo.y || a.x > hi.x || a.y > hi.y {
             return;
         }
-        let grid = &self.tile.terrain;
-        let (cell, last) = (f64::from(grid.cell), i64::from(grid.n) - 2);
-        let at = |v: f64| ((v / cell).floor() as i64).clamp(0, last);
+        let triangles: Vec<Vec<DVec2>> = triangulate(outline)
+            .into_iter()
+            .map(|t| t.map(|i| outline[i]).to_vec())
+            .collect();
+        // Slabs are small enough to lie flat between corners on the
+        // terrain; larger pieces follow its every triangle.
+        let pieces = match slabs {
+            Some(slabs) => slabs.pieces(outline, &triangles, [lo, hi], color),
+            None => self
+                .terrain_pieces(outline, &triangles)
+                .into_iter()
+                .map(|piece| (piece, [0, 0], color))
+                .collect::<Vec<_>>(),
+        };
         let mut shared = HashMap::new();
-        for [i, j, k] in triangulate(outline) {
-            let triangle = [outline[i], outline[j], outline[k]];
-            let (a, b) = bounds(triangle.into_iter());
-            let (a, b) = (a - lo, b - lo);
-            for cj in at(a.y)..=at(b.y) {
-                for ci in at(a.x)..=at(b.x) {
-                    let near = lo + DVec2::new(ci as f64, cj as f64) * cell;
-                    let piece = clip(triangle.to_vec(), near, near + cell);
-                    // The terrain's two triangles in this cell, either side
-                    // of the diagonal from its north-west corner.
-                    for side in [1.0, -1.0] {
-                        let half = cut(piece.clone(), |p| side * ((p.y - near.y) - (p.x - near.x)));
-                        for n in 1..half.len().saturating_sub(1) {
-                            let [p, q, r] = [half[0], half[n], half[n + 1]]
-                                .map(|p| self.vertex(&mut shared, p, (ci, cj), side, lift, color));
-                            self.ground.triangle(p, q, r);
-                        }
-                    }
-                }
+        for (piece, slab, color) in pieces {
+            for n in 1..piece.len().saturating_sub(1) {
+                let [p, q, r] = [piece[0], piece[n], piece[n + 1]]
+                    .map(|p| self.vertex(&mut shared, p, slab, lift, color));
+                self.ground.triangle(p, q, r);
             }
         }
     }
 
-    /// The vertex of a surface at `p`, on the terrain's triangle in cell
-    /// `(i, j)` on `side` of its diagonal, shared with the surface's other
-    /// triangles there.
-    fn vertex(
-        &mut self,
-        shared: &mut HashMap<[i64; 2], u32>,
-        p: DVec2,
-        (i, j): (i64, i64),
-        side: f64,
-        lift: f64,
-        color: Color,
-    ) -> u32 {
-        let key = [(p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64];
-        if let Some(&v) = shared.get(&key) {
-            return v;
+    /// The parts of the polygon `outline`, split into `triangles`, on each
+    /// of the terrain mesh's triangles in this lot's tile. A cell wholly
+    /// inside takes the terrain's two triangles as they are; only cells
+    /// its edges cross are cut, so long thin triangles cost little.
+    fn terrain_pieces(&self, outline: &[DVec2], triangles: &[Vec<DVec2>]) -> Vec<Vec<DVec2>> {
+        let grid = &self.tile.terrain;
+        let (cell, last) = (f64::from(grid.cell), i64::from(grid.n) - 2);
+        let lo = DVec2::new(self.corner.x, self.corner.z);
+        let index = |p: DVec2| {
+            let c = ((p - lo) / cell).floor();
+            (c.x as i64, c.y as i64)
+        };
+        // Cells within a cell of an edge, sampled every half cell.
+        let mut edge = HashSet::new();
+        for k in 0..outline.len() {
+            let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+            let steps = (a.distance(b) / (cell / 2.0)).ceil().max(1.0) as usize;
+            for s in 0..=steps {
+                let (i, j) = index(a.lerp(b, s as f64 / steps as f64));
+                for (di, dj) in [
+                    (-1, -1),
+                    (0, -1),
+                    (1, -1),
+                    (-1, 0),
+                    (0, 0),
+                    (1, 0),
+                    (-1, 1),
+                    (0, 1),
+                    (1, 1),
+                ] {
+                    edge.insert((i + di, j + dj));
+                }
+            }
         }
+        let (a, b) = bounds(outline.iter().copied());
+        let (i0, j0) = index(a.max(lo));
+        let (i1, j1) = index(b.min(lo + TILE_SIZE));
+        let ring = [outline.to_vec()];
+        let mut pieces = Vec::new();
+        for cj in j0.max(0)..=j1.min(last) {
+            for ci in i0.max(0)..=i1.min(last) {
+                let near = lo + DVec2::new(ci as f64, cj as f64) * cell;
+                let far = near + cell;
+                let parts: Vec<Vec<DVec2>> = if edge.contains(&(ci, cj)) {
+                    triangles
+                        .iter()
+                        .map(|t| clip(t.clone(), near, far))
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                } else if inside(&ring, near + cell / 2.0) {
+                    // Counter-clockwise seen from above, as triangles are.
+                    vec![vec![
+                        near,
+                        DVec2::new(near.x, far.y),
+                        far,
+                        DVec2::new(far.x, near.y),
+                    ]]
+                } else {
+                    continue;
+                };
+                // Either side of the diagonal from the cell's north-west corner.
+                for part in parts {
+                    for side in [1.0, -1.0] {
+                        let diagonal = |p: DVec2| side * ((p.y - near.y) - (p.x - near.x));
+                        pieces.push(cut(part.clone(), diagonal));
+                    }
+                }
+            }
+        }
+        pieces
+    }
+
+    /// The height of the terrain mesh at `p`: a plane over each half of a
+    /// cell, split as the terrain splits it, so surfaces lie a constant
+    /// lift over it however far they reach.
+    fn mesh_height(&self, p: DVec2) -> f64 {
         let grid = &self.tile.terrain;
         let n = usize::from(grid.n);
-        let h =
-            |di: usize, dj: usize| f64::from(grid.heights[(j as usize + dj) * n + i as usize + di]);
         let cell = f64::from(grid.cell);
-        let u = (p.x - self.corner.x) / cell - i as f64;
-        let v = (p.y - self.corner.z) / cell - j as f64;
-        // As the terrain mesh splits its cells, so surfaces lie a constant
-        // `lift` over it however far they reach.
-        let y = if side > 0.0 {
+        let (fu, fv) = ((p.x - self.corner.x) / cell, (p.y - self.corner.z) / cell);
+        let (i, j) = [fu, fv]
+            .map(|f| (f.floor().max(0.0) as usize).min(n - 2))
+            .into();
+        let (u, v) = (fu - i as f64, fv - j as f64);
+        let h = |di: usize, dj: usize| f64::from(grid.heights[(j + dj) * n + i + di]);
+        if v >= u {
             h(0, 0) + (h(1, 1) - h(0, 1)) * u + (h(0, 1) - h(0, 0)) * v
         } else {
             h(0, 0) + (h(1, 0) - h(0, 0)) * u + (h(1, 1) - h(1, 0)) * v
-        };
-        let at = DVec3::new(p.x, y + lift, p.y);
+        }
+    }
+
+    /// The vertex of a surface at `p`, `lift` m over the terrain, shared
+    /// with the surface's other triangles in the same slab.
+    fn vertex(
+        &mut self,
+        shared: &mut HashMap<[i64; 4], u32>,
+        p: DVec2,
+        [si, sj]: [i64; 2],
+        lift: f64,
+        color: Color,
+    ) -> u32 {
+        let key = [
+            (p.x * 1e3).round() as i64,
+            (p.y * 1e3).round() as i64,
+            si,
+            sj,
+        ];
+        if let Some(&v) = shared.get(&key) {
+            return v;
+        }
+        let at = DVec3::new(p.x, self.mesh_height(p) + lift, p.y);
         let tone = 0.93 + 0.14 * super::landcover::noise(at, 2.5);
         let shaded = super::landcover::shade(color, tone);
         let v = self.ground.vertex(at, Vec3::Y, p.as_vec2(), shaded);
         shared.insert(key, v);
         v
+    }
+}
+
+/// Paving in slabs `size` m long and wide, their length along `bearing`
+/// (degrees clockwise from north) and their rows starting at `origin`,
+/// each a tone of its own up to `vary` lighter or darker. With `bond`,
+/// every other row is set half a slab along, as bricks are.
+#[derive(Clone, Copy, Debug)]
+pub struct Slabs {
+    pub bearing: f64,
+    pub origin: DVec2,
+    pub size: [f64; 2],
+    pub vary: f64,
+    pub bond: bool,
+}
+
+impl Slabs {
+    /// The parts of the polygon `outline`, split into `triangles`, in each
+    /// slab and in the box from `lo` to `hi`, with the slab's place and
+    /// color. A slab wholly inside is laid whole; only slabs the outline's
+    /// edges cross are cut. Slabs are counted from `origin`, so they line
+    /// up across tiles.
+    fn pieces(
+        &self,
+        outline: &[DVec2],
+        triangles: &[Vec<DVec2>],
+        [lo, hi]: [DVec2; 2],
+        color: Color,
+    ) -> Vec<(Vec<DVec2>, [i64; 2], Color)> {
+        let b = self.bearing.to_radians();
+        let along = DVec2::new(b.sin(), -b.cos());
+        let across = along.perp();
+        let [length, width] = self.size;
+        let o = self.origin;
+        let salt =
+            (o.x.to_bits() ^ o.y.to_bits().rotate_left(29)).wrapping_mul(0x2545_f491_4f6c_dd1d);
+        let shift = |row: i64| if self.bond && row % 2 != 0 { 0.5 } else { 0.0 };
+        // Slab coordinates: along in slab lengths, across in rows.
+        let s = |p: DVec2| (p - o).dot(along) / length;
+        let t = |p: DVec2| (p - o).dot(across) / width;
+        let slab_of = |p: DVec2, row: i64| (s(p) - shift(row)).floor() as i64;
+        let mut edge = HashSet::new();
+        for k in 0..outline.len() {
+            let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+            let steps = (a.distance(b) / (length.min(width) / 2.0)).ceil().max(1.0) as usize;
+            for n in 0..=steps {
+                let p = a.lerp(b, n as f64 / steps as f64);
+                let row = t(p).floor() as i64;
+                for r in row - 1..=row + 1 {
+                    let slab = slab_of(p, r);
+                    edge.extend((slab - 1..=slab + 1).map(|k| (k, r)));
+                }
+            }
+        }
+        let range = |f: &dyn Fn(DVec2) -> f64| {
+            let (a, b) = outline.iter().fold((f64::MAX, f64::MIN), |(a, b), &p| {
+                (a.min(f(p)), b.max(f(p)))
+            });
+            a.floor() as i64 - 1..=b.floor() as i64
+        };
+        let ring = [outline.to_vec()];
+        // A convex outline cuts a slab once, not once for each triangle.
+        let n = outline.len();
+        let turns: Vec<f64> = (0..n)
+            .map(|k| {
+                let (a, b, c) = (outline[k], outline[(k + 1) % n], outline[(k + 2) % n]);
+                (b - a).perp_dot(c - b)
+            })
+            .collect();
+        let convex = turns.iter().all(|&t| t <= 0.0) || turns.iter().all(|&t| t >= 0.0);
+        let winding = turns.iter().sum::<f64>().signum();
+        let whole = |mut p: Vec<DVec2>| {
+            for k in 0..n {
+                let (a, b) = (outline[k], outline[(k + 1) % n]);
+                p = cut(p, |q| winding * (b - a).perp_dot(q - a));
+            }
+            p
+        };
+        let mut pieces = Vec::new();
+        for row in range(&t) {
+            for k in range(&s) {
+                let u0 = (k as f64 + shift(row)) * length;
+                let v0 = row as f64 * width;
+                let at = |u: f64, v: f64| o + along * u + across * v;
+                let mut quad = vec![
+                    at(u0, v0),
+                    at(u0 + length, v0),
+                    at(u0 + length, v0 + width),
+                    at(u0, v0 + width),
+                ];
+                // Counter-clockwise seen from above, as triangles are.
+                if (quad[1] - quad[0]).perp_dot(quad[2] - quad[0]) > 0.0 {
+                    quad.reverse();
+                }
+                let parts: Vec<Vec<DVec2>> = if !edge.contains(&(k, row)) {
+                    if !inside(&ring, at(u0 + length / 2.0, v0 + width / 2.0)) {
+                        continue;
+                    }
+                    vec![quad]
+                } else if convex {
+                    vec![whole(quad)]
+                } else {
+                    let within = |p: Vec<DVec2>| {
+                        let p = cut(p, |q| (q - o).dot(along) - u0);
+                        let p = cut(p, |q| u0 + length - (q - o).dot(along));
+                        let p = cut(p, |q| (q - o).dot(across) - v0);
+                        cut(p, |q| v0 + width - (q - o).dot(across))
+                    };
+                    triangles.iter().map(|tri| within(tri.clone())).collect()
+                };
+                let seed = (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ row as u64 ^ salt;
+                let tone = 1.0 + self.vary * (2.0 * super::roads::hash(seed) - 1.0);
+                let color = super::landcover::shade(color, tone);
+                for part in parts {
+                    let part = clip(part, lo, hi);
+                    if !part.is_empty() {
+                        pieces.push((part, [k, row], color));
+                    }
+                }
+            }
+        }
+        pieces
     }
 }
 
@@ -344,7 +553,8 @@ fn cut(polygon: Vec<DVec2>, side: impl Fn(DVec2) -> f64) -> Vec<DVec2> {
         if da >= 0.0 {
             kept.push(a);
         }
-        if (da >= 0.0) != (db >= 0.0) {
+        // Points on the line are kept as they are, not again as crossings.
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
             kept.push(a + (b - a) * (da / (da - db)));
         }
     }
@@ -471,6 +681,52 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 100);
+    }
+
+    #[test]
+    fn slabs_pave_the_whole_area_each_in_a_tone_of_its_own() {
+        let tile = sloping(0, 0);
+        let mut lot = lot(&tile);
+        let square =
+            [(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)].map(|(x, z)| DVec2::new(x, z));
+        let slabs = Slabs {
+            bearing: 30.0,
+            origin: DVec2::new(3.0, 1.0),
+            size: [1.5, 1.5],
+            vary: 0.05,
+            bond: true,
+        };
+        lot.pave(&square, 0.04, Color::WHITE, slabs);
+        assert!(
+            (area(&lot.ground) - 100.0).abs() < 1e-3,
+            "{}",
+            area(&lot.ground)
+        );
+        let mut tones: Vec<u32> = lot
+            .ground
+            .colors
+            .iter()
+            .map(|c| (c[0] * 1e4) as u32)
+            .collect();
+        tones.sort_unstable();
+        tones.dedup();
+        assert!(tones.len() > 40, "{}", tones.len());
+        for p in &lot.ground.positions {
+            let want = 25.04 + f64::from(p[0]) / 100.0;
+            assert!((f64::from(p[1]) - want).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_campus_ground_keeps_to_its_budget() {
+        let mut triangles = [0; 2];
+        for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
+            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
+                triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
+            });
+        }
+        println!("campus: {triangles:?} ground and solid triangles");
+        assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
     }
 
     #[test]
