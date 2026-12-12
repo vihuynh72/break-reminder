@@ -8,6 +8,8 @@ import SwiftUI
 final class BlackoutWindows {
     private var end = Date()
     private var gameDisplay: CGDirectDisplayID?
+    /// How far the game has loaded, shown under the word.
+    let progress = LoadProgress()
     private lazy var screens = ScreenWindows(screens: ScreenWindows.all) { [unowned self] screen in
         let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.backgroundColor = .black
@@ -16,7 +18,9 @@ final class BlackoutWindows {
         window.level = isGame ? .mainMenu : .screenSaver
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         window.isReleasedWhenClosed = false
-        window.contentView = isGame ? NSHostingView(rootView: Loading()) : NSHostingView(rootView: TimeLeft(end: end))
+        window.contentView =
+            isGame
+            ? NSHostingView(rootView: Loading(progress: progress)) : NSHostingView(rootView: TimeLeft(end: end))
         window.orderFrontRegardless()
         log.info("blackout window=\(window.windowNumber) display=\(screen.id) game=\(isGame)")
         return window
@@ -46,12 +50,23 @@ private struct TimeLeft: View {
     }
 }
 
+final class LoadProgress: ObservableObject {
+    @Published var done = 0.0
+}
+
 private struct Loading: View {
+    @ObservedObject var progress: LoadProgress
+
     var body: some View {
-        Text("Getting your car…")
-            .font(.system(size: 28, weight: .medium))
-            .foregroundStyle(.gray)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
+        VStack(spacing: 20) {
+            Text("Getting your car…")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(.gray)
+            ProgressView(value: progress.done)
+                .tint(.gray)
+                .frame(width: 280)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
     }
 }

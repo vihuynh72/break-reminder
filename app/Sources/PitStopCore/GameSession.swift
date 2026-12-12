@@ -3,8 +3,12 @@ import Foundation
 /// Runs the game as a child process and talks to it in lines of JSON over its standard input
 /// and output. Use it from the main queue; callbacks arrive there too.
 public final class GameSession {
+    /// Every message but `loading`, which goes to `onProgress`.
     public var onEvent: (FromGame) -> Void = { _ in }
-    /// The game crashed during a break or was not ready in time. It has been stopped.
+    /// How far the game has loaded, 0 to 1; 0 as it starts.
+    public var onProgress: (Double) -> Void = { _ in }
+    /// The game crashed during a break, or went `readyTimeout` seconds without a word while
+    /// loading for one. It has been stopped.
     public var onFailure: () -> Void = {}
     /// Called just before the game is told to show, so the app can let it become the active app.
     public var willShow: () -> Void = {}
@@ -45,7 +49,9 @@ public final class GameSession {
     public var processIdentifier: Int32? { process?.processIdentifier }
 
     /// Starts the game hidden, so it is ready when the break begins. Does nothing if it runs.
-    public func preload() {
+    /// `settings` go to the game first, so it loads what it will draw: a quality level
+    /// changed at the show compiles shaders the load did not.
+    public func preload(settings: GameSettings? = nil) {
         guard process == nil else { return }
         let process = Process()
         process.executableURL = executable
@@ -65,12 +71,14 @@ public final class GameSession {
         output = Data()
         ready = false
         finished = false
+        onProgress(0)
         do {
             try process.run()
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
-            ended()
+            return ended()
         }
+        if let settings { send(.settings(settings)) }
     }
 
     /// With `settings`, the game gets them just before the show message.
@@ -78,18 +86,25 @@ public final class GameSession {
         mode: GameMode, breakSeconds: Int, graceSeconds: Int, place: GamePlace? = nil, settings: GameSettings? = nil
     ) {
         onBreak = true
-        pendingSettings = settings.map { .settings($0) }
+        // A game started here gets the settings as it starts.
+        pendingSettings = process == nil ? nil : settings.map { .settings($0) }
         pendingShow = .show(mode: mode, breakSeconds: breakSeconds, graceSeconds: graceSeconds, place: place)
-        preload()
+        preload(settings: settings)
         guard onBreak else { return }
         if ready {
             sendPendingShow()
         } else {
-            let work = DispatchWorkItem { [weak self] in self?.notReady() }
-            timeout?.cancel()
-            timeout = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + readyTimeout, execute: work)
+            waitForWord()
         }
+    }
+
+    /// A first start compiles the game's shaders for most of a minute, so a loading game is
+    /// given up only when it stops reporting progress.
+    private func waitForWord() {
+        let work = DispatchWorkItem { [weak self] in self?.notReady() }
+        timeout?.cancel()
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + readyTimeout, execute: work)
     }
 
     /// Asks the game to save and close, and stops it if it has not within 5 seconds.
@@ -113,6 +128,10 @@ public final class GameSession {
             output.removeSubrange(...newline)
             guard let event = FromGame(line: line) else { continue }
             switch event {
+            case let .loading(done):
+                if onBreak, !ready { waitForWord() }
+                onProgress(done)
+                continue
             case .ready:
                 ready = true
                 timeout?.cancel()
