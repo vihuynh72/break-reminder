@@ -460,6 +460,8 @@ fn stoop(kit: &mut Kit, on: [f64; 2], facing: f64, rise: f64) {
             .extrude(&step, 0.0, rise - 0.15 * k as f64, TRIM, TRIM);
     }
     let foot = half + 0.3 * (steps - 1) as f64;
+    let bottom = on + right * foot + out * deep / 2.0;
+    kit.fine.steps_foot(bottom.to_array(), facing - 90.0, deep);
     kit.solid(&rect(
         (on + out * deep / 2.0 + right * (foot - half) / 2.0).to_array(),
         [deep, half + foot],

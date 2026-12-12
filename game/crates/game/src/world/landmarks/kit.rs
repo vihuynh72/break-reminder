@@ -1043,6 +1043,14 @@ impl Shapes {
         }
     }
 
+    /// Records the foot of steps up to a door, drawing nothing: the middle
+    /// of the bottom step's front edge `at` [x, z] on the ground, the
+    /// bearing one walks off the steps toward and their width, among the
+    /// doors, so the ground before the steps is laid as before a door.
+    pub fn steps_foot(&mut self, [x, z]: [f64; 2], facing: f64, width: f64) {
+        self.doors.push(([x, 0.0, z], facing, width));
+    }
+
     /// A panel `size` = [width, height, depth] m standing on its bottom
     /// middle `at` = [x, y, z], its face toward `facing`, with `text` in
     /// capitals `letter` m tall across its middle.
@@ -1629,6 +1637,14 @@ pub(super) mod tests {
                 ([0.0, 4.2, 5.0], 300.0, 2.4)
             ]
         );
+    }
+
+    #[test]
+    fn the_foot_of_steps_is_recorded_on_the_ground_and_draws_nothing() {
+        let mut s = shapes();
+        s.steps_foot([1.0, -4.0], 210.0, 2.2);
+        assert_eq!(s.doors, [([1.0, 0.0, -4.0], 210.0, 2.2)]);
+        assert!(s.geometry.indices.is_empty());
     }
 
     #[test]

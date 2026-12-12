@@ -175,6 +175,7 @@ fn entrance(kit: &mut Kit) {
     // The doors at the top, in the glass under the slab.
     let [x, z] = at(FACE - 0.9, 3.4);
     f.doors([x, ENTRY, z], ACROSS, [2.4, 2.3], [BLUE, LOBBY]);
+    f.steps_foot(at((FACE + OUTER) / 2.0, foot), ALONG + 180.0, OUTER - FACE);
     // The balustrade along the walk north of the stair.
     let (from, to) = (-19.0, foot - 0.4);
     let posts = ((to - from) / 1.6).ceil() as usize;

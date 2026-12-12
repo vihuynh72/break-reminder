@@ -152,6 +152,8 @@ fn steps(kit: &mut Kit, on: DVec2, out: DVec2, width: f64) {
         kit.fine
             .extrude(&step, 0.0, 0.15 * (k + 1) as f64, PAVING, PAVING);
     }
+    kit.fine
+        .steps_foot((on + out * 1.4).to_array(), facing, width);
     for side in [-0.5, 0.5] {
         let at = |reach: f64, y: f64| {
             let q = on + across * (width * side - side * 0.5) + out * reach;
