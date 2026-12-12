@@ -1,7 +1,9 @@
 //! Street furniture a driver notices. On busy streets: a parking meter at
 //! every bay, hydrants where the curb is kept clear for them, bus shelters
 //! at the stops, bins, benches, bike racks and news racks along the walks,
-//! and a signal cabinet at a corner of each signalized junction.
+//! and a signal cabinet at a corner of each signalized junction. Where
+//! people live: wooden utility poles strung with wires along one side of
+//! the street, and hedges and picket fences at the back of the walk.
 //! Everything is placed by a hash of where it stands, so it stays put, and
 //! the sturdy pieces are solid to the car.
 
@@ -23,6 +25,8 @@ const FADE: f32 = 30.0;
 /// Nothing stands within this of a segment's ends, where walks turn the
 /// corner and crosswalks meet them.
 const ENDS: f64 = 9.0;
+/// Utility poles stand this far apart.
+const SPAN: f64 = 38.0;
 
 /// The kinds of furniture, each one shared mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,9 +39,16 @@ pub enum Item {
     BikeRack,
     NewsRacks,
     Cabinet,
+    UtilityPole,
+    /// The wires from one pole to the next, a meter long, stretched.
+    Wires,
+    /// A meter of hedge, stretched.
+    Hedge,
+    /// A section of picket fence.
+    Fence,
 }
 
-const ITEMS: [Item; 8] = [
+const ITEMS: [Item; 12] = [
     Item::Meter,
     Item::Hydrant,
     Item::Shelter,
@@ -46,7 +57,14 @@ const ITEMS: [Item; 8] = [
     Item::BikeRack,
     Item::NewsRacks,
     Item::Cabinet,
+    Item::UtilityPole,
+    Item::Wires,
+    Item::Hedge,
+    Item::Fence,
 ];
+
+/// Length of a fence section, m.
+const FENCE: f64 = 2.4;
 
 impl Item {
     /// Posts the car hits, as (across, along, radius) in the item's frame,
@@ -69,13 +87,14 @@ impl Item {
             Item::Bench => &[(-0.6, 0.0, 0.25), (0.6, 0.0, 0.25)],
             Item::NewsRacks => &[(-0.55, 0.0, 0.3), (0.0, 0.0, 0.3), (0.55, 0.0, 0.3)],
             Item::Cabinet => &[(-0.25, 0.0, 0.35), (0.25, 0.0, 0.35)],
+            Item::UtilityPole => &[(0.0, 0.0, 0.15)],
             _ => &[],
         }
     }
 
     fn range(self) -> f32 {
         match self {
-            Item::Shelter => LARGE,
+            Item::Shelter | Item::UtilityPole | Item::Wires | Item::Hedge | Item::Fence => LARGE,
             _ => SMALL,
         }
     }
@@ -118,7 +137,12 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
         .collect();
     out.retain(|p| {
         let at = flat(p.at);
-        stems.iter().all(|s| s.distance(at) > 1.0)
+        let reach = if matches!(p.item, Item::Hedge | Item::Fence | Item::Wires) {
+            0.0
+        } else {
+            1.0
+        };
+        stems.iter().all(|s| s.distance(at) > reach)
             && !tile.buildings.iter().any(|b| {
                 b.footprint.first().is_some_and(|q| q.distance(at) < 200.0)
                     && inside(std::slice::from_ref(&b.footprint), at)
@@ -175,8 +199,9 @@ fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
     }
 }
 
-/// Along each walk of a busy street: bins near the corners and benches,
-/// bike racks and news racks between.
+/// Along each walk: downtown, bins near the corners and benches, bike racks
+/// and news racks between; where people live, utility poles and wires on
+/// one side, and hedges and fences at the back of the walk.
 fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
     let rule = Walks::new(graph);
     let walked: Vec<SegId> = segments
@@ -218,6 +243,40 @@ fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
                 put(item, curb + away * behind, facing(-away), 1.0);
             }
             continue;
+        }
+        // Utility poles down one side of a residential street.
+        let poles_here = (hash(segment.way_id as u64 ^ 0xb01e) < 0.5) == (walk.side > 0.0);
+        if poles_here && segment.class == RoadClass::Residential {
+            let feet: Vec<DVec3> = spots(walk, SPAN)
+                .iter()
+                .map(|&(curb, _, away)| curb + away * (strip / 2.0).max(0.45))
+                .collect();
+            for (n, &foot) in feet.iter().enumerate() {
+                let next = feet
+                    .get(n + 1)
+                    .or(n.checked_sub(1).and_then(|m| feet.get(m)));
+                let ahead = next.map_or(DVec3::X, |&q| (q - foot).with_y(0.0).normalize());
+                // Crossarms square to the wires.
+                put(Item::UtilityPole, foot, facing(ahead), 1.0);
+                if let Some(&q) = feet.get(n + 1) {
+                    let d = q - foot;
+                    put(Item::Wires, foot, (-d.z).atan2(d.x), d.with_y(0.0).length());
+                }
+            }
+        }
+        // Hedges and fences in runs at the back of the walk, each run
+        // ending in a gap for a driveway or a path.
+        let back = strip + paved + 0.45;
+        for (n, &(curb, _, away)) in spots(walk, FENCE).iter().enumerate() {
+            let run = (k * 1000 + n / 6) as u64 ^ segment.way_id as u64;
+            let item = match hash(run.wrapping_mul(131)) {
+                r if r < 0.4 => Item::Hedge,
+                r if r < 0.6 => Item::Fence,
+                _ => continue,
+            };
+            if n % 6 != 5 {
+                put(item, curb + away * back, facing(-away), FENCE);
+            }
         }
     }
 }
@@ -319,6 +378,11 @@ impl FurnitureKit {
 
     /// The piece, its position relative to `corner`, under `root`.
     pub fn part(&self, p: &Placed, corner: DVec3, root: Entity) -> Part {
+        let stretch = if matches!(p.item, Item::Hedge | Item::Wires) {
+            p.length as f32
+        } else {
+            1.0
+        };
         let index = ITEMS
             .iter()
             .position(|&i| i == p.item)
@@ -328,7 +392,7 @@ impl FurnitureKit {
             MeshMaterial3d(self.painted.clone()),
             Transform::from_translation((p.at - corner).as_vec3())
                 .with_rotation(Quat::from_rotation_y(p.yaw as f32))
-                .with_scale(Vec3::new(p.length as f32, 1.0, 1.0)),
+                .with_scale(Vec3::new(stretch, 1.0, 1.0)),
             shown(p.item.range(), FADE),
             ChildOf(root),
         )
@@ -338,6 +402,7 @@ impl FurnitureKit {
 type Rgb = [f32; 3];
 const DARK: Rgb = [0.13, 0.13, 0.14];
 const STEEL: Rgb = [0.42, 0.44, 0.47];
+const WOOD: Rgb = [0.34, 0.27, 0.2];
 const YELLOW: Rgb = [0.86, 0.64, 0.08];
 const GLASS: Rgb = [0.15, 0.19, 0.21];
 /// A shelter's panes, pale with the sky they reflect.
@@ -455,7 +520,128 @@ fn model(item: Item) -> Mesh {
             block(v(0.95, 1.45, 0.6), v(0.0, 0.825, 0.0), [0.56, 0.58, 0.55]),
             block(v(1.0, 0.05, 0.65), v(0.0, 1.57, 0.0), [0.48, 0.5, 0.48]),
         ]),
+        Item::UtilityPole => {
+            let mut parts = vec![
+                post(0.14, 10.6, Vec3::ZERO, WOOD),
+                block(v(2.4, 0.1, 0.1), v(0.0, 9.7, 0.0), [0.4, 0.33, 0.25]),
+                block(v(1.6, 0.09, 0.09), v(0.0, 8.6, 0.0), [0.4, 0.33, 0.25]),
+            ];
+            for x in [-1.05f32, 0.0, 1.05] {
+                parts.push(post(0.04, 0.16, v(x, 9.75, 0.0), [0.75, 0.75, 0.72]));
+            }
+            join(parts)
+        }
+        Item::Wires => wires(),
+        Item::Hedge => join(vec![
+            block(v(1.02, 1.0, 0.75), v(0.0, 0.5, 0.0), [0.15, 0.25, 0.11]),
+            block(v(0.98, 0.14, 0.62), v(0.0, 1.06, 0.0), [0.18, 0.3, 0.12]),
+        ]),
+        Item::Fence => {
+            let white = [0.88, 0.87, 0.84];
+            let half = FENCE as f32 / 2.0;
+            let mut parts = vec![
+                block(v(FENCE as f32, 0.07, 0.03), v(0.0, 0.3, 0.02), white),
+                block(v(FENCE as f32, 0.07, 0.03), v(0.0, 0.75, 0.02), white),
+            ];
+            for x in [-half, half] {
+                parts.push(block(v(0.09, 1.1, 0.09), v(x, 0.55, 0.0), white));
+            }
+            // Pickets as their front and back only: their edges are too thin
+            // to see, and a box's six faces would triple the fence's cost.
+            let pickets = (FENCE / 0.15) as usize;
+            let quads: Vec<([Vec3; 4], Vec3)> = (0..pickets)
+                .flat_map(|k| {
+                    let x = -half + 0.075 + k as f32 * 0.15;
+                    let (l, r) = (x - 0.04, x + 0.04);
+                    [(-0.02, -Vec3::Z), (0.0, Vec3::Z)].map(|(z, out)| {
+                        let at = |x: f32, y: f32| v(x, y, z);
+                        let corners = if out.z < 0.0 {
+                            [at(r, 0.0), at(l, 0.0), at(l, 0.95), at(r, 0.95)]
+                        } else {
+                            [at(l, 0.0), at(r, 0.0), at(r, 0.95), at(l, 0.95)]
+                        };
+                        (corners, out)
+                    })
+                })
+                .collect();
+            parts.push(faces(&quads, white));
+            join(parts)
+        }
     }
+}
+
+/// Flat quads, each from its corners counter-clockwise as seen from the
+/// side its normal faces, colored `rgb`.
+fn faces(quads: &[([Vec3; 4], Vec3)], rgb: Rgb) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for (corners, out) in quads {
+        let k = positions.len() as u32;
+        positions.extend(corners.map(|c| c.to_array()));
+        normals.extend([out.to_array(); 4]);
+        indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+    }
+    flat_colored(positions, normals, indices, rgb)
+}
+
+/// The attributes every furniture model carries, from positions, normals
+/// and triangles, colored `rgb`.
+fn flat_colored(
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+    rgb: Rgb,
+) -> Mesh {
+    let n = positions.len();
+    let color = Color::srgb(rgb[0], rgb[1], rgb[2])
+        .to_linear()
+        .to_f32_array();
+    Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; n])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![color; n])
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+}
+
+/// Wires a meter long along x, sagging between the insulators of two
+/// poles: stretched to the span, they sag the same for every span. Each is
+/// a thin three-sided tube, its rings shared between its pieces.
+fn wires() -> Mesh {
+    const PIECES: u32 = 8;
+    const SAG: f32 = 0.55;
+    const R: f32 = 0.014;
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for (y, z) in [
+        (9.85, -1.05f32),
+        (9.85, 0.0),
+        (9.85, 1.05),
+        (8.68, -0.7),
+        (8.68, 0.7),
+    ] {
+        let first = positions.len() as u32;
+        for k in 0..=PIECES {
+            let t = k as f32 / PIECES as f32;
+            let at = Vec3::new(t, y - SAG * 4.0 * t * (1.0 - t), z);
+            for j in 0..3 {
+                let a = j as f32 * std::f32::consts::TAU / 3.0;
+                let out = Vec3::new(0.0, a.cos(), a.sin());
+                positions.push((at + out * R).to_array());
+                normals.push(out.to_array());
+            }
+        }
+        for k in 0..PIECES {
+            for j in 0..3 {
+                let (a, b) = (first + 3 * k + j, first + 3 * k + (j + 1) % 3);
+                indices.extend([a, b, b + 3, a, b + 3, a + 3]);
+            }
+        }
+    }
+    flat_colored(positions, normals, indices, [0.06, 0.06, 0.06])
 }
 
 #[cfg(test)]
@@ -473,7 +659,10 @@ mod tests {
             };
             let low = p.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
             let high = p.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
-            assert!(low.abs() < 0.01, "{item:?} starts at {low}");
+            assert!(
+                low.abs() < 0.01 || item == Item::Wires,
+                "{item:?} starts at {low}"
+            );
             assert!(high < 11.0 && high > 0.3, "{item:?} reaches {high}");
         }
     }
