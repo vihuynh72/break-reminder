@@ -62,6 +62,23 @@ final class GameSessionTests: XCTestCase {
                 + ToGame.show(mode: .break, breakSeconds: 300, graceSeconds: 300).line() + "\n")
     }
 
+    func testPreloadSendsSettingsBeforeReady() throws {
+        let received = folder.appendingPathComponent("received")
+        let session = GameSession(executable: try stub("""
+            read line
+            printf '%s\\n' "$line" > '\(received.path)'
+            echo '{"type":"ready"}'
+            """), readyTimeout: 5)
+        let ready = expectation(description: "ready")
+        session.onEvent = { if $0 == .ready { ready.fulfill() } }
+        var settings = GameSettings()
+        settings.quality = .low
+        session.preload(settings: settings)
+        wait(for: [ready], timeout: 5)
+        XCTAssertEqual(
+            try String(contentsOf: received, encoding: .utf8), try ToGame.settings(settings).line() + "\n")
+    }
+
     func testLoadsThenShowsWhereAsked() throws {
         let received = folder.appendingPathComponent("received")
         let session = GameSession(executable: try stub("""
@@ -96,6 +113,29 @@ final class GameSessionTests: XCTestCase {
         session.onFailure = { failed.fulfill() }
         session.show(mode: .break, breakSeconds: 300, graceSeconds: 300)
         wait(for: [failed], timeout: 2)
+    }
+
+    func testWaitsForAGameThatReportsProgress() throws {
+        let session = GameSession(executable: try stub("""
+            for done in 0.2 0.4 0.6 0.8 1; do
+                sleep 0.2
+                echo "{\\"type\\":\\"loading\\",\\"done\\":$done}"
+            done
+            echo '{"type":"ready"}'
+            read line
+            echo '{"type":"parked","reason":"player"}'
+            """), readyTimeout: 0.5)
+        var progress: [Double] = []
+        session.onProgress = { progress.append($0) }
+        session.onFailure = { XCTFail("gave up on a game making progress") }
+        let parked = expectation(description: "parked")
+        session.onEvent = {
+            XCTAssertNotEqual($0, .loading(done: 1), "progress went to onEvent")
+            if $0 == .parked(reason: .player) { parked.fulfill() }
+        }
+        session.show(mode: .break, breakSeconds: 300, graceSeconds: 300)
+        wait(for: [parked], timeout: 5)
+        XCTAssertEqual(progress, [0, 0.2, 0.4, 0.6, 0.8, 1])
     }
 
     func testFallsBackOnCrash() throws {

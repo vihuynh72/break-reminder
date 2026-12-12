@@ -85,6 +85,8 @@ public enum ToGame: Equatable, Sendable {
 }
 
 public enum FromGame: Equatable, Sendable {
+    /// How far loading has come, 0 to 1.
+    case loading(done: Double)
     case ready
     case parked(reason: ParkReason)
     case exiting
@@ -94,11 +96,13 @@ public enum FromGame: Equatable, Sendable {
         struct Wire: Decodable {
             let type: String
             let reason: ParkReason?
+            let done: Double?
         }
         guard let wire = try? JSONDecoder().decode(Wire.self, from: Data(line.utf8)) else {
             return nil
         }
         switch (wire.type, wire.reason) {
+        case ("loading", _): self = .loading(done: wire.done ?? 0)
         case ("ready", _): self = .ready
         case let ("parked", reason?): self = .parked(reason: reason)
         case ("exiting", _): self = .exiting

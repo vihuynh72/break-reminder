@@ -7,6 +7,7 @@ final class GameProtocolTests: XCTestCase {
         XCTAssertEqual(
             FromGame(line: #"{"type":"parked","reason":"player"}"#), .parked(reason: .player))
         XCTAssertEqual(FromGame(line: #"{"type":"exiting"}"#), .exiting)
+        XCTAssertEqual(FromGame(line: #"{"type":"loading","done":0.25}"#), .loading(done: 0.25))
     }
 
     func testIgnoresOtherOutput() {

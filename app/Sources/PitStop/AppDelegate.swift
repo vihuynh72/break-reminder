@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if event != .ready { act(.breakEnded) }
         }
         game?.onFailure = { [unowned self] in showFallback() }
+        game?.onProgress = { [unowned self] in blackouts.progress.done = $0 }
         game?.willShow = { [unowned self] in yieldToGame() }
         let timer = Timer(timeInterval: 1, repeats: true) { [unowned self] _ in
             MainActor.assumeIsolated { tick() }
@@ -46,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         // Loaded once out of sight now, the game is quick to load for the first break.
-        game?.preload()
+        game?.preload(settings: scheduler.settings.forGame())
         tick()
         if Self.startsBreakNow(CommandLine.arguments) { act(.startNow) }
     }
@@ -134,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prompt.hide()
         }
         switch new {
-        case .dimming, .waiting, .prompting: game?.preload()
+        case .dimming, .waiting, .prompting: game?.preload(settings: scheduler.settings.forGame())
         case .onBreak: if phase != .onBreak { startBreak() }
         case let .working(remaining) where remaining <= Settings.snoozeLength: break
         // A load is left to finish: the first one after an install compiles the game's shaders,
