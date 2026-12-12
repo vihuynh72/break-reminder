@@ -2,7 +2,7 @@
 //! roofs. Each gets a kind, and the facade shader paints its walls by kind
 //! with windows laid out in meters (see `facade`).
 
-use super::facade::{tag, Surface};
+use super::facade::{tag, with_bay, Surface};
 use super::landmarks;
 use super::roofs::{self, Flat, Frame, Pitched};
 use super::Geometry;
@@ -21,8 +21,10 @@ const SINK: f64 = 0.5;
 /// make one facade, so a curved wall gets one evenly spaced row of windows.
 const SMOOTH: f64 = 0.866;
 /// Each facade's bays are numbered from a multiple of this, so the shader
-/// can tell facades apart.
+/// can tell facades apart; after `FACADES` facades the numbers start over,
+/// keeping them small enough to place windows to the millimeter.
 const FACADE: f64 = 100.0;
+pub(super) const FACADES: usize = 8;
 
 /// What a building is used for. The numbers are the facade shader's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,9 +369,9 @@ pub(super) fn walls(
         let color = if span < wall.bay * 0.5 {
             wall.plain
         } else {
-            wall.color
+            with_bay(wall.color, span / bays)
         };
-        let u0 = FACADE * (r % 250) as f64;
+        let u0 = FACADE * (r % FACADES) as f64;
         let mut along = 0.0;
         for &k in run {
             if length[k] < 1e-6 {
