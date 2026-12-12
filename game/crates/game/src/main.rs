@@ -44,7 +44,11 @@ mod world;
 
 use bevy::{
     prelude::*,
-    render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
+    render::{
+        settings::{Backends, WgpuSettings},
+        view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
+        RenderPlugin,
+    },
     window::WindowResolution,
     winit::WinitSettings,
 };
@@ -209,6 +213,10 @@ fn main() -> AppExit {
                 file_path: assets,
                 ..default()
             })
+            .set(RenderPlugin {
+                render_creation: gpu().into(),
+                ..default()
+            })
             .set(startup::log()),
     )
     .insert_resource(winit)
@@ -239,6 +247,22 @@ fn main() -> AppExit {
     .add_systems(Update, (screen::fit, screenshot));
     startup::built();
     app.run()
+}
+
+/// The GPU through Metal alone. Bevy keeps wgpu's check of every indirect
+/// draw, a pass of its own for each pass that draws, whenever the backends
+/// it may use include DX12, as its defaults do on every platform.
+fn gpu() -> WgpuSettings {
+    let mut settings = WgpuSettings {
+        backends: Some(Backends::METAL),
+        ..default()
+    };
+    if !cfg!(debug_assertions) {
+        settings
+            .instance_flags
+            .remove(bevy::render::settings::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
+    settings
 }
 
 /// With `--screenshot`, logs the frame rate over the 4 s (or `--shot-after`)
