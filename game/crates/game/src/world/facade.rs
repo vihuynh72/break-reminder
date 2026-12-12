@@ -151,6 +151,17 @@ pub enum Surface {
         joint: f32,
         tone: f32,
     },
+    /// The ink of a thin stroke, sRGB `0xRRGGBB`, with a roughness and a
+    /// metalness from 0 to 1 (to a hundredth), that fades into `under`,
+    /// the color of the surface the stroke lies on, as the stroke narrows
+    /// on screen: uv.v runs from -1 to 1 across the stroke. The kind and
+    /// hash are not used.
+    Ink {
+        rgb: u32,
+        under: u32,
+        rough: f32,
+        metal: f32,
+    },
     /// Glass of a color, sRGB `0xRRGGBB`, with a `room` behind it on each
     /// floor: floors `floor` m apart over a ground floor `ground` m tall,
     /// up from the uv's v. The kind and hash are not used.
@@ -219,6 +230,9 @@ pub enum Pattern {
     /// Precast or stone panels with joints both ways; see
     /// [`Surface::Panels`].
     Panels = 14,
+    /// Ink of thin strokes that fades into the surface under it; see
+    /// [`Surface::Ink`].
+    Ink = 15,
 }
 
 /// The vertex color that tells the shader about a surface of a building of
@@ -259,6 +273,19 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
                 ten(joint * 1000.0) + 1024.0 * (tone * 100.0).round().clamp(0.0, 100.0),
             )
         }
+        // Roughness and metalness in hundredths, ten bits apiece.
+        Surface::Ink {
+            rgb,
+            under,
+            rough,
+            metal,
+        } => (
+            packed(rgb),
+            -(Pattern::Ink as i32 as f32),
+            packed(under),
+            (rough * 100.0).round().clamp(0.0, 100.0)
+                + 1024.0 * (metal * 100.0).round().clamp(0.0, 100.0),
+        ),
         // A wall's numbers, with the tint where its top would be.
         Surface::Glass {
             room,

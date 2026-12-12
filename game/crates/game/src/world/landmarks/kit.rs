@@ -64,6 +64,17 @@ pub enum Finish {
         joint: f32,
         tone: f32,
     },
+    /// Ink for [`Shapes::strokes`] and [`Shapes::letters`] only: a color,
+    /// sRGB `0xRRGGBB`, with a roughness and a metalness, that fades into
+    /// `under`, the color of the surface the strokes lie on, as they
+    /// narrow on screen, from full at 2 pixels wide to gone at one,
+    /// instead of breaking into dashes that crawl as the car moves.
+    Ink {
+        rgb: u32,
+        under: u32,
+        rough: f32,
+        metal: f32,
+    },
     /// Windows as the facade shader lays them out on a `kind` of building:
     /// floors `floor` m apart over a ground floor `ground` m tall. `look`
     /// (0 to 255) picks the variant it would pick for a building with that
@@ -125,6 +136,20 @@ impl Finish {
                     size,
                     joint,
                     tone,
+                };
+                tag(0, 0, surface)
+            }
+            Finish::Ink {
+                rgb,
+                under,
+                rough,
+                metal,
+            } => {
+                let surface = Surface::Ink {
+                    rgb,
+                    under,
+                    rough,
+                    metal,
                 };
                 tag(0, 0, surface)
             }
@@ -1009,9 +1034,11 @@ impl Shapes {
                     let d = (w[1] - w[0]).normalize_or(DVec2::X) * half;
                     let n = d.perp();
                     let corners = [w[0] - d - n, w[1] + d - n, w[1] + d + n, w[0] - d + n];
-                    let quad = corners.map(|q| {
-                        let p = place(q.x, q.y);
-                        self.geometry.vertex(p, normal, Vec2::ZERO, color)
+                    // v runs across the stroke, for ink to fade by.
+                    let quad = [0, 1, 2, 3].map(|k| {
+                        let q = corners[k];
+                        let across = Vec2::new(0.0, if k < 2 { -1.0 } else { 1.0 });
+                        self.geometry.vertex(place(q.x, q.y), normal, across, color)
                     });
                     self.geometry.quad(quad);
                 }
@@ -1041,7 +1068,8 @@ impl Shapes {
     /// and v up from `at` as seen from in front: the muntins of a sash, the
     /// joints between panels, a groove. Two triangles each, seen from in
     /// front only, as letters are; set them a little out from the face
-    /// they lie on.
+    /// they lie on. In [`Finish::Ink`] they fade rather than break up
+    /// where they are too thin on screen.
     pub fn strokes(
         &mut self,
         at: [f64; 3],
@@ -1061,9 +1089,12 @@ impl Shapes {
             let d = (b - a).normalize_or(DVec2::X) * half;
             let n = d.perp();
             let corners = [a - d - n, b + d - n, b + d + n, a - d + n];
-            let quad = corners.map(|q| {
+            // v runs across the stroke, for ink to fade by.
+            let quad = [0, 1, 2, 3].map(|k| {
+                let q = corners[k];
                 let p = foot + DVec3::new(right.x * q.x, q.y, right.y * q.x);
-                self.vertex(p, normal, color)
+                let across = Vec2::new(0.0, if k < 2 { -1.0 } else { 1.0 });
+                self.geometry.vertex(p, normal, across, color)
             });
             self.geometry.quad(quad);
         }
@@ -1806,6 +1837,28 @@ pub(super) mod tests {
             assert!((q.x - 2.0).abs() < 1e-4 && (q.z - 3.0).abs() < 0.521, "{q}");
             assert!(q.y > 0.47 && q.y < 1.53, "{q}");
         }
+        // v runs from -1 to 1 across each, for ink to fade by.
+        let across: Vec<f32> = g.uvs.iter().map(|uv| uv[1]).collect();
+        assert_eq!(across, [-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn ink_keeps_both_its_colors() {
+        let ink = Finish::Ink {
+            rgb: 0xF2F2EE,
+            under: 0x3E3A36,
+            rough: 0.35,
+            metal: 0.6,
+        };
+        let c = ink.tag(0.0).to_linear();
+        assert_eq!(c.green, -(Pattern::Ink as i32 as f32));
+        let paint = |rgb| Finish::Paint(rgb, 0.5, 0.0).tag(0.0).to_linear().red;
+        assert_eq!((c.red, c.blue), (paint(0xF2F2EE), paint(0x3E3A36)));
+        assert_eq!(c.alpha, 35.0 + 1024.0 * 60.0);
+        // Letters in ink fade the same way.
+        let mut s = shapes();
+        s.letters([0.0, 0.0, 0.0], 0.0, "I", 1.0, ink);
+        assert!(s.geometry.uvs.iter().all(|uv| uv[1].abs() == 1.0));
     }
 
     #[test]
