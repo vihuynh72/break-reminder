@@ -9,7 +9,7 @@
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
-use super::trees::{paint_mesh, Plant, TreeKit};
+use super::trees::{self, paint_mesh, Plant, TreeKit};
 use super::{Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
@@ -90,7 +90,9 @@ impl Props {
     ) -> Self {
         Self {
             corner,
-            trees: tile.trees.iter().map(|t| Plant::new(t, corner)).collect(),
+            trees: trees::standing(tile)
+                .map(|t| Plant::new(t, corner))
+                .collect(),
             poles: tile
                 .lights
                 .iter()
@@ -182,10 +184,7 @@ impl Props {
 /// their trunk radius, for posts the car can hit.
 pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
-    let trees = tile
-        .trees
-        .iter()
-        .map(|t| (flat(t.pos), Plant::new(t, DVec3::ZERO).trunk()));
+    let trees = trees::standing(tile).map(|t| (flat(t.pos), Plant::new(t, DVec3::ZERO).trunk()));
     let poles = tile.lights.iter().map(|l| (flat(l.pos), 0.12));
     trees.chain(poles).collect()
 }
