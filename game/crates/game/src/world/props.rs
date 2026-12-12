@@ -241,7 +241,7 @@ impl Kit {
 
 /// A tapering post one meter tall standing on the origin, `bottom` and
 /// `top` in radius per meter of width.
-pub fn frustum(bottom: f32, top: f32, color: Color) -> Mesh {
+fn frustum(bottom: f32, top: f32, color: Color) -> Mesh {
     let mesh = ConicalFrustum {
         radius_top: top,
         radius_bottom: bottom,
@@ -323,9 +323,10 @@ mod tests {
             .collect();
         let a = Props::new(&tile(trees.clone()), DVec3::ZERO);
         let b = Props::new(&tile(trees.clone()), DVec3::ZERO);
-        // Palms and conifers as recorded, broadleaf trees in three shapes.
+        // Palms one of two shapes, conifers as recorded, broadleaf trees in
+        // three shapes.
         let shapes: std::collections::HashSet<_> = a.trees.iter().map(|t| t.shape).collect();
-        assert_eq!(shapes.len(), 5, "{shapes:?}");
+        assert_eq!(shapes.len(), 6, "{shapes:?}");
         let heights: Vec<f32> = a.trees.iter().map(|t| t.height).collect();
         assert!(heights.iter().any(|&h| h < 9.7) && heights.iter().any(|&h| h > 10.3));
         assert_eq!(

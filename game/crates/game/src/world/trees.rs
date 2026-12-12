@@ -2,12 +2,14 @@
 //! leaf cards round limbs from the trunk, lit as one rounded mass and
 //! letting light through; its leaf texture keeps its coverage with
 //! distance (see `foliage`), so the same crown serves near and far. Trunks
-//! flare at the ground and carry bark. Palms and conifers keep models of
-//! their own. Every model is one shared mesh, so each kind draws as a
-//! batch.
+//! flare at the ground and carry bark. Palms come in the two shapes the
+//! city's streets are known for: tall thin fan palms with a small head of
+//! fans, trimmed or over a skirt of dead fronds, and stout feather palms
+//! with a full head of arching fronds. Every model is one shared mesh, so
+//! each kind draws as a batch.
 
-use super::foliage::{self, Region, CLUSTERS, LIMB};
-use super::props::{frustum, shown, Part};
+use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
+use super::props::{shown, Part};
 use super::roads::hash;
 use bevy::{math::DVec3, prelude::*};
 use pitstop_map::tile::{Tree, TreeKind};
@@ -29,7 +31,8 @@ pub enum Shape {
     Upright,
     Spreading,
     Conifer,
-    Palm,
+    FanPalm,
+    FeatherPalm,
 }
 
 impl Shape {
@@ -40,21 +43,26 @@ impl Shape {
             Shape::Upright => 1.35,
             Shape::Spreading => 0.6,
             Shape::Conifer => 2.0,
-            Shape::Palm => 1.0,
+            Shape::FanPalm | Shape::FeatherPalm => 1.0,
         }
     }
 
     fn is_palm(self) -> bool {
-        self == Shape::Palm
+        matches!(self, Shape::FanPalm | Shape::FeatherPalm)
     }
 }
 
-/// The shape of a tree: palms and conifers as the city records them, and
-/// broadleaf trees one of three crowns by a hash of where they stand.
+/// The shape of a tree: conifers as the city records them; palms with a
+/// crown wide for their height (date and queen palms) as feather palms and
+/// the rest as fan palms; broadleaf trees one of three crowns by a hash of
+/// where they stand.
 fn shape(tree: &Tree, seed: u64) -> Shape {
     match tree.kind {
         TreeKind::Conifer => Shape::Conifer,
-        TreeKind::Palm => Shape::Palm,
+        TreeKind::Palm if tree.crown >= 0.45 * tree.height || tree.crown >= 7.0 => {
+            Shape::FeatherPalm
+        }
+        TreeKind::Palm => Shape::FanPalm,
         TreeKind::Broadleaf => match (hash(seed ^ 0x7ee) * 9.0) as u32 {
             0..=3 => Shape::Round,
             4..=6 => Shape::Upright,
@@ -92,7 +100,9 @@ impl Plant {
     /// The trunk's radius at the ground, above its flare.
     pub fn trunk(&self) -> f32 {
         match self.shape {
-            Shape::Palm => 0.22,
+            Shape::FanPalm => 0.22,
+            Shape::FeatherPalm if self.crown >= 7.0 => 0.45,
+            Shape::FeatherPalm => 0.26,
             _ => 0.1 + 0.012 * self.height,
         }
     }
@@ -120,7 +130,8 @@ impl Plant {
             };
         let r = self.trunk();
         let (trunk, bark) = match self.shape {
-            Shape::Palm => (&kit.palm_trunk, &kit.palm_bark),
+            Shape::FanPalm => (&kit.fan_trunk, &kit.palm_bark),
+            Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
             _ => (&kit.trunk, &kit.bark),
         };
         let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform, range| {
@@ -142,10 +153,16 @@ impl Plant {
         ));
         let tint = (h(4) * TINTS.len() as f32) as usize % TINTS.len();
         if self.shape.is_palm() {
-            let scale = (self.crown / 4.5).clamp(0.7, 1.3);
+            let (head, scale) = match self.shape {
+                Shape::FanPalm => (
+                    &kit.fan[usize::from(h(5) < 0.35)],
+                    (self.crown / 4.0).clamp(0.75, 1.35),
+                ),
+                _ => (&kit.feather, (self.crown / 9.0).clamp(0.6, 1.3)),
+            };
             parts.push(part(
-                &kit.palm_crown,
-                &kit.palm_leaves,
+                head,
+                &kit.palm_leaves[tint % 2],
                 Transform::from_translation(self.base + lean * Vec3::Y * self.height)
                     .with_rotation(lean * spin)
                     .with_scale(Vec3::splat(scale)),
@@ -169,17 +186,19 @@ impl Plant {
 #[derive(Resource, Clone)]
 pub struct TreeKit {
     trunk: Handle<Mesh>,
-    palm_trunk: Handle<Mesh>,
+    fan_trunk: Handle<Mesh>,
+    feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, by broadleaf shape.
     cards: [Handle<Mesh>; 3],
     cones: Handle<Mesh>,
-    palm_crown: Handle<Mesh>,
+    /// A fan palm's head with and without its skirt of dead fronds.
+    fan: [Handle<Mesh>; 2],
+    feather: Handle<Mesh>,
     bark: Handle<StandardMaterial>,
     palm_bark: Handle<StandardMaterial>,
     /// Leaves in a few greens.
     leaves: [Handle<StandardMaterial>; 4],
-    /// Colored by the palm's vertices.
-    palm_leaves: Handle<StandardMaterial>,
+    palm_leaves: [Handle<StandardMaterial>; 2],
     conifer: Handle<StandardMaterial>,
 }
 
@@ -200,6 +219,7 @@ impl TreeKit {
         let mut images = world.resource_mut::<Assets<Image>>();
         let atlas = images.add(textures.atlas);
         let bark_image = images.add(textures.bark);
+        let palm_image = images.add(textures.palm_bark);
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let broadleaf = [Shape::Round, Shape::Upright, Shape::Spreading];
         let cards = broadleaf.map(|s| meshes.add(card_crown(s)));
@@ -215,8 +235,22 @@ impl TreeKit {
             ],
             4.0,
         ));
-        let palm_trunk = meshes.add(frustum(0.5, 0.42, Color::WHITE));
-        let palm_crown = meshes.add(palm());
+        let fan_trunk = meshes.add(trunk(
+            &[
+                (0.0, 1.7),
+                (0.02, 1.3),
+                (0.05, 1.08),
+                (0.2, 1.0),
+                (1.0, 0.82),
+            ],
+            14.0,
+        ));
+        let feather_trunk = meshes.add(trunk(
+            &[(0.0, 1.3), (0.04, 1.08), (0.3, 1.0), (1.0, 0.95)],
+            5.0,
+        ));
+        let fan = [false, true].map(|skirt| meshes.add(fan_palm(skirt)));
+        let feather = meshes.add(feather_palm());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let mut leaves = |tint: (f32, f32, f32)| {
             materials.add(StandardMaterial {
@@ -232,6 +266,7 @@ impl TreeKit {
             })
         };
         let greens = TINTS.map(&mut leaves);
+        let palm_leaves = [(1.0, 1.0, 1.0), (0.92, 0.98, 0.86)].map(&mut leaves);
         let mut matte = |color: Color, texture: Option<Handle<Image>>| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -243,14 +278,16 @@ impl TreeKit {
         };
         let kit = TreeKit {
             trunk: bole,
-            palm_trunk,
+            fan_trunk,
+            feather_trunk,
             cards,
             cones,
-            palm_crown,
+            fan,
+            feather,
             bark: matte(Color::WHITE, Some(bark_image)),
-            palm_bark: matte(Color::srgb(0.5, 0.45, 0.38), None),
+            palm_bark: matte(Color::WHITE, Some(palm_image)),
             leaves: greens,
-            palm_leaves: matte(Color::srgb(0.29, 0.37, 0.17), None),
+            palm_leaves,
             conifer: matte(Color::srgb(0.16, 0.25, 0.16), None),
         };
         world.insert_resource(kit.clone());
@@ -474,99 +511,123 @@ pub fn paint_mesh(mut mesh: Mesh, color: impl Fn(Vec3) -> Color) -> Mesh {
     mesh
 }
 
-/// A fan palm's head, about 4.5 m across, from the top of its trunk: a skirt
-/// of dead fronds hanging below and three tiers of fronds.
-fn palm() -> Mesh {
-    let skirt = paint_mesh(
-        ConicalFrustum {
-            radius_top: 0.5,
-            radius_bottom: 0.7,
-            height: 2.0,
-        }
-        .mesh()
-        .resolution(9)
-        .build()
-        .translated_by(Vec3::Y * -1.1),
-        |_| Color::srgb(0.48, 0.4, 0.29),
+/// A fan palm's head, about 4 m across, from the top of its trunk: a boot
+/// of old leaf bases, fans on long stalks, young ones upright and old ones
+/// hanging, and, unless trimmed, a skirt of dead fronds.
+fn fan_palm(skirt: bool) -> Mesh {
+    let mut b = Build::default();
+    let middle = Vec3::Y * 0.2;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.4;
+    b.tube(
+        &[
+            (Vec3::Y * -1.1, 0.13),
+            (Vec3::Y * -0.3, 0.2),
+            (Vec3::Y * 0.25, 0.17),
+        ],
+        7,
+        0.75,
     );
-    let mut fronds = Fronds::default();
-    for (count, lift, droop, offset) in [
-        (6, 0.7, 0.2, 0.0),
-        (7, 0.25, 0.7, 0.5),
-        (7, -0.2, 1.1, 0.25),
-    ] {
+    if skirt {
+        for k in 0..14 {
+            let a = k as f32 / 14.0 * TAU;
+            let out = Vec3::new(a.cos(), 0.0, a.sin());
+            let side = Vec3::new(-out.z, 0.0, out.x) * 0.4;
+            let (top, bottom) = (out * 0.18 + Vec3::Y * -0.2, out * 0.32 + Vec3::Y * -1.9);
+            b.quad(
+                [bottom - side, bottom + side, top + side, top - side],
+                DEAD,
+                |_| out + Vec3::Y * 0.2,
+                |p| 0.6 + 0.25 * (p.y + 2.0) / 2.0,
+            );
+        }
+    }
+    let n = 22;
+    for k in 0..n {
+        let t = k as f32 / (n - 1) as f32;
+        let a = k as f32 * 2.4;
+        let rise = (70.0 - 105.0 * t).to_radians();
+        let dir = Vec3::new(a.cos() * rise.cos(), rise.sin(), a.sin() * rise.cos());
+        let start = Vec3::Y * 0.15 + dir * 0.1;
+        let tip = start + dir * 1.0;
+        b.tube(&[(start, 0.03), (tip, 0.018)], 3, 0.8);
+        // The blade carries on from the stalk, tipping down, cupped.
+        let ahead = (dir - Vec3::Y * 0.35).normalize();
+        let side = ahead.cross(Vec3::Y).normalize_or(Vec3::X) * 0.85;
+        let up = side.cross(ahead).normalize() * 0.22;
+        let far = tip + ahead * 1.7;
+        let shade = |p: Vec3| 0.7 + 0.3 * ((p.y + 1.5) / 3.0).clamp(0.0, 1.0);
+        let half = |u0: f32, u1: f32, a: Vec3, b2: Vec3, c: Vec3, d: Vec3, b: &mut Build| {
+            let region = Region::sub(FAN, u0, u1);
+            b.quad([a, b2, c, d], region, normal, shade);
+        };
+        half(0.0, 0.5, tip - side - up, tip, far, far - side - up, &mut b);
+        half(0.5, 1.0, tip, tip + side - up, far + side - up, far, &mut b);
+    }
+    b.mesh()
+}
+
+/// A feather palm's head, about 9 m across: a knob of cut leaf bases and
+/// three tiers of long fronds arching out and down, each folded along its
+/// stalk.
+fn feather_palm() -> Mesh {
+    let mut b = Build::default();
+    let middle = Vec3::Y * 0.8;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.5;
+    b.tube(
+        &[
+            (Vec3::Y * -1.3, 0.48),
+            (Vec3::Y * -0.7, 0.62),
+            (Vec3::Y * 0.0, 0.62),
+            (Vec3::Y * 0.5, 0.4),
+            (Vec3::Y * 0.7, 0.15),
+        ],
+        9,
+        0.85,
+    );
+    for (tier, (count, rise, length, droop)) in [
+        (12, 62.0f32, 4.0, 0.22),
+        (14, 35.0, 4.8, 0.42),
+        (12, 8.0, 4.4, 0.6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for k in 0..count {
-            let a = (k as f32 + offset) / count as f32 * TAU;
-            fronds.add(a, lift, droop);
-        }
-    }
-    let mut mesh = fronds.mesh();
-    mesh.merge(&skirt).expect("the skirt shares attributes");
-    mesh
-}
-
-/// Leaf blades as flat two-sided strips.
-#[derive(Default)]
-struct Fronds {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
-}
-
-impl Fronds {
-    /// A frond leaving the head toward `angle`, rising `lift` meters at its
-    /// stalk's end and then falling `droop` meters to its tip.
-    fn add(&mut self, angle: f32, lift: f32, droop: f32) {
-        let out = Vec3::new(angle.cos(), 0.0, angle.sin());
-        let side = Vec3::new(-out.z, 0.0, out.x);
-        // Along the frond: (distance out, height, half width).
-        let sections = [
-            (0.0, 0.1, 0.06),
-            (0.9, 0.1 + lift, 0.08),
-            (1.4, 0.1 + lift * 0.9, 0.55),
-            (1.9, 0.1 + lift * 0.6 - droop * 0.4, 0.62),
-            (2.3, 0.1 + lift * 0.3 - droop, 0.35),
-        ];
-        for facing in [1.0f32, -1.0] {
-            let first = self.positions.len() as u32;
-            for (k, &(r, y, w)) in sections.iter().enumerate() {
-                let middle = out * r + Vec3::Y * y;
-                let v = 0.45 + 0.55 * k as f32 / (sections.len() - 1) as f32;
-                for s in [-1.0, 1.0] {
-                    self.positions.push((middle + side * s * w).to_array());
-                    self.normals.push((Vec3::Y * facing).to_array());
-                    self.colors.push([0.2 * v, 0.33 * v, 0.1 * v, 1.0]);
-                }
-            }
-            for k in 0..sections.len() as u32 - 1 {
-                let (a, b, c, d) = (
-                    first + 2 * k,
-                    first + 2 * k + 1,
-                    first + 2 * k + 3,
-                    first + 2 * k + 2,
-                );
-                if facing > 0.0 {
-                    self.indices.extend([a, b, c, a, c, d]);
-                } else {
-                    self.indices.extend([a, d, c, a, c, b]);
+            let a = (k as f32 + 0.5 * tier as f32) / count as f32 * TAU
+                + 0.3 * hash(k as u64 * 31 + tier as u64) as f32;
+            let flat = Vec3::new(a.cos(), 0.0, a.sin());
+            let rise = rise.to_radians();
+            let start = Vec3::Y * 0.55 + flat * 0.3;
+            let at = |t: f32| {
+                start
+                    + flat * (length * t * rise.cos())
+                    + Vec3::Y * (length * t * rise.sin() - droop * length * t * t)
+            };
+            const STEPS: usize = 6;
+            let shade = |p: Vec3| 0.65 + 0.35 * ((p.y + 2.0) / 4.0).clamp(0.0, 1.0);
+            for s in 0..STEPS {
+                let (t0, t1) = (s as f32 / STEPS as f32, (s + 1) as f32 / STEPS as f32);
+                let (p0, p1) = (at(t0), at(t1));
+                let side = flat.cross(Vec3::Y) * -0.48;
+                // Leaflets droop from the stalk, so the frond is a ridge.
+                let down = Vec3::Y * -0.15;
+                for (u0, u1, dir) in [(0.0, 0.5, -1.0), (0.5, 1.0, 1.0)] {
+                    let w0 = 0.4 + 0.6 * (PI * t0.max(0.05)).sin();
+                    let w1 = 0.4 + 0.6 * (PI * t1).sin();
+                    let e0 = p0 + (side * dir + down) * w0;
+                    let e1 = p1 + (side * dir + down) * w1;
+                    let region = Region::sub(FROND, u0, u1).band(1.0 - t1, 1.0 - t0);
+                    let corners = if dir < 0.0 {
+                        [e0, p0, p1, e1]
+                    } else {
+                        [p0, e0, e1, p1]
+                    };
+                    b.quad(corners, region, normal, shade);
                 }
             }
         }
     }
-
-    fn mesh(self) -> Mesh {
-        let n = self.positions.len();
-        Mesh::new(
-            bevy::mesh::PrimitiveTopology::TriangleList,
-            bevy::asset::RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; n])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(bevy::mesh::Indices::U32(self.indices))
-    }
+    b.mesh()
 }
 
 #[cfg(test)]
@@ -593,6 +654,17 @@ mod tests {
     }
 
     #[test]
+    fn palms_take_the_shape_their_size_suggests() {
+        let fan = Plant::new(&tree(20.0, 3.5, TreeKind::Palm), DVec3::ZERO);
+        let date = Plant::new(&tree(12.0, 9.0, TreeKind::Palm), DVec3::ZERO);
+        assert_eq!(
+            (fan.shape, date.shape),
+            (Shape::FanPalm, Shape::FeatherPalm)
+        );
+        assert!(date.trunk() > 2.0 * fan.trunk());
+    }
+
+    #[test]
     fn models_are_upright_and_sized() {
         let span = |mesh: &Mesh| {
             let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
@@ -614,6 +686,13 @@ mod tests {
                 hi.x - lo.x
             );
         }
-        assert!(palm().count_vertices() > 0);
+        // A fan palm's head is a few meters across, a feather palm's about nine.
+        let (lo, hi) = span(&fan_palm(true));
+        assert!(
+            (3.0..6.0).contains(&(hi.x - lo.x)) && lo.y < -1.5,
+            "{lo} {hi}"
+        );
+        let (lo, hi) = span(&feather_palm());
+        assert!((7.0..11.0).contains(&(hi.x - lo.x)), "{lo} {hi}");
     }
 }
