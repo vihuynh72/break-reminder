@@ -5,9 +5,10 @@
 //! Sources: the outline and height are OpenStreetMap's (way 25774765,
 //! 13.7 m; © OpenStreetMap contributors, ODbL), simplified to half a
 //! meter; the stair towers are the outline's bumps, and the entrance is
-//! where its driveway (way 749675338) meets the face.
+//! where its driveway (way 749675338) meets the face. No photograph of its
+//! name sign was found, so it carries none.
 
-use super::kit::{bearing, rect, Finish, Kit};
+use super::kit::{bearing, dir, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -34,6 +35,9 @@ const ROOF: Finish = Finish::Deck(1);
 /// The dark of the entrance and the yellow of its clearance bar.
 const DARK: Finish = Finish::Paint(0x161616, 0.9, 0.0);
 const YELLOW: Finish = Finish::Paint(0xE6B422, 0.5, 0.2);
+/// The stair doors' dark metal frames and their glass.
+const METAL: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
+const GLASS: Finish = Finish::Paint(0x2A3138, 0.1, 0.5);
 
 fn build(kit: &mut Kit) {
     kit.body.extrude(&OUTLINE, 0.0, 13.7, DECKS, ROOF);
@@ -44,6 +48,53 @@ fn build(kit: &mut Kit) {
     }
     // The ramp from 4th Street, where the driveway meets the face.
     entrance(kit, DVec2::new(-6.6, 17.0), DVec2::new(-0.860, 0.511), 7.0);
+    // The stairs' doors: onto 4th Street, and toward the paseo's gate, where
+    // the university's access map marks a door.
+    stair_door(kit, &SOUTH_STAIR, 240.0);
+    stair_door(kit, &NORTH_STAIR, 329.0);
+}
+
+/// A pair of glass doors in a dark frame under a concrete hood, in the
+/// middle of the face of a stair `tower` that faces nearest `facing`.
+/// The South Garage's stairs have these too.
+pub(super) fn stair_door(kit: &mut Kit, tower: &[[f64; 2]; 4], facing: f64) {
+    let middle = tower.iter().map(|&p| DVec2::from(p)).sum::<DVec2>() / 4.0;
+    let (on, out) = (0..4)
+        .map(|k| {
+            let (a, b) = (DVec2::from(tower[k]), DVec2::from(tower[(k + 1) % 4]));
+            let mut out = (b - a).normalize().perp();
+            if out.dot((a + b) / 2.0 - middle) < 0.0 {
+                out = -out;
+            }
+            ((a + b) / 2.0, out)
+        })
+        .max_by(|x, y| x.1.dot(dir(facing)).total_cmp(&y.1.dot(dir(facing))))
+        .expect("four faces");
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let at = |d: f64| (on + out * d).to_array();
+    let f = &mut kit.fine;
+    f.extrude(&rect(at(0.05), [0.1, 2.2], facing), 0.0, 2.6, METAL, METAL);
+    f.extrude(
+        &rect(at(0.12), [0.06, 1.8], facing),
+        0.05,
+        2.4,
+        GLASS,
+        GLASS,
+    );
+    f.extrude(
+        &rect(at(0.16), [0.06, 0.08], facing),
+        0.05,
+        2.4,
+        METAL,
+        METAL,
+    );
+    f.extrude(
+        &rect(at(0.6), [1.2, 2.8], facing),
+        2.75,
+        2.95,
+        CONCRETE,
+        CONCRETE,
+    );
 }
 
 /// A car entrance `width` m wide in the face at `on` whose way out is
