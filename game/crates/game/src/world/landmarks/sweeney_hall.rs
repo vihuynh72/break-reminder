@@ -1,16 +1,18 @@
 //! Sweeney Hall at San José State University, on Paseo de San Carlos west
 //! of Paseo de César Chávez: white stucco round a courtyard, three long
-//! bands of blue ribbon windows in light frames under a thin flat roof,
-//! and toward the paseo the upper floors carried over a recessed ground
-//! floor on round columns, its back wall glass and terracotta, reached
-//! over a low ledge by steps with rails.
+//! bands of blue ribbon windows set back in the stucco and parted by light
+//! mullions, under a thin flat roof; toward the paseo the upper floors
+//! carried over a recessed ground floor on round columns, its back wall
+//! glass and terracotta, reached over a low ledge by steps with rails.
 //!
 //! Sources: the outline and height are OpenStreetMap's (relation 22496,
 //! outer way 25774824, 15.6 m; © OpenStreetMap contributors, ODbL). The
 //! courtyard (inner way 25774825) is closed over, as it cannot be seen
 //! from the paths. The rest is by eye from the university's photograph of
 //! the paseo face on its College of Education pages, for shape and color
-//! only.
+//! only. No photograph of the other faces was found: their doors are where
+//! the university's building access map (2017) marks doors, and where the
+//! café terrace by MacQuarrie Hall reaches the building.
 
 use super::kit::{bearing, inset, rect, stations, Finish, Kit};
 use super::{Landmark, Replace};
@@ -48,41 +50,156 @@ const GROUND: f64 = 4.2;
 const FLOOR: f64 = 3.7;
 const EAVES: f64 = 15.3;
 const TOP: f64 = 15.65;
-/// How far the ground floor on the paseo stands back behind its columns.
+/// How far the ground floor on the paseo stands back behind its columns,
+/// and how high its floor stands, level with the ledge along the front.
 const RECESS: f64 = 3.0;
+const LEDGE: f64 = 0.54;
 /// The face toward the paseo, from its west corner to its north.
 const PASEO: [usize; 2] = [7, 8];
+/// How far the glass stands back behind the stucco round it.
+const REVEAL: f64 = 0.15;
+/// Each ribbon's sill over its floor, and its height; the ground floor's
+/// windows' sill and head.
+const SILL: f64 = 0.9;
+const RIBBON: f64 = 1.6;
+const LOW: [f64; 2] = [1.0, 3.2];
+/// The doors on the other faces: a face of the outline and how far along
+/// it. East toward Paseo de César Chávez and south to the path past the
+/// South Garage, where the university's access map has them; west to the
+/// café terrace by MacQuarrie Hall, where the terrace meets the wall.
+const ENTRANCES: [(usize, f64); 3] = [(4, 0.2), (14, 0.15), (19, 0.5)];
 
 fn build(kit: &mut Kit) {
     let ground = ground_floor();
-    kit.body.extrude(&ground, 0.0, GROUND, STUCCO, ROOF);
-    kit.body.extrude(&OUTLINE, GROUND, EAVES, STUCCO, ROOF);
-    kit.body
-        .extrude(&inset(&OUTLINE, -0.6), EAVES, TOP, FASCIA, ROOF);
-    kit.solid(&ground);
-    // The ribbons: a band of glass round every face on each upper floor,
-    // and the ground floor's windows, with light sills and heads.
-    let ring = inset(&OUTLINE, -0.06);
-    let lines = inset(&OUTLINE, -0.12);
+    let b = &mut kit.body;
+    // Glass all round, set back, and in front of it the stucco under and
+    // over the ground floor's windows and between the ribbons above. The
+    // upper glass starts a little up, clear of the arcade's ceiling.
+    b.extrude(&inset(&ground, REVEAL), 0.0, GROUND, GLASS, ROOF);
+    b.extrude(&inset(&OUTLINE, REVEAL), GROUND + 0.02, EAVES, GLASS, ROOF);
+    b.extrude(&ground, 0.0, LOW[0], STUCCO, STUCCO);
+    b.extrude(&ground, LOW[1], GROUND, STUCCO, STUCCO);
+    let mut from = GROUND;
     for k in 0..3 {
-        let sill = GROUND + FLOOR * f64::from(k) + 0.9;
-        kit.body.extrude(&ring, sill, sill + 1.6, GLASS, GLASS);
-        for y in [sill - 0.08, sill + 1.6] {
-            kit.fine.extrude(&lines, y, y + 0.08, FRAMES, FRAMES);
+        let sill = GROUND + FLOOR * f64::from(k) + SILL;
+        b.extrude(&OUTLINE, from, sill, STUCCO, STUCCO);
+        from = sill + RIBBON;
+    }
+    b.extrude(&OUTLINE, from, EAVES, STUCCO, ROOF);
+    b.extrude(&inset(&OUTLINE, -0.6), EAVES, TOP, FASCIA, ROOF);
+    kit.solid(&ground);
+    mullions(kit);
+    for (_, at, out) in side_doors() {
+        door(kit, at, out, 3.0, 0.0);
+        let canopy = rect((at + out * 1.1).to_array(), [2.2, 4.4], bearing_of(out));
+        kit.fine.extrude(&canopy, 3.0, 3.25, FASCIA, FASCIA);
+    }
+    paseo_front(kit);
+}
+
+/// Light mullions every 1.2 m round every face, each one bar standing in
+/// the reveal from the ground floor's sill to the top ribbon's head: the
+/// stucco between the windows hides it, so it parts all four rows of glass
+/// at once. Over a door it starts above the door; on the paseo, whose
+/// ground floor stands back, above the ground floor.
+fn mullions(kit: &mut Kit) {
+    let top = GROUND + FLOOR * 2.0 + SILL + RIBBON;
+    let doors = side_doors();
+    for (k, (a, b, out)) in faces().into_iter().enumerate() {
+        let lowest = if k == PASEO[0] { GROUND } else { LOW[0] };
+        for p in stations(&[a.to_array(), b.to_array()], 1.2)
+            .into_iter()
+            .skip(1)
+        {
+            let p = DVec2::from(p);
+            let over_door = doors
+                .iter()
+                .any(|&(d, at, _)| d == k && at.distance(p) < 2.0);
+            let from = if over_door { 3.0 } else { lowest - 0.1 };
+            let q = (p - out * (REVEAL + 0.03) / 2.0).to_array();
+            kit.fine.extrude(
+                &rect(q, [REVEAL - 0.03, 0.07], bearing_of(out)),
+                from,
+                top + 0.1,
+                FRAMES,
+                FRAMES,
+            );
         }
     }
-    kit.body
-        .extrude(&inset(&ground, -0.06), 1.0, 3.2, GLASS, GLASS);
-    paseo_front(kit);
+}
+
+/// The doors on the other faces: each one's face, its middle and its way
+/// out.
+fn side_doors() -> Vec<(usize, DVec2, DVec2)> {
+    let faces = faces();
+    ENTRANCES
+        .iter()
+        .map(|&(k, t)| {
+            let (a, b, out) = faces[k];
+            (k, a.lerp(b, t), out)
+        })
+        .collect()
+}
+
+/// A pair of glass doors `width` m wide in a light frame, standing on the
+/// wall at `on` whose way out is `out`, on a floor `floor` m up.
+fn door(kit: &mut Kit, on: DVec2, out: DVec2, width: f64, floor: f64) {
+    let facing = bearing_of(out);
+    let f = &mut kit.fine;
+    let frame = (on + out * 0.1).to_array();
+    f.extrude(
+        &rect(frame, [0.2, width + 0.4], facing),
+        0.0,
+        floor + 2.8,
+        FRAMES,
+        FRAMES,
+    );
+    let leaves = (on + out * 0.21).to_array();
+    f.extrude(
+        &rect(leaves, [0.06, width], facing),
+        floor + 0.05,
+        floor + 2.6,
+        DOORS,
+        DOORS,
+    );
+    // The stiles where the two leaves meet.
+    let middle = (on + out * 0.26).to_array();
+    f.extrude(
+        &rect(middle, [0.06, 0.1], facing),
+        floor + 0.05,
+        floor + 2.6,
+        FRAMES,
+        FRAMES,
+    );
+}
+
+/// Each face of the outline, from its first corner to its second, with
+/// the way out of it.
+fn faces() -> Vec<(DVec2, DVec2, DVec2)> {
+    let n = OUTLINE.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (DVec2::from(OUTLINE[k]), DVec2::from(OUTLINE[(k + 1) % n]));
+            (a, b, outward((b - a).normalize()))
+        })
+        .collect()
+}
+
+/// The way out of a face running `along`: the outline runs clockwise on
+/// the map, so out is the perpendicular turned back.
+fn outward(along: DVec2) -> DVec2 {
+    -along.perp()
+}
+
+fn bearing_of(out: DVec2) -> f64 {
+    bearing([0.0, 0.0], out.to_array())
 }
 
 /// The paseo face's two ends, its way along and its way out.
 fn paseo() -> (DVec2, DVec2, DVec2, DVec2) {
     let [a, b] = PASEO.map(|k| DVec2::from(OUTLINE[k]));
     let along = (b - a).normalize();
-    // The outline runs clockwise on the map, so out is the perpendicular
-    // turned back.
-    (a, b, along, -along.perp())
+    (a, b, along, outward(along))
 }
 
 /// The outline with the paseo face's ground floor set back `RECESS` m,
@@ -100,36 +217,21 @@ fn ground_floor() -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// The paseo front: round columns at the face, mullions in the ribbons
-/// above, the recess's glass and terracotta wall with doors, and the low
-/// ledge in front with steps and rails up to the doors.
+/// The paseo front: round columns at the face, the recess's glass and
+/// terracotta wall with doors, and the low ledge in front with steps and
+/// rails up to the doors.
 fn paseo_front(kit: &mut Kit) {
     let (a, b, along, out) = paseo();
-    let facing = bearing([0.0, 0.0], out.to_array());
+    let facing = bearing_of(out);
     let length = a.distance(b);
     let at = |u: f64, v: f64| a + along * u + out * v;
-    let f = &mut kit.fine;
-    // Mullions every 1.1 m across the ribbons on this face.
-    let line = [at(1.0, 0.0).to_array(), at(length - 1.0, 0.0).to_array()];
-    for p in stations(&line, 1.1) {
-        let q = (DVec2::from(p) + out * 0.1).to_array();
-        for k in 0..3 {
-            let sill = GROUND + FLOOR * f64::from(k) + 0.9;
-            f.extrude(
-                &rect(q, [0.08, 0.07], facing),
-                sill,
-                sill + 1.6,
-                FRAMES,
-                FRAMES,
-            );
-        }
-    }
     // The columns, under the face's edge.
+    let line = [at(1.0, 0.0).to_array(), at(length - 1.0, 0.0).to_array()];
     let columns: Vec<[f64; 2]> = stations(&line, 6.0)
         .into_iter()
         .map(|p| (DVec2::from(p) - out * 0.4).to_array())
         .collect();
-    f.columns(&columns, 0.55, 0.0, GROUND, CONCRETE);
+    kit.fine.columns(&columns, 0.55, 0.0, GROUND, CONCRETE);
     kit.posts(&columns, 0.3);
     // The terracotta wall at the west end of the recess, glass beyond it.
     let wall = |u0: f64, u1: f64| {
@@ -145,18 +247,24 @@ fn paseo_front(kit: &mut Kit) {
     f.extrude(&wall(1.0, 9.0), 0.0, GROUND, TERRACOTTA, TERRACOTTA);
     f.extrude(&wall(9.0, length - 1.0), 0.3, GROUND - 0.4, GLASS, GLASS);
     for u in [12.5, 24.0] {
-        let p = at(u, -RECESS + 0.14).to_array();
-        f.extrude(&rect(p, [0.1, 3.4], facing), 0.0, 2.8, FRAMES, FRAMES);
-        let p = at(u, -RECESS + 0.2).to_array();
-        f.extrude(&rect(p, [0.06, 3.0], facing), 0.05, 2.6, DOORS, DOORS);
+        door(kit, at(u, -RECESS), out, 3.0, LEDGE);
     }
-    // The ledge along the front, broken by steps up at the doors.
+    // The arcade's floor, up level with the ledge along the front, which is
+    // broken by steps up at the doors.
     let ledge = |u0: f64, u1: f64| {
         [at(u0, 0.4), at(u1, 0.4), at(u1, 1.0), at(u0, 1.0)].map(|v| v.to_array())
     };
+    let floor = [
+        at(1.0, -RECESS),
+        at(length - 1.0, -RECESS),
+        at(length - 1.0, 0.4),
+        at(1.0, 0.4),
+    ];
+    kit.body
+        .extrude(&floor.map(|v| v.to_array()), 0.0, LEDGE, CONCRETE, CONCRETE);
     for [u0, u1] in [[1.0, 10.5], [14.5, 22.0], [26.0, length - 1.0]] {
         kit.body
-            .extrude(&ledge(u0, u1), 0.0, 0.55, CONCRETE, CONCRETE);
+            .extrude(&ledge(u0, u1), 0.0, LEDGE + 0.01, CONCRETE, CONCRETE);
         kit.solid(&ledge(u0, u1));
     }
     let f = &mut kit.fine;
