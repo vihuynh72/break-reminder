@@ -1,9 +1,11 @@
 //! Where people appear and leave: walkers on their way out of a door or
-//! in from out of sight.
+//! in from out of sight, friends standing talking, and people on seats.
 
-use crate::sim::{frame, middle, yaw_of, Crowd, Person, DOOR};
+use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR};
+use crate::zone::Zone;
 use crate::Car;
 use glam::DVec2;
+use std::f64::consts::TAU;
 
 impl Crowd {
     /// Brings people in until the ways near the car have as many as they
@@ -14,11 +16,20 @@ impl Crowd {
         let mut tries = if fill { self.wanted } else { 1 };
         while tries > 0 && self.people.len() < self.wanted {
             tries -= 1;
-            self.walk(car, fill);
+            // Out of sight, but for the first.
+            let near = if fill { 4.0 } else { 0.75 * self.cfg.radius };
+            let roll = self.rng.f64();
+            if roll < 0.12 {
+                self.sit(car, near);
+            } else if roll < 0.2 {
+                self.stand(car, near);
+            } else {
+                self.walk(car, fill);
+            }
         }
     }
 
-    fn person(&mut self, pos: DVec2, yaw: f64) -> Person {
+    fn person(&mut self, pos: DVec2, yaw: f64, doing: Doing) -> Person {
         let id = self.next_id;
         self.next_id += 1;
         let r = &mut self.rng;
@@ -33,6 +44,8 @@ impl Crowd {
             height,
             phase: r.f64(),
             stride: crate::stride(height, pace),
+            doing,
+            look: None,
             route: Vec::new(),
             next: 0,
             from: pos,
@@ -41,6 +54,11 @@ impl Crowd {
             pace,
             leader: None,
             slot: DVec2::ZERO,
+            home: pos,
+            face: yaw,
+            until: f64::INFINITY,
+            seat: None,
+            side: if r.bool() { 1.0 } else { -1.0 },
             done: false,
         }
     }
@@ -58,13 +76,13 @@ impl Crowd {
         let Some((pos, a, width)) = start else {
             return;
         };
-        if pos.distance(c) < 4.0 {
+        if Zone::of(car).gap(pos) < 3.0 {
             return;
         }
         let Some(route) = self.way_out(a, pos) else {
             return;
         };
-        let mut lead = self.person(pos, 0.0);
+        let mut lead = self.person(pos, 0.0, Doing::Walk);
         lead.width = width;
         // Most keep to the right.
         let side = if self.rng.f64() < 0.7 { 1.0 } else { -1.0 };
@@ -89,10 +107,72 @@ impl Crowd {
             } else {
                 DVec2::new(0.1, -(k as f64))
             };
-            let mut friend = self.person(pos + frame(yaw, slot), yaw);
+            let mut friend = self.person(pos + frame(yaw, slot), yaw, Doing::Walk);
             (friend.leader, friend.slot, friend.pace, friend.vel) = (Some(id), slot, pace, vel);
             self.people.push(friend);
         }
+    }
+
+    /// A few friends standing talking at the edge of a wide way.
+    fn stand(&mut self, car: &Car, near: f64) {
+        let wide = |l: &crate::net::Link| if l.width >= 4.5 { l.busy } else { 0.0 };
+        let Some((at, a, width)) = self.on_way(car.pos, near, self.cfg.radius, wide) else {
+            return;
+        };
+        let b = self.net.nodes[a as usize];
+        let along = (at - b).normalize_or_zero();
+        let side = if self.rng.bool() { 1.0 } else { -1.0 };
+        let middle = at + along.perp() * side * (width / 2.0 - 0.6);
+        if Zone::of(car).gap(middle) < 3.0 {
+            return;
+        }
+        let n = 2 + self.rng.usize(0..3);
+        let (turn, round) = (self.rng.f64() * TAU, if n == 2 { 0.45 } else { 0.6 });
+        let until = self.t + 30.0 + 90.0 * self.rng.f64();
+        let mut lead = None;
+        for k in 0..n {
+            let angle = turn + TAU * k as f64 / n as f64;
+            let out = DVec2::new(angle.cos(), angle.sin());
+            let mut p = self.person(middle + out * round, yaw_of(-out), Doing::Stand);
+            (p.leader, p.until) = (lead, until);
+            lead = lead.or(Some(p.id));
+            self.people.push(p);
+        }
+    }
+
+    /// Someone on a seat, and perhaps a friend on the next.
+    fn sit(&mut self, car: &Car, near: f64) {
+        let c = car.pos;
+        let free: Vec<usize> = (0..self.seats.len())
+            .filter(|&s| {
+                let d = self.seats[s].at.distance(c);
+                !self.taken[s] && d >= near && d < self.cfg.radius
+            })
+            .collect();
+        if free.is_empty() {
+            return;
+        }
+        let s = free[self.rng.usize(..free.len())];
+        let until = self.t + 60.0 + 240.0 * self.rng.f64();
+        let mut lead = None;
+        for s in [Some(s), self.beside(s)].into_iter().flatten() {
+            if lead.is_some() && self.rng.f64() > 0.6 {
+                break;
+            }
+            let seat = self.seats[s];
+            let mut p = self.person(seat.at, seat.yaw, Doing::Sit(seat.height));
+            (p.leader, p.until, p.seat) = (lead, until, Some(s));
+            self.taken[s] = true;
+            lead = lead.or(Some(p.id));
+            self.people.push(p);
+        }
+    }
+
+    /// A free seat within reach of seat `s`.
+    fn beside(&self, s: usize) -> Option<usize> {
+        let at = self.seats[s].at;
+        (0..self.seats.len())
+            .find(|&k| k != s && !self.taken[k] && self.seats[k].at.distance(at) < 1.6)
     }
 
     /// A point on a way between `lo` and `hi` meters from `c`, more likely
@@ -148,6 +228,30 @@ impl Crowd {
             }
         }
         None
+    }
+
+    /// Ends a stand or a sit: the group walks off together.
+    pub(crate) fn depart(&mut self, i: usize) {
+        let pos = self.people[i].pos;
+        let route = self.net.nearest(pos).and_then(|a| self.way_out(a, pos));
+        let t = self.t;
+        let p = &mut self.people[i];
+        let Some(route) = route else {
+            p.until = t + 30.0;
+            return;
+        };
+        let id = p.id;
+        (p.route, p.next, p.from, p.doing) = (route, 0, pos, Doing::Walk);
+        p.keep = 0.5 * p.side;
+        for p in self.people.iter_mut() {
+            if p.id == id || p.leader == Some(id) {
+                if let Some(s) = p.seat.take() {
+                    self.taken[s] = false;
+                }
+                p.doing = Doing::Walk;
+                p.slot = DVec2::new(if p.side > 0.0 { 0.7 } else { -0.7 }, 0.0);
+            }
+        }
     }
 }
 

@@ -1,6 +1,8 @@
-//! The people: how they walk their routes, and keep clear of each other.
+//! The people: where they appear and leave, how they walk, stand and sit,
+//! and how they keep clear of the car and of each other.
 
 use crate::net::Walkways;
+use crate::zone::Zone;
 use glam::DVec2;
 use std::f64::consts::{PI, TAU};
 
@@ -8,6 +10,8 @@ use std::f64::consts::{PI, TAU};
 const SPACING: f64 = 9.0;
 /// How far along the way ahead a walker aims, m.
 const LOOK: f64 = 1.6;
+/// People look at the car within this of its box, m.
+const NOTICE: f64 = 9.0;
 /// How far people keep from strangers, m, and from friends.
 const ROOM: f64 = 0.75;
 const FRIENDS: f64 = 0.55;
@@ -47,6 +51,26 @@ pub struct Car {
     pub half: DVec2,
 }
 
+/// A place to sit: a bench, a table's chair, or a spot on a lawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seat {
+    pub at: DVec2,
+    /// The way a person sitting there faces.
+    pub yaw: f64,
+    /// Over the ground, m; 0 on the grass.
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Doing {
+    /// Walking, or stepping aside or waiting for the car to pass.
+    Walk,
+    /// Standing with friends, talking.
+    Stand,
+    /// Seated this high over the ground, m.
+    Sit(f64),
+}
+
 #[derive(Debug, Clone)]
 pub struct Person {
     pub id: u32,
@@ -60,6 +84,9 @@ pub struct Person {
     pub phase: f64,
     /// Meters walked in a cycle now.
     pub stride: f64,
+    pub doing: Doing,
+    /// What the person turns their head to, if anything.
+    pub look: Option<DVec2>,
     /// The nodes to walk through, the one walked to now, and where the walk
     /// to it began.
     pub(crate) route: Vec<u32>,
@@ -75,6 +102,13 @@ pub struct Person {
     /// ahead, m.
     pub(crate) leader: Option<u32>,
     pub(crate) slot: DVec2,
+    /// Where they stand or sit, the way they face there, and until when, s.
+    pub(crate) home: DVec2,
+    pub(crate) face: f64,
+    pub(crate) until: f64,
+    pub(crate) seat: Option<usize>,
+    /// The way they step when it is a toss-up: 1 right, -1 left.
+    pub(crate) side: f64,
     pub(crate) done: bool,
 }
 
@@ -86,6 +120,8 @@ impl Person {
 
 pub struct Crowd {
     pub(crate) net: Walkways,
+    pub(crate) seats: Vec<Seat>,
+    pub(crate) taken: Vec<bool>,
     pub(crate) cfg: Config,
     pub(crate) rng: fastrand::Rng,
     pub(crate) people: Vec<Person>,
@@ -98,10 +134,20 @@ pub struct Crowd {
     pub(crate) grid: Vec<(i64, u32)>,
 }
 
+/// What a person means to do this step.
+#[derive(Clone, Copy)]
+pub(crate) struct Plan {
+    vel: DVec2,
+    face: Option<f64>,
+    look: Option<DVec2>,
+}
+
 impl Crowd {
-    pub fn new(net: Walkways, cfg: Config) -> Self {
+    pub fn new(net: Walkways, seats: Vec<Seat>, cfg: Config) -> Self {
         Self {
             net,
+            taken: vec![false; seats.len()],
+            seats,
             rng: fastrand::Rng::with_seed(cfg.seed),
             cfg,
             people: Vec::new(),
@@ -135,9 +181,20 @@ impl Crowd {
         self.leave(car.pos);
         self.arrive(car);
         self.file();
-        let plans: Vec<DVec2> = (0..self.people.len()).map(|i| self.decide(i)).collect();
+        let plans: Vec<Plan> = (0..self.people.len())
+            .map(|i| self.decide(i, car))
+            .collect();
         for (i, plan) in plans.into_iter().enumerate() {
             self.advance(i, plan, dt);
+        }
+        let due: Vec<usize> = (0..self.people.len())
+            .filter(|&i| {
+                let p = &self.people[i];
+                p.leader.is_none() && p.doing != Doing::Walk && self.t > p.until
+            })
+            .collect();
+        for i in due {
+            self.depart(i);
         }
     }
 
@@ -170,6 +227,11 @@ impl Crowd {
                 keep[i] &= self.find(id).is_some_and(|k| keep[k]);
             }
         }
+        for (p, _) in self.people.iter().zip(&keep).filter(|(_, &k)| !k) {
+            if let Some(s) = p.seat {
+                self.taken[s] = false;
+            }
+        }
         let mut kept = keep.into_iter();
         self.people.retain(|_| kept.next().unwrap_or(false));
     }
@@ -200,19 +262,58 @@ impl Crowd {
         q + along.perp() * p.lane()
     }
 
-    /// The velocity person `i` wants: on along their route, or beside the
-    /// friend they walk with, and out of others' way.
-    fn decide(&self, i: usize) -> DVec2 {
+    fn decide(&self, i: usize, car: &Car) -> Plan {
         let p = &self.people[i];
-        let want = match p.leader.and_then(|id| self.find(id)) {
-            Some(k) => {
-                let lead = &self.people[k];
-                let at = lead.pos + frame(lead.yaw, p.slot);
-                (lead.vel + (at - p.pos) * 1.5).clamp_length_max(p.pace * 1.4)
+        let zone = Zone::of(car);
+        let look = (zone.gap(p.pos) < NOTICE).then_some(car.pos);
+        let mut face = None;
+        let mut want = match p.doing {
+            Doing::Sit(_) => {
+                return Plan {
+                    vel: DVec2::ZERO,
+                    face,
+                    look,
+                }
             }
-            None => (self.aim(p) - p.pos).normalize_or_zero() * p.pace,
+            Doing::Stand => {
+                face = Some(p.face);
+                if zone.gap(p.home) < 1.0 {
+                    // The car stands where they stood: they stay beside it.
+                    DVec2::ZERO
+                } else {
+                    ((p.home - p.pos) * 1.5).clamp_length_max(1.0)
+                }
+            }
+            Doing::Walk => match p.leader.and_then(|id| self.find(id)) {
+                Some(k) => {
+                    let lead = &self.people[k];
+                    let at = lead.pos + frame(lead.yaw, p.slot);
+                    (lead.vel + (at - p.pos) * 1.5).clamp_length_max(p.pace * 1.4)
+                }
+                None => (self.aim(p) - p.pos).normalize_or_zero() * p.pace,
+            },
         };
-        want + self.room(i)
+        if let Some(side) = zone.in_way(p.pos) {
+            // In the car's way: step aside.
+            let away = if side.abs() > 0.15 {
+                side.signum()
+            } else {
+                p.side
+            };
+            want = zone.right * away * 1.5;
+        } else if zone
+            .in_way(p.pos + want.normalize_or_zero() * LOOK)
+            .is_some()
+        {
+            // About to be: wait for it to pass.
+            want = DVec2::ZERO;
+        }
+        want = zone.round(p.pos, want, p.side);
+        Plan {
+            vel: want + self.room(i),
+            face,
+            look,
+        }
     }
 
     /// A push away from anyone too near, and aside from anyone coming the
@@ -263,19 +364,26 @@ impl Crowd {
         })
     }
 
-    fn advance(&mut self, i: usize, want: DVec2, dt: f64) {
+    fn advance(&mut self, i: usize, plan: Plan, dt: f64) {
         let net = &self.net;
         let p = &mut self.people[i];
-        p.vel += (want - p.vel) * (dt / EASE).min(1.0);
+        p.look = plan.look;
+        if let Doing::Sit(_) = p.doing {
+            return;
+        }
+        p.vel += (plan.vel - p.vel) * (dt / EASE).min(1.0);
         p.pos += p.vel * dt;
         let speed = p.vel.length();
-        if speed > 0.3 {
-            let turn = (yaw_of(p.vel) - p.yaw + PI).rem_euclid(TAU) - PI;
-            p.yaw += turn.clamp(-5.0 * dt, 5.0 * dt);
-        }
+        let (want, rate) = if speed > 0.3 {
+            (yaw_of(p.vel), 5.0)
+        } else {
+            (plan.face.unwrap_or(p.yaw), 2.0)
+        };
+        let turn = (want - p.yaw + PI).rem_euclid(TAU) - PI;
+        p.yaw += turn.clamp(-rate * dt, rate * dt);
         p.stride += (crate::stride(p.height, speed) - p.stride) * (dt / 0.6).min(1.0);
         p.phase += speed * dt / p.stride;
-        if p.leader.is_some() {
+        if p.leader.is_some() || p.doing != Doing::Walk {
             return;
         }
         while let Some(&n) = p.route.get(p.next) {

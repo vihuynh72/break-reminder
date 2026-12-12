@@ -1,7 +1,7 @@
 //! People walking a network of paths around the player's car: they come
-//! out of doors and gates and go in at others, and walk in twos and threes.
-//! Only the people near the car exist. The same seed and the same drive
-//! give the same crowd.
+//! out of doors and gates and go in at others, walk in twos and threes,
+//! stand talking and sit, and keep clear of the car. Only the people near
+//! the car exist. The same seed and the same drive give the same crowd.
 //!
 //! Positions are meters on the ground, `[x, z]` as `DVec2`, x east and z
 //! south. A yaw of 0 faces north (-z) and positive turns left, as the
@@ -10,9 +10,10 @@
 mod arrive;
 mod net;
 mod sim;
+mod zone;
 
 pub use net::{Walkways, Way};
-pub use sim::{Car, Config, Crowd, Person};
+pub use sim::{Car, Config, Crowd, Doing, Person, Seat};
 
 /// Meters walked in a cycle of two steps by a person `height` tall at
 /// `speed` m/s: about 0.86 of their height at an easy walk, longer as
