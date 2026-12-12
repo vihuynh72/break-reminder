@@ -3,11 +3,26 @@
 use crate::Car;
 use glam::{DVec2, DVec3};
 
-/// A wall standing on the segment from `a` to `b`, as (x, z).
+/// A wall standing on the segment from `a` to `b`, as (x, z), from height
+/// `base` to `top`, m.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wall {
     pub a: DVec2,
     pub b: DVec2,
+    pub base: f64,
+    pub top: f64,
+}
+
+impl Wall {
+    /// A wall at every height, as a building's.
+    pub fn tall(a: DVec2, b: DVec2) -> Self {
+        Self {
+            a,
+            b,
+            base: f64::NEG_INFINITY,
+            top: f64::INFINITY,
+        }
+    }
 }
 
 /// A round post standing at `at` (x, z), such as a tree trunk or a pole.
@@ -40,6 +55,9 @@ const FRICTION: f64 = 0.4;
 /// Another body hits no harder than one moving this fast, m/s, whatever
 /// speed it is given.
 const MAX_OTHER: f64 = 40.0;
+
+/// The car meets walls up to this far above its ground point, m: its roof.
+const ROOF: f64 = 1.4;
 
 /// A box on the ground plane: center, right and forward axes, half extents.
 struct Footprint {
@@ -84,9 +102,15 @@ fn flat(v: DVec2) -> DVec3 {
 
 /// Pushes the car out of each wall it overlaps, back toward the side its
 /// center was on when the last step began, and takes away the speed into it.
-/// Call after each `Car::step` with the walls near the car.
+/// A wall wholly above or below the car, as a bridge's barrier is from the
+/// street under it, is passed by. Call after each `Car::step` with the walls
+/// near the car.
 pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
-    for wall in walls {
+    let ground = (car.body.pos - car.body.rot * DVec3::Y * car.spec.cg_height).y;
+    for wall in walls
+        .iter()
+        .filter(|w| w.base < ground + ROOF && w.top > ground)
+    {
         let shape = Footprint::of_car(car);
         if let Some((depth, dir, point)) = wall_contact(&shape, wall, xz(car.start)) {
             car.body.pos += flat(dir) * depth;
@@ -308,10 +332,10 @@ mod tests {
 
     #[test]
     fn wall_stops_car() {
-        let wall = [Wall {
-            a: DVec2::new(-300.0, -30.0),
-            b: DVec2::new(300.0, -30.0),
-        }];
+        let wall = [Wall::tall(
+            DVec2::new(-300.0, -30.0),
+            DVec2::new(300.0, -30.0),
+        )];
         for yaw in [0.0, 0.5] {
             let mut car = Car::new(coupe90(), DVec3::ZERO, yaw);
             car.roll(20.0, 2);
@@ -343,12 +367,29 @@ mod tests {
     }
 
     #[test]
+    fn a_barrier_holds_the_car_on_its_level_and_lets_it_pass_under() {
+        let barrier = |y: f64| Wall {
+            a: DVec2::new(-300.0, -30.0),
+            b: DVec2::new(300.0, -30.0),
+            base: y - 0.5,
+            top: y + 1.0,
+        };
+        for (level, held) in [(0.0, true), (7.0, false)] {
+            let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+            car.roll(20.0, 2);
+            for _ in 0..240 {
+                car.step(DT, &Controls::default(), &Assists::OFF, &GROUND);
+                resolve_static(&mut car, &[barrier(level)]);
+            }
+            let z = car.telemetry().pos.z;
+            assert_eq!(z > -30.0, held, "barrier at {level} m: car at z {z}");
+        }
+    }
+
+    #[test]
     fn slides_along_a_wall() {
         // A building's west face; the car heads slightly right into it.
-        let walls = [Wall {
-            a: DVec2::new(1.5, 10.0),
-            b: DVec2::new(1.5, -80.0),
-        }];
+        let walls = [Wall::tall(DVec2::new(1.5, 10.0), DVec2::new(1.5, -80.0))];
         let mut car = Car::new(coupe90(), DVec3::ZERO, -0.1);
         car.roll(15.0, 2);
         let mut touched = false;

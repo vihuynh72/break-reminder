@@ -1,8 +1,9 @@
 //! What the car drives on: the paved ground of the tiles streaming has
 //! loaded, the walls of their buildings or of the landmarks standing in for
-//! them, and the posts standing along the streets: trees and light poles
-//! from the tiles, signal poles and the posts of street signs from the road
-//! graph, and landmarks' columns.
+//! them, the barriers along the open edges of bridge decks, and the posts
+//! standing along the streets: trees and light poles from the tiles, signal
+//! poles and the posts of street signs from the road graph, and landmarks'
+//! columns.
 
 use crate::street_names::signs;
 use crate::world::{campus, landmarks, props, signals, Roads, TileId};
@@ -14,6 +15,7 @@ use pitstop_core::ground::Ground;
 use pitstop_map::{
     graph::{NodeId, RoadGraph},
     ground::MapGround,
+    street::LIFT,
     tile::{tile_of, Tile, TILE_SIZE},
 };
 use pitstop_vehicle::collide::{Post, Wall};
@@ -25,6 +27,16 @@ const CELL: f64 = 8.0;
 /// Radius of a signal pole and of a street sign's post, as drawn, m.
 const SIGNAL_POLE: f64 = 0.125;
 const SIGN_POST: f64 = 0.05;
+/// Height of the barrier along an open deck edge, m, and how far below the
+/// deck the car meets it.
+pub const BARRIER: f64 = 1.0;
+const BARRIER_FOOT: f64 = 0.5;
+/// Meters between the points a deck edge is tested at.
+const EDGE_STEP: f64 = 2.0;
+/// Just past a deck's edge, another road this close in height carries the
+/// deck on, as where a ramp joins it, m.
+const SAME_DECK: f64 = 1.5;
+const PAST_EDGE: f64 = 0.6;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct GroundPlugin;
@@ -39,6 +51,7 @@ impl Plugin for GroundPlugin {
 #[derive(Resource)]
 pub struct WorldGround {
     pub ground: MapGround,
+    graph: Arc<RoadGraph>,
     tiles: HashMap<TileId, Solids>,
     /// Signal poles and sign posts, which come with the road graph.
     streets: Solids,
@@ -118,7 +131,8 @@ impl WorldGround {
             })
             .collect();
         Self {
-            ground: MapGround::paved(graph),
+            ground: MapGround::paved(graph.clone()),
+            graph,
             tiles: HashMap::new(),
             streets: Solids::new(Vec::new(), streets),
         }
@@ -131,12 +145,14 @@ impl WorldGround {
         let (walls, posts) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(posts);
-        let walls = outlines.iter().flat_map(|f| {
-            (0..f.len()).map(move |i| Wall {
-                a: f[i],
-                b: f[(i + 1) % f.len()],
-            })
-        });
+        let walls = outlines
+            .iter()
+            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
+            .chain(
+                deck_edges(&self.graph, (tile.tx, tile.tz))
+                    .into_iter()
+                    .map(|e| e.wall()),
+            );
         let props = props::posts(tile)
             .into_iter()
             .map(|(at, r)| (at, f64::from(r)));
@@ -190,5 +206,186 @@ impl WorldGround {
             found.extend(posts.filter(|q| q.at.distance(p) - q.radius < reach));
         }
         found
+    }
+}
+
+/// The open edge of a bridge deck, between two points on its surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeckEdge {
+    pub a: DVec3,
+    pub b: DVec3,
+}
+
+impl DeckEdge {
+    /// The barrier the car meets along it: `BARRIER` high over the deck.
+    pub fn wall(&self) -> Wall {
+        let (a, b) = (self.a, self.b);
+        Wall {
+            a: DVec2::new(a.x, a.z),
+            b: DVec2::new(b.x, b.z),
+            base: a.y.min(b.y) - BARRIER_FOOT,
+            top: a.y.max(b.y) + BARRIER,
+        }
+    }
+}
+
+/// The open edges of the bridge decks in tile `tile`, that is of the bridge
+/// pieces whose middle lies in it: each side of the deck, piece by piece,
+/// wherever no other road at the deck's height lies just past it. The car
+/// meets a barrier along each (see `DeckEdge::wall`), and the same edges are
+/// for drawing it.
+pub fn deck_edges(graph: &RoadGraph, (tx, tz): TileId) -> Vec<DeckEdge> {
+    let corner = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE;
+    let (lo, hi) = (corner - 60.0, corner + TILE_SIZE + 60.0);
+    // Every road piece near the tile, with its half width.
+    let pieces: Vec<(DVec3, DVec3, f64)> = graph
+        .segments
+        .iter()
+        .flat_map(|s| {
+            let half = f64::from(s.width) / 2.0;
+            s.centerline.windows(2).map(move |w| (w[0], w[1], half))
+        })
+        .filter(|(a, b, _)| {
+            let (a, b) = (DVec2::new(a.x, a.z), DVec2::new(b.x, b.z));
+            a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all()
+        })
+        .collect();
+    let paved = |p: DVec2, y: f64| {
+        pieces.iter().any(|&(a, b, half)| {
+            let (a2, d) = (DVec2::new(a.x, a.z), DVec2::new(b.x - a.x, b.z - a.z));
+            let t = ((p - a2).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            let height = a.y + (b.y - a.y) * t + LIFT;
+            p.distance(a2 + d * t) < half && (height - y).abs() < SAME_DECK
+        })
+    };
+    let mut edges = Vec::new();
+    for segment in graph.segments.iter().filter(|s| s.bridge) {
+        let half = f64::from(segment.width) / 2.0;
+        for w in segment.centerline.windows(2) {
+            let mid = (w[0] + w[1]) / 2.0;
+            let along = DVec2::new(w[1].x - w[0].x, w[1].z - w[0].z);
+            if tile_of(mid.x, mid.z) != (tx, tz) || along.length() < 1e-6 {
+                continue;
+            }
+            let out = along.normalize().perp();
+            let steps = (along.length() / EDGE_STEP).ceil() as u32;
+            for side in [-1.0, 1.0] {
+                let edge = |k: u32| {
+                    let c = w[0].lerp(w[1], f64::from(k) / f64::from(steps));
+                    let e = DVec2::new(c.x, c.z) + out * side * half;
+                    let open = !paved(e + out * side * PAST_EDGE, c.y + LIFT);
+                    (DVec3::new(e.x, c.y + LIFT, e.y), open)
+                };
+                let mut last = edge(0);
+                for k in 1..=steps {
+                    let next = edge(k);
+                    if last.1 && next.1 {
+                        edges.push(DeckEdge {
+                            a: last.0,
+                            b: next.0,
+                        });
+                    }
+                    last = next;
+                }
+            }
+        }
+    }
+    edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::car::Player;
+    use crate::route;
+    use pitstop_map::{fixtures::grid_city, index::LaneIndex, tile::HeightGrid};
+    use pitstop_vehicle::Controls;
+
+    const DT: f64 = 1.0 / 60.0;
+
+    type City = (Arc<RoadGraph>, LaneIndex, WorldGround);
+
+    /// The grid city on flat ground at 0, its street along z = -180 from
+    /// x = -172 to -68 raised 7 m onto a bridge with nothing under it.
+    fn bridged() -> City {
+        let mut graph = grid_city(3);
+        graph.segments[0].bridge = true;
+        for p in &mut graph.segments[0].centerline {
+            p.y += 7.0;
+        }
+        let deck = [&graph.segments[0].lanes_fwd, &graph.segments[0].lanes_back].map(|l| l.clone());
+        for lane in deck.concat() {
+            for p in &mut graph.lanes[lane as usize].path {
+                p.y += 7.0;
+            }
+        }
+        let graph = Arc::new(graph);
+        let mut world = WorldGround::new(graph.clone());
+        for (tx, tz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+            world.add(&Tile {
+                tx,
+                tz,
+                terrain: HeightGrid {
+                    n: 2,
+                    cell: 512.0,
+                    heights: vec![0.0; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
+            });
+        }
+        (graph.clone(), LaneIndex::new(&graph), world)
+    }
+
+    /// Drives on straight from `from` toward `dir` at `speed` for `seconds`.
+    fn drive(city: &City, from: DVec3, dir: DVec3, speed: f64, seconds: f64) -> Player {
+        let (graph, lanes, world) = city;
+        let mut player = Player::new(from, route::yaw_of(dir));
+        player.step(DT, Controls::default(), world, lanes, graph);
+        let cg = player.now.pos + DVec3::Y * player.spec.cg_height;
+        let mass = player.spec.mass;
+        player.car.apply_impulse(dir * speed * mass, cg);
+        for _ in 0..(seconds / DT) as usize {
+            player.step(DT, Controls::default(), world, lanes, graph);
+        }
+        player
+    }
+
+    #[test]
+    fn a_deck_has_a_barrier_on_its_open_edges() {
+        let city = bridged();
+        let edges = deck_edges(&city.0, tile_of(-120.0, -180.0));
+        let half = f64::from(city.0.segments[0].width) / 2.0;
+        for e in &edges {
+            for p in [e.a, e.b] {
+                assert!((p.y - 7.0 - LIFT).abs() < 1e-9, "{p}");
+                assert!(((p.z + 180.0).abs() - half).abs() < 1e-6, "{p}");
+            }
+        }
+        // Both sides, the whole way along.
+        let along: f64 = edges.iter().map(|e| e.a.distance(e.b)).sum();
+        assert!((along - 2.0 * 104.0).abs() < 1.0, "{along} m");
+    }
+
+    #[test]
+    fn the_barrier_holds_a_car_on_the_deck_and_lets_one_under_pass() {
+        let city = bridged();
+        let half = f64::from(city.0.segments[0].width) / 2.0;
+        // Across the deck toward its south edge at 8 m/s: held on the deck.
+        let on = drive(&city, DVec3::new(-120.0, 7.0, -180.0), DVec3::Z, 8.0, 2.0);
+        let t = on.now;
+        assert!(t.pos.y > 6.5 && t.pos.z < -180.0 + half, "at {}", t.pos);
+        // Below, north across the bridge's line at 10 m/s: out the far side.
+        let under = drive(
+            &city,
+            DVec3::new(-120.0, 0.0, -195.0),
+            DVec3::NEG_Z,
+            10.0,
+            3.0,
+        );
+        assert!(under.now.pos.z < -172.0, "held at {}", under.now.pos);
     }
 }
