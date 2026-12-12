@@ -37,7 +37,12 @@ pub const WELLNESS_CENTER: Landmark = Landmark {
 };
 
 /// The grey metal panels, and the darker blocks and bands among them.
-const PANEL: Finish = Finish::Paint(0xA4AAB0, 0.5, 0.3);
+const PANEL: Finish = Finish::Panels {
+    rgb: 0xA4AAB0,
+    size: [1.5, 0.8],
+    joint: 0.015,
+    tone: 0.3,
+};
 const BAND: Finish = Finish::Paint(0x7F868D, 0.5, 0.3);
 const BEIGE: Finish = Finish::Paint(0xCDBFA6, 0.7, 0.1);
 /// The upper floors' glass, onto offices.
@@ -66,8 +71,18 @@ const CRIMSON: Finish = Finish::Paint(0x8F1D2C, 0.75, 0.0);
 /// Clear aluminium frames and mullions.
 const METAL: Finish = Finish::Paint(0xB9BEC2, 0.35, 0.7);
 const RAIL: Finish = Finish::Paint(0x9FB4BF, 0.05, 0.6);
+/// Window frames drawn flat on the glass, fading into it far off.
+const FRAME_INK: Finish = Finish::Ink {
+    rgb: 0xB9BEC2,
+    under: 0x4F6474,
+    rough: 0.35,
+    metal: 0.7,
+};
+/// The service doors' painted steel.
+const STEEL: Finish = Finish::Paint(0x8C9398, 0.5, 0.4);
 const LETTERS: Finish = Finish::Paint(0xF2F2EE, 0.6, 0.0);
 const ROOF: Finish = Finish::Deck(0);
+const LOUVRE: Finish = Finish::Slats(0x8C9398, 0.5, 0.4);
 
 /// The campus grid toward 10th Street.
 const ALONG: f64 = 58.6;
@@ -172,6 +187,47 @@ fn build(kit: &mut Kit) {
     }
     flush(kit, &e2);
     portal(kit, &e5);
+    back(kit);
+}
+
+/// The faces away from the paseos, toward the Central Classroom Building
+/// and Dwight Bentel Hall: a band of office windows on each upper floor,
+/// office windows and a pair of glass doors on the ground floor to the
+/// north, and a steel service door and a louvre to the west.
+fn back(kit: &mut Kit) {
+    let north = Face::new(PLAN[0], PLAN[1]);
+    let west = [Face::new(PLAN[1], PLAN[2]), Face::new(PLAN[3], PLAN[4])];
+    for face in std::iter::once(&north).chain(&west) {
+        let span = [1.2, face.length - 1.2];
+        for [from, to] in [[GROUND + 0.9, FIRST - 0.5], [FIRST + 0.9, ROOF_TOP - 1.4]] {
+            band(kit, face, span, [from, to]);
+        }
+    }
+    band(kit, &north, [9.0, north.length - 2.0], [0.9, 2.7]);
+    glass_doors(kit, &north, 6.0);
+    door(kit, &west[1], 6.0, 1.0, STEEL);
+    let louvre = west[1].strip([9.0, 11.4], [0.0, 0.08]);
+    kit.fine.extrude(&louvre, 0.6, 2.4, LOUVRE, LOUVRE);
+}
+
+/// A band of glass over `span` along `face`, from `from` to `to` m up, its
+/// frames flat on it every 1.5 m.
+fn band(kit: &mut Kit, face: &Face, [s0, s1]: [f64; 2], [from, to]: [f64; 2]) {
+    let f = &mut kit.fine;
+    f.extrude(&face.strip([s0, s1], [-0.03, 0.06]), from, to, GLASS, GLASS);
+    let facing = face.facing();
+    let right = dir(facing - 90.0);
+    let a = DVec2::from(face.point(s0, 0.08));
+    let u = |s: f64| (DVec2::from(face.point(s, 0.08)) - a).dot(right);
+    let bays = ((s1 - s0) / 1.5).round().max(1.0) as usize;
+    let mut lines: Vec<[[f64; 2]; 2]> = (0..=bays)
+        .map(|k| {
+            let x = u(s0 + (s1 - s0) * k as f64 / bays as f64);
+            [[x, from], [x, to]]
+        })
+        .collect();
+    lines.extend([from, to].map(|y| [[0.0, y], [u(s1), y]]));
+    f.strokes([a.x, 0.0, a.y], facing, &lines, 0.08, FRAME_INK);
 }
 
 /// A crimson-framed glass box standing `BOX` m out of `face` over `span`
