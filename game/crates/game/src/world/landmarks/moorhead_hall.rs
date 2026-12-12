@@ -25,8 +25,8 @@ pub const MOORHEAD_HALL: Landmark = Landmark {
     build,
 };
 
-/// Tan stucco, a little darker than it looks in the sun.
-const STUCCO: Finish = Finish::Paint(0xB98A5C, 0.9, 0.0);
+/// Ochre-tan stucco, greyer than it looks because the sun warms it.
+const STUCCO: Finish = Finish::Paint(0xB99680, 0.9, 0.0);
 /// The louvred sunshades.
 const LOUVRES: Finish = Finish::Slats(0xD2D4D2, 0.6, 0.2);
 /// The orange window frames.
