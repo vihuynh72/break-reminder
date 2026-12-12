@@ -10,8 +10,9 @@
 //! and colour only.
 
 use super::kit::{dir, rect, Finish, Kit, Room};
-use super::trim::{bands, mullions};
+use super::trim::{bands, curtain};
 use super::{Landmark, Replace};
+use bevy::math::DVec2;
 
 pub const ART_BUILDING: Landmark = Landmark {
     name: "Art Building",
@@ -41,6 +42,12 @@ const DOORS: Finish = Finish::Glass {
     ground: 4.0,
 };
 const FRAME: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.1);
+const FRAME_INK: Finish = Finish::Ink {
+    rgb: 0xE8E6E0,
+    under: 0x2E363A,
+    rough: 0.6,
+    metal: 0.1,
+};
 const STONE: Finish = Finish::Paint(0xCFC8BA, 0.8, 0.0);
 const PLANT: Finish = Finish::Paint(0xB8BAB6, 0.6, 0.3);
 const ROOF: Finish = Finish::Deck(6);
@@ -97,16 +104,27 @@ fn build(kit: &mut Kit) {
             LOUVRE,
         );
     }
-    // White mullions in the bands on the plaza and round the courtyard,
-    // and the courtyard door under a flat canopy.
-    for side in [
-        [[34.7, -33.4], [34.6, 31.2]],
-        [[-25.6, -33.7], [-25.6, 3.9]],
-        [[16.4, 3.9], [16.4, -33.4]],
-        [[-25.6, 3.9], [16.4, 3.9]],
+    // White frames on the bands on the plaza and round the courtyard, the
+    // panes 0.75 m wide and split by a transom, drawn on the glass; and the
+    // courtyard door under a flat canopy.
+    for (side, facing) in [
+        ([[34.7, -33.4], [34.6, 31.2]], GRID),
+        ([[-25.6, -33.7], [-25.6, 3.9]], GRID),
+        ([[16.4, 3.9], [16.4, -33.4]], GRID + 180.0),
+        ([[-25.6, 3.9], [16.4, 3.9]], GRID - 90.0),
     ] {
-        for band in BANDS {
-            mullions(&mut kit.fine, side.map(g), band, 1.5, FRAME);
+        let out = dir(facing) * 0.08;
+        let [a, b] = side.map(|q| (DVec2::from(g(q)) + out).to_array());
+        for [sill, head] in BANDS {
+            let panes = [0.75, (head - sill) / 2.0, 0.06];
+            curtain(
+                &mut kit.fine,
+                [a, b],
+                facing,
+                [sill, head, head],
+                panes,
+                FRAME_INK,
+            );
         }
     }
     let facing = GRID - 90.0;
