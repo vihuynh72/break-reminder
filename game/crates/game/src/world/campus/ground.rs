@@ -4,7 +4,7 @@
 //! each in the ground shader's photographed surfaces.
 
 use super::plan::{Cover, Stroke};
-use super::planted::DOORS;
+use super::planted::LANDINGS;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
 use bevy::math::DVec2;
@@ -105,9 +105,10 @@ pub fn build(lot: &mut Lot) {
         }
     }
     let ours = |p: DVec2| inside(std::slice::from_ref(&precinct), p);
-    // Paving by hand, and a landing of pavers before each entrance,
-    // squared to its wall.
-    let landings = DOORS
+    // Paving by hand, and a landing of pavers before each door, squared to
+    // its wall, with a walk of them out to the nearest paving where
+    // planting lies before it.
+    let landings = LANDINGS
         .iter()
         .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along));
     for (cover, middle, [length, width], along) in PAVED_BY_HAND.iter().copied().chain(landings) {
@@ -473,9 +474,9 @@ mod tests {
     fn planting_seen_from_the_air_keeps_off_paths_gates_and_doors() {
         use super::super::plan::Thing;
         let main = &PRECINCTS[0];
-        // Each landing before a door, its middle and a little in from its
-        // corners.
-        let mut clear: Vec<DVec2> = DOORS
+        // Each landing before a door and walk out to one, its middle and a
+        // little in from its corners.
+        let mut clear: Vec<DVec2> = LANDINGS
             .iter()
             .flat_map(|&(middle, [l, w], along)| {
                 let m = point(middle);

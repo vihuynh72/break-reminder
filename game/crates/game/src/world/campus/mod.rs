@@ -885,6 +885,29 @@ mod tests {
         assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
     }
 
+    /// Writes, for `planted.py --doors`, the doors the main campus's
+    /// landmarks draw at ground level: a JSON list of `[x, z, facing,
+    /// width]`, world meters and degrees. `PITSTOP_PACK=<pack>
+    /// PITSTOP_DOORS=<file> cargo test -p pitstop-game write_the_doors --
+    /// --ignored`.
+    #[test]
+    #[ignore = "needs the downtown pack, and writes a file"]
+    fn write_the_doors() {
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = Grounds::new(pack);
+        let (lo, hi) = bounds(osm::PRECINCT.iter().map(|&p| point(p)));
+        let ((x0, z0), (x1, z1)) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
+        let doors: Vec<[f64; 4]> = (x0..=x1)
+            .flat_map(|x| (z0..=z1).map(move |z| (x, z)))
+            .filter_map(|(tx, tz)| grounds.tile(tx, tz))
+            .flat_map(|tile| crate::world::landmarks::doors(&tile))
+            .map(|(p, facing, width)| [p.x, p.y, facing, width])
+            .collect();
+        println!("{} doors", doors.len());
+        let text = serde_json::to_string(&doors).unwrap();
+        std::fs::write(std::env::var("PITSTOP_DOORS").unwrap(), text).unwrap();
+    }
+
     #[test]
     fn a_thing_belongs_to_one_lot() {
         let (a, b) = (sloping(1, 0), sloping(2, 0));

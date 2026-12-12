@@ -239,6 +239,7 @@ impl Kit {
             origin,
             ground: ground.clone(),
             dropped: Vec::new(),
+            doors: Vec::new(),
         };
         Self {
             body: shapes(),
@@ -279,6 +280,10 @@ pub struct Shapes {
     /// corners 5 cm apart or less, left fewer than three corners: which
     /// shape, how long and thin, and where.
     pub(in crate::world) dropped: Vec<String>,
+    /// The doors drawn: each pair's sill middle [x, y, z] m from the
+    /// landmark's point, the bearing it faces out toward and its width, m,
+    /// so the ground before it can be laid to meet it.
+    pub(in crate::world) doors: Vec<([f64; 3], f64, f64)>,
 }
 
 impl Shapes {
@@ -954,6 +959,7 @@ impl Shapes {
         [width, height]: [f64; 2],
         [frame, glass]: [Finish; 2],
     ) {
+        self.doors.push((at, facing, width));
         let [x, y, z] = at;
         let (half, f) = (width / 2.0, 0.1);
         // Thicker than the 5 cm cleaning merges, inside the frame's 12.
@@ -1563,6 +1569,21 @@ pub(super) mod tests {
         let open: Vec<_> = edges.iter().filter(|(_, &n)| n != 0).collect();
         assert!(open.is_empty(), "{name}: edges are open: {open:?}");
         assert!(volume > 0.0, "{name}: faces in");
+    }
+
+    #[test]
+    fn doors_drawn_are_recorded_where_they_stand() {
+        let mut s = shapes();
+        assert!(s.doors.is_empty());
+        s.doors([3.0, 0.0, -2.0], 120.0, [1.8, 2.4], [PAINT, PAINT]);
+        s.doors([0.0, 4.2, 5.0], 300.0, [2.4, 2.7], [PAINT, PAINT]);
+        assert_eq!(
+            s.doors,
+            [
+                ([3.0, 0.0, -2.0], 120.0, 1.8),
+                ([0.0, 4.2, 5.0], 300.0, 2.4)
+            ]
+        );
     }
 
     #[test]
