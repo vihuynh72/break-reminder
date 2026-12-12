@@ -21,6 +21,8 @@ pub enum Kind {
     Water,
     Parking,
     Neighborhood,
+    /// One of the buildings modeled by hand.
+    Landmark,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Kind::Water => "Water",
             Kind::Parking => "Parking",
             Kind::Neighborhood => "Neighborhood",
+            Kind::Landmark => "Landmark",
         }
     }
 }
@@ -88,10 +91,13 @@ pub struct Places {
 const SAME_PLACE: f64 = 400.0;
 
 impl Places {
+    /// The places of a road graph, its neighborhoods, the named things in
+    /// its tiles, and `landmarks`, each a name and a ground point.
     pub fn build(
         graph: &RoadGraph,
         neighborhoods: &[Neighborhood],
         tiles: impl IntoIterator<Item = Tile>,
+        landmarks: &[(&str, DVec2)],
     ) -> Self {
         let mut list: Vec<Place> = Vec::new();
         let mut streets: HashMap<String, usize> = HashMap::new();
@@ -226,6 +232,25 @@ impl Places {
                 fame: 0.45,
             });
         }
+        // A building of the same name becomes the landmark.
+        for &(name, at) in landmarks {
+            let same = list
+                .iter()
+                .position(|p| p.kind == Kind::Building && p.name == name);
+            let k = same.unwrap_or_else(|| {
+                list.push(Place {
+                    words: words(name),
+                    name: name.to_string(),
+                    kind: Kind::Building,
+                    target: Target::Point(at),
+                    points: vec![at],
+                    fame: 0.0,
+                });
+                list.len() - 1
+            });
+            list[k].kind = Kind::Landmark;
+            list[k].fame = list[k].fame.max(LANDMARK_FAME);
+        }
         Places { list, crossings }
     }
 
@@ -292,7 +317,12 @@ impl Places {
             .list
             .iter()
             .enumerate()
-            .filter(|(_, p)| matches!(p.kind, Kind::Building | Kind::Park | Kind::Plaza))
+            .filter(|(_, p)| {
+                matches!(
+                    p.kind,
+                    Kind::Building | Kind::Park | Kind::Plaza | Kind::Landmark
+                )
+            })
             .map(|(k, p)| (p.nearest(from).1, k))
             .filter(|(d, _)| (NEARBY.0..NEARBY.1).contains(d))
             .collect();
@@ -310,13 +340,27 @@ impl Places {
             .filter(|(_, p)| {
                 matches!(
                     p.kind,
-                    Kind::Building | Kind::Park | Kind::Plaza | Kind::Neighborhood
+                    Kind::Building | Kind::Park | Kind::Plaza | Kind::Neighborhood | Kind::Landmark
                 ) && (FAMOUS.0..FAMOUS.1).contains(&p.nearest(from).1)
             })
             .map(|(k, p)| (p.fame, k))
             .collect();
         known.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.distinct(known.into_iter().map(|n| n.1), max)
+    }
+
+    /// The landmarks, nearest first, but for any the car is already at.
+    pub fn landmarks(&self, from: DVec2) -> Vec<usize> {
+        let mut near: Vec<(f64, usize)> = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == Kind::Landmark)
+            .map(|(k, p)| (p.nearest(from).1, k))
+            .filter(|(d, _)| *d > NEARBY.0 / 2.0)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.into_iter().map(|n| n.1).collect()
     }
 
     /// The first `max` places, each name and kind once: a long park cut
@@ -339,6 +383,8 @@ impl Places {
     }
 }
 
+/// How well known a landmark is, 0 to 1: as well as the best-known places.
+const LANDMARK_FAME: f32 = 0.9;
 /// Suggested nearby places lie this far away, m: far enough to be worth a
 /// drive, near enough for a short one.
 const NEARBY: (f64, f64) = (250.0, 2_000.0);
@@ -778,7 +824,7 @@ pub(super) mod tests {
     #[test]
     fn finds_streets_however_they_are_typed() {
         let (graph, tiles) = named_city();
-        let places = Places::build(&graph, &[], tiles);
+        let places = Places::build(&graph, &[], tiles, &[]);
         for query in [
             "n 1st st",
             "North First Street",
@@ -800,7 +846,7 @@ pub(super) mod tests {
     #[test]
     fn finds_intersections_parks_and_buildings() {
         let (graph, tiles) = named_city();
-        let places = Places::build(&graph, &[], tiles);
+        let places = Places::build(&graph, &[], tiles, &[]);
         let first = |q: &str| named(&places, q).into_iter().next().unwrap_or_default();
         assert_eq!(first("1st and santa clara"), "N 1st St & E Santa Clara St");
         assert_eq!(first("Santa Clara & First"), "N 1st St & E Santa Clara St");
@@ -821,7 +867,7 @@ pub(super) mod tests {
     #[test]
     fn suggests_nearby_and_well_known_places() {
         let (graph, tiles) = named_city();
-        let places = Places::build(&graph, &[], tiles);
+        let places = Places::build(&graph, &[], tiles, &[]);
         let names = |ks: Vec<usize>| -> Vec<&str> {
             ks.into_iter()
                 .map(|k| places.list[k].name.as_str())
@@ -837,6 +883,27 @@ pub(super) mod tests {
         // Well-known places are a short drive off: none from 5 km away.
         assert_eq!(places.famous(DVec2::new(1_500.0, 0.0), 5).len(), 3);
         assert!(places.famous(DVec2::new(5_000.0, 0.0), 5).is_empty());
+    }
+
+    #[test]
+    fn landmarks_take_over_buildings_of_their_name() {
+        let (graph, tiles) = named_city();
+        let museum = ("Children's Discovery Museum", DVec2::new(0.0, 0.0));
+        let tower = ("Tower Hall", DVec2::new(400.0, 0.0));
+        let places = Places::build(&graph, &[], tiles, &[museum, tower]);
+        let named = |name: &str| places.list.iter().filter(|p| p.name == name).count();
+        assert_eq!((named(museum.0), named(tower.0)), (1, 1));
+        // Nearest first, and not the one the car stands at.
+        let names = |from: DVec2| -> Vec<&str> {
+            let ks = places.landmarks(from);
+            ks.iter().map(|&k| places.list[k].name.as_str()).collect()
+        };
+        assert_eq!(names(DVec2::new(-400.0, 0.0)), [museum.0, tower.0]);
+        assert_eq!(names(DVec2::new(390.0, 0.0)), [museum.0]);
+        assert_eq!(
+            places.list[places.landmarks(DVec2::ZERO)[0]].kind,
+            Kind::Landmark
+        );
     }
 
     /// Prints what the real downtown pack holds and how real queries match.
@@ -862,6 +929,7 @@ pub(super) mod tests {
             Kind::Water,
             Kind::Parking,
             Kind::Neighborhood,
+            Kind::Landmark,
         ] {
             eprintln!("{:>5} {}", count(kind), kind.label());
         }
@@ -881,6 +949,7 @@ pub(super) mod tests {
         };
         eprintln!("famous: {:#?}", show(places.famous(from, 12)));
         eprintln!("nearby: {:?}", show(places.nearby(from, 5)));
+        eprintln!("landmarks: {:#?}", show(places.landmarks(from)));
         let expect = [
             ("santa clara", "Santa Clara St"),
             ("1st and santa clara", "Santa Clara St"),

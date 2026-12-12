@@ -283,6 +283,11 @@ impl Landmark {
     }
 }
 
+/// Each landmark's name and where it stands, world meters (x, z).
+pub fn sights() -> impl Iterator<Item = (&'static str, DVec2)> {
+    LANDMARKS.iter().map(|l| (l.name, l.point()))
+}
+
 /// For each building, whether a landmark stands in for it.
 pub fn replaced(buildings: &[Building]) -> Vec<bool> {
     buildings

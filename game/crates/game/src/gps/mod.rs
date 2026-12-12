@@ -50,6 +50,8 @@ const RECENT: usize = 3;
 /// red, on the map and in the world.
 pub const ROUTE: Color = Color::srgb(0.16, 0.5, 1.0);
 pub const GOAL: Color = Color::srgb(1.0, 0.32, 0.36);
+/// The landmarks' gold, on the maps and in the lists.
+pub const LANDMARK: Color = Color::srgb(1.0, 0.78, 0.26);
 
 pub struct GpsPlugin(pub Arc<dyn WorldSource>);
 
@@ -125,7 +127,8 @@ pub fn load(source: &dyn WorldSource) -> Places {
     let tiles = (a.0..=b.0)
         .flat_map(|tx| (a.1..=b.1).map(move |tz| (tx, tz)))
         .filter_map(|(tx, tz)| source.tile(tx, tz));
-    Places::build(&graph, &source.neighborhoods(), tiles)
+    let landmarks: Vec<_> = crate::world::landmarks::sights().collect();
+    Places::build(&graph, &source.neighborhoods(), tiles, &landmarks)
 }
 
 #[derive(Resource, Default)]
