@@ -7,6 +7,7 @@ pub mod demo;
 mod facade;
 mod foliage;
 mod fronts;
+mod furniture;
 mod ground;
 mod landcover;
 pub mod landmarks;
@@ -334,7 +335,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     campus::build(tile, middle, &mut add);
     BuiltTile {
         meshes,
-        props: props::Props::new(tile, graph, segments, corner),
+        props: props::Props::new(tile, graph, segments, nodes, corner),
         campus: campus::placed(tile),
         signals: signals::heads(graph, nodes, corner),
     }

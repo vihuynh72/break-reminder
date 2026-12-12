@@ -1,11 +1,12 @@
 //! What stands along a tile's streets: trees (see `trees`), parked cars
-//! (`parked`), and light poles.
+//! (`parked`), street furniture (`furniture`), and light poles.
 //!
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
 //! ones a globe. Everything shares a few meshes and materials, so Bevy
 //! draws each kind as one instanced batch, and is placed a few hundred a
 //! frame so a tile never stalls the game.
 
+use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::trees::{paint_mesh, Plant, TreeKit};
@@ -15,7 +16,7 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use pitstop_map::graph::{RoadGraph, SegId};
+use pitstop_map::graph::{NodeId, RoadGraph, SegId};
 use pitstop_map::tile::Tile;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -68,18 +69,25 @@ const ARM_REACH: f64 = 30.0;
 /// Poles shorter than this light the walk, with a globe on top.
 const WALK_LIGHT: f32 = 6.5;
 
-/// Trees, poles as (base, height), and the tracks, relative to the tile
-/// corner; parked cars in world meters.
+/// Trees and poles as (base, height), relative to the tile corner; parked
+/// cars and street furniture in world meters.
 pub struct Props {
     corner: DVec3,
     trees: Vec<Plant>,
     poles: Vec<(Vec3, f32)>,
     cars: Vec<Parked>,
+    furniture: Vec<Placed>,
 }
 
 impl Props {
-    /// The props of `tile` and of the `segments` it draws.
-    pub fn new(tile: &Tile, graph: &RoadGraph, segments: &[SegId], corner: DVec3) -> Self {
+    /// The props of `tile` and of the `segments` and `nodes` it draws.
+    pub fn new(
+        tile: &Tile,
+        graph: &RoadGraph,
+        segments: &[SegId],
+        nodes: &[NodeId],
+        corner: DVec3,
+    ) -> Self {
         Self {
             corner,
             trees: tile.trees.iter().map(|t| Plant::new(t, corner)).collect(),
@@ -89,13 +97,19 @@ impl Props {
                 .map(|l| ((l.pos - corner).as_vec3(), l.height))
                 .collect(),
             cars: parked::cars(tile, graph, segments),
+            furniture: furniture::place(tile, graph, segments, nodes),
         }
     }
 
-    /// Where the parked cars stand, in world meters on the ground plane,
-    /// with their radius, for posts the car can hit.
+    /// Where the parked cars and the sturdy street furniture stand, in
+    /// world meters on the ground plane, with their radius, for posts the
+    /// car can hit.
     pub fn posts(&self) -> Vec<(DVec2, f32)> {
-        self.cars.iter().flat_map(Parked::posts).collect()
+        self.cars
+            .iter()
+            .flat_map(Parked::posts)
+            .chain(furniture::posts(&self.furniture))
+            .collect()
     }
 
     /// Spawns under `root` once the tile's meshes exist, after this frame's
@@ -127,6 +141,12 @@ impl Props {
                 .with_rotation(Quat::from_rotation_y(car.yaw as f32));
             cars.parts(car, at, root, &mut parts);
         }
+        let furniture = FurnitureKit::get(world);
+        parts.extend(
+            self.furniture
+                .iter()
+                .map(|p| furniture.part(p, self.corner, root)),
+        );
         for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
             parts.push((
                 Mesh3d(kit.pole.clone()),
@@ -340,8 +360,8 @@ mod tests {
             })
             .collect();
         let none = RoadGraph::default();
-        let a = Props::new(&tile(trees.clone()), &none, &[], DVec3::ZERO);
-        let b = Props::new(&tile(trees.clone()), &none, &[], DVec3::ZERO);
+        let a = Props::new(&tile(trees.clone()), &none, &[], &[], DVec3::ZERO);
+        let b = Props::new(&tile(trees.clone()), &none, &[], &[], DVec3::ZERO);
         // Palms one of two shapes, conifers as recorded, broadleaf trees in
         // three shapes.
         let shapes: std::collections::HashSet<_> = a.trees.iter().map(|t| t.shape).collect();
