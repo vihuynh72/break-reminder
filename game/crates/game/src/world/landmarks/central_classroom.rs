@@ -51,6 +51,13 @@ const DOOR_GLASS: Finish = Finish::Glass {
     ground: 4.1,
 };
 const SASH: Finish = Finish::Paint(0xF2F1EC, 0.6, 0.0);
+/// The sashes' white muntins, fading into the glass where too thin to see.
+const MUNTIN: Finish = Finish::Ink {
+    rgb: 0xF2F1EC,
+    under: 0x5A646C,
+    rough: 0.6,
+    metal: 0.0,
+};
 const LOUVRES: Finish = Finish::Slats(0xEEEDE8, 0.6, 0.0);
 const SHADE: Finish = Finish::Paint(0x6E6A62, 0.9, 0.0);
 const IRON: Finish = Finish::Paint(0x24272A, 0.5, 0.4);
@@ -162,20 +169,17 @@ fn range(kit: &mut Kit) {
 }
 
 /// A tall double-hung window on each floor in the wall at `[u, v]` facing
-/// `facing`: a white frame round glass, crossed by the sashes' white
-/// meeting rail and a muntin down the middle. Each part stands a little
-/// further out than the one round it, so all of them show.
+/// `facing`: a white frame round glass, its two sashes six panes each,
+/// three across and two up, split by white muntins and a heavier meeting
+/// rail drawn on the glass.
 fn window(kit: &mut Kit, [u, v]: [f64; 2], facing: f64) {
     let f = &mut kit.fine;
     let out = dir(facing);
     let c = at(u, v);
     for sill in [0.9, 5.0] {
-        let rail = sill + 1.12;
         for (depth, [w, from, to], finish) in [
             (0.06, [1.3, sill, sill + 2.25], SASH),
             (0.08, [1.12, sill + 0.09, sill + 2.16], GLASS),
-            (0.1, [1.12, rail - 0.04, rail + 0.04], SASH),
-            (0.1, [0.07, sill + 0.09, sill + 2.16], SASH),
         ] {
             // From just inside the wall out to `depth`.
             let mid = (depth - 0.03) / 2.0;
@@ -188,6 +192,16 @@ fn window(kit: &mut Kit, [u, v]: [f64; 2], facing: f64) {
                 finish,
             );
         }
+        let (low, rail, high) = (sill + 0.09, sill + 1.12, sill + 2.16);
+        let muntins = [
+            [[-0.187, low], [-0.187, high]],
+            [[0.187, low], [0.187, high]],
+            [[-0.56, (low + rail) / 2.0], [0.56, (low + rail) / 2.0]],
+            [[-0.56, (rail + high) / 2.0], [0.56, (rail + high) / 2.0]],
+        ];
+        let p = [c[0] + out.x * 0.1, 0.0, c[1] + out.y * 0.1];
+        f.strokes(p, facing, &muntins, 0.03, MUNTIN);
+        f.strokes(p, facing, &[[[-0.56, rail], [0.56, rail]]], 0.07, MUNTIN);
     }
 }
 
@@ -314,14 +328,14 @@ fn tower(kit: &mut Kit) {
         f.upright(&bar, door(0.15), WEST, 0.06, SASH);
     }
     f.extrude(
-        &block([u[0] - 0.05, u[0]], [mv - 0.5, mv + 0.5]),
+        &block([u[0] - 0.08, u[0]], [mv - 0.5, mv + 0.5]),
         6.2,
         7.9,
         GLASS,
         GLASS,
     );
     f.extrude(
-        &block([u[0] - 0.05, u[0]], [mv - 0.3, mv + 0.3]),
+        &block([u[0] - 0.08, u[0]], [mv - 0.3, mv + 0.3]),
         9.6,
         10.3,
         TRIM,

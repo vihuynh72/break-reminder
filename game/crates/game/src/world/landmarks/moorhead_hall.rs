@@ -38,6 +38,21 @@ const GLASS: Finish = Finish::Glass {
     floor: 3.5,
     ground: 3.5,
 };
+/// The entrance's stair behind its slot of glass, the lobby behind its
+/// doors, and the doors' silver frames.
+const STAIR_GLASS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x2E373C,
+    floor: 3.5,
+    ground: 3.5,
+};
+const DOOR_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E373C,
+    floor: 3.5,
+    ground: 3.5,
+};
+const METAL: Finish = Finish::Paint(0xBFC3C5, 0.35, 0.6);
 const LETTERS: Finish = Finish::Paint(0xEDEBE4, 0.5, 0.0);
 /// The pale grey membrane of the flat roof.
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
@@ -154,8 +169,8 @@ fn ribbons(kit: &mut Kit, start: [f64; 2], end: [f64; 2], facing: f64) {
 }
 
 /// The stair block on the walk to Hugh Gillis Hall: a slot of glass in
-/// orange frames from the doors to the top floor, and the hall's name in
-/// letters beside it.
+/// orange frames over a pair of glass doors in silver ones, from the doors
+/// to the top floor, and the hall's name in letters beside it.
 fn entrance(kit: &mut Kit) {
     // Seen from the walk, the slot is right of the middle and the name left.
     let ([a0, _], [b0, _]) = STAIRS[0];
@@ -163,7 +178,9 @@ fn entrance(kit: &mut Kit) {
     let at = [a0, slot];
     let f: &mut Shapes = &mut kit.fine;
     let glass = rect([0.0, 5.0], [2.8, 10.0], 90.0);
-    f.upright(&glass, on(at, WEST, 0.0), WEST, 0.16, GLASS);
+    f.upright(&glass, on(at, WEST, 0.0), WEST, 0.16, STAIR_GLASS);
+    let [x, _, z] = on(at, WEST, 0.14);
+    f.doors([x, 0.0, z], WEST, [1.8, 2.4], [METAL, DOOR_GLASS]);
     let [x, _, z] = on(at, WEST, 0.1);
     let side = dir(WEST - 90.0) * 1.4;
     for k in 0..7 {
@@ -175,7 +192,7 @@ fn entrance(kit: &mut Kit) {
             FRAME,
         );
     }
-    for u in [-1.4, 0.0, 1.4] {
+    for u in [-1.4, 1.4] {
         let d = dir(WEST - 90.0) * u;
         f.bar(
             [x + d.x, 0.0, z + d.y],
@@ -184,6 +201,8 @@ fn entrance(kit: &mut Kit) {
             FRAME,
         );
     }
+    // Over the doors the slot is split down its middle.
+    f.bar([x, 2.6, z], [x, 10.0, z], 0.08, FRAME);
     let name = on([a0, slot + 3.9], WEST, 0.02);
     f.letters(
         [name[0], 2.8, name[2]],
