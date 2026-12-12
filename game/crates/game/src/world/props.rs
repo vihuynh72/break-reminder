@@ -213,6 +213,77 @@ pub fn place_some(
     }
 }
 
+/// While the game loads, one of each kind of prop the loaded tiles hold,
+/// and one of each other mesh that fades in and out with distance, stands
+/// just before and behind the camera, so the pipelines that draw them are
+/// made before `ready`. Otherwise each is made in the frame a first one
+/// comes into range, which on macOS freezes that frame, for seconds on a
+/// cold start: near parked cars, for instance, are often out of range of
+/// where the car starts. Skinned meshes are left to their own plugins.
+pub fn warm_up(world: &mut World, mut standing: Local<Option<Vec<Entity>>>) {
+    use crate::ipc::{READY, WORLD_LOADED};
+    use std::sync::atomic::Ordering::Relaxed;
+    if READY.load(Relaxed) {
+        for part in standing.take().unwrap_or_default() {
+            if let Ok(part) = world.get_entity_mut(part) {
+                part.despawn();
+            }
+        }
+        return;
+    }
+    if standing.is_some() || !WORLD_LOADED.load(Relaxed) {
+        return;
+    }
+    let Some(camera) = world
+        .query_filtered::<Entity, With<OriginFocus>>()
+        .iter(world)
+        .next()
+    else {
+        return;
+    };
+    let q = world.resource::<Graphics>().0;
+    // Props by mesh and material, as their kits share both; everything else
+    // by material alone, as trees' squares each have a mesh of their own.
+    let mut kinds = HashMap::new();
+    for shelves in world.query::<&Shelves>().iter(world) {
+        for shelf in &shelves.0 {
+            for (mesh, material, _) in &shelf.parts {
+                let range = shelf.band.range(q);
+                let kind = (Some(mesh.id()), material.id());
+                kinds.insert(kind, (mesh.clone(), material.clone(), range));
+            }
+        }
+    }
+    let mut fading = world.query_filtered::<(
+        &Mesh3d,
+        &MeshMaterial3d<StandardMaterial>,
+        &VisibilityRange,
+    ), Without<bevy::mesh::skinning::SkinnedMesh>>();
+    for (mesh, material, range) in fading.iter(world) {
+        if !range.is_abrupt() {
+            let kind = (None, material.id());
+            kinds.insert(kind, (mesh.clone(), material.clone(), range.clone()));
+        }
+    }
+    let mut parts = Vec::new();
+    for (mesh, material, range) in kinds.into_values() {
+        // Ahead of the main view and behind it, where the mirrors look, and
+        // a thousandth of their size: far less than a pixel, and below the
+        // dashboard's edge from the seat, should a frame of them show.
+        for z in [-6.0, 6.0] {
+            let at = Transform::from_xyz(0.0, -1.0, z).with_scale(Vec3::splat(0.001));
+            let shown = VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: range.end_margin.start.max(1.0) - 1.0..range.end_margin.end.max(1.0),
+                use_aabb: false,
+            };
+            let part = (mesh.clone(), material.clone(), at, shown, ChildOf(camera));
+            parts.push(world.spawn(part).id());
+        }
+    }
+    *standing = Some(parts);
+}
+
 /// Draws the placed parts as far as the quality level says when it changes.
 pub fn follow_quality(graphics: Res<Graphics>, mut parts: Query<(&Band, &mut VisibilityRange)>) {
     if graphics.is_changed() {
