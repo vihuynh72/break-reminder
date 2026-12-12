@@ -99,6 +99,10 @@ static RENDER_CENSUS: Mutex<Option<String>> = Mutex::new(None);
 static VIEW_NAMES: Mutex<Vec<(Entity, String)>> = Mutex::new(Vec::new());
 /// The compile counts the slow-frame line reports.
 static COMPILING: AtomicU64 = AtomicU64::new(0);
+/// The render thread's last whole frame, µs.
+static RENDER_US: AtomicU64 = AtomicU64::new(0);
+/// How long each timed frame that brought new mesh entities took, ms.
+static ARRIVALS: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
 /// Microseconds since the first stamp.
 fn now_us() -> u64 {
@@ -186,6 +190,8 @@ impl Plugin for BenchPlugin {
             (
                 (|cache: Res<PipelineCache>| {
                     RENDER_AT[9].store(now_us(), Relaxed);
+                    let at = |k: usize| RENDER_AT[k].load(Relaxed);
+                    RENDER_US.store(at(9).saturating_sub(at(0)), Relaxed);
                     COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
                     if TIMING.load(Relaxed) {
                         RENDER_FRAMES.lock().unwrap().push(stages(&RENDER_AT));
@@ -562,9 +568,12 @@ fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String 
     };
     let main = std::mem::take(&mut *MAIN_FRAMES.lock().unwrap());
     let render = std::mem::take(&mut *RENDER_FRAMES.lock().unwrap());
+    let arrivals = std::mem::take(&mut *ARRIVALS.lock().unwrap());
+    let slowest = arrivals.iter().copied().fold(0.0, f64::max);
     format!(
         "bench {}x{} drawn {}x{} {:?} {}: {n} frames, 10% {p10:.1} ms, median {median:.1} ms, \
-         95% {p95:.1} ms, 99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps\n  main: {}\n  render: {}",
+         95% {p95:.1} ms, 99% {p99:.1} ms, worst {worst:.1} ms, {:.0} fps; {} brought new mesh \
+         entities, the slowest of them {slowest:.1} ms\n  main: {}\n  render: {}",
         args.size[0],
         args.size[1],
         drawn.x,
@@ -572,6 +581,7 @@ fn summary(args: &Args, world: &World, frames: &mut [f64], span: f64) -> String 
         world.resource::<Graphics>().0,
         if args.chase { "chase" } else { "seat" },
         n as f64 / span,
+        arrivals.len(),
         medians(&MAIN_STAGES, main.iter().map(|r| r.to_vec()).collect()),
         medians(&RENDER_STAGES, render.iter().map(|r| r.to_vec()).collect()),
     )
@@ -616,14 +626,14 @@ fn watch(
         entities: spawned.iter().count() as u32,
     };
     let ms = time.delta_secs_f64() * 1000.0;
+    if TIMING.load(Relaxed) && recent[2].entities > 0 {
+        ARRIVALS.lock().unwrap().push(ms);
+    }
     if ms < SLOW || !ipc::READY.load(Relaxed) {
         return;
     }
     let p = player.now.pos;
-    let render = (RENDER_AT[9]
-        .load(Relaxed)
-        .saturating_sub(RENDER_AT[0].load(Relaxed))) as f64
-        / 1000.0;
+    let render = RENDER_US.load(Relaxed) as f64 / 1000.0;
     let arrived =
         recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
     info!(
