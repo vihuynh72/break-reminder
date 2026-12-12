@@ -30,9 +30,11 @@ pub const CLARK_HALL: Landmark = Landmark {
 
 /// Board-formed concrete, and the same in the shade of the window bays.
 /// Painted cooler than it is, as the warm sun turns it beige.
-const CONCRETE: Finish = Finish::Paint(0xA8AAAA, 0.9, 0.0);
-const LEDGE: Finish = Finish::Paint(0x96989A, 0.9, 0.0);
-const GLASS: Finish = Finish::Paint(0x1F262B, 0.15, 0.7);
+const CONCRETE: Finish = Finish::Paint(0xCACAC6, 0.9, 0.0);
+const LEDGE: Finish = Finish::Paint(0xC2C2BE, 0.9, 0.0);
+/// Glass that gives back the sky, in light aluminium frames.
+const GLASS: Finish = Finish::Paint(0x5E7384, 0.08, 0.8);
+const FRAME: Finish = Finish::Paint(0xD6D8D8, 0.4, 0.6);
 /// The soffit under the eaves.
 const ORANGE: Finish = Finish::Paint(0xCC7444, 0.8, 0.0);
 const TILE: Finish = Finish::Tile(0xC0704E);
@@ -162,9 +164,19 @@ fn windows(kit: &mut Kit) {
             };
             let glass = strip(run, across, long, out, 0.05);
             f.extrude(&glass, sill, head, GLASS, GLASS);
+            // A light frame along the head and mullions every 2.4 m.
+            let frame = strip(run, across, long, out, 0.09);
+            f.extrude(&frame, head - 0.1, head, FRAME, FRAME);
+            let bays = ((run[1] - run[0]) / 2.4).round().max(1.0) as usize;
+            for j in 0..=bays {
+                let s = run[0] + (run[1] - run[0]) * j as f64 / bays as f64;
+                let mullion = strip([s - 0.05, s + 0.05], across, long, out, 0.09);
+                f.extrude(&mullion, sill, head, FRAME, FRAME);
+            }
             if k > 0 {
+                // The concrete planter ledge each floor's glass rises from.
                 let ledge = strip(run, across, long, out, 0.7);
-                f.extrude(&ledge, y + 0.55, y + 0.9, LEDGE, LEDGE);
+                f.extrude(&ledge, y + 0.1, y + 0.9, LEDGE, LEDGE);
             }
         }
     }
