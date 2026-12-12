@@ -92,6 +92,7 @@
 
 mod administration;
 mod arena;
+mod athletics_center;
 mod bank_of_italy;
 mod business_tower;
 mod campus_village_2;
@@ -201,6 +202,7 @@ const LANDMARKS: &[Landmark] = &[
     stadium_field::STADIUM_FIELD,
     stadium_ends::SOUTH_STAND,
     stadium_ends::NORTH_END,
+    athletics_center::ATHLETICS_CENTER,
 ];
 
 pub struct Landmark {
