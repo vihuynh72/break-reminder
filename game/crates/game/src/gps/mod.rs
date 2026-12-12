@@ -1,8 +1,9 @@
 //! Navigation. `/` opens a search box over the game: type a street, a
 //! corner such as "1st and Santa Clara", a building, a park or a
 //! neighborhood, or pick a suggestion, and the quickest route there shows
-//! on the mini-map, with the next turn above it and a beam of light over the
-//! place. Leaving the route plans a new one; Command-Delete ends it.
+//! on the road ahead and on the mini-map, with the next turn over its
+//! intersection and above the map, and a beam of light over the place.
+//! Leaving the route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
@@ -10,8 +11,10 @@
 mod guide;
 mod panel;
 pub mod places;
+mod road;
 mod search;
 
+use crate::autodrive::Autodrive;
 use crate::car::{Lanes, Player};
 use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
@@ -70,6 +73,7 @@ impl Plugin for GpsPlugin {
                     search::spawn,
                     panel::spawn.after(crate::minimap::spawn),
                     beam_setup,
+                    road::spawn,
                 ),
             )
             .add_systems(PreUpdate, search::keys.after(InputSystems))
@@ -79,10 +83,13 @@ impl Plugin for GpsPlugin {
                     receive,
                     search::pick,
                     navigate,
+                    keep_autodrive,
                     search::refresh,
                     search::show,
                     panel::show,
                     beam,
+                    road::band,
+                    road::sign,
                 )
                     .chain(),
             );
@@ -439,6 +446,27 @@ fn navigate(
             nav.version += 1;
         }
     }
+}
+
+/// Keeps the self-driving car to the route.
+fn keep_autodrive(
+    nav: Res<Nav>,
+    ways: Res<RoadWays>,
+    mut auto: ResMut<Autodrive>,
+    mut seen: Local<u32>,
+) {
+    if nav.version == *seen {
+        return;
+    }
+    *seen = nav.version;
+    let legs = nav
+        .trip
+        .iter()
+        .flat_map(|t| &t.plan)
+        .flat_map(|p| &p.route.legs);
+    auto.route = legs
+        .flat_map(|l| ways.0.list[l.way as usize].lanes.iter().copied())
+        .collect();
 }
 
 /// The beam of light over the destination.

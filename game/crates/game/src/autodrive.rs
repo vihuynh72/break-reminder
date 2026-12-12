@@ -1,7 +1,8 @@
 //! A minimal driver, on with `--autodrive` and toggled with P: it steers
 //! toward a point ahead on its lane, holds the speed limit, slows for bends,
 //! keeps its distance behind traffic, stops for red lights, and shifts at
-//! moderate revs, through the same controls as the keyboard. It does not
+//! moderate revs, through the same controls as the keyboard. It turns the
+//! way the route goes where its lane can, and never changes lanes. It does not
 //! yield at stop signs or to crossing traffic it has not reached. Later it
 //! becomes the ride-along.
 
@@ -14,7 +15,7 @@ use pitstop_map::{
 };
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{gearbox::Gearbox, input, CarSpec, Controls};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::f64::consts::TAU;
 
 /// Meters of path kept ahead of the car.
@@ -47,6 +48,9 @@ pub struct Autodrive {
     dead_end: bool,
     /// Junctions with a choice planned, to vary the turns taken.
     turns: usize,
+    /// The lanes of the route, if there is one: at a junction the driver
+    /// takes a way onto them when its lane has one.
+    pub route: HashSet<LaneId>,
     /// Signal lines on the path, by the connection they open.
     lines: VecDeque<(DVec3, ConnId)>,
     /// What to stop behind, as seen at the last traffic step: a point, its
@@ -216,7 +220,12 @@ impl Autodrive {
             (self.lane, self.dead_end) = (lane, false);
         }
         while !self.dead_end && self.length() < PLAN {
-            let Some(conn) = route::next(graph, self.lane, self.turns) else {
+            let outgoing = &graph.lanes[self.lane as usize].outgoing;
+            let on_route = outgoing
+                .iter()
+                .map(|&c| &graph.connections[c as usize])
+                .find(|c| self.route.contains(&c.to));
+            let Some(conn) = on_route.or_else(|| route::next(graph, self.lane, self.turns)) else {
                 self.dead_end = true;
                 break;
             };
