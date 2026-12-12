@@ -343,6 +343,28 @@ fn zero_to_sixty() {
 }
 
 #[test]
+fn upshifts_at_full_throttle_do_not_flare() {
+    // While the clutch closes after each shift, the engine only comes down.
+    let run = full_throttle(8.0);
+    let ends =
+        (1..run.len()).filter(|&i| run[i - 1].shift_progress > 0.0 && run[i].shift_progress == 0.0);
+    let mut shifts = 0;
+    for end in ends {
+        shifts += 1;
+        for w in run[end - 1..end + 6].windows(2) {
+            assert!(
+                w[1].rpm <= w[0].rpm + 1.0,
+                "{} to {} rpm into {}",
+                w[0].rpm,
+                w[1].rpm,
+                w[1].gear
+            );
+        }
+    }
+    assert!(shifts >= 2, "{shifts} shifts");
+}
+
+#[test]
 fn top_speed() {
     let run = full_throttle(60.0);
     let top = run.iter().map(|t| t.speed).fold(0.0, f64::max);
