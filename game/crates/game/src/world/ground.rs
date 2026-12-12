@@ -125,6 +125,16 @@ pub enum Paving {
     Rings = 8,
     /// A sand court's raked sand.
     Sand = 9,
+    /// Courts and pitches with their lines: the slabs' frame from the
+    /// middle along the length, the slabs' size half the length and width.
+    Tennis = 10,
+    Basketball = 11,
+    Soccer = 12,
+    /// American football.
+    Football = 13,
+    /// A car park, its stalls in rows along its frame's length on the side
+    /// the frame starts from.
+    Lot = 14,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

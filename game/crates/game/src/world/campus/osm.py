@@ -159,8 +159,11 @@ def area_kind(tags):
     if tags.get("leisure") == "pitch":
         if tags.get("surface") == "sand":
             return "Sand"
+        marked = {"tennis": "Tennis", "basketball": "Basketball", "soccer": "Soccer", "american_football": "Football"}
+        if tags.get("sport") in marked:
+            return marked[tags["sport"]]
         hard = tags.get("surface") in ("asphalt", "concrete", "acrylic", "paved")
-        return "Court" if hard or tags.get("sport") in ("tennis", "basketball") else "Field"
+        return "Court" if hard else "Field"
     if tags.get("leisure") == "garden":
         return "Bed"
     if tags.get("landuse") == "grass" or tags.get("leisure") == "park":
@@ -172,7 +175,7 @@ def area_kind(tags):
         return SURFACES.get(tags.get("surface", ""), "Concrete")
     # Lots on the ground; garages are buildings.
     if tags.get("amenity") == "parking" and tags.get("parking", "surface") in ("surface", "street_side"):
-        return "Asphalt"
+        return "Lot"
     return None
 
 

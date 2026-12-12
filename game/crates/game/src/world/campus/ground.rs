@@ -17,7 +17,7 @@ const PATH: f64 = 0.05;
 
 fn lift(cover: Cover) -> f64 {
     match cover {
-        Cover::Lawn | Cover::Bed | Cover::Field => PLANTED,
+        Cover::Lawn | Cover::Bed | Cover::Field | Cover::Soccer | Cover::Football => PLANTED,
         _ => PAVED,
     }
 }
@@ -45,10 +45,7 @@ pub fn build(lot: &mut Lot) {
         match area.cover {
             Cover::Fountain => fountain(lot, &outline),
             Cover::Pool => pool(lot, &outline),
-            cover => {
-                let finish = finish(cover, bearing(&outline), outline[0], None);
-                lot.lay(&outline, lift(cover), finish);
-            }
+            cover => lot.lay(&outline, lift(cover), laid(cover, &outline)),
         }
     }
     for line in plan.lines.iter().filter(|l| l.stroke == Stroke::Path) {
@@ -90,6 +87,11 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
         Cover::Bed => (Paving::Bed, [0.0; 2]),
         Cover::Sand => (Paving::Sand, [0.0; 2]),
         Cover::Court => (Paving::Court, [0.0; 2]),
+        Cover::Tennis => (Paving::Tennis, [0.0; 2]),
+        Cover::Basketball => (Paving::Basketball, [0.0; 2]),
+        Cover::Soccer => (Paving::Soccer, [0.0; 2]),
+        Cover::Football => (Paving::Football, [0.0; 2]),
+        Cover::Lot => (Paving::Lot, [0.0; 2]),
         Cover::Pool => (Paving::Water, [0.0; 2]),
         Cover::Fountain => (Paving::Rings, [0.6, 0.3]),
     };
@@ -101,14 +103,48 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
     }
 }
 
-/// The bearing of an outline's longest side, in degrees clockwise from north.
-fn bearing(outline: &[DVec2]) -> f64 {
+/// How an area of `cover` is finished, laid along its longest side: a
+/// court or pitch from its middle, its slabs' size half its length and
+/// width, for the lines the shader paints on it; anything else from that
+/// side, along which a car park's stalls run.
+fn laid(cover: Cover, outline: &[DVec2]) -> Finish {
+    let (from, along) = longest(outline);
+    let bearing = along.x.atan2(-along.y).to_degrees();
+    if !matches!(
+        cover,
+        Cover::Tennis | Cover::Basketball | Cover::Soccer | Cover::Football
+    ) {
+        return finish(cover, bearing, from, None);
+    }
+    let across = along.perp();
+    let (lo, hi) = outline.iter().fold(
+        (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)),
+        |(lo, hi), &p| {
+            let q = DVec2::new((p - from).dot(along), (p - from).dot(across));
+            (lo.min(q), hi.max(q))
+        },
+    );
+    let middle = from + along * (lo.x + hi.x) / 2.0 + across * (lo.y + hi.y) / 2.0;
+    let half = (hi - lo) / 2.0;
+    Finish {
+        size: [half.x, half.y],
+        ..finish(cover, bearing, middle, None)
+    }
+}
+
+/// Where an outline's longest side starts, and which way it runs.
+fn longest(outline: &[DVec2]) -> (DVec2, DVec2) {
     let n = outline.len();
     let (a, b) = (0..n)
         .map(|k| (outline[k], outline[(k + 1) % n]))
         .max_by(|(a, b), (c, d)| a.distance(*b).total_cmp(&c.distance(*d)))
         .unwrap_or((DVec2::ZERO, DVec2::Y));
-    let d = b - a;
+    (a, (b - a).normalize_or(DVec2::Y))
+}
+
+/// The bearing of an outline's longest side, in degrees clockwise from north.
+fn bearing(outline: &[DVec2]) -> f64 {
+    let d = longest(outline).1;
     d.x.atan2(-d.y).to_degrees()
 }
 
