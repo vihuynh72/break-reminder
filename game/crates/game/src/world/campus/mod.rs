@@ -186,6 +186,7 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
             .get_or_init(|| {
                 let mut graph = (*self.map.graph()).clone();
                 graph.driveways = entrances::driveways(&graph);
+                ground::read_walks(&graph);
                 Arc::new(graph)
             })
             .clone()

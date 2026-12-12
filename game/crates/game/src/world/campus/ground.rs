@@ -8,7 +8,7 @@ use super::planted::LANDINGS;
 use super::plants::Kind;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use pitstop_map::tile::inside;
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
@@ -41,6 +41,49 @@ fn lift(cover: Cover) -> f64 {
 
 /// A sports complex's grounds lie under its courts and pitches.
 const GROUNDS: f64 = 0.025;
+/// The width of the header band behind the street's walks, m.
+const HEADER: f64 = 0.3;
+
+/// The backs of the street walks on the paved grounds' side: each piece's
+/// two ends and the way away from the street, read with the streets.
+static WALK_BACKS: OnceLock<Vec<(DVec2, DVec2, DVec2)>> = OnceLock::new();
+
+/// Reads from `graph` the backs of the street walks that face the main
+/// campus's paved grounds, for the header band behind them.
+pub fn read_walks(graph: &pitstop_map::graph::RoadGraph) {
+    WALK_BACKS.get_or_init(|| {
+        let plan = &PRECINCTS[0];
+        let ring = vec![plan.outline.iter().map(|&p| point(p)).collect::<Vec<_>>()];
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        let (lo, hi) = super::bounds(ring[0].iter().copied());
+        let streets: Vec<u32> = (0..graph.segments.len() as u32)
+            .filter(|&k| {
+                let line = &graph.segments[k as usize].centerline;
+                line.iter().any(|&p| {
+                    let p = flat(p);
+                    p.cmpge(lo - 40.0).all() && p.cmple(hi + 40.0).all()
+                })
+            })
+            .collect();
+        let mut backs = Vec::new();
+        for walk in pitstop_map::street::walks(graph, &streets, &[]) {
+            let back = |j: usize| {
+                let (p, r) = walk.stations[j];
+                (
+                    flat(p + r * walk.side * walk.across[j][2]),
+                    flat(r * walk.side).normalize_or_zero(),
+                )
+            };
+            for k in 0..walk.stations.len().saturating_sub(1) {
+                let ((a, out), (b, _)) = (back(k), back(k + 1));
+                if walk.kept(k) && inside(&ring, a + out) && inside(&ring, b + out) {
+                    backs.push((a, b, out));
+                }
+            }
+        }
+        backs
+    });
+}
 
 /// Paved areas placed by hand, measured on the aerial imagery: what
 /// OpenStreetMap does not map.
@@ -61,6 +104,18 @@ pub fn build(lot: &mut Lot) {
     );
     if plan.base.is_some() {
         lot.lay(&precinct, BASE, paving);
+        // A header band behind the street's walk where the grounds' paving
+        // meets it, a tooled joint either side, so the two concretes meet
+        // at a line.
+        for &(a, b, out) in WALK_BACKS.get().map_or(&[][..], Vec::as_slice) {
+            let band = [a, b, b + out * HEADER, a + out * HEADER];
+            let along = (b - a).x.atan2(-(b - a).y).to_degrees();
+            lot.lay(
+                &band,
+                BASE + 0.001,
+                finish(Cover::Concrete, along, a, Some(HEADER)),
+            );
+        }
     }
     // Planted ground seen from the air, between the grounds' paving and
     // the plan's own areas; the grounds' paving where it shows through.
@@ -596,6 +651,27 @@ mod tests {
             .collect();
         assert!(inside.is_empty(), "{inside:?}");
         assert!(south.base.is_none());
+    }
+
+    /// On the map at `PITSTOP_PACK`, the header band runs behind the walks
+    /// of the streets round the main campus, on the grounds' side of them.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn the_header_runs_behind_the_walks_round_the_grounds() {
+        use crate::world::WorldSource;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        super::super::Grounds::new(pack).graph();
+        let backs = WALK_BACKS.get().expect("read with the streets");
+        let length: f64 = backs.iter().map(|(a, b, _)| a.distance(*b)).sum();
+        println!("{} pieces of header, {length:.0} m", backs.len());
+        // Most of the 2.4 km round the grounds, less the mouths and corners.
+        assert!(length > 1500.0, "{length}");
+        let ring = vec![PRECINCTS[0]
+            .outline
+            .iter()
+            .map(|&p| point(p))
+            .collect::<Vec<_>>()];
+        assert!(backs.iter().all(|&(a, _, out)| inside(&ring, a + out)));
     }
 
     #[test]
