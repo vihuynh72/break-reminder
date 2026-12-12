@@ -51,6 +51,7 @@ pub struct PeoplePlugin;
 impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
         let (most, riders, radius) = budget(app.world().resource::<crate::Args>().quality);
+        let graph = app.world().resource::<crate::world::Roads>().0.clone();
         let cfg = Config {
             most,
             riders,
@@ -58,7 +59,7 @@ impl Plugin for PeoplePlugin {
             seed: 11,
         };
         app.insert_resource(People {
-            crowd: Crowd::new(places::walkways(), places::seats(), cfg),
+            crowd: Crowd::new(places::walkways(&graph), places::seats(), cfg),
             warm: false,
             drawn: HashMap::new(),
             stamp: 0,

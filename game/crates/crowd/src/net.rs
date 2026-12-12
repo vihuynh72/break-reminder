@@ -120,8 +120,17 @@ impl Walkways {
         for &n in &self.ends {
             let p = self.nodes[n as usize];
             let sides = (0..edge.len()).map(|k| (edge[k], edge[(k + 1) % edge.len()]));
-            let near = sides.filter(|&(a, b)| touch(p, a, b).is_some());
-            self.streets[n as usize] = near.map(|(a, b)| (b - a).normalize()).next();
+            let mut near = sides.filter(|&(a, b)| touch(p, a, b).is_some());
+            self.streets[n as usize] = match near.next() {
+                Some((a, b)) => Some((b - a).normalize()),
+                // A walk outside the grounds that ends goes on along its
+                // street, beyond what is drawn of it.
+                None if !inside(edge, p) => {
+                    let (_, m) = self.next[n as usize][0];
+                    Some((p - self.nodes[m as usize]).normalize_or_zero())
+                }
+                None => None,
+            };
         }
         self
     }
@@ -213,6 +222,18 @@ fn crossing(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<(f64, f64)> {
     (t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0).then_some((t, u))
 }
 
+/// Whether `p` lies inside the polygon `ring`.
+fn inside(ring: &[DVec2], p: DVec2) -> bool {
+    let mut odd = false;
+    for (k, &a) in ring.iter().enumerate() {
+        let b = ring[(k + 1) % ring.len()];
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 /// The share of the way from `a` to `b` nearest `p`, if `p` lies on it.
 fn touch(p: DVec2, a: DVec2, b: DVec2) -> Option<f64> {
     let d = b - a;
@@ -263,6 +284,17 @@ mod tests {
         assert_eq!(points.len(), 4, "{points:?}");
         assert!(points[1].distance(DVec2::new(6.0, 0.0)) < 0.3);
         assert!(points[2].distance(DVec2::ZERO) < 1e-9);
+    }
+
+    #[test]
+    fn a_walk_ending_outside_the_grounds_goes_on_along_its_street() {
+        let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+        let net = Walkways::new(&[way(&[(0.0, 0.0), (20.0, 0.0)], 1.0)])
+            .with_streets(&square.map(|(x, z)| DVec2::new(x, z)));
+        let street = |x| net.streets[net.nearest(DVec2::new(x, 0.0)).unwrap() as usize];
+        // Inside, a door; outside, on east along the street.
+        assert_eq!(street(0.0), None);
+        assert_eq!(street(20.0), Some(DVec2::X));
     }
 
     #[test]
