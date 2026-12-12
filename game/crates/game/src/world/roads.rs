@@ -25,6 +25,11 @@ const FOOTING: f64 = 1.0;
 const NO_LANE: f32 = 99.0;
 /// How deep a bridge's deck reaches below its road.
 const DECK: f64 = 1.2;
+/// A bridge parapet's height above the road and its thickness, m.
+const PARAPET: (f64, f64) = (0.85, 0.3);
+/// Meters between a bridge's piers at most, and a pier's side.
+const PIER_EVERY: f64 = 24.0;
+const PIER: f64 = 1.4;
 
 /// Adds the streets that start in a tile and its intersections to
 /// `geometry`, and the decks of its bridges to `decks`.
@@ -135,36 +140,117 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
 }
 
 /// A bridge's deck below its road: its two sides and its underside, so the
-/// road over a street is a slab and not a strip seen only from above.
+/// road over a street is a slab and not a strip seen only from above, and
+/// a concrete parapet along each edge.
 fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f64) {
+    let (height, thick) = PARAPET;
+    let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
     let mut along = 0.0;
     for w in stations.windows(2) {
         let ((p, r), (q, s)) = (w[0], w[1]);
         let next = along + (q - p).with_y(0.0).length();
-        let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
         let at = |o: DVec3, right: DVec3, x: f64, y: f64| o + right * x + DVec3::Y * y;
-        for side in [-1.0, 1.0] {
+        // Each face from x0, y0 to x1, y1 across, with the way it faces.
+        let mut slab = |x0: f64, y0: f64, x1: f64, y1: f64, toward: DVec3| {
             let corners = [
-                (at(p, r, side * edge, LIFT), along),
-                (at(q, s, side * edge, LIFT), next),
-                (at(q, s, side * edge, -DECK), next),
-                (at(p, r, side * edge, -DECK), along),
+                (at(p, r, x0, y0), along),
+                (at(q, s, x0, y0), next),
+                (at(q, s, x1, y1), next),
+                (at(p, r, x1, y1), along),
             ];
             face(
                 geometry,
                 corners.map(|(c, a)| (c, Vec2::new(0.0, a as f32), color)),
-                r * side,
+                toward,
             );
+        };
+        for side in [-1.0, 1.0] {
+            let (outer, inner) = (side * edge, side * (edge - thick));
+            slab(outer, LIFT + height, outer, -DECK, r * side);
+            slab(inner, LIFT, inner, LIFT + height, -r * side);
+            slab(inner, LIFT + height, outer, LIFT + height, DVec3::Y);
         }
-        let under = [
-            at(p, r, -edge, -DECK),
-            at(q, s, -edge, -DECK),
-            at(q, s, edge, -DECK),
-            at(p, r, edge, -DECK),
-        ];
-        face(geometry, under.map(|c| (c, Vec2::ZERO, color)), -DVec3::Y);
+        slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
         along = next;
     }
+}
+
+/// Piers under the bridges among `segments`, every `PIER_EVERY` meters
+/// where the deck stands well clear of the `ground` (its height at x, z)
+/// and no road runs below: one under a narrow deck, a pair under a wide
+/// one, reaching a meter into the ground.
+pub fn piers(
+    geometry: &mut Geometry,
+    graph: &RoadGraph,
+    segments: &[SegId],
+    ground: impl Fn(f64, f64) -> f64,
+) {
+    for &id in segments {
+        let segment = &graph.segments[id as usize];
+        let line = &segment.centerline;
+        let (len, half) = (length(line), f64::from(segment.width) / 2.0);
+        if !segment.bridge || len < PIER_EVERY {
+            continue;
+        }
+        let n = (len / PIER_EVERY).floor();
+        let color = ground::road(Surface::Deck, 0, age(u64::from(id)), 0.0, 0.0);
+        for k in 0..n as usize {
+            let (p, right) = at(line, (k as f64 + 0.5) * len / n);
+            let across: &[f64] = if half < 5.0 {
+                &[0.0]
+            } else {
+                &[-(half - 2.5), half - 2.5]
+            };
+            for &x in across {
+                let c = p + right * x;
+                let floor = ground(c.x, c.z);
+                if c.y - DECK - floor < 2.0 || under_road(graph, c) {
+                    continue;
+                }
+                let ahead = DVec3::new(right.z, 0.0, -right.x);
+                let corner = |a: f64, b: f64| c + ahead * a * PIER / 2.0 + right * b * PIER / 2.0;
+                let sides = [
+                    (1.0, -1.0, 1.0, 1.0),
+                    (1.0, 1.0, -1.0, 1.0),
+                    (-1.0, 1.0, -1.0, -1.0),
+                    (-1.0, -1.0, 1.0, -1.0),
+                ];
+                for (a0, b0, a1, b1) in sides {
+                    let (u, v) = (corner(a0, b0), corner(a1, b1));
+                    let out = ((u + v) / 2.0 - c).with_y(0.0);
+                    let quad = [
+                        (u.with_y(c.y - DECK), 0.0),
+                        (v.with_y(c.y - DECK), PIER),
+                        (v.with_y(floor - 1.0), PIER),
+                        (u.with_y(floor - 1.0), 0.0),
+                    ];
+                    face(
+                        geometry,
+                        quad.map(|(q, s)| (q, Vec2::new(0.0, s as f32), color)),
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether a road at ground level or an intersection lies under `p`.
+fn under_road(graph: &RoadGraph, p: DVec3) -> bool {
+    let flat = |q: DVec3| DVec2::new(q.x, q.z);
+    let lower = |y: f64| y < p.y - 2.0;
+    graph
+        .nodes
+        .iter()
+        .any(|n| lower(n.pos.y) && flat(n.pos).distance(flat(p)) < 15.0)
+        || graph.segments.iter().filter(|s| !s.bridge).any(|s| {
+            let clear = f64::from(s.width) / 2.0 + 1.5;
+            s.centerline.windows(2).any(|w| {
+                let (a, d) = (flat(w[0]), flat(w[1]) - flat(w[0]));
+                let t = ((flat(p) - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                lower(w[0].y) && (a + d * t).distance(flat(p)) < clear
+            })
+        })
 }
 
 /// The walks, each piece between two cross-sections: the curb's face, a
@@ -427,10 +513,26 @@ mod tests {
                 (lo.min(p.y), hi.max(p.y))
             });
         assert!(decks.normals.iter().any(|n| n[1] < -0.99), "no underside");
+        let top = decks
+            .positions
+            .iter()
+            .map(|p| f64::from(p[1]))
+            .fold(f64::MIN, f64::max);
+        assert!(
+            (top - hi - LIFT - PARAPET.0).abs() < 1e-3,
+            "parapets {top} high"
+        );
+        // Piers reach the ground far below, but not where the deck is low.
+        let mut under = Geometry::new(DVec3::ZERO);
+        piers(&mut under, &graph, &[0], |_, _| lo - 20.0);
+        assert!(under.positions.iter().any(|p| f64::from(p[1]) < lo - 20.0));
+        let mut none = Geometry::new(DVec3::ZERO);
+        piers(&mut none, &graph, &[0], |_, _| lo - 2.0);
+        assert!(none.positions.is_empty());
         for p in &decks.positions {
             let y = f64::from(p[1]);
             assert!(
-                y >= lo - DECK - 1e-3 && y <= hi + LIFT + 1e-3,
+                y >= lo - DECK - 1e-3 && y <= hi + LIFT + PARAPET.0 + 1e-3,
                 "a deck at {y}"
             );
         }
