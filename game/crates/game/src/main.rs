@@ -11,8 +11,9 @@
 //! <seconds>` takes the screenshot that long after `ready` instead of 4 s.
 //! `--quality low|medium|high` draws at that cost until the app says otherwise.
 //! `--size <width>x<height>[@<scale>]` sizes the window, or the picture drawn
-//! off screen, in pixels; 1920x1080 by default. Off screen, the scale is
-//! the pixels per point of the screen it stands for, by default this Mac's. `--bench <seconds>` drives itself
+//! off screen, in pixels; 1920x1080 by default, and for `--bench` the main
+//! display's. Off screen, the scale is the pixels per point of the screen it
+//! stands for, by default this Mac's. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
 //! `--goto <query>` and `--search <query>`: see `gps`. `--shots <folder>
 //! --every <seconds>`: see `film`.
@@ -79,11 +80,17 @@ pub struct Args {
 }
 
 impl Args {
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+    /// The flags in `args`; a timing given no `--size` stands for `display`,
+    /// the main display's pixels and pixels per point, when it is known.
+    fn parse(
+        mut args: impl Iterator<Item = String>,
+        display: impl FnOnce() -> Option<([u32; 2], f32)>,
+    ) -> Result<Self, String> {
         let mut parsed = Args {
             size: [1920, 1080],
             ..default()
         };
+        let mut sized = false;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
@@ -117,6 +124,7 @@ impl Args {
                         .map_err(|_| "--quality needs low, medium or high")?;
                 }
                 "--size" => {
+                    sized = true;
                     let arg = args.next().unwrap_or_default();
                     let (size, scale) = arg
                         .split_once('@')
@@ -160,6 +168,11 @@ impl Args {
                 other => return Err(format!("unknown flag {other}")),
             }
         }
+        if parsed.bench.is_some() && !sized {
+            if let Some((size, scale)) = display() {
+                (parsed.size, parsed.scale) = (size, Some(scale));
+            }
+        }
         Ok(parsed)
     }
 
@@ -175,7 +188,8 @@ fn main() -> AppExit {
         std::process::exit(2);
     }
     startup::mark("main");
-    let args = Args::parse(std::env::args().skip(1)).unwrap_or_else(|err| fail(err));
+    let args =
+        Args::parse(std::env::args().skip(1), bench::main_display).unwrap_or_else(|err| fail(err));
     let (quality, offscreen) = (args.quality, args.offscreen());
     let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
     // Runs drawn off screen keep the window out of sight and must not be
@@ -310,7 +324,7 @@ mod tests {
 
     #[test]
     fn parses_flags() {
-        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from));
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from), || None);
         let parsed =
             args("--hidden --screenshot /tmp/a.png --at 1,2.5,-3,90,-10 --pack /tmp/p").unwrap();
         assert!(parsed.hidden && !parsed.fly && !parsed.autodrive);
@@ -346,6 +360,14 @@ mod tests {
         assert_eq!(args("--size 3024x1964").unwrap().scale, None);
         assert!(args("--size 1920x1080@").is_err() && args("--size 1920x1080@0").is_err());
         assert!(args("--bench").is_err());
+        // A timing stands for the main display unless sized.
+        let display = || Some(([3024, 1964], 2.0));
+        let timed = |s: &str| Args::parse(s.split_whitespace().map(String::from), display);
+        let parsed = timed("--bench 12").unwrap();
+        assert_eq!((parsed.size, parsed.scale), ([3024, 1964], Some(2.0)));
+        let parsed = timed("--bench 12 --size 1512x982@2").unwrap();
+        assert_eq!((parsed.size, parsed.scale), ([1512, 982], Some(2.0)));
+        assert_eq!(timed("--screenshot /tmp/a.png").unwrap().size, [1920, 1080]);
         let parsed = args("--goto japantown --search park --size 3024x1964").unwrap();
         assert_eq!(parsed.goto.as_deref(), Some("japantown"));
         assert_eq!(parsed.search.as_deref(), Some("park"));
