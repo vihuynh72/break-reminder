@@ -4,6 +4,7 @@
 //! them share a few meshes and materials, so Bevy draws each kind as one
 //! instanced batch.
 
+use super::foliage;
 use super::props::{frustum, shown, Part};
 use super::roads::hash;
 use bevy::{math::DVec3, mesh::VertexAttributeValues, prelude::*};
@@ -91,12 +92,11 @@ impl Plant {
         }
     }
 
-    /// The tree's trunk and crown, or a palm's head, under `root`; `bark`
-    /// and `leaves` are the palette's.
+    /// The tree's trunk and crown, or a palm's head, under `root`;
+    /// `leaves` are the palette's.
     pub fn parts(
         &self,
         kit: &TreeKit,
-        bark: &Handle<StandardMaterial>,
         leaves: &Handle<StandardMaterial>,
         root: Entity,
         parts: &mut Vec<Part>,
@@ -124,7 +124,7 @@ impl Plant {
             }
             shape => (
                 &kit.trunk,
-                bark,
+                &kit.bark,
                 &kit.crowns[shape as usize],
                 Vec3::new(tree.crown, crown_h, tree.crown),
             ),
@@ -163,7 +163,9 @@ impl Plant {
 /// first use.
 #[derive(Resource, Clone)]
 pub struct TreeKit {
+    /// Flared at the foot, with bark.
     trunk: Handle<Mesh>,
+    bark: Handle<StandardMaterial>,
     /// One per shape before `Shape::Palm`.
     crowns: [Handle<Mesh>; 4],
     palm_trunk: Handle<Mesh>,
@@ -178,8 +180,21 @@ impl TreeKit {
         if let Some(kit) = world.get_resource::<TreeKit>() {
             return kit.clone();
         }
+        let bark_image = world
+            .resource_mut::<Assets<Image>>()
+            .add(foliage::textures().bark);
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let trunk = meshes.add(frustum(0.5, 0.32, Color::WHITE));
+        let bole = meshes.add(trunk(
+            &[
+                (0.0, 1.6),
+                (0.03, 1.3),
+                (0.08, 1.12),
+                (0.2, 1.02),
+                (0.6, 0.92),
+                (1.0, 0.8),
+            ],
+            4.0,
+        ));
         let crowns = [
             Shape::Round,
             Shape::Upright,
@@ -190,6 +205,12 @@ impl TreeKit {
         let palm_trunk = meshes.add(frustum(0.5, 0.42, Color::WHITE));
         let palm_crown = meshes.add(palm());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let bark = materials.add(StandardMaterial {
+            base_color_texture: Some(bark_image),
+            perceptual_roughness: 0.9,
+            reflectance: 0.25,
+            ..default()
+        });
         let mut matte = |color: Color, roughness: f32| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -206,7 +227,8 @@ impl TreeKit {
         ]
         .map(|(r, g, b)| matte(Color::srgb(r, g, b), 0.85));
         let kit = TreeKit {
-            trunk,
+            trunk: bole,
+            bark,
             crowns,
             palm_trunk,
             palm_crown,
@@ -216,6 +238,68 @@ impl TreeKit {
         world.insert_resource(kit.clone());
         kit
     }
+}
+
+/// Triangles with every attribute a tree's materials read.
+#[derive(Default)]
+struct Build {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl Build {
+    fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2], shade: f32) -> u32 {
+        self.positions.push(p.to_array());
+        self.normals.push(n.normalize_or(Vec3::Y).to_array());
+        self.uvs.push(uv);
+        let s = Color::linear_rgb(shade, shade, shade)
+            .to_linear()
+            .to_f32_array();
+        self.colors.push(s);
+        self.positions.len() as u32 - 1
+    }
+
+    fn mesh(self) -> Mesh {
+        Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_indices(bevy::mesh::Indices::U32(self.indices))
+    }
+}
+
+/// A trunk one meter wide and tall standing on the origin, as rings of
+/// (height, width), its bark repeating `repeat` times up it and twice round.
+fn trunk(rings: &[(f32, f32)], repeat: f32) -> Mesh {
+    const SIDES: u32 = 8;
+    let mut b = Build::default();
+    for &(y, w) in rings {
+        for k in 0..=SIDES {
+            let a = (k % SIDES) as f32 / SIDES as f32 * TAU;
+            // Buttresses at the foot: some sides flare further than others.
+            let foot = 1.0 + (1.0 - y / 0.1).max(0.0) * 0.25 * (3.0 * a).cos();
+            let out = Vec3::new(a.cos(), 0.0, a.sin());
+            let p = out * 0.5 * w * foot + Vec3::Y * y;
+            let shade = 0.8 + 0.2 * y.min(1.0);
+            b.vertex(p, out, [2.0 * k as f32 / SIDES as f32, -repeat * y], shade);
+        }
+    }
+    let ring = SIDES + 1;
+    for j in 0..rings.len() as u32 - 1 {
+        for k in 0..SIDES {
+            let a = j * ring + k;
+            b.indices
+                .extend([a, a + ring, a + 1, a + 1, a + ring, a + ring + 1]);
+        }
+    }
+    b.mesh()
 }
 
 /// A crown of leaf clumps, one meter wide and tall, standing on the origin,
