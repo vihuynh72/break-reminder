@@ -79,6 +79,7 @@ mod plants;
 mod south;
 mod steps;
 
+pub use fences::chain_link;
 pub use objects::{placed, spawn, Placed};
 
 use super::ground::Paving;
@@ -208,6 +209,7 @@ pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
     if let Some(lot) = Lot::run(tile, Want::Meshes(middle)) {
         add(Part::Campus, lot.ground);
         add(Part::Detail, lot.detail);
+        add(Part::Mesh, lot.mesh);
     }
 }
 
@@ -253,6 +255,8 @@ pub struct Lot<'a> {
     precinct: &'static Precinct,
     ground: Geometry,
     detail: Geometry,
+    /// The chain link of fences, seen through.
+    mesh: Geometry,
     outlines: Vec<Vec<DVec2>>,
     posts: Vec<(DVec2, f64)>,
     trees: Vec<Tree>,
@@ -281,6 +285,7 @@ impl<'a> Lot<'a> {
                 precinct,
                 ground: Geometry::new(middle),
                 detail: Geometry::new(middle),
+                mesh: Geometry::new(middle),
                 outlines: Vec::new(),
                 posts: Vec::new(),
                 trees: Vec::new(),
@@ -628,6 +633,7 @@ mod tests {
             precinct: &PRECINCTS[0],
             ground: Geometry::new(DVec3::ZERO),
             detail: Geometry::new(DVec3::ZERO),
+            mesh: Geometry::new(DVec3::ZERO),
             outlines: Vec::new(),
             posts: Vec::new(),
             trees: Vec::new(),
