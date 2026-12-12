@@ -283,35 +283,97 @@ fn missed_shift_with_manual_clutch() {
     assert_eq!(car.telemetry().gear, 3);
 }
 
-/// A square-edged step `h` m high along x = `at`, nothing rounding it off.
+/// A step `h` m high along x = `at`, square-edged, or felt through a ball of
+/// radius `round` as the map's curbs are.
 struct Curb {
     at: f64,
     h: f64,
+    round: f64,
 }
 
 impl Ground for Curb {
     fn contact(&self, x: f64, _: f64, _: f64) -> Option<Contact> {
+        let d = self.at - x;
+        let (height, normal) = if d <= 0.0 {
+            (self.h, DVec3::Y)
+        } else if d >= self.round {
+            (0.0, DVec3::Y)
+        } else {
+            // The ball's center rides the edge: up and toward the curb.
+            let up = (self.round * self.round - d * d).sqrt();
+            let h = (self.h - self.round + up).max(0.0);
+            (h, DVec3::new(-d, up, 0.0).normalize())
+        };
         Some(Contact {
-            height: if x >= self.at { self.h } else { 0.0 },
-            normal: DVec3::Y,
+            height,
+            normal,
             surface: Surface::Asphalt,
         })
     }
 }
 
+/// Slides the car into a curb `cases` ways below 20 m/s, broadside and
+/// at an angle, spinning or not, square-edged and rounded, 15 to 30 cm
+/// high, in third and then braking, and returns each case that ends up on
+/// its side or roof, with how far over it went, degrees.
+fn curb_cases(cases: u32) -> Vec<(u32, f64)> {
+    let mut over = Vec::new();
+    for k in 0..cases {
+        let f = f64::from(k);
+        let yaw = (f % 8.0) * std::f64::consts::FRAC_PI_4;
+        let speed = 1.0 + (f % 5.0) * 4.5;
+        let along = (f % 3.0) - 1.0;
+        let curb = Curb {
+            at: 1.5 + (f % 4.0) * 0.4,
+            h: [0.15, 0.19, 0.3][k as usize % 3],
+            round: if k % 6 < 3 { 0.32 } else { 0.0 },
+        };
+        let mut car = Car::new(coupe90(), DVec3::ZERO, yaw);
+        car.body.vel = DVec3::new(speed, 0.0, -0.3 * along * speed);
+        car.body.spin = DVec3::new(0.0, (f % 7.0 - 3.0) * 0.6, 0.0);
+        car.drivetrain.gearbox.begin(3);
+        let mut most = 0.0_f64;
+        for i in 0..240 {
+            let c = Controls {
+                brake: if i > 30 { 1.0 } else { 0.0 },
+                ..Default::default()
+            };
+            car.step(DT, &c, &Assists::default(), &curb);
+            let up = (car.body.rot * DVec3::Y).y.clamp(-1.0, 1.0);
+            most = most.max(up.acos().to_degrees());
+        }
+        if most > 60.0 {
+            over.push((k, most));
+        }
+    }
+    over
+}
+
+#[test]
+fn clipping_a_curb_in_town_never_puts_the_car_on_its_roof() {
+    // Without the helper that keeps the car upright, 63 of these ended on
+    // their side or roof.
+    let over = curb_cases(400);
+    assert!(over.is_empty(), "{} of 400 over: {over:?}", over.len());
+}
+
 #[test]
 fn tripping_over_a_curb_never_throws_the_car() {
     // Broadside into a curb at up to 13 m/s, spinning, in third and then
-    // braking, as after a hit that turns the car: it trips and rolls, and on
-    // its side and on its roof its wheels hold up nothing. Once the struts
-    // lay flat enough to read the ground meters away, a step threw the car
-    // at hundreds of m/s and the drivetrain met a NaN.
+    // braking, as after a hit that turns the car: it trips. Once it rolled
+    // far enough for the struts to lie flat and read the ground meters
+    // away, a step threw the car at hundreds of m/s and the drivetrain met
+    // a NaN.
     for (speed, h, spin) in [(13.0, 0.15, 0.6), (10.0, 0.3, -1.2), (7.0, 0.3, 0.0)] {
         let mut car = Car::new(coupe90(), DVec3::ZERO, std::f64::consts::PI);
         car.body.vel = DVec3::new(speed, 0.0, -0.3 * speed);
         car.body.spin = DVec3::new(0.0, spin, 0.0);
         car.drivetrain.gearbox.begin(3);
-        let curb = Curb { at: 1.5, h };
+        let curb = Curb {
+            at: 1.5,
+            h,
+            round: 0.0,
+        };
         let mut last = speed;
         for i in 0..240 {
             let c = Controls {

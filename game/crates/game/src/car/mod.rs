@@ -28,9 +28,9 @@ use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::{collide, coupe90, Assists, Car, CarSpec, Controls, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
 
-/// Seconds with no wheel on the ground before the car goes back on a lane:
-/// off the map, under the ground or not upright, and upright over ground,
-/// as when thrown by a curb.
+/// Seconds with no wheel on the ground before the car is set back on its
+/// wheels: off the map, under the ground or not upright, and upright over
+/// ground, as when thrown by a curb.
 const LOST: f64 = 0.5;
 const AIRBORNE: f64 = 3.0;
 /// Walls and posts this close to the car's middle are checked each step, m.
@@ -183,9 +183,10 @@ impl Player {
         self.place(world.settle(spot.pos), spot.yaw);
     }
 
-    /// One fixed step: drives, pushes the car out of walls and posts, and puts it back
-    /// on the nearest lane once no wheel has touched ground for `LOST` seconds,
-    /// or `AIRBORNE` seconds upright over ground.
+    /// One fixed step: drives, pushes the car out of walls and posts, and sets
+    /// it back on its wheels once none has touched ground for `LOST` seconds,
+    /// or `AIRBORNE` seconds upright over ground: where it is in the open,
+    /// else on the nearest lane.
     /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
@@ -213,7 +214,14 @@ impl Player {
         let over = world.ground.contact(p.x, p.z, p.y);
         let landing = upright && over.is_some_and(|c| c.height < p.y + 0.5);
         if self.lost >= if landing { AIRBORNE } else { LOST } {
-            if let Some((lane, along)) = lanes.nearest(self.now.pos, self.yaw()) {
+            // On its side, its roof or sunk into the ground in the open it
+            // is set back on its wheels where it lies, under its center of
+            // mass; off the map or against a wall, on a lane.
+            let open = over.is_some() && world.walls_near(p.x, p.z, CLEARANCE).is_empty();
+            if open {
+                let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
+                self.place(world.settle(cg.with_y(p.y)), self.yaw());
+            } else if let Some((lane, along)) = lanes.nearest(self.now.pos, self.yaw()) {
                 let (p, dir) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
                 self.place(world.settle(p), route::yaw_of(dir));
             }
@@ -589,6 +597,37 @@ mod tests {
         assert!(air > 0.6, "in the air {air} s");
         assert!(end.speed > 8.0, "{} m/s", end.speed);
         assert!((end.pos.z - from.z).abs() < 0.3, "at {}", end.pos);
+    }
+
+    #[test]
+    fn a_car_on_its_side_is_set_back_on_its_wheels_where_it_lies() {
+        // Lying on its right side across the street at z = -180, a meter
+        // off its lane, as after a roll.
+        let (graph, lanes, world) = city(Vec::new(), &[]);
+        let at = DVec3::new(-150.0, 0.95, -179.0);
+        let yaw = route::yaw_of(DVec3::X);
+        let mut player = Player::new(at, yaw);
+        player.arrived = true;
+        let side = DQuat::from_rotation_y(yaw) * DQuat::from_rotation_z(-FRAC_PI_2);
+        player.car.set_rotation(side);
+        let mut set = None;
+        for i in 0..180 {
+            player.step(DT, Controls::default(), &world, &lanes, &graph);
+            let up = (player.now.rot * DVec3::Y).y;
+            if up > 0.99 && set.is_none() {
+                set = Some(i);
+            }
+        }
+        let t = player.now;
+        // Within two seconds, and for good.
+        assert!(set.is_some_and(|i| i < 120), "upright after {set:?} steps");
+        assert!((t.rot * DVec3::Y).y > 0.99);
+        assert!(t.speed < 0.1, "{} m/s", t.speed);
+        assert!(
+            t.pos.with_y(0.0).distance(at.with_y(0.0)) < 0.5,
+            "at {}",
+            t.pos
+        );
     }
 
     #[test]

@@ -29,6 +29,15 @@ const SLIDE_SPEED: f64 = 3.0;
 const MAX_GAIN: f64 = 100.0;
 /// A wheel's tread runs at most this much faster than the car, m/s.
 const MAX_SPIN: f64 = 40.0;
+/// Tipped past `TIP`, rad, more than cornering or two wheels up a curb
+/// ever lean it, the car stops tipping further at `STEADY` per second and
+/// is eased back onto its wheels at up to `RIGHTING` rad/s², below
+/// `UPRIGHT_SPEED` m/s and less so up to twice that: a curb clipped while
+/// sliding in town trips it onto two wheels, never onto its roof.
+const TIP: f64 = 0.3;
+const STEADY: f64 = 25.0;
+const RIGHTING: f64 = 6.0;
+const UPRIGHT_SPEED: f64 = 20.0;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -224,9 +233,30 @@ impl Car {
         for _ in 0..n as usize {
             self.substep(dt / n, &c, assists, ground);
         }
+        self.keep_upright(dt);
         self.bound(&before, dt);
         self.last = *controls;
         self.smoothed = c;
+    }
+
+    /// Tipped past `TIP`, on its side or its nose, damps the spin that takes
+    /// the car further over and turns it back toward its wheels.
+    fn keep_upright(&mut self, dt: f64) {
+        let b = &mut self.body;
+        let help = (2.0 - b.vel.length() / UPRIGHT_SPEED).clamp(0.0, 1.0);
+        let up = b.rot * DVec3::Y;
+        if help == 0.0 || up.y > TIP.cos() {
+            return;
+        }
+        // Spin about this axis turns the car's up toward the sky.
+        let back = up.cross(DVec3::Y).normalize_or_zero();
+        let rate = b.spin.dot(back);
+        let mut to = rate;
+        if rate < 0.0 {
+            to *= (-STEADY * help * dt).exp();
+        }
+        to += RIGHTING * help * dt;
+        b.spin += back * (to - rate);
     }
 
     /// Holds a step to what the car's own forces can do: no faster by more
@@ -508,6 +538,12 @@ impl Car {
                 }
             }),
         }
+    }
+
+    /// Turns the car about its center of mass to `rot`, as a scene to test
+    /// from needs.
+    pub fn set_rotation(&mut self, rot: DQuat) {
+        self.body.rot = rot;
     }
 
     /// Adds momentum `impulse` (N·s) at world point `at`.
