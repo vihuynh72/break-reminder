@@ -12,6 +12,7 @@ pub const PRECINCT: &[[f32; 2]] = &[[364.5, -89.5], [539.0, 206.4], [542.5, 206.
 pub const AREAS: &[Area] = &[
     Area { cover: Cover::Pavers, name: "", outline: &[[1066.1, 3.0], [1051.4, 12.2], [1065.6, 36.3], [1080.7, 27.4]] }, // way 25774753
     Area { cover: Cover::Concrete, name: "", outline: &[[899.6, -167.2], [862.0, -146.0], [885.7, -106.3], [921.8, -127.7], [902.7, -159.8]] }, // way 25780885
+    Area { cover: Cover::Asphalt, name: "", outline: &[[856.2, -373.3], [872.0, -382.7], [870.0, -385.9], [906.2, -407.6], [924.5, -377.1], [907.5, -366.9], [911.8, -359.8], [895.4, -350.0], [902.4, -338.3], [898.0, -335.6], [893.4, -343.4], [888.2, -340.2], [892.8, -332.5], [869.3, -318.4], [862.7, -329.4], [882.8, -341.4], [872.3, -359.0], [866.7, -355.7]] }, // way 25790957
     Area { cover: Cover::Lawn, name: "Tower Lawn", outline: &[[549.5, 5.3], [556.2, 16.2], [548.2, 21.0], [576.1, 68.0], [626.0, 38.1], [602.4, -2.6], [586.8, 6.6], [576.4, -10.5]] }, // way 31706506
     Area { cover: Cover::Concrete, name: "El Paseo de Cesar E. Chavez", outline: &[[813.3, 71.1], [804.0, 55.7], [801.8, 53.3], [794.5, 41.5], [802.7, 36.6], [765.7, -26.6], [760.9, -23.8], [716.8, -99.0], [709.8, -110.5], [709.3, -111.8], [707.2, -115.5], [727.1, -127.1], [753.6, -82.6], [791.9, -17.4], [794.2, -18.7], [797.6, -14.2], [804.4, -2.7], [821.0, 26.4], [821.7, 26.0], [826.6, 34.0], [826.3, 34.2], [830.2, 40.6], [831.2, 43.4], [836.4, 44.4], [840.9, 46.0], [844.9, 52.7], [850.1, 62.7], [844.4, 62.8], [838.8, 71.0], [862.2, 110.1], [865.7, 108.1], [867.0, 110.3], [849.0, 121.2], [846.1, 116.3], [852.5, 111.4], [847.5, 103.0], [839.9, 105.5], [837.2, 101.0], [843.3, 96.0], [836.7, 84.9], [830.5, 87.0], [828.1, 83.0], [833.2, 79.2], [827.4, 69.6], [814.5, 73.7]] }, // way 45409564
     Area { cover: Cover::Lawn, name: "", outline: &[[584.8, -169.1], [593.5, -153.9], [608.2, -162.3], [602.4, -172.6], [607.6, -175.5], [604.7, -180.5]] }, // way 299587960
@@ -19,6 +20,8 @@ pub const AREAS: &[Area] = &[
     Area { cover: Cover::Lawn, name: "", outline: &[[618.8, -65.2], [623.4, -57.4], [621.5, -56.4], [645.0, -17.1], [646.2, -16.9], [685.6, -40.7], [686.1, -44.5], [686.0, -51.9], [684.5, -57.5], [682.5, -61.4], [677.5, -68.1], [673.0, -75.2], [670.8, -77.5], [669.5, -78.5], [668.6, -76.0], [666.7, -74.3], [665.4, -73.7], [664.1, -73.3], [662.8, -73.4], [660.4, -74.2], [658.7, -75.6], [657.6, -77.6], [657.4, -79.8], [657.5, -80.9], [650.3, -80.6], [643.0, -79.8]] }, // way 299587962
     Area { cover: Cover::Lawn, name: "", outline: &[[583.0, -186.2], [585.9, -188.1], [589.3, -182.8], [619.7, -199.9], [623.3, -194.0], [585.2, -171.9], [583.8, -176.3]] }, // way 299587963
     Area { cover: Cover::Lawn, name: "Tower Lawn", outline: &[[539.7, -11.7], [545.5, -1.1], [572.7, -17.0], [560.6, -37.3], [580.9, -49.5], [581.1, -50.2], [581.0, -51.6], [583.7, -53.1], [582.6, -54.8], [538.6, -58.8], [511.0, -42.8], [531.7, -6.9]] }, // way 299587964
+    Area { cover: Cover::Asphalt, name: "", outline: &[[666.5, -186.2], [632.1, -243.5], [648.5, -252.9], [684.8, -190.9], [664.5, -178.3], [668.4, -171.6], [607.6, -133.6], [596.4, -151.3], [611.2, -159.5], [614.3, -154.4]] }, // way 299587965
+    Area { cover: Cover::Asphalt, name: "", outline: &[[999.3, 159.0], [1005.7, 155.5], [966.1, 84.3], [960.2, 93.5], [997.9, 159.8]] }, // way 372243563
     Area { cover: Cover::Concrete, name: "Olympics Black Power Statue", outline: &[[655.5, -56.2], [656.0, -57.5], [656.9, -58.7], [657.9, -59.5], [659.0, -59.9], [660.1, -59.6], [661.1, -59.0], [661.7, -57.9], [662.0, -55.0], [661.1, -52.4], [660.2, -51.2], [659.3, -50.5], [658.0, -50.3], [656.9, -50.5], [655.9, -51.1], [655.3, -52.3], [655.1, -53.9]] }, // way 411543648
     Area { cover: Cover::Lawn, name: "", outline: &[[731.3, 94.3], [713.7, 104.7], [724.1, 122.3], [741.7, 111.9]] }, // way 411545833
     Area { cover: Cover::Lawn, name: "", outline: &[[712.2, 108.2], [720.6, 122.3], [681.9, 136.5], [681.1, 136.3], [681.0, 135.6], [681.3, 135.3], [711.3, 108.4]] }, // way 411545834
@@ -31,6 +34,7 @@ pub const AREAS: &[Area] = &[
     Area { cover: Cover::Lawn, name: "", outline: &[[587.1, 193.0], [565.6, 214.3], [562.0, 212.2], [560.7, 210.6], [558.4, 206.8], [557.8, 204.9], [557.4, 202.6], [557.6, 200.9], [586.0, 192.2], [587.0, 192.2]] }, // way 557220481
     Area { cover: Cover::Lawn, name: "", outline: &[[556.2, 198.9], [585.4, 181.4], [589.8, 189.1], [557.5, 199.1], [556.9, 199.2]] }, // way 557220487
     Area { cover: Cover::Lawn, name: "", outline: &[[593.8, 189.9], [598.4, 197.5], [627.8, 179.9], [628.0, 179.5], [627.9, 179.3]] }, // way 557220490
+    Area { cover: Cover::Asphalt, name: "", outline: &[[947.1, -346.3], [969.6, -307.1], [941.1, -290.6], [937.7, -288.3], [936.0, -282.7], [899.8, -262.5], [875.5, -302.2]] }, // way 558375364
     Area { cover: Cover::Concrete, name: "Boccardo Study Terrace", outline: &[[955.0, -186.9], [966.7, -168.1], [999.1, -187.7], [988.2, -206.4], [962.2, -191.0]] }, // way 558375382
     Area { cover: Cover::Lawn, name: "Library Lawn", outline: &[[484.3, 42.9], [502.5, 30.8], [504.6, 28.2], [505.6, 24.4], [505.0, 20.4], [503.1, 16.4], [526.4, 1.4], [511.7, -22.6], [461.6, 5.6]] }, // way 649334866
     Area { cover: Cover::Lawn, name: "", outline: &[[509.6, -44.5], [501.0, -59.4], [503.9, -61.6], [506.1, -61.9], [535.0, -59.3]] }, // way 649334868
@@ -84,6 +88,7 @@ pub const AREAS: &[Area] = &[
     Area { cover: Cover::Concrete, name: "Duncan Courtyard", outline: &[[649.5, 286.6], [687.2, 264.2], [699.1, 283.8], [661.1, 306.9], [657.2, 300.9]] }, // way 762193693
     Area { cover: Cover::Concrete, name: "Maquarrie Outdoor Cafe Terrace", outline: &[[742.0, 138.7], [763.4, 174.9], [775.5, 167.8], [763.7, 147.8], [772.8, 142.5], [755.7, 113.4], [725.4, 131.2], [733.0, 144.1]] }, // way 762193694
     Area { cover: Cover::Concrete, name: "Sweeney Courtyard", outline: &[[774.8, 121.4], [782.5, 116.8], [785.8, 122.4], [795.8, 116.5], [791.6, 109.4], [809.4, 98.9], [820.4, 117.5], [784.9, 138.5]] }, // way 762193695
+    Area { cover: Cover::Asphalt, name: "Engineering Courtyard", outline: &[[692.0, -237.4], [719.6, -254.0], [746.5, -209.6], [719.0, -192.5]] }, // way 762193696
     Area { cover: Cover::Concrete, name: "Union Square Dining Terrace", outline: &[[813.8, -123.0], [780.1, -104.1], [777.7, -106.2], [762.9, -100.5], [756.1, -112.3], [769.0, -119.8], [784.7, -127.0], [799.1, -132.2], [806.9, -134.6]] }, // way 762193698
     Area { cover: Cover::Concrete, name: "", outline: &[[399.1, -66.8], [400.3, -64.8], [392.2, -53.1], [387.7, -60.6], [394.7, -74.5]] }, // way 762193700
     Area { cover: Cover::Gatepost, name: "San Jose Rotary Gate", outline: &[[567.4, -199.7], [568.5, -200.3], [569.2, -199.1], [568.1, -198.5]] }, // way 762193703
@@ -133,7 +138,7 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[645.5, -13.5], [638.3, -25.1], [615.0, -65.5], [603.7, -84.5], [590.5, -77.2], [580.4, -72.0]] }, // way 25774636
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[638.3, -25.1], [603.7, -4.3], [587.0, 5.2], [562.4, -36.4], [596.1, -54.8]] }, // way 25774646
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 6.0, name: "Paseo de San Carlos", path: &[[542.0, 203.5], [585.2, 178.2], [618.9, 158.1], [630.8, 150.6], [710.9, 103.1], [731.4, 91.6], [769.3, 68.1]] }, // way 25774675
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[873.7, -70.0], [923.0, -99.7], [926.0, -94.9], [943.3, -104.3], [959.8, -114.1], [977.5, -125.5], [1056.8, -172.4], [1063.9, -177.0]] }, // way 25774725
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[873.7, -70.0], [923.0, -99.7], [926.0, -94.9], [943.3, -104.3], [959.8, -114.1], [977.5, -125.5], [1056.8, -172.4], [1063.9, -177.0]] }, // way 25774725
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[1078.2, 23.2], [1099.7, 28.2], [1130.8, 36.0], [1128.5, 45.2], [1152.7, 51.5], [1151.3, 57.6], [1156.0, 64.6]] }, // way 25774744
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[1056.7, -45.8], [1086.2, -62.8], [1098.0, -42.9], [1069.4, -25.9], [1056.7, -45.8]] }, // way 25774751
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[1066.1, 3.0], [1072.0, -0.7], [1080.7, -5.4]] }, // way 25774752
@@ -154,14 +159,12 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[629.1, 41.9], [603.7, -4.3]] }, // way 25780869
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[540.6, -92.0], [498.1, -164.9]] }, // way 25780873
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[975.0, -159.5], [948.3, -143.1], [943.7, -140.8], [937.5, -137.2]] }, // way 25780876
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[828.7, -262.0], [809.1, -250.3]] }, // way 25790965
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[869.7, 35.1], [858.4, 31.1], [853.9, 29.9]] }, // way 25790975
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "El Paseo de Cesar E. Chavez", path: &[[712.7, -139.9], [721.5, -123.9]] }, // way 25795475
     Line { stroke: Stroke::Path, cover: Cover::Pavers, width: 2.4, name: "", path: &[[1066.1, 3.0], [1039.4, 19.3]] }, // way 25795511
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[1086.3, 97.5], [1082.3, 79.5], [1079.1, 67.5], [1077.9, 63.7], [1076.6, 60.1], [1073.0, 51.5], [1069.8, 44.5], [1065.2, 35.5]] }, // way 25795513
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[1116.1, 56.3], [1099.7, 28.2], [1091.5, 12.6], [1087.3, 6.0], [1080.7, -5.4]] }, // way 25795516
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[717.4, 206.9], [684.0, 226.1], [636.0, 256.8]] }, // way 25795519
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[647.1, -236.2], [674.5, -188.0]] }, // way 45409156
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[709.3, -111.8], [679.9, -93.7], [668.4, -88.4], [649.7, -85.4], [634.3, -76.8], [615.0, -65.5], [596.1, -54.8], [538.0, -59.9], [491.5, -63.3]] }, // way 45409557
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[722.0, 13.7], [764.3, -11.1], [791.7, 34.8], [792.3, 34.5], [795.9, 40.6]] }, // way 45409558
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[753.6, -82.6], [842.5, -133.8], [862.0, -146.0], [903.3, -169.0], [938.1, -190.5]] }, // way 45409563
@@ -170,14 +173,9 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[571.5, -188.5], [577.2, -191.8]] }, // way 299587956
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[578.3, -177.9], [562.0, -203.8]] }, // way 299587957
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[605.4, -130.9], [592.5, -152.1], [582.6, -169.0], [578.3, -177.9], [579.2, -185.3], [577.2, -191.8], [568.1, -207.1]] }, // way 299587958
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[888.4, 168.9], [901.1, 161.9], [904.0, 160.7], [906.7, 160.1], [911.1, 160.4], [919.7, 161.6], [924.8, 161.9], [928.0, 161.6], [930.6, 160.9], [932.7, 159.9]] }, // way 299589798
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[888.4, 168.9], [901.1, 161.9], [904.0, 160.7], [906.7, 160.1], [911.1, 160.4], [919.7, 161.6], [924.8, 161.9], [928.0, 161.6], [930.6, 160.9], [932.7, 159.9]] }, // way 299589798
     Line { stroke: Stroke::Steps, cover: Cover::Concrete, width: 3.0, name: "", path: &[[431.3, 15.9], [440.9, 10.5]] }, // way 467837310
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[934.4, -289.4], [960.8, -305.1], [944.9, -331.8]] }, // way 496138793
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[889.6, -298.7], [906.9, -269.2]] }, // way 496138794
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[922.7, -277.7], [905.1, -308.0]] }, // way 496138795
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[919.3, -316.5], [950.2, -261.4], [944.1, -257.7], [942.6, -254.7], [937.0, -251.5]] }, // way 496138796
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[944.7, -295.5], [929.2, -322.3]] }, // way 496138797
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[906.9, -269.2], [922.7, -277.7]] }, // way 496138798
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[919.3, -316.5], [950.2, -261.4], [944.1, -257.7], [942.6, -254.7], [937.0, -251.5]] }, // way 496138796
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[889.6, -298.7], [964.6, -343.5]] }, // way 496138799
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[816.2, 67.4], [847.4, 120.3]] }, // way 543004914
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[427.9, -123.7], [460.0, -69.5], [482.4, -57.8], [491.5, -63.3]] }, // way 547179599
@@ -216,7 +214,6 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[993.6, -263.0], [963.4, -245.7], [946.1, -236.1]] }, // way 616806894
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[458.0, 1.0], [486.2, -11.9], [513.0, -26.9]] }, // way 649334865
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[471.0, -29.3], [513.0, -26.9]] }, // way 649334867
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[674.5, -188.0], [605.8, -145.8], [611.8, -134.7]] }, // way 649334871
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[648.5, -256.6], [688.4, -188.3], [685.0, -186.0]] }, // way 649334872
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "El Paseo de Cesar E. Chavez", path: &[[685.0, -186.0], [689.3, -179.3], [712.7, -139.9]] }, // way 649334873
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[618.9, 158.1], [595.1, 115.3]] }, // way 649334875
@@ -259,9 +256,8 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[728.2, -149.4], [720.8, -161.4]] }, // way 731967619
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[746.4, -176.6], [753.2, -164.7]] }, // way 731967620
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[787.5, -190.5], [789.4, -187.0]] }, // way 731967621
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[733.9, -209.1], [710.7, -250.0]] }, // way 731967622
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[733.9, -209.1], [710.7, -250.0]] }, // way 731967622
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[696.1, -275.6], [686.8, -292.0]] }, // way 731967626
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[726.0, -204.8], [741.4, -213.2]] }, // way 731967627
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[630.8, 150.6], [626.3, 143.1]] }, // way 749667693
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[611.5, 117.4], [604.0, 113.5]] }, // way 749667694
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[630.8, 150.6], [632.5, 153.6]] }, // way 749667698
@@ -271,42 +267,24 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[835.0, -346.5], [832.2, -341.7], [829.2, -339.9]] }, // way 749667702
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[810.9, -207.0], [784.9, -253.4]] }, // way 749674475
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[809.1, -250.3], [804.4, -248.0], [799.4, -247.3], [791.8, -249.2], [784.9, -253.4], [750.8, -316.5], [744.7, -327.2]] }, // way 749674476
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[801.9, -297.1], [777.7, -283.4]] }, // way 749674477
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[777.7, -283.4], [770.8, -279.5]] }, // way 749674478
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[899.0, -370.9], [887.1, -391.0]] }, // way 749674479
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[887.1, -391.0], [905.1, -401.2]] }, // way 749674480
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[905.1, -401.2], [917.0, -381.5]] }, // way 749674481
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[888.8, -364.8], [876.2, -385.9]] }, // way 749674482
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[872.5, -363.9], [862.9, -377.6]] }, // way 749674483
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[884.9, -362.5], [889.1, -355.3]] }, // way 749674485
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[889.1, -355.3], [898.2, -340.0]] }, // way 749674486
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[865.6, -324.6], [880.0, -333.4], [883.7, -341.6], [880.9, -348.0]] }, // way 749674487
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[777.7, -283.4], [770.8, -279.5]] }, // way 749674478
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[887.1, -391.0], [905.1, -401.2]] }, // way 749674480
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[884.9, -362.5], [889.1, -355.3]] }, // way 749674485
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[880.9, -348.0], [876.8, -357.7]] }, // way 749674488
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[858.8, -320.9], [865.6, -324.6]] }, // way 749674489
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[889.1, -355.3], [904.9, -364.3]] }, // way 749674490
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[904.9, -364.3], [900.5, -371.7]] }, // way 749674491
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[904.9, -364.3], [900.5, -371.7]] }, // way 749674491
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[1059.4, 132.5], [1049.1, 114.6], [1045.4, 103.8]] }, // way 749674492
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[967.9, 87.5], [973.9, 83.5], [978.6, 80.7], [1017.6, 59.0], [1029.7, 79.4]] }, // way 749674493
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[967.9, 87.5], [973.9, 83.5], [978.6, 80.7], [1017.6, 59.0], [1029.7, 79.4]] }, // way 749674493
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[828.3, 60.6], [858.9, 113.6]] }, // way 749674495
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[887.0, 234.5], [881.9, 226.4]] }, // way 749674500
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "", path: &[[906.0, 217.3], [757.7, 306.0], [741.4, 311.3], [688.0, 343.1]] }, // way 749674501
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 3.0, name: "", path: &[[536.4, 205.1], [494.5, 134.4], [487.7, 123.5], [363.6, -86.7]] }, // way 749674502
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 1.2, name: "", path: &[[363.4, -88.6], [365.0, -91.2], [630.5, -250.0]] }, // way 749674503
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 3.0, name: "", path: &[[1187.6, 48.6], [906.0, 217.3]] }, // way 749674508
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[602.8, 302.6], [593.6, 308.0], [591.3, 310.6], [589.4, 315.7]] }, // way 749675338
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[581.3, 302.5], [585.4, 302.8], [588.8, 304.1], [591.1, 303.8], [595.7, 301.4], [600.1, 297.9]] }, // way 749675339
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[877.8, 213.0], [780.5, 270.6]] }, // way 764633049
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[870.0, 200.5], [877.8, 213.0]] }, // way 764633050
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[780.5, 270.6], [773.6, 258.3]] }, // way 764633051
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[766.7, 246.6], [773.6, 258.3]] }, // way 764633052
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[863.2, 189.1], [766.7, 246.6]] }, // way 764633053
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[761.6, 233.7], [765.4, 228.3], [855.0, 175.0], [848.3, 163.8]] }, // way 764633054
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[742.8, 209.7], [840.8, 152.0], [848.3, 163.8], [749.9, 222.3], [742.8, 209.7]] }, // way 764633055
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[764.8, 238.1], [761.6, 233.7], [754.3, 229.8], [749.9, 222.3]] }, // way 764633056
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[870.0, 200.5], [855.0, 175.0]] }, // way 764633057
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[773.6, 258.3], [870.0, 200.5]] }, // way 764633058
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[602.8, 302.6], [593.6, 308.0], [591.3, 310.6], [589.4, 315.7]] }, // way 749675338
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[581.3, 302.5], [585.4, 302.8], [588.8, 304.1], [591.1, 303.8], [595.7, 301.4], [600.1, 297.9]] }, // way 749675339
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[871.3, 244.0], [869.0, 239.5], [866.2, 235.1], [861.2, 231.8]] }, // way 764633059
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[930.6, -97.4], [959.8, -48.9], [966.4, -37.1]] }, // way 765274050
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[930.6, -97.4], [959.8, -48.9], [966.4, -37.1]] }, // way 765274050
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[542.6, 20.2], [521.3, 33.3]] }, // way 766804473
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[704.7, -2.9], [684.1, -37.1], [688.5, -39.8], [688.3, -51.3], [687.4, -55.2], [686.0, -59.0], [682.5, -64.7], [680.1, -67.7], [678.1, -70.8], [668.4, -88.4]] }, // way 766804477
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[706.2, -43.2], [688.5, -39.8]] }, // way 766804478
@@ -317,10 +295,9 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 6.0, name: "Paseo de San Carlos", path: &[[769.3, 68.1], [802.7, 48.2]] }, // way 766804483
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[769.9, 67.7], [751.9, 38.2], [752.5, 37.8], [748.7, 30.9], [750.4, 29.8], [736.4, 5.3]] }, // way 766804484
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[789.1, 36.4], [791.7, 34.8]] }, // way 766804492
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[875.5, 135.4], [973.7, 75.5]] }, // way 766804494
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[440.9, 10.5], [458.0, 1.0]] }, // way 832748383
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[742.4, 224.7], [740.2, 226.0], [782.1, 297.9]] }, // way 836189643
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[888.4, 168.9], [878.1, 172.5]] }, // way 836189644
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[875.5, 135.4], [973.7, 75.5]] }, // way 766804494
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[742.4, 224.7], [740.2, 226.0], [782.1, 297.9]] }, // way 836189643
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[888.4, 168.9], [878.1, 172.5]] }, // way 836189644
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 2.1, name: "South 10th Street", path: &[[911.8, -419.9], [914.2, -416.0], [917.6, -407.5], [924.7, -395.2]] }, // way 1005086851
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[924.7, -395.2], [931.3, -384.1]] }, // way 1005086852
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[931.3, -384.1], [954.5, -345.6]] }, // way 1005086853
@@ -328,7 +305,7 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "", path: &[[1000.3, -267.8], [1007.3, -271.9]] }, // way 1005086858
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[960.9, -334.5], [995.2, -276.4]] }, // way 1005086859
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[995.2, -276.4], [1005.8, -258.7]] }, // way 1005086860
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[1024.3, -162.7], [1052.7, -179.3], [1060.2, -183.3]] }, // way 1005086861
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[1024.3, -162.7], [1052.7, -179.3], [1060.2, -183.3]] }, // way 1005086861
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[1005.8, -258.7], [1091.2, -113.8]] }, // way 1005086864
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "South 10th Street", path: &[[1091.2, -113.8], [1099.5, -99.8]] }, // way 1005086865
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "", path: &[[1094.7, -107.8], [1102.4, -112.1]] }, // way 1005086866
@@ -343,15 +320,14 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 1.2, name: "South 10th Street", path: &[[1185.3, 44.4], [1190.3, 53.6], [1194.6, 60.6]] }, // way 1005086879
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "", path: &[[684.3, 349.5], [635.5, 378.3], [633.2, 386.0]] }, // way 1067034959
     Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 3.0, name: "", path: &[[688.0, 343.1], [684.3, 349.5]] }, // way 1067034960
-    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[960.8, -305.1], [966.8, -305.4], [979.9, -282.5]] }, // way 1078087679
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[901.9, 170.6], [906.1, 171.1], [910.5, 169.8], [914.2, 170.3], [922.7, 172.9], [953.6, 184.9]] }, // way 1078087685
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[869.0, 143.7], [875.3, 140.0]] }, // way 1078136767
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[869.0, 143.7], [875.3, 140.0]] }, // way 1078136767
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[856.7, 114.8], [859.5, 120.1]] }, // way 1078136768
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[845.9, 141.4], [860.2, 132.6]] }, // way 1078136771
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[964.3, 81.2], [967.9, 87.5]] }, // way 1078136774
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[845.9, 141.4], [860.2, 132.6]] }, // way 1078136771
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[964.3, 81.2], [967.9, 87.5]] }, // way 1078136774
     Line { stroke: Stroke::Wall, cover: Cover::Concrete, width: 0.0, name: "", path: &[[1000.5, 46.4], [969.4, -6.3]] }, // way 1078136778
     Line { stroke: Stroke::Wall, cover: Cover::Concrete, width: 0.0, name: "", path: &[[958.8, 81.1], [908.7, 111.4]] }, // way 1078136779
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[964.3, 81.2], [962.7, 78.8]] }, // way 1078136781
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[964.3, 81.2], [962.7, 78.8]] }, // way 1078136781
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[631.9, 179.5], [665.7, 237.9]] }, // way 1203334331
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[643.7, 172.4], [677.5, 230.3]] }, // way 1203334332
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[783.5, -9.8], [849.5, -47.0], [873.7, -70.0]] }, // way 1203334333
@@ -425,13 +401,12 @@ pub const LINES: &[Line] = &[
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[819.2, -205.2], [801.0, -237.4], [810.2, -243.1]] }, // way 1203991057
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[812.6, -225.9], [808.8, -223.6]] }, // way 1203991058
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[791.7, -257.3], [793.2, -254.9], [795.5, -252.8], [797.7, -251.6], [800.2, -251.3], [804.8, -253.3]] }, // way 1203991059
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 5.0, name: "", path: &[[412.6, 13.3], [425.3, 5.9], [443.9, -5.5]] }, // way 1279254865
+    Line { stroke: Stroke::Path, cover: Cover::Asphalt, width: 5.0, name: "", path: &[[412.6, 13.3], [425.3, 5.9], [443.9, -5.5]] }, // way 1279254865
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[942.5, -227.4], [942.8, -222.5]] }, // way 1358412560
     Line { stroke: Stroke::Hedge, cover: Cover::Concrete, width: 0.0, name: "", path: &[[951.7, -233.2], [959.3, -219.8]] }, // way 1358412565
     Line { stroke: Stroke::Hedge, cover: Cover::Concrete, width: 0.0, name: "", path: &[[951.9, -234.8], [960.2, -239.7]] }, // way 1358412566
     Line { stroke: Stroke::Hedge, cover: Cover::Concrete, width: 0.0, name: "", path: &[[681.5, -110.6], [683.3, -107.4], [700.1, -117.5]] }, // way 1358412567
     Line { stroke: Stroke::Hedge, cover: Cover::Concrete, width: 0.0, name: "", path: &[[704.6, -120.0], [710.1, -123.4], [708.1, -126.4]] }, // way 1358412568
-    Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[691.9, -175.0], [705.1, -182.4], [704.6, -183.4]] }, // way 1358412569
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 2.4, name: "", path: &[[705.1, -182.4], [705.8, -181.3]] }, // way 1358412570
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 1.2, name: "", path: &[[363.6, -86.7], [363.4, -88.6]] }, // way 1377621676
     Line { stroke: Stroke::Path, cover: Cover::Concrete, width: 3.0, name: "", path: &[[539.5, 221.2], [542.7, 219.6]] }, // way 1377621687
