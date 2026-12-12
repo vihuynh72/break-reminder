@@ -6,7 +6,8 @@
 //! color: it holds the building's kind and hash, then either its floor
 //! heights or the kind of surface (see [`Surface`]).
 
-use super::Palette;
+use super::{sky::Graphics, Palette};
+use crate::origin::RenderOrigin;
 use bevy::{
     asset::embedded_asset,
     pbr::{ExtendedMaterial, MaterialExtension},
@@ -14,13 +15,21 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
+use pitstop_core::ipc::Quality;
 
 pub type FacadeMaterial = ExtendedMaterial<StandardMaterial, Facade>;
 
-/// The facade shader's part of the material; everything it needs comes from
-/// the vertices.
+/// The facade shader's part of the material; but for this, everything it
+/// needs comes from the vertices.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-pub struct Facade {}
+pub struct Facade {
+    /// x and z: the render origin, so rooms behind glass keep their place
+    /// in the world; y: how far off, in meters, rooms are drawn behind
+    /// landmarks' glass at the quality level. Past that the glass shows
+    /// the average light of its rooms, which costs no more than paint.
+    #[uniform(100)]
+    settings: Vec4,
+}
 
 impl MaterialExtension for Facade {
     fn fragment_shader() -> ShaderRef {
@@ -37,6 +46,10 @@ impl Plugin for FacadePlugin {
         embedded_asset!(app, "facade.wesl");
         app.add_plugins(MaterialPlugin::<FacadeMaterial>::default())
             .add_systems(Startup, setup)
+            .add_systems(
+                PostUpdate,
+                follow.after(bevy::transform::TransformSystems::Propagate),
+            )
             .add_observer(swap);
     }
 }
@@ -47,8 +60,39 @@ struct Facades(Handle<FacadeMaterial>);
 fn setup(mut commands: Commands, mut materials: ResMut<Assets<FacadeMaterial>>) {
     commands.insert_resource(Facades(materials.add(ExtendedMaterial {
         base: StandardMaterial::default(),
-        extension: Facade {},
+        extension: Facade::default(),
     })));
+}
+
+/// How far off rooms behind landmarks' glass are drawn, m: at Low only
+/// along the walks beside them.
+fn reach(quality: Quality) -> f32 {
+    match quality {
+        Quality::Low => 30.0,
+        Quality::Medium => 80.0,
+        Quality::High => 250.0,
+    }
+}
+
+/// Keeps the shader's rooms fixed to the world as the render origin moves,
+/// and their reach to the quality level.
+fn follow(
+    origin: Res<RenderOrigin>,
+    graphics: Res<Graphics>,
+    facades: Option<Res<Facades>>,
+    mut materials: ResMut<Assets<FacadeMaterial>>,
+) {
+    let Some(facades) = facades else {
+        return;
+    };
+    if !origin.is_changed() && !graphics.is_changed() && !facades.is_added() {
+        return;
+    }
+    if let Some(mut material) = materials.get_mut(&facades.0) {
+        // Tile corners: whole meters, kept exactly by 32 bits.
+        let o = origin.0.as_vec3();
+        material.extension.settings = Vec4::new(o.x, reach(graphics.0), o.z, 0.0);
+    }
 }
 
 fn swap(
@@ -96,7 +140,47 @@ pub enum Surface {
         metal: f32,
         pattern: Pattern,
     },
+    /// Glass of a color, sRGB `0xRRGGBB`, with a `room` behind it on each
+    /// floor: floors `floor` m apart over a ground floor `ground` m tall,
+    /// up from the uv's v. The kind and hash are not used.
+    Glass {
+        room: Room,
+        tint: u32,
+        floor: f32,
+        ground: f32,
+    },
 }
+
+/// What stands behind glass, each room as wide and deep as the shader
+/// makes its kind. The numbers are the shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// Bedrooms and studies, curtains drawn in some.
+    Residence = 0,
+    /// Desks under panel lights, blinds down in some.
+    Office = 1,
+    /// Shelves of goods under bright lights.
+    Shop = 2,
+    /// An open floor with a desk in some, and a far wall of wood or stone.
+    Lobby = 3,
+    /// Rows of desks facing a board under strip lights, and some offices.
+    Classroom = 5,
+    /// Black benches, cabinets and fume hoods.
+    Lab = 6,
+    /// Ranges of shelving full of books.
+    Stacks = 7,
+    /// Tables, a counter and a menu board under pendant lights.
+    Dining = 8,
+    /// A court with a wood floor and a backboard under high lights.
+    Gym = 9,
+    /// Flights, landings and a rail.
+    Stair = 10,
+    /// A plain dark room.
+    Service = 11,
+}
+
+/// The building kind the shader reads a wall's number as glass by.
+const GLASS: u32 = 15;
 
 /// How a painted surface is worked. The numbers are the shader's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +208,12 @@ pub enum Pattern {
 /// `kind` (numbered as in the shader) with an 8-bit `hash`.
 pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
     let id = (kind * 256 + (hash & 255)) as f32;
+    // Six bits a channel: small enough a number to survive interpolation
+    // across a triangle.
+    let packed = |rgb: u32| {
+        let six = |shift: u32| (rgb >> shift & 255) >> 2;
+        (six(16) << 12 | six(8) << 6 | six(0)) as f32
+    };
     let (r, g, b, a) = match surface {
         Surface::Wall { floor, ground, top } => (id, floor, ground, top),
         Surface::Roof => (id, -1.0, 0.0, 0.0),
@@ -136,13 +226,19 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
             rough,
             metal,
             pattern,
-        } => {
-            // Six bits a channel: small enough a number to survive
-            // interpolation across a triangle.
-            let six = |shift: u32| (rgb >> shift & 255) >> 2;
-            let packed = six(16) << 12 | six(8) << 6 | six(0);
-            (packed as f32, -(pattern as i32 as f32), rough, metal)
-        }
+        } => (packed(rgb), -(pattern as i32 as f32), rough, metal),
+        // A wall's numbers, with the tint where its top would be.
+        Surface::Glass {
+            room,
+            tint,
+            floor,
+            ground,
+        } => (
+            (GLASS * 256 + room as u32) as f32,
+            floor,
+            ground,
+            packed(tint),
+        ),
     };
     // Linear, so the mesh keeps the numbers as they are.
     Color::LinearRgba(LinearRgba::new(r, g, b, a))
@@ -199,5 +295,14 @@ mod tests {
             with_bay(tag(0, 1, Surface::Unit), 3.3),
             tag(0, 1, Surface::Unit)
         );
+        let glass = Surface::Glass {
+            room: Room::Stacks,
+            tint: 0xFF8040,
+            floor: 4.5,
+            ground: 6.0,
+        };
+        let c = with_bay(tag(0, 0, glass), 3.0).to_linear().to_f32_array();
+        let packed = (63 * 4096 + 32 * 64 + 16) as f32;
+        assert_eq!(c, [(15 * 256 + 7 + 4096 * 24) as f32, 4.5, 6.0, packed]);
     }
 }
