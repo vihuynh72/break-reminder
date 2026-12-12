@@ -402,7 +402,7 @@ fn porch(kit: &mut Kit) {
             FANLIGHT,
         );
         f.extrude(
-            &block([m - 0.02, m + 0.02], [DOORS, DOORS + 0.09]),
+            &block([m - 0.03, m + 0.03], [DOORS, DOORS + 0.09]),
             TERRACE,
             TERRACE + 2.4,
             IRON,
