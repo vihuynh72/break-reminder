@@ -95,7 +95,14 @@ pub fn curb_spot(
         .map(|&k| &graph.lanes[k as usize])
         .max_by(|a, b| right_of_here(a).total_cmp(&right_of_here(b)))
         .unwrap_or(l);
-    let (p, dir) = along(outer);
+    let (p, dir) = match outer.kind {
+        // In a bay the parked cars leave free.
+        LaneKind::Parking => {
+            let s = s * f64::from(outer.length) / length.max(1e-9);
+            at(&outer.path, crate::world::parked::room(graph, outer, s))
+        }
+        _ => along(outer),
+    };
     let right = DVec3::new(-dir.z, 0.0, dir.x);
     let shift = match outer.kind {
         LaneKind::Parking => 0.0,
