@@ -1,18 +1,20 @@
 //! The Spartan Recreation and Aquatic Center (Gensler, 2019), San José
 //! State University's gym and pools where Paseo de San Carlos crosses Paseo
-//! de César Chávez: a white ground floor under a long band of glass and a
-//! white soffit, the gym standing above in silver ribbed panels with a
-//! sloping top and "SPARTANS" toward the pool deck, a dark panelled wing on
-//! César Chávez, and white fibre-cement fins set at angles along both
-//! paseos either side of the glass entrance in the corner between them. Two
+//! de César Chávez: a ground floor of sand-coloured stone with shopfronts
+//! under a long band of glass and a white soffit, the gym standing above
+//! in silver panels with a sloping top, dark panels scattered over its
+//! grey ends, and "SPARTANS" toward the pool deck. The entrance is in the
+//! corner cut back between the paseos: glass doors under the name in the
+//! stone, a white frame over the corner and a white pier lettered again;
+//! beside it on César Chávez a glass room stands out over the stone. Two
 //! low white blocks close the pool deck's ends.
 //!
 //! Sources: the outlines are OpenStreetMap's (ways 1078136775, 1078136776
 //! and 1078136777; © OpenStreetMap contributors, ODbL), simplified to half a
 //! meter, and the height the county's. The university's newsroom and
-//! Gensler's project page give the program, the fins and the flat roof; the
-//! rest is by eye from photographs on the university's newsroom, for shape
-//! and color only.
+//! Gensler's project page give the program and the flat roof; the rest is
+//! by eye from photographs on the university's Student Union page ("SRAC
+//! Building front entrance") and newsroom, for shape and color only.
 
 use super::kit::{dir, rect, Finish, Kit};
 use super::{Landmark, Replace};
@@ -37,8 +39,15 @@ const GLASS: Finish = Finish::Windows {
 };
 /// The gym's silver ribbed metal panels.
 const SILVER: Finish = Finish::Slats(0xBCC2C8, 0.35, 0.6);
-/// The dark grey panels of the wing on Paseo de César Chávez.
-const DARK: Finish = Finish::Paint(0x5E5D68, 0.55, 0.3);
+/// The sand-coloured stone of the ground floor.
+const STONE: Finish = Finish::Stucco(0xD9C6A4);
+/// The grey panels of the wing on Paseo de César Chávez, and the dark ones
+/// scattered over them and the gym's ends.
+const GREY: Finish = Finish::Paint(0xA9ADB2, 0.5, 0.3);
+const DARK: Finish = Finish::Paint(0x45474F, 0.55, 0.3);
+const METAL: Finish = Finish::Paint(0x6D7075, 0.4, 0.6);
+/// The name's cast letters.
+const BRONZE: Finish = Finish::Paint(0x3B342C, 0.5, 0.4);
 /// Doors and shopfront glass in the white ground floor.
 const DOORS: Finish = Finish::Paint(0x2F3840, 0.1, 0.6);
 const INK: Finish = Finish::Paint(0x3C4656, 0.5, 0.2);
@@ -58,15 +67,24 @@ fn build(kit: &mut Kit) {
     let main = plan(&MAIN);
     kit.solid(&main);
     let b = &mut kit.body;
-    b.extrude(&main, 0.0, GROUND, WHITE, ROOF);
+    b.extrude(&main, 0.0, GROUND, STONE, ROOF);
     b.extrude(&main, GROUND, BAND, GLASS, ROOF);
     b.extrude(&super::kit::inset(&main, -1.2), BAND, SOFFIT, WHITE, ROOF);
     // The gym, its top sloping up toward the pool deck.
     let gym = plan(&GYM_BOX);
     b.sloped(&gym, SOFFIT, [GYM - 2.2, GYM], ACROSS, SILVER, ROOF);
-    // The dark wing on Paseo de César Chávez.
-    let wing = plan(&WING);
-    b.extrude(&wing, GROUND, SOFFIT + 0.6, DARK, ROOF);
+    // On Paseo de César Chávez, a glass room over the stone with a white
+    // frame, then grey panels.
+    let room = plan(&GLASS_ROOM);
+    b.extrude(&room, GROUND, BAND + 0.4, GLASS, ROOF);
+    b.extrude(
+        &super::kit::inset(&room, -0.4),
+        BAND + 0.4,
+        SOFFIT + 0.6,
+        WHITE,
+        ROOF,
+    );
+    b.extrude(&plan(&GREY_WING), GROUND, SOFFIT + 0.6, GREY, ROOF);
     for end in [&NORTH_END, &SOUTH_END] {
         let outline = plan(end);
         kit.solid(&outline);
@@ -74,7 +92,8 @@ fn build(kit: &mut Kit) {
     }
     entrance(kit);
     pool_side(kit);
-    fins(kit);
+    storefronts(kit);
+    pixels(kit);
 }
 
 /// The point `u` m toward the pool deck and `v` m along Paseo de César
@@ -87,18 +106,71 @@ fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|&[u, v]| at(u, v)).collect()
 }
 
-/// The glass entrance in the corner between the paseos, full height to the
-/// soffit, with its doors toward Paseo de San Carlos.
+/// The entrance in the corner cut back between the paseos: glass doors in
+/// a dark frame under the name in the stone, a white frame over the corner
+/// at the height of the soffit, and a white pier at its outer corner with
+/// the name again.
 fn entrance(kit: &mut Kit) {
-    let glass = plan(&[
-        [-56.5, -40.6],
-        [-46.9, -40.6],
-        [-47.2, -28.0],
-        [-56.5, -27.6],
+    let west = ACROSS + 180.0;
+    let frame = rect(at(-47.15, -34.4), [0.3, 9.0], west);
+    kit.body.extrude(&frame, 0.0, 3.4, DOORS, DOORS);
+    for k in 0..4 {
+        let mullion = rect(at(-47.35, -38.0 + 2.4 * f64::from(k)), [0.1, 0.12], west);
+        kit.fine.extrude(&mullion, 0.0, 3.4, METAL, METAL);
+    }
+    let canopy = plan(&[
+        [-58.5, -42.5],
+        [-46.8, -42.5],
+        [-46.8, -27.0],
+        [-58.5, -27.0],
     ]);
-    kit.body.extrude(&glass, 0.0, BAND, GLASS, ROOF);
-    kit.solid(&glass);
-    door(kit, [-51.7, -40.6], ACROSS - 90.0, 6.0);
+    kit.body.extrude(&canopy, BAND, SOFFIT + 0.5, WHITE, ROOF);
+    let pier = plan(&[
+        [-58.5, -31.5],
+        [-53.0, -31.5],
+        [-53.0, -27.0],
+        [-58.5, -27.0],
+    ]);
+    kit.body.extrude(&pier, 0.0, BAND, WHITE, WHITE);
+    kit.solid(&pier);
+    let [x, z] = at(-47.31, -34.4);
+    let [px, pz] = at(-55.75, -31.56);
+    for (line, y) in [("SPARTAN RECREATION", 4.2), ("AND AQUATIC CENTER", 3.62)] {
+        kit.fine.letters([x, y, z], west, line, 0.45, BRONZE);
+        kit.fine
+            .letters([px, y + 0.4, pz], ACROSS - 90.0, line, 0.3, BRONZE);
+    }
+}
+
+/// Shopfront glass in the stone along Paseo de San Carlos.
+fn storefronts(kit: &mut Kit) {
+    let north = ACROSS - 90.0;
+    for k in 0..9 {
+        let u = -38.0 + 10.5 * f64::from(k);
+        let v = -40.75 - 0.011 * (u + 46.8);
+        let pane = rect(at(u, v), [0.2, 5.5], north);
+        kit.fine.extrude(&pane, 0.5, 3.6, DOORS, DOORS);
+    }
+}
+
+/// The scatter of dark panels on the grey walls at the ends of the gym and
+/// on the grey wing.
+fn pixels(kit: &mut Kit) {
+    let north = ACROSS - 90.0;
+    let west = ACROSS + 180.0;
+    for k in 0..28 {
+        let a = f64::from(k * 7 % 17);
+        let b = f64::from(k * 5 % 6);
+        let along = |from: f64| from + a * 1.1 + f64::from(k % 2) * 0.5;
+        // On the gym's face to Paseo de San Carlos, toward its east end.
+        let panel = rect(at(along(30.0), -36.1), [0.24, 1.2], north);
+        kit.fine
+            .extrude(&panel, 11.0 + b * 0.55, 11.7 + b * 0.55, DARK, DARK);
+        // On the grey wing's face to Paseo de César Chávez.
+        let panel = rect(at(-58.5, along(22.0)), [0.24, 1.2], west);
+        kit.fine
+            .extrude(&panel, 6.0 + b * 0.75, 6.7 + b * 0.75, DARK, DARK);
+    }
 }
 
 /// The pool deck's side: glass doors in the white ground floor and the
@@ -117,32 +189,6 @@ fn pool_side(kit: &mut Kit) {
 fn door(kit: &mut Kit, [u, v]: [f64; 2], facing: f64, width: f64) {
     let panel = rect(at(u, v), [0.2, width], facing);
     kit.fine.extrude(&panel, 0.0, 3.0, DOORS, DOORS);
-}
-
-/// White fibre-cement fins standing out of the white ground floor and the
-/// glass band along both paseos, turned to four angles in a repeating run.
-fn fins(kit: &mut Kit) {
-    let turns = [20.0, -10.0, 35.0, 5.0];
-    let mut k = 0;
-    // The north face on Paseo de San Carlos, then the west face on César
-    // Chávez, each as a run from one corner to the next.
-    for (from, to, out) in [
-        ([-46.0, -41.2], [53.0, -42.3], ACROSS - 90.0),
-        ([-56.8, -26.0], [-57.0, -13.0], ACROSS + 180.0),
-    ] {
-        let length = f64::hypot(to[0] - from[0], to[1] - from[1]);
-        let count = (length / 1.6) as usize;
-        for j in 0..=count {
-            let t = j as f64 / count as f64;
-            let [u, v] = [
-                from[0] + (to[0] - from[0]) * t,
-                from[1] + (to[1] - from[1]) * t,
-            ];
-            let fin = rect(at(u, v), [0.9, 0.1], out + turns[k % turns.len()]);
-            kit.fine.extrude(&fin, 0.6, BAND, WHITE, WHITE);
-            k += 1;
-        }
-    }
 }
 
 // Outlines in meters toward the pool deck and along Paseo de César Chávez
@@ -169,9 +215,10 @@ const MAIN: [[f64; 2]; 15] = [
 ];
 /// The gym, standing back from the soffit's edge, with three courts.
 const GYM_BOX: [[f64; 2]; 4] = [[-25.0, -36.0], [52.0, -36.0], [52.0, 8.0], [-25.0, 8.0]];
-/// The wing on Paseo de César Chávez, its upper floors standing out over
-/// the ground floor.
-const WING: [[f64; 2]; 4] = [[-58.4, -12.0], [-34.0, -12.0], [-34.0, 43.7], [-58.7, 43.7]];
+/// On Paseo de César Chávez, the glass room standing out over the ground
+/// floor beside the entrance, and the grey wing south of it.
+const GLASS_ROOM: [[f64; 2]; 4] = [[-58.4, -26.5], [-40.0, -26.5], [-40.0, 2.0], [-58.4, 2.0]];
+const GREY_WING: [[f64; 2]; 4] = [[-58.4, 2.0], [-34.0, 2.0], [-34.0, 43.7], [-58.4, 43.7]];
 /// Way 1078136776, the block at the north end of the pool deck.
 const NORTH_END: [[f64; 2]; 4] = [[53.9, -41.8], [90.5, -41.8], [90.5, -28.4], [53.9, -28.4]];
 /// Way 1078136777, the block at the south end of the pool deck.
