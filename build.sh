@@ -18,6 +18,9 @@ GAME="$APP/Contents/Helpers/pitstop-game.app"
 mkdir -p "$APP/Contents/MacOS" "$GAME/Contents/MacOS" "$GAME/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
 cp "game/target/$TARGET/release/pitstop-game" "$GAME/Contents/MacOS/pitstop-game"
+# Symbols are a third of the file, which macOS reads whole the first time
+# the game runs: about half a second of a first start.
+strip "$GAME/Contents/MacOS/pitstop-game"
 # The game finds these at ../Resources/assets from its own folder.
 cp -R assets "$GAME/Contents/Resources/assets"
 # A baked map pack, when there is one, goes in too; without it the game draws
