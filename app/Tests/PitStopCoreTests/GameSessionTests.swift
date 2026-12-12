@@ -241,7 +241,8 @@ final class GameSessionTests: XCTestCase {
     }
 
     func testQuitEndsTheWarmUp() throws {
-        let session = GameSession(executable: try stub("cat > /dev/null"))
+        // A stand-in that is slow to start must not be stopped before it sees its input close.
+        let session = GameSession(executable: try stub("cat > /dev/null"), warmUpLimit: 10)
         let ended = expectation(description: "ended")
         session.warm(quality: .low) {
             XCTAssertEqual($0, 0)
