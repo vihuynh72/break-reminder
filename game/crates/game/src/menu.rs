@@ -338,8 +338,11 @@ fn spawn(mut commands: Commands) {
                                 },
                                 children![
                                     (
+                                        // Wide enough to line up the values, and
+                                        // never narrower than its label's one line.
                                         Node {
                                             min_width: px(130.0),
+                                            flex_shrink: 0.0,
                                             ..default()
                                         },
                                         children![(Label(k), words("", 28.0, true, Color::WHITE))]

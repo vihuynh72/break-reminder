@@ -25,6 +25,7 @@ use bevy::{
 };
 use pitstop_core::ground::Ground;
 use pitstop_core::ipc::{GameSettings, Gearbox};
+use pitstop_core::save::SaveFile;
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
@@ -60,14 +61,8 @@ impl Plugin for CarPlugin {
         );
         let mut player = Player::new(pos, yaw);
         player.assists.auto_shift = true;
-        // `--car`, else the saved car.
-        let car = args
-            .car
-            .as_deref()
-            .or(saved.as_ref().map(|s| s.car.as_str()));
-        let paint = saved.as_ref().map_or(0, |s| s.paint);
-        if let Some(id) = car.filter(|id| !player.choose(id, paint)) {
-            error!("there is no car {id} in the catalogue");
+        if let Some(id) = player.start_in(args.car.as_deref(), saved.as_ref()) {
+            error!("there is no car {id} to drive in the catalogue");
         }
         if let Some(saved) = saved {
             (player.odometer, player.app_car) = (saved.odometer_m, saved.app_car);
@@ -158,13 +153,39 @@ impl Player {
     }
 
     /// Swaps to the catalogue's car `id` in its `paint` (the first if there
-    /// is no such paint), where the car stands, if it is at rest. Returns
-    /// whether it did; the model follows and the choice is saved. This and
-    /// [`cars::catalogue`] are what a menu needs.
+    /// is no such paint), where the car stands, if it is at rest. A test car
+    /// is never swapped to, only repainted. Returns whether it did; the
+    /// model follows and the choice is saved. This and [`cars::catalogue`]
+    /// are what a menu needs.
     pub fn choose(&mut self, id: &str, paint: usize) -> bool {
-        let Some(entry) = cars::entry(id).filter(|_| self.at_rest()) else {
-            return false;
+        let here = self.entry.id == id;
+        cars::entry(id)
+            .filter(|e| !e.fixture || here)
+            .is_some_and(|e| self.take(e, paint))
+    }
+
+    /// Starts in the car `--car` asks for, which may be a test car, else in
+    /// the saved one, which may not, in the saved paint. Returns an id it
+    /// found no such car for.
+    fn start_in<'a>(
+        &mut self,
+        asked: Option<&'a str>,
+        saved: Option<&'a SaveFile>,
+    ) -> Option<&'a str> {
+        let paint = saved.map_or(0, |s| s.paint);
+        let (id, chosen) = match (asked, saved) {
+            (Some(id), _) => (id, cars::entry(id).is_some_and(|e| self.take(e, paint))),
+            (None, Some(s)) => (s.car.as_str(), self.choose(&s.car, paint)),
+            (None, None) => return None,
         };
+        (!chosen).then_some(id)
+    }
+
+    /// Swaps to `entry`, a test car or not, as [`Player::choose`] does.
+    fn take(&mut self, entry: &'static Entry, paint: usize) -> bool {
+        if !self.at_rest() {
+            return false;
+        }
         self.paint = if paint < entry.paints.len() { paint } else { 0 };
         if entry.id != self.entry.id {
             (self.entry, self.spec) = (entry, entry.spec());
@@ -672,7 +693,7 @@ mod tests {
     fn the_apps_car_wins_once_and_a_choice_in_the_game_stands() {
         let mut player = Player::new(DVec3::ZERO, 0.0);
         let mut s = GameSettings {
-            car: Some("fixture".into()),
+            car: Some("roadster90".into()),
             auto_clutch: false,
             ..Default::default()
         };
@@ -680,9 +701,9 @@ mod tests {
         let id = |p: &Player| p.entry.id.clone();
         assert_eq!(
             (id(&player), player.app_car.clone()),
-            ("fixture".into(), s.car.clone())
+            ("roadster90".into(), s.car.clone())
         );
-        assert_eq!(player.spec.id, "fixture");
+        assert_eq!(player.spec.id, "roadster90");
         assert!(player.assists.auto_shift && player.assists.auto_clutch);
         // Chosen in the game, then the same settings again.
         assert!(player.choose("coupe90", 3));
@@ -696,8 +717,41 @@ mod tests {
         assert!(!player.assists.auto_shift && !player.assists.auto_clutch);
         // Nothing changes on the move.
         player.now.speed = 5.0;
-        assert!(!player.choose("fixture", 0));
+        assert!(!player.choose("roadster90", 0));
         assert_eq!(id(&player), "coupe90");
+    }
+
+    #[test]
+    fn a_test_car_is_driven_only_when_asked_for() {
+        let save = |car: &str| SaveFile {
+            version: 1,
+            car: car.into(),
+            paint: 1,
+            app_car: None,
+            pos: [0.0; 3],
+            yaw: 0.0,
+            gear: 0,
+            odometer_m: 0.0,
+        };
+        let car = |p: &Player| (p.entry.id.clone(), p.paint);
+        // A save naming the test car starts in the first car, in its first paint.
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        let fixture = save("fixture");
+        assert_eq!(player.start_in(None, Some(&fixture)), Some("fixture"));
+        assert_eq!(car(&player), (cars::first().id.clone(), 0));
+        // Nor do the menu or the app swap to it.
+        assert!(!player.choose("fixture", 0));
+        // A saved car the player can drive, in its saved paint.
+        let gt99 = save("gt99");
+        assert_eq!(player.start_in(None, Some(&gt99)), None);
+        assert_eq!(car(&player), ("gt99".into(), 1));
+        // `--car` may name it over the save, and it can be repainted.
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        assert_eq!(player.start_in(Some("fixture"), Some(&gt99)), None);
+        assert_eq!(car(&player), ("fixture".into(), 1));
+        assert!(player.choose("fixture", 0));
+        assert_eq!(car(&player), ("fixture".into(), 0));
+        assert_eq!(player.start_in(Some("nonesuch"), None), Some("nonesuch"));
     }
 
     #[test]
