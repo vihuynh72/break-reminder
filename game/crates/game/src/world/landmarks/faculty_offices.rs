@@ -30,6 +30,14 @@ const GLASS: Finish = Finish::Glass {
     ground: 4.0,
 };
 const FRAME: Finish = Finish::Paint(0xE4E2DA, 0.5, 0.2);
+/// The stair's doors' glass and their aluminium.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x2A3136,
+    floor: 4.0,
+    ground: 4.0,
+};
+const METAL: Finish = Finish::Paint(0xB4B8BA, 0.4, 0.6);
 const ROOF: Finish = Finish::Deck(0);
 
 /// The campus grid toward 10th Street and toward San Salvador Street.
@@ -57,6 +65,10 @@ fn build(kit: &mut Kit) {
     kit.body.extrude(&outline, 0.0, TOP, STUCCO, ROOF);
     kit.solid(&outline);
     let f = &mut kit.fine;
+    // The stair's glass doors at the east end, where the university's
+    // access map marks the entrance.
+    let [x, z] = at(28.3, -1.85);
+    f.doors([x, 0.0, z], ALONG, [1.8, 2.3], [METAL, DOORS]);
     // A window every 3.2 m on both floors of the long faces, in a light
     // frame. The faces are not square to the grid, so each window stands
     // on its face where it is.
