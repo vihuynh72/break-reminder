@@ -5,6 +5,7 @@
 
 pub mod coupe90;
 pub mod fixture;
+pub mod roadster90;
 
 use crate::spec::CarSpec;
 use serde::Deserialize;
@@ -63,6 +64,7 @@ fn spec(id: &str) -> Option<CarSpec> {
     Some(match id {
         "coupe90" => coupe90::spec(),
         "fixture" => fixture::spec(),
+        "roadster90" => roadster90::spec(),
         _ => return None,
     })
 }
