@@ -61,6 +61,15 @@ ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
 # A landing with planting before it gets a walk out to paving this near, m;
 # it keeps this far from a trunk, half a tree well's side, m.
 WALK, WELL_HALF = 12.0, 0.75
+# The paving kept round each kind of furniture the map places, m.
+UNDER = {"Table": 1.6, "Bench": 1.0, "BikeRack": 1.0, "Bin": 0.5}
+# A piece stands free in paving when this much of its edge meets open
+# paving; one this big, m², is a lawn whatever stands round it.
+FREE, GARDEN = 0.8, 150.0
+# The car's way along the middle of a walk, through a mouth or a gate:
+# its width and a margin, m. Between a planter and another solid a gap
+# under the first reads as one and the car passes one of the second, m.
+CAR_WAY, POCKET = 2.4, (0.5, 3.0)
 
 
 def cell(p):
@@ -175,6 +184,107 @@ def trees():
     return [((float(x), float(z)), float(c)) for x, z, c in found]
 
 
+def shrubs():
+    """The planting's shrubs and roses: where each stands and its radius."""
+    data = open("plants/data.rs").read()
+    found = re.findall(r"\[(-?[\d.]+), (-?[\d.]+), ([\d.]+), [\d.]+\]",
+                       data[data.index("pub const SHRUBS"):])
+    return [((float(x), float(z)), float(r)) for x, z, r in found]
+
+
+def mouths():
+    """The malls' and drives' mouths entrances.rs lists: where each meets
+    the street, the bearing of the line across it and its width."""
+    text = open("entrances.rs").read()
+    found = re.findall(r"at: \[(-?[\d.]+), (-?[\d.]+)\],\s*along: ([\d.]+),\s*width: ([\d.]+),", text)
+    return [((float(x), float(z)), float(a), float(w)) for x, z, a, w in found]
+
+
+def segment_gap(a, b, c, d):
+    """The distance between the segments a-b and c-d."""
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def to(p, a, b):
+        dx, dz = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / max(dx * dx + dz * dz, 1e-12)))
+        return math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t)
+
+    if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+        return 0.0
+    return min(to(a, c, d), to(b, c, d), to(c, a, b), to(d, a, b))
+
+
+def gap(polygon, other, closed=True):
+    """How far the polygon is from another polygon, or a line if not
+    `closed`; 0 where they meet."""
+    if any(osm.inside(p, polygon) for p in other) or (closed and any(osm.inside(p, other) for p in polygon)):
+        return 0.0
+    ring = list(zip(polygon, polygon[1:] + polygon[:1]))
+    lines = zip(other, other[1:] + other[:1]) if closed else zip(other, other[1:])
+    return min(segment_gap(a, b, c, d) for c, d in lines for a, b in ring)
+
+
+def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
+    """Raised planters round the clusters of shrubs standing on open paving
+    or a mapped plaza, squared to the campus's grid: none on the car's way
+    along a walk, through a gate or a mouth or to a door, and none leaving
+    a gap against a wall, low wall, flight of steps or another planter that
+    a car could wedge in: either they read as one or the car passes."""
+    paving = (allowed & ~planted) | plazas
+    clear = canvas()
+    for middle, (length, width), bearing, *_ in landings + walks:
+        fill(ImageDraw.Draw(clear), corners(middle, (length + 2 * CLEAR, width + 2 * CLEAR), bearing))
+    clear = mask(clear) | ways
+    loose =[(p, r) for p, r in shrubs() if 0 <= cell(p)[0] < NX and 0 <= cell(p)[1] < NZ
+             and paving[int(cell(p)[1]), int(cell(p)[0])]]
+    group = list(range(len(loose)))
+
+    def root(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+
+    for i, (p, r) in enumerate(loose):
+        for j, (q, s) in enumerate(loose[:i]):
+            if math.dist(p, q) < r + s + 1.0:
+                group[root(i)] = root(j)
+    grid = (math.radians(56.7), math.radians(146.7))
+    planters, crowded, in_way, pockets = [], 0, 0, 0
+    for g0 in sorted({root(i) for i in range(len(loose))}):
+        cluster = [loose[i] for i in range(len(loose)) if root(i) == g0]
+        u = [[(p[0] * math.sin(g) - p[1] * math.cos(g)) for p, _ in cluster] for g in grid]
+        reach = max(r for _, r in cluster) + 0.3
+        lo, hi = [min(a) - reach for a in u], [max(a) + reach for a in u]
+        mid = [(lo[i] + hi[i]) / 2 for i in range(2)]
+        middle = (mid[0] * math.sin(grid[0]) + mid[1] * math.sin(grid[1]),
+                  -mid[0] * math.cos(grid[0]) - mid[1] * math.cos(grid[1]))
+        box = (middle, (hi[0] - lo[0], hi[1] - lo[1]), 56.7)
+        footprint = canvas()
+        fill(ImageDraw.Draw(footprint), corners(*box))
+        footprint = mask(footprint)
+        # Not over a walk, a wall or a lawn.
+        if (footprint & ~paving).sum() > 0.05 * footprint.sum():
+            crowded += 1
+            continue
+        if (footprint & clear).any():
+            in_way += 1
+            continue
+        # Against the walls drawn, the low walls and steps (a line and its
+        # half width) and the planters already placed.
+        ring = corners(*box)
+        near = [(o, closed, half) for o, closed, half in solids + [(corners(*p), True, 0.0) for p in planters]
+                if min(math.dist(q, ring[0]) for q in o) < 60.0]
+        if any(POCKET[0] <= gap(ring, o, closed) - half < POCKET[1] for o, closed, half in near):
+            pockets += 1
+            continue
+        planters.append(box)
+    print(f"{len(loose)} shrubs on open paving: {len(planters)} raised planters; none for {crowded} clusters "
+          f"over a walk, wall or lawn, {in_way} in the car's way, {pockets} that would leave a pocket",
+          file=sys.stderr)
+    return planters
+
+
 def rings(m):
     """The boundaries of `m`, as closed rings of world points (marching
     squares on cell corners), each with its nesting depth."""
@@ -231,14 +341,17 @@ def main():
     ways = [e for e in els if e["type"] == "way"]
     green = greenness(args.red, args.nir) > GREEN
 
-    grounds, mapped, buildings, crowns, lawns = canvas(), canvas(), canvas(), canvas(), canvas()
-    g, m, b, c, ln = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns, lawns))
+    grounds, mapped, buildings, crowns, lawns, plazas, ways_through = (canvas() for _ in range(7))
+    g, m, b, c, ln, pz, cw = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns, lawns, plazas, ways_through))
     precinct = [nodes[n] for n in next(w for w in ways if w["id"] == osm.PRECINCT)["nodes"]]
     fill(g, precinct)
     # The walls drawn, not OpenStreetMap's outlines, which miss them by meters.
     walls = [o for outlines in json.load(open(args.walls)).values() for o in outlines]
     for o in walls:
         fill(b, o)
+    # What stops the car round a planter: the walls drawn, and the low
+    # walls and steps, each a line and its half width.
+    solids = [(o, True, 0.0) for o in walls]
     for e in ways:
         tags, pts = e.get("tags", {}), [nodes[n] for n in e["nodes"] if n in nodes]
         if tags.get("building") or tags.get("building:part"):
@@ -247,11 +360,25 @@ def main():
             fill(m, pts)
             if osm.area_kind(tags) in ("Lawn", "Bed", "Field", "Turf"):
                 fill(ln, pts)
+            elif osm.area_kind(tags) in ("Concrete", "Pavers", "Brick"):
+                fill(pz, pts)
         kind = osm.line_kind(tags)
         if kind in ("Path", "Steps"):
-            stroke(m, pts, osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0)) + 2 * CLEAR)
+            width = osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0))
+            stroke(m, pts, width + 2 * CLEAR)
+            # The car's way along a walk; a flight of steps is solid.
+            if kind == "Path":
+                stroke(cw, pts, max(width, CAR_WAY) + 0.5)
+            else:
+                solids.append((pts, False, width / 2))
         elif kind == "Wall":
             stroke(m, pts, 0.3 + 2 * CLEAR)
+            solids.append((pts, False, 0.15))
+    # Through each mouth onto the grounds, from 2 m out in the street.
+    for at, along, width in mouths():
+        inward = (math.sin(math.radians(along - 90)), -math.cos(math.radians(along - 90)))
+        middle = (at[0] + inward[0] * 5.0, at[1] + inward[1] * 5.0)
+        fill(cw, corners(middle, (14.0, max(width, CAR_WAY) + 0.5), along - 90))
     # A landing before each door the buildings draw, and before each mapped
     # entrance on a wall drawn that is not one of those.
     landings = []
@@ -264,6 +391,7 @@ def main():
         tags = e.get("tags", {})
         if e["type"] == "node" and tags.get("barrier") == "gate":
             disk(m, nodes[e["id"]], GATE)
+            disk(cw, nodes[e["id"]], GATE)
         elif e["type"] == "node" and "entrance" in tags:
             disk(m, nodes[e["id"]], DOOR)
             if tags.get("indoor") == "door":
@@ -279,7 +407,8 @@ def main():
           file=sys.stderr)
     for p, crown in trees():
         disk(c, p, crown / 2)
-    grounds, mapped, buildings, crowns, lawns = map(mask, (grounds, mapped, buildings, crowns, lawns))
+    grounds, mapped, buildings, crowns, lawns, plazas, ways_through = map(
+        mask, (grounds, mapped, buildings, crowns, lawns, plazas, ways_through))
 
     # A tree stands in planting where the ground just outside its crown,
     # and under no other's, is mostly green.
@@ -350,6 +479,29 @@ def main():
     print(f"{n} pieces traced, {n - len(kept[kept > 0])} dropped, "
           f"{len(snapped[snapped > 0])} squared to an edge", file=sys.stderr)
 
+    # Under the benches, tables, racks and bins the map places the ground
+    # is paving, never planting.
+    under = canvas()
+    for e in els:
+        tags = e.get("tags", {})
+        thing = next((t for (k, v), t in osm.POINTS.items() if tags.get(k) == v), None)
+        if e["type"] == "node" and thing in UNDER:
+            # A pad squared to the campus's grid.
+            fill(ImageDraw.Draw(under), corners(nodes[e["id"]], (2 * UNDER[thing],) * 2, 56.7))
+    planted &= ~mask(under)
+    # A piece of planting standing free in open paving is, seen from the
+    # air, more often a crown or a shrub over the paving than a rug of
+    # grass: it is paving, its trees in wells. A lawn a garden's size stays.
+    pieces, n = ndimage.label(planted)
+    idx = np.arange(1, n + 1)
+    rim = planted & ndimage.binary_dilation(~planted)
+    free = ndimage.sum(rim & ndimage.binary_dilation(allowed & ~planted), pieces, idx) \
+        >= FREE * np.maximum(ndimage.sum(rim, pieces, idx), 1)
+    free &= ndimage.sum(planted, pieces, idx) * R * R < GARDEN
+    planted &= ~np.concatenate([[False], free])[pieces]
+    beds &= planted
+    print(f"{int(free.sum())} pieces standing free in paving paved over", file=sys.stderr)
+
     # Before a landing with planting before it, a walk of its pavers as
     # wide as its doors runs straight out to the nearest paving, if near.
     paved = grounds & ~buildings & ~planted & ~lawns
@@ -400,6 +552,7 @@ def main():
         fill(ImageDraw.Draw(cleared), corners(walk[0], (long, width + 2 * CLEAR), walk[2]))
         planted &= ~mask(cleared)
         beds &= ~mask(cleared)
+    planters = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
     print(f"{len(walks)} walks laid out to landings; no paving within {WALK:.0f} m of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
@@ -437,6 +590,12 @@ def main():
         "pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &["
         + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})"
                     for (x, z), (l, d), b in [d[:3] for d in landings] + walks)
+        + "];\n\n"
+        "/// Raised planters round the shrubs that stand free in the paving:\n"
+        "/// each one's middle, its length and width, and the bearing of its\n"
+        "/// length.\n"
+        "pub const PLANTERS: &[([f32; 2], [f32; 2], f32)] = &["
+        + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {w:.1f}], {b:.1f})" for (x, z), (l, w), b in planters)
         + "];\n"
     )
     for name, areas in layers.items():

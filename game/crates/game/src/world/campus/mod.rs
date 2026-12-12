@@ -77,6 +77,7 @@ pub mod people;
 mod plan;
 #[rustfmt::skip]
 mod planted;
+mod planters;
 mod plants;
 #[rustfmt::skip]
 mod south;
@@ -132,6 +133,7 @@ const PRECINCTS: &[Precinct] = &[
         layers: &[
             ground::build,
             steps::build,
+            planters::build,
             entrances::build,
             plants::build,
             objects::build,
