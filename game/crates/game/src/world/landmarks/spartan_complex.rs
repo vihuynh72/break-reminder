@@ -1,7 +1,8 @@
 //! The Spartan Complex of San José State University, the gyms on the north
 //! side of Paseo de San Carlos: a long front of one-storey cream stucco
-//! wings under red tile, with red-framed windows, before the flat-roofed
-//! gym halls; in its middle a gabled porch with twin round arches on one
+//! wings under red tile, with red-framed white sash windows in threes over
+//! stucco sills, before the flat-roofed gym halls and their high steel
+//! windows; in its middle a gabled porch with twin round arches on one
 //! column, a round lattice vent and SPARTAN COMPLEX in raised letters over
 //! two pairs of wooden doors, up three brick steps between cheek walls. At
 //! its east end two tiled halls stand round a small court.
@@ -13,7 +14,9 @@
 //! imagery (public domain). The porch, the wings and their colors are by eye
 //! from the photograph "Spartan Complex (San José State University) -
 //! DSC03936.JPG" on Wikimedia Commons, measured against its doors, for shape
-//! and color only.
+//! and color only; it shows the wings beside the porch, and their windows'
+//! threes are carried along the rest of the front. The gyms' high windows
+//! are inferred, as no photograph shows them.
 
 use super::kit::{arch, arch_curve, dir, rect, Finish, Kit};
 use super::{Landmark, Replace};
@@ -31,13 +34,18 @@ pub const SPARTAN_COMPLEX: Landmark = Landmark {
 const STUCCO: Finish = Finish::Stucco(0xE6DCCB);
 /// Red clay tile.
 const TILE: Finish = Finish::Tile(0xB55E48);
-/// The red of the window frames and of the vent's lattice.
+/// The red of the window frames and of the vent's lattice, and the white
+/// of the sashes inside the frames.
 const RED: Finish = Finish::Paint(0xA8402E, 0.7, 0.0);
+const SASH: Finish = Finish::Paint(0xECE8DE, 0.6, 0.0);
 const GLASS: Finish = Finish::Paint(0x23292E, 0.2, 0.6);
 /// The porch's wooden doors.
 const WOOD: Finish = Finish::Paint(0x7A5233, 0.7, 0.0);
-/// The brick of the steps, the terrace and the cheek walls' caps.
-const BRICK: Finish = Finish::Paint(0xB8593F, 0.9, 0.0);
+/// The brick of the steps, the terrace and the cheek walls' caps: meant as
+/// a weathered #A8503A, painted duller because the sun saturates it.
+const BRICK: Finish = Finish::Paint(0xA65A46, 0.9, 0.0);
+/// The small grey name plate on the porch's pier.
+const PLATE: Finish = Finish::Paint(0x8E9294, 0.5, 0.3);
 /// The raised letters, in the stucco's shade.
 const LETTERS: Finish = Finish::Paint(0x9E9282, 0.8, 0.0);
 const IRON: Finish = Finish::Paint(0x222222, 0.5, 0.4);
@@ -111,10 +119,19 @@ fn halls(kit: &mut Kit) {
     let range = block([-75.7, 41.4], [GYM_FRONT, HALLS]);
     kit.body.extrude(&range, 0.0, RIDGE, STUCCO, ROOF);
     kit.solid(&range);
+    // Steel sash windows high in the gyms' front wall, each crossed by
+    // light muntins; inferred from the halls' kind, as no photograph shows
+    // them.
+    let f = &mut kit.fine;
     for k in 0..19 {
         let u = -72.7 + 6.0 * k as f64;
-        let pane = block([u - 1.2, u + 1.2], [GYM_FRONT, GYM_FRONT + 0.05]);
-        kit.fine.extrude(&pane, 6.6, 8.4, GLASS, GLASS);
+        let pane = block([u - 1.2, u + 1.2], [GYM_FRONT - 0.03, GYM_FRONT + 0.06]);
+        f.extrude(&pane, 6.6, 8.4, GLASS, GLASS);
+        let across = [GYM_FRONT - 0.03, GYM_FRONT + 0.09];
+        for s in [u - 0.4, u + 0.4] {
+            f.extrude(&block([s - 0.04, s + 0.04], across), 6.6, 8.4, SASH, SASH);
+        }
+        f.extrude(&block([u - 1.2, u + 1.2], across), 7.46, 7.54, SASH, SASH);
     }
     let annex = block([-78.6, -75.7], [-0.2, 11.8]);
     kit.body.extrude(&annex, 0.0, 4.0, STUCCO, ROOF);
@@ -125,10 +142,10 @@ fn halls(kit: &mut Kit) {
 /// front range, with red-framed windows; beside the porch to the east, a block
 /// with a flat roof and a cornice.
 fn wings(kit: &mut Kit) {
-    for (u, front, windows) in [
-        ([-75.7, -52.1], 24.8, 6),
-        ([-52.1, PORCH - WIDE / 2.0], 23.6, 12),
-        ([14.5, 34.1], 24.2, 5),
+    for (u, front, groups) in [
+        ([-75.7, -52.1], 24.8, 3),
+        ([-52.1, PORCH - WIDE / 2.0], 23.6, 7),
+        ([14.5, 34.1], 24.2, 3),
     ] {
         let wing = block(u, [HALLS, front]);
         kit.body.extrude(&wing, 0.0, EAVE, STUCCO, ROOF);
@@ -144,9 +161,9 @@ fn wings(kit: &mut Kit) {
             true,
             [TILE, STUCCO],
         );
-        let span = (u[1] - u[0]) / windows as f64;
-        for k in 0..windows {
-            window(kit, u[0] + span * (k as f64 + 0.5), front, 1.1);
+        let span = (u[1] - u[0]) / groups as f64;
+        for k in 0..groups {
+            three(kit, u[0] + span * (k as f64 + 0.5), front);
         }
     }
     for (u, v, top) in [
@@ -160,37 +177,63 @@ fn wings(kit: &mut Kit) {
         kit.fine
             .extrude(&cornice, top - 0.3, top + 0.05, STUCCO, STUCCO);
     }
+    // The block beside the porch has two larger windows.
     for u in [9.0, 12.6] {
-        window(kit, u, PORCH_FRONT - 0.2, 0.95);
+        window(kit, u, PORCH_FRONT - 0.2, [1.25, 1.15, 2.75]);
     }
 }
 
-/// A double-hung window with its sill at 1.1 m, `width` m wide in the front
-/// wall `front` m toward the paseo: dark glass inside a red frame and a
-/// meeting rail.
-fn window(kit: &mut Kit, u: f64, front: f64, width: f64) {
+/// Three windows side by side over one stucco sill, their middle at `u` on
+/// the front wall `front` m toward the paseo.
+fn three(kit: &mut Kit, u: f64, front: f64) {
+    for s in [u - 1.15, u, u + 1.15] {
+        window(kit, s, front, [0.9, 1.1, 2.55]);
+    }
+    kit.fine.extrude(
+        &block([u - 1.75, u + 1.75], [front - 0.03, front + 0.14]),
+        0.9,
+        1.02,
+        STUCCO,
+        STUCCO,
+    );
+}
+
+/// A double-hung window `width` m wide from `sill` to `head` m up in the
+/// front wall `front` m toward the paseo: a red frame round white sashes,
+/// dark glass, and the sashes' meeting rail. Each part stands a little
+/// further out than the one round it, so all of them show.
+fn window(kit: &mut Kit, u: f64, front: f64, [width, sill, head]: [f64; 3]) {
     let f = &mut kit.fine;
     let h = width / 2.0;
+    let skin = |d: f64| [front - 0.03, front + d];
     f.extrude(
-        &block([u - h, u + h], [front, front + 0.05]),
-        1.0,
-        2.65,
+        &block([u - h, u + h], skin(0.06)),
+        sill - 0.08,
+        head + 0.08,
         RED,
         RED,
     );
     f.extrude(
-        &block([u - h + 0.09, u + h - 0.09], [front, front + 0.07]),
-        1.09,
-        2.56,
+        &block([u - h + 0.07, u + h - 0.07], skin(0.08)),
+        sill,
+        head,
+        SASH,
+        SASH,
+    );
+    f.extrude(
+        &block([u - h + 0.13, u + h - 0.13], skin(0.1)),
+        sill + 0.06,
+        head - 0.06,
         GLASS,
         GLASS,
     );
+    let rail = (sill + head) / 2.0;
     f.extrude(
-        &block([u - h + 0.09, u + h - 0.09], [front, front + 0.08]),
-        1.8,
-        1.86,
-        RED,
-        RED,
+        &block([u - h + 0.07, u + h - 0.07], skin(0.12)),
+        rail - 0.04,
+        rail + 0.04,
+        SASH,
+        SASH,
     );
 }
 
@@ -344,6 +387,17 @@ fn porch(kit: &mut Kit) {
             IRON,
         );
     }
+    // The small name plate on the west pier, under its lantern.
+    f.extrude(
+        &block(
+            [left + 0.3, left + 0.95],
+            [PORCH_FRONT - 0.03, PORCH_FRONT + 0.06],
+        ),
+        1.85,
+        2.05,
+        PLATE,
+        PLATE,
+    );
     // Lanterns on the piers.
     for u in [left + 0.6, right - 0.6] {
         f.extrude(
@@ -434,8 +488,8 @@ fn east(kit: &mut Kit) {
         STUCCO,
         STUCCO,
     );
-    for k in 0..12 {
-        window(kit, 43.5 + 3.9 * k as f64, 25.0, 1.1);
+    for k in 0..5 {
+        three(kit, 46.3 + 9.78 * k as f64, 25.0);
     }
 }
 
