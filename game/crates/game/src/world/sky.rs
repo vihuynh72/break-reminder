@@ -206,7 +206,7 @@ pub fn keep_sky_light(
         ),
     >,
 ) {
-    let loaded = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    let loaded = crate::ipc::DRAWN.load(std::sync::atomic::Ordering::Relaxed);
     for (camera, mut frames, light) in &mut forming {
         let Some(light) = light.filter(|_| loaded) else {
             continue;
