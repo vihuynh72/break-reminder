@@ -5,6 +5,7 @@
 
 pub mod coupe90;
 pub mod fixture;
+pub mod gt99;
 pub mod roadster90;
 pub mod wedge91;
 
@@ -65,6 +66,7 @@ fn spec(id: &str) -> Option<CarSpec> {
     Some(match id {
         "coupe90" => coupe90::spec(),
         "fixture" => fixture::spec(),
+        "gt99" => gt99::spec(),
         "roadster90" => roadster90::spec(),
         "wedge91" => wedge91::spec(),
         _ => return None,

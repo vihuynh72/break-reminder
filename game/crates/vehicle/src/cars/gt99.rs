@@ -5,11 +5,11 @@
 //! 0 to 60 mph in 4.9 s and 0 to 100 mph in 12.3 s, first gear to 44 mph,
 //! 70 to 0 mph in 151 ft, 0.88 g on the skidpad, 57% of the weight on the
 //! front wheels; the export car's limiter at 155 mph; 280 PS quoted, about
-//! 330 PS measured. `CarSpec` drives one axle, so for now only the rear
-//! wheels pull.
+//! 330 PS measured. All four wheels pull: about 35% of the torque goes to
+//! the front, more when the rear wheels slip.
 
 use crate::spec::{
-    AxleSpec, CarSpec, DiffSpec, EngineSpec, GearboxSpec, SteeringSpec, TireSpec, TurboSpec,
+    AxleSpec, CarSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec, TireSpec, TurboSpec,
     GRAVITY,
 };
 use glam::{DVec2, DVec3};
@@ -58,7 +58,6 @@ pub fn spec() -> CarSpec {
     };
     CarSpec {
         id: "gt99",
-        name: "Raijin 26",
         mass,
         inertia: DVec3::new(2600.0, 2850.0, 650.0),
         cg_height,
@@ -103,13 +102,22 @@ pub fn spec() -> CarSpec {
             spool_up: 0.5,
             spool_down: 1.0,
         },
-        clutch_torque: 700.0,
+        // About 1.3 times the measured peak, so the clutch bites softly enough
+        // at a hard launch for the boost to build.
+        clutch_torque: 540.0,
         gearbox: GearboxSpec {
             ratios: vec![3.827, 2.360, 1.685, 1.312, 1.000, 0.793],
             reverse: 3.280,
             final_drive: 3.545,
             efficiency: 0.86,
             shift_time: 0.24,
+        },
+        drive: Drive::All {
+            front: 0.35,
+            center: DiffSpec {
+                bias_ratio: 2.0,
+                preload: 50.0,
+            },
         },
         diff: DiffSpec {
             bias_ratio: 2.8,
@@ -267,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs all-wheel drive: on its rear tires alone it reaches 60 mph in 5.3 s"]
     fn accelerates_like_the_road_test() {
         let run = full_throttle(20.0);
         let rolled = when(&run, ROLLOUT, |t| (t.pos - run[0].pos).length());
