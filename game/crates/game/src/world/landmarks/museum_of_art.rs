@@ -17,7 +17,7 @@
 //! Wikimedia Commons (category "San Jose Museum of Art"), for shape and
 //! color only.
 
-use super::kit::{arch, circle, dir, rect, Finish, Kit, Shapes};
+use super::kit::{arch, circle, dir, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 
 pub const MUSEUM_OF_ART: Landmark = Landmark {
@@ -36,7 +36,13 @@ const BASE: Finish = Finish::Paint(0x9C8462, 0.95, 0.0);
 const SLATE: Finish = Finish::Paint(0x4A4C4E, 0.7, 0.0);
 /// The pale stone of the 1991 wing.
 const PALE: Finish = Finish::Paint(0xCABDA0, 0.85, 0.0);
-const GLASS: Finish = Finish::Paint(0x20262B, 0.2, 0.4);
+/// The windows' glass, onto the galleries and the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x20262B,
+    floor: 4.9,
+    ground: 6.4,
+};
 /// The shade in the wing's arcade.
 const SHADE: Finish = Finish::Paint(0x2A2724, 0.95, 0.0);
 /// The wing's barrel roof.

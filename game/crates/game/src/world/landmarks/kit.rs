@@ -1560,6 +1560,39 @@ pub(super) mod tests {
         });
     }
 
+    /// Glass is [`Finish::Glass`], with a room behind it: an upright face
+    /// at least half a meter each way in dark, smooth, metallic paint is
+    /// glass painted over, as every landmark's was.
+    #[test]
+    fn no_landmark_paints_its_glass() {
+        for landmark in super::super::LANDMARKS {
+            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
+            (landmark.build)(&mut kit);
+            for g in [&kit.body, &kit.fine, &kit.signature].map(|s| &s.geometry) {
+                for t in g.indices.chunks(3) {
+                    let p = t.iter().map(|&k| Vec3::from(g.positions[k as usize]));
+                    let [r, pattern, rough, metal] = g.colors[t[0] as usize];
+                    let n = Vec3::from(g.normals[t[0] as usize]);
+                    if pattern != -(Pattern::Flat as i32 as f32) || n.y.abs() > 0.3 {
+                        continue;
+                    }
+                    let six = r.round() as u32;
+                    let dark = [six >> 12, six >> 6 & 63, six & 63].iter().all(|&c| c < 40);
+                    let (lo, hi) =
+                        p.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), q| (lo.min(q), hi.max(q)));
+                    let size = hi - lo;
+                    let wide = size.x.hypot(size.z) >= 0.5 && size.y >= 0.5;
+                    assert!(
+                        !(dark && rough <= 0.3 && metal >= 0.4 && wide),
+                        "{}: glass painted {:06X} at {lo}; give it Finish::Glass",
+                        landmark.name,
+                        (six >> 12) << 18 | (six >> 6 & 63) << 10 | (six & 63) << 2,
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn flat_roofs_face_up_over_straight_corners() {
         let mut s = shapes();

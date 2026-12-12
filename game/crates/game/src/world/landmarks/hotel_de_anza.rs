@@ -17,7 +17,7 @@
 //! and the colors are by eye from photographs on Wikimedia Commons
 //! (category "Hotel De Anza"), for shape and color only.
 
-use super::kit::{arch, dir, rect, Finish, Kit};
+use super::kit::{arch, dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -45,7 +45,27 @@ const STRIPS: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: BASE as f32,
 };
-const GLASS: Finish = Finish::Paint(0x1E242A, 0.1, 0.8);
+/// The guest rooms' glass on the tower's ends.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0x1E242A,
+    floor: FLOOR as f32,
+    ground: BASE as f32,
+};
+/// The glass of the doors and the mezzanine, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x1E242A,
+    floor: 4.2,
+    ground: 5.0,
+};
+/// The shop windows' glass, onto the shops.
+const SHOPS: Finish = Finish::Glass {
+    room: Room::Shop,
+    tint: 0x1E242A,
+    floor: 4.2,
+    ground: 5.0,
+};
 const ROOF: Finish = Finish::Deck(0);
 /// The marquee's pressed metal.
 const METAL: Finish = Finish::Paint(0xB9BDC0, 0.4, 0.6);
@@ -127,7 +147,8 @@ fn base(kit: &mut Kit) {
     for u in strips() {
         let door = u.abs() < 6.0;
         let (sill, head) = if door { (0.0, 3.7) } else { (0.4, 3.5) };
-        f.extrude(&front([u - 1.1, u + 1.1]), sill, head, GLASS, GLASS);
+        let glass = if door { LOBBY } else { SHOPS };
+        f.extrude(&front([u - 1.1, u + 1.1]), sill, head, glass, glass);
         if !door {
             let awning = block([u - 1.3, u + 1.3], [7.7, 9.0]);
             f.extrude(&awning, 3.55, 4.15, AWNING, AWNING);
@@ -141,10 +162,10 @@ fn base(kit: &mut Kit) {
     let opening = arch(0.84, [5.8, 7.48], 0.42);
     for u in arches {
         let [x, z] = at(u, 7.74);
-        f.upright(&opening, [x, 0.0, z], FRONT, 0.08, GLASS);
+        f.upright(&opening, [x, 0.0, z], FRONT, 0.08, LOBBY);
     }
     for u in [-5.0, 5.0] {
-        f.extrude(&front([u - 0.55, u + 0.55]), 5.9, 7.6, GLASS, GLASS);
+        f.extrude(&front([u - 0.55, u + 0.55]), 5.9, 7.6, LOBBY, LOBBY);
         f.extrude(
             &block([u - 0.8, u + 0.8], [7.7, 8.2]),
             5.75,
@@ -273,8 +294,8 @@ fn sides(kit: &mut Kit) {
                 &block([u0, u1], [v - 0.45, v + 0.45]),
                 5.9,
                 7.7,
-                GLASS,
-                GLASS,
+                LOBBY,
+                LOBBY,
             );
         }
     }

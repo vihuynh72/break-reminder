@@ -13,7 +13,7 @@
 //! photographs on Wikimedia Commons ("10 Almaden Boulevard, San Jose,
 //! California", "Downtown SJ 0589"), for shape and color only.
 
-use super::kit::{arc, dir, inset, stations, Finish, Kit, Shapes};
+use super::kit::{arc, dir, inset, stations, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -29,10 +29,20 @@ pub const TEN_ALMADEN: Landmark = Landmark {
 
 /// Rose granite, warmer in the shade than in the sun.
 const STONE: Finish = Finish::Paint(0xC4AA9C, 0.7, 0.0);
-/// The dark blue ribbon windows.
-const GLASS: Finish = Finish::Paint(0x1B283C, 0.08, 0.7);
+/// The dark blue ribbon windows, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x1B283C,
+    floor: 3.9,
+    ground: 7.5,
+};
 /// The lobby's glass behind the colonnade.
-const LOBBY: Finish = Finish::Paint(0x283036, 0.1, 0.5);
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x283036,
+    floor: 3.9,
+    ground: 7.5,
+};
 /// The colonnade's polished columns.
 const COLUMNS: Finish = Finish::Paint(0xB39587, 0.4, 0.1);
 const ROOF: Finish = Finish::Deck(0);

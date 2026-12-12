@@ -17,7 +17,7 @@
 //! the blue cone and hemisphere on the roof. The rest is by eye from
 //! photographs on Wikimedia Commons, for shape and color only.
 
-use super::kit::{band, circle, dir, rect, Dome, Finish, Kit};
+use super::kit::{band, circle, dir, rect, Dome, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use std::f64::consts::TAU;
 
@@ -40,7 +40,13 @@ const DOME_METAL: Finish = Finish::Paint(0x1F5AB8, 0.4, 0.25);
 const SEAM: Finish = Finish::Paint(0x24489C, 0.6, 0.0);
 /// The pink stone base along the streets.
 const STONE: Finish = Finish::Paint(0xC8957A, 0.8, 0.0);
-const GLASS: Finish = Finish::Paint(0x1C2630, 0.08, 0.85);
+/// The entrances' glass and the windows', onto the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x1C2630,
+    floor: 5.7,
+    ground: 8.0,
+};
 /// The flat roof's grey membrane.
 const ROOF: Finish = Finish::Paint(0x77756F, 0.95, 0.0);
 /// Machinery on the roof.

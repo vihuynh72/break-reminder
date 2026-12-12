@@ -20,7 +20,7 @@
 //! annex's 13 floors. The rest is by eye from photographs on Wikimedia
 //! Commons (category "Fairmont San Jose"), for shape and color only.
 
-use super::kit::{arch, band, dir, inset, rect, stations, Finish, Kit, Shapes};
+use super::kit::{arch, band, dir, inset, rect, stations, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -48,7 +48,14 @@ const GRANITE: Finish = Finish::Paint(0xBBA295, 0.6, 0.0);
 /// Green-grey metal roofs.
 const ROOF: Finish = Finish::Paint(0x6A7668, 0.55, 0.3);
 const DECK: Finish = Finish::Deck(3);
-const GLASS: Finish = Finish::Paint(0x2C3A42, 0.12, 0.7);
+/// The podium's tall windows, the pavilions' doors and the bridge, onto the
+/// hotel's lobby and halls.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2C3A42,
+    floor: 9.15,
+    ground: 6.5,
+};
 /// The podium's ground floor: glass between thin mullions.
 const LOBBY: Finish = Finish::Windows {
     kind: Kind::Office,
