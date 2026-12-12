@@ -8,11 +8,55 @@
 //! behind it that the model gives. From inside, that reflection washed the
 //! road ahead out white, so the inside is a second, faint face: a light tint
 //! and no reflection, enough that a window reads as glass and not as a gap.
+//!
+//! Both faces are shaded with their own normals (see [`OwnNormals`]).
 
 use bevy::{
-    camera::visibility::RenderLayers, gltf::GltfMaterialName, prelude::*,
-    render::render_resource::Face, world_serialization::WorldInstanceReady,
+    camera::visibility::RenderLayers,
+    gltf::GltfMaterialName,
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
+    prelude::*,
+    render::render_resource::{
+        AsBindGroup, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    },
+    shader::ShaderDefVal,
+    world_serialization::WorldInstanceReady,
 };
+
+/// The material of both faces of the glass.
+pub type Glass = ExtendedMaterial<StandardMaterial, OwnNormals>;
+
+/// With a normal prepass, the renderer shades every surface with the normal
+/// the prepass left at its pixel, which for a see-through surface is the
+/// normal of whatever opaque surface is behind it. A window then reflected
+/// the sky as if it were shaped like the seats behind it, so even a dark,
+/// heavily tinted pane showed the cabin as through an open roof. This keeps
+/// the glass's own normals.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct OwnNormals {}
+
+impl MaterialExtension for OwnNormals {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let prepass = ShaderDefVal::from("LOAD_PREPASS_NORMALS");
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment.shader_defs.retain(|def| *def != prepass);
+        }
+        Ok(())
+    }
+}
+
+fn own_normals(base: StandardMaterial) -> Glass {
+    ExtendedMaterial {
+        base,
+        extension: OwnNormals {},
+    }
+}
 
 /// Reflectance of plain glass outside (the renderer fades a reflection out
 /// under 0.35), and how smooth it is.
@@ -52,10 +96,11 @@ pub fn tag(
         &MeshMaterial3d<StandardMaterial>,
         &Mesh3d,
     )>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut glass: ResMut<Assets<Glass>>,
     mut commands: Commands,
 ) {
-    let mut inner = None;
+    let mut faces = None;
     for e in children.iter_descendants(ready.entity) {
         let Ok((name, material, mesh)) = surfaces.get(e) else {
             continue;
@@ -63,24 +108,27 @@ pub fn tag(
         if name.0 != "glass" {
             continue;
         }
-        let inner = inner.get_or_insert_with(|| {
-            let face = {
-                let mut glass = materials.get_mut(&material.0)?;
-                outside(&mut glass);
-                inside(&glass)
-            };
-            Some(materials.add(face))
+        let faces = faces.get_or_insert_with(|| {
+            let mut out = standard.get(&material.0)?.clone();
+            outside(&mut out);
+            let face = inside(&out);
+            Some((glass.add(own_normals(out)), glass.add(own_normals(face))))
         });
-        if let Some(face) = inner.clone() {
-            // Its own layer, so the mirrors' camera, which sees out from
-            // inside the car, is not tinted by it.
-            commands.spawn((
-                Mesh3d(mesh.0.clone()),
-                MeshMaterial3d(face),
-                RenderLayers::layer(0),
-                ChildOf(e),
-            ));
-        }
+        let Some((out, face)) = faces.clone() else {
+            continue;
+        };
+        commands
+            .entity(e)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(out));
+        // Its own layer, so the mirrors' camera, which sees out from inside
+        // the car, is not tinted by it.
+        commands.spawn((
+            Mesh3d(mesh.0.clone()),
+            MeshMaterial3d(face),
+            RenderLayers::layer(0),
+            ChildOf(e),
+        ));
     }
 }
 

@@ -75,6 +75,7 @@ impl Plugin for CarPlugin {
             .init_resource::<PlayerState>()
             .init_resource::<CockpitView>()
             .init_resource::<mirrors::MirrorQuality>()
+            .add_plugins(MaterialPlugin::<glass::Glass>::default())
             .add_systems(Startup, cockpit::spawn_gear)
             .add_systems(FixedUpdate, drive)
             .add_systems(
