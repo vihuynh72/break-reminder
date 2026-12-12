@@ -3,7 +3,7 @@
 //! the chase view.
 
 use super::dsp::*;
-use super::engine::{Drive, Engine};
+use super::engine::{Drive, Engine, EngineVoice};
 use super::knock::{Knock, Struck};
 use super::playhead::Playhead;
 use super::traffic::{Passer, Wash, VOICES};
@@ -177,7 +177,7 @@ pub struct Synth {
 }
 
 impl Synth {
-    pub fn new(redline: f32) -> Self {
+    pub fn new(redline: f32, voice: &'static EngineVoice) -> Self {
         Self {
             redline,
             frame: Frame::default(),
@@ -198,7 +198,7 @@ impl Synth {
             gain: 0.0,
             pan: [0.0; 2],
             at: [[1.0; 2]; 2],
-            engine: Engine::new(),
+            engine: Engine::new(voice),
             noise: [Noise::new(77), Noise::new(79)],
             roar: [Svf::new(160.0, 0.6); 2],
             tread: [Svf::new(1100.0, 0.8); 2],
@@ -563,6 +563,7 @@ impl Horns {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound::engine;
 
     /// Plays `car` as a step every 1/60 s, with `frame`, for `seconds`, on
     /// the fixed clock `t`, and returns the left and right ears.
@@ -612,7 +613,7 @@ mod tests {
 
     #[test]
     fn silent_while_hidden_and_bounded_flat_out() {
-        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+        let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
         let hidden = Frame { gain: 0.0, ..SHOWN };
         assert!(run(&mut synth, &mut t, hidden, cruising(), 0.5)
             .iter()
@@ -649,7 +650,7 @@ mod tests {
 
     #[test]
     fn answers_the_throttle_within_two_steps() {
-        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+        let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
         let closed = rms(&run(&mut synth, &mut t, SHOWN, cruising(), 1.0)[0][24_000..]);
         let open = Car {
             throttle: 1.0,
@@ -673,7 +674,7 @@ mod tests {
     fn lifting_on_boost_vents() {
         // The hiss of the valve, above the engine's own sound.
         let hiss = |boost: f32| {
-            let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+            let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
             let pulling = Car {
                 rpm: 5000.0,
                 throttle: 1.0,
@@ -700,7 +701,7 @@ mod tests {
     #[test]
     fn places_sounds_by_side() {
         // The engine bay to the right, a horn to the left.
-        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+        let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
         let right = Frame {
             pan: [1.0, 1.0],
             chase: true,
@@ -716,7 +717,7 @@ mod tests {
     fn signal_relay_ticks_as_the_lamps_change() {
         // Engine off and standing, the signal on from the start, its frames
         // coming late and unevenly.
-        let mut synth = Synth::new(6800.0);
+        let mut synth = Synth::new(6800.0, &engine::VOICES[0]);
         synth.step(0.0, Car::default());
         let mut sound = Vec::new();
         let mut high = Svf::new(2000.0, 0.7);

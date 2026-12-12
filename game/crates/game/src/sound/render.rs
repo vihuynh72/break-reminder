@@ -2,6 +2,7 @@
 //! without playing it:
 //! `PITSTOP_SOUND_OUT=<dir> cargo test -p pitstop-game sound::render -- --ignored --nocapture`
 
+use super::engine::{EngineVoice, VOICES};
 use super::*;
 use crate::car::Player;
 use pitstop_core::ground::FlatGround;
@@ -166,8 +167,8 @@ fn ride(
 
 /// Renders a recorded drive and returns the left and right samples and the
 /// seconds spent.
-fn render(steps: &[Step], chase: bool) -> (Vec<[f32; 2]>, f64) {
-    let mut synth = Synth::new(coupe90().engine.redline_rpm as f32);
+fn render(steps: &[Step], chase: bool, voice: &'static EngineVoice) -> (Vec<[f32; 2]>, f64) {
+    let mut synth = Synth::new(coupe90().engine.redline_rpm as f32, voice);
     let total = steps.len() * PER_STEP;
     let mut out = Vec::with_capacity(total);
     let started = Instant::now();
@@ -437,7 +438,7 @@ fn drives() {
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);
         for (view, chase) in [("seat", false), ("chase", true)] {
-            let (samples, spent) = render(steps, chase);
+            let (samples, spent) = render(steps, chase, &VOICES[0]);
             let seconds = samples.len() as f64 / f64::from(dsp::RATE);
             println!(
                 "{name} {view}: {seconds:.1} s of sound in {:.1} ms, {:.2}% of one core",
@@ -447,6 +448,12 @@ fn drives() {
             write_wav(&dir.join(format!("{name}-{view}.wav")), &samples);
         }
     }
+    // Each voice through the same gears, from the seat. The first car's
+    // own drive, so a voice with a higher redline is not heard up there.
+    for voice in &VOICES {
+        let (samples, _) = render(&gears, false, voice);
+        write_wav(&dir.join(format!("voice-{}.wav", voice.name)), &samples);
+    }
 }
 
 #[test]
@@ -454,7 +461,7 @@ fn drives() {
 fn cost() {
     // Everything sounding at once: flat out on boost, sliding, horn on,
     // four cars going by and a pole ringing.
-    let mut synth = Synth::new(6800.0);
+    let mut synth = Synth::new(6800.0, &VOICES[0]);
     let car = traffic::Passer {
         gain: 0.3,
         pan: 0.5,

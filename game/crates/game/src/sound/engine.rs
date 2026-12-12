@@ -1,17 +1,176 @@
-//! An inline six with a turbo on each bank of three, one sample at a time.
+//! A piston engine, one sample at a time, voiced for each car (see
+//! [`VOICES`]).
 //!
 //! As in the open-source procedural engine models: a crank phase advanced
 //! each sample, one pressure pulse per cylinder at its firing angle with a
 //! little random wander in timing and strength, turbulence noise riding on
 //! the gas flow, and fixed resonators for the pipes and boxes, so their
 //! peaks stay put while the harmonics sweep through them as the revs change.
+//! The cylinders blow into two banks whose pipes differ a little before they
+//! meet, which is what lets a bank's own beat through, as in a V6's growl.
 
 use super::dsp::*;
 use std::f32::consts::TAU;
 
-const CYLINDERS: usize = 6;
+/// The most cylinders a voice has.
+const MOST: usize = 8;
 /// Each cylinder's fixed difference in strength.
-const SPREAD: [f32; CYLINDERS] = [0.03, -0.02, 0.01, -0.035, 0.025, -0.01];
+const SPREAD: [f32; MOST] = [0.03, -0.02, 0.01, -0.035, 0.025, -0.01, 0.02, -0.025];
+
+/// How an engine sounds: what a car picks by name with [`voice`].
+pub struct EngineVoice {
+    pub name: &'static str,
+    /// When each cylinder fires, in firing order, as a share of the
+    /// four-stroke cycle, and the exhaust bank it blows into, 0 or 1.
+    pub firing: &'static [(f32, usize)],
+    /// Mounted behind the seats rather than under the hood ahead.
+    pub mid: bool,
+    /// Each bank's tone, Hz, its pipes' length before the banks meet, s,
+    /// and how much of it reaches the collector.
+    pub banks: [(f32, f32, f32); 2],
+    /// The downpipe's length, s, and the muffler's cutoff with the throttle
+    /// shut and how far it opens at full load, Hz.
+    pub pipe: f32,
+    pub muffler: [f32; 2],
+    /// The muffler's low boom, the band its chambers lift and the one its
+    /// baffles take out, Hz, and the tailpipe's length, s.
+    pub boom: f32,
+    pub chamber: f32,
+    pub baffle: f32,
+    pub tailpipe: f32,
+    /// The raspy edge at full load, and how unevenly the cylinders burn
+    /// at idle, 1 for the first car.
+    pub rasp: f32,
+    pub rough: f32,
+    /// The airbox's and the intake runners' ring, Hz, how loud the intake
+    /// is, and the valvetrain's tick, 1 for the first car.
+    pub airbox: f32,
+    pub runner: f32,
+    pub intake: f32,
+    pub tick: f32,
+    pub turbo: Option<TurboVoice>,
+}
+
+pub struct TurboVoice {
+    /// The whistle with the turbines slow and how far it climbs at full spin, Hz.
+    pub whistle: [f32; 2],
+    /// The whistle and whoosh, and the blow-off valve, 1 for the first car.
+    pub level: f32,
+    pub valve: f32,
+}
+
+/// Six even firings blowing into two banks in turn.
+const SIX: [(f32, usize); 6] = [
+    (0.0, 0),
+    (1.0 / 6.0, 1),
+    (2.0 / 6.0, 0),
+    (3.0 / 6.0, 1),
+    (4.0 / 6.0, 0),
+    (5.0 / 6.0, 1),
+];
+
+/// The voices, the first car's first.
+pub const VOICES: [EngineVoice; 4] = [
+    // A 90s twin-turbo straight six: a turbo on each bank of three, a
+    // free-flowing back box, a hard rasp at full boost and a loud valve.
+    EngineVoice {
+        name: "six-twin-turbo-90s",
+        firing: &SIX,
+        mid: false,
+        banks: [(2400.0, 0.0016, 1.0), (1800.0, 0.0023, 0.93)],
+        pipe: 0.0068,
+        muffler: [650.0, 2800.0],
+        boom: 105.0,
+        chamber: 420.0,
+        baffle: 1400.0,
+        tailpipe: 0.0031,
+        rasp: 1.0,
+        rough: 1.0,
+        airbox: 190.0,
+        runner: 640.0,
+        intake: 1.0,
+        tick: 1.0,
+        turbo: Some(TurboVoice {
+            whistle: [1900.0, 5600.0],
+            level: 1.0,
+            valve: 1.0,
+        }),
+    },
+    // A mid-engined, unblown V6 with its banks apart: each bank's own beat
+    // at one and a half times the revs comes through as a growl that turns
+    // to a howl near its high redline, the intake right behind the seats.
+    EngineVoice {
+        name: "v6-mid",
+        firing: &SIX,
+        mid: true,
+        banks: [(2900.0, 0.0009, 1.0), (2300.0, 0.0034, 0.6)],
+        pipe: 0.0052,
+        muffler: [900.0, 3400.0],
+        boom: 125.0,
+        chamber: 520.0,
+        baffle: 1750.0,
+        tailpipe: 0.0024,
+        rasp: 1.6,
+        rough: 1.1,
+        airbox: 260.0,
+        runner: 880.0,
+        intake: 1.5,
+        tick: 1.3,
+        turbo: None,
+    },
+    // A modern twin-turbo straight six with all-wheel drive: deep, even and
+    // muted by big mufflers, the turbos heard as a rising whoosh, the valve
+    // breathing back into the intake rather than out.
+    EngineVoice {
+        name: "six-twin-turbo-awd",
+        firing: &SIX,
+        mid: false,
+        banks: [(2000.0, 0.0014, 1.0), (1700.0, 0.0019, 0.97)],
+        pipe: 0.0075,
+        muffler: [520.0, 2000.0],
+        boom: 88.0,
+        chamber: 360.0,
+        baffle: 1500.0,
+        tailpipe: 0.0036,
+        rasp: 0.35,
+        rough: 0.6,
+        airbox: 170.0,
+        runner: 560.0,
+        intake: 0.8,
+        tick: 0.6,
+        turbo: Some(TurboVoice {
+            whistle: [2300.0, 4600.0],
+            level: 0.8,
+            valve: 0.3,
+        }),
+    },
+    // A small unblown 1.6 litre four in a light roadster: buzzy, eager to
+    // rev, a thin raspy pipe and a honking intake.
+    EngineVoice {
+        name: "four-roadster",
+        firing: &[(0.0, 0), (0.25, 1), (0.5, 0), (0.75, 1)],
+        mid: false,
+        banks: [(3000.0, 0.0012, 1.0), (2600.0, 0.0015, 0.9)],
+        pipe: 0.0048,
+        muffler: [1000.0, 3600.0],
+        boom: 140.0,
+        chamber: 600.0,
+        baffle: 1900.0,
+        tailpipe: 0.0022,
+        rasp: 1.2,
+        rough: 1.2,
+        airbox: 300.0,
+        runner: 1050.0,
+        intake: 1.3,
+        tick: 1.2,
+        turbo: None,
+    },
+];
+
+/// The voice called `name`, or the first car's.
+pub fn voice(name: &str) -> &'static EngineVoice {
+    VOICES.iter().find(|v| v.name == name).unwrap_or(&VOICES[0])
+}
 /// The limiter cuts the spark this many times a second, a little under
 /// half the time, and the revs sag this far while it does, rpm.
 const LIMITER_HZ: f32 = 17.0;
@@ -39,24 +198,25 @@ pub struct Out {
 }
 
 pub struct Engine {
+    voice: &'static EngineVoice,
     phase: f32,
-    timing: [Wander; CYLINDERS],
-    strength: [Wander; CYLINDERS],
+    timing: [Wander; MOST],
+    strength: [Wander; MOST],
     /// Per-block values: each cylinder's timing and strength, how hard the
     /// engine works and the pulse shape that follows from it.
-    offset: [f32; CYLINDERS],
-    gain: [f32; CYLINDERS],
+    offset: [f32; MOST],
+    gain: [f32; MOST],
     /// Each firing burns a little differently: its own strength and timing,
     /// drawn once the last one's pulse has passed.
-    firing: [(f32, f32); CYLINDERS],
-    drawn: [bool; CYLINDERS],
+    firing: [(f32, f32); MOST],
+    drawn: [bool; MOST],
     hard: f32,
     inv_rise: f32,
     inv_fall: f32,
     noise: Noise,
     rough: Svf,
     banks: [Svf; 2],
-    /// Each bank's three runners and its turbine housing ring at their own
+    /// Each bank's runners, and any turbine housing, ring at their own
     /// lengths before the banks meet.
     runners: [(Delay, Svf); 2],
     pipe: Delay,
@@ -75,6 +235,9 @@ pub struct Engine {
     airbox: Svf,
     runner: Svf,
     hiss: Svf,
+    /// The valvetrain: a tick as each valve seats, rung through the head.
+    tick: f32,
+    head: Svf,
     /// Limiter clock, 0 to 1, the smoothed spark gate and the rpm sag.
     limiter: f32,
     spark: f32,
@@ -83,50 +246,57 @@ pub struct Engine {
     cylinder: usize,
     pop: f32,
     lifted: f32,
-    turbo: Turbo,
+    turbo: Option<Turbo>,
 }
 
 impl Engine {
-    pub fn new() -> Self {
+    pub fn new(voice: &'static EngineVoice) -> Self {
+        let bank = |i: usize| {
+            let (hz, length, _) = voice.banks[i];
+            (
+                Svf::new(hz, 0.8),
+                (Delay::new(length), Svf::new(2000.0, 0.6)),
+            )
+        };
         Self {
+            voice,
             phase: 0.0,
             timing: std::array::from_fn(|i| Wander::new(11 + i as u32, 9.0, BLOCK_DT)),
             strength: std::array::from_fn(|i| Wander::new(31 + i as u32, 6.0, BLOCK_DT)),
-            offset: std::array::from_fn(|k| k as f32 / CYLINDERS as f32),
-            gain: [1.0; CYLINDERS],
-            firing: [(1.0, 0.0); CYLINDERS],
-            drawn: [false; CYLINDERS],
+            offset: [0.0; MOST],
+            gain: [1.0; MOST],
+            firing: [(1.0, 0.0); MOST],
+            drawn: [false; MOST],
             hard: 0.0,
             inv_rise: 1.0,
             inv_fall: 1.0,
             noise: Noise::new(5),
             rough: Svf::new(1500.0, 0.7),
-            banks: [Svf::new(2400.0, 0.8), Svf::new(1800.0, 0.8)],
-            runners: [
-                (Delay::new(0.0016), Svf::new(2000.0, 0.6)),
-                (Delay::new(0.0023), Svf::new(2000.0, 0.6)),
-            ],
-            pipe: Delay::new(0.0068),
+            banks: [bank(0).0, bank(1).0],
+            runners: [bank(0).1, bank(1).1],
+            pipe: Delay::new(voice.pipe),
             pipe_loss: Svf::new(1400.0, 0.6),
             dc: Svf::new(28.0, 0.6),
-            muffler: Svf::new(1000.0, 0.75),
-            boom: Svf::new(105.0, 1.2),
-            chamber: Svf::new(420.0, 3.0),
-            baffle: Svf::new(1400.0, 2.0),
-            tailpipe: Delay::new(0.0031),
+            muffler: Svf::new(voice.muffler[0], 0.75),
+            boom: Svf::new(voice.boom, 1.2),
+            chamber: Svf::new(voice.chamber, 3.0),
+            baffle: Svf::new(voice.baffle, 2.0),
+            tailpipe: Delay::new(voice.tailpipe),
             presence: Svf::new(1100.0, 1.0),
             rasp: Svf::new(2800.0, 0.8),
             intake_dc: Svf::new(40.0, 0.6),
-            airbox: Svf::new(190.0, 2.0),
-            runner: Svf::new(640.0, 3.0),
+            airbox: Svf::new(voice.airbox, 2.0),
+            runner: Svf::new(voice.runner, 3.0),
             hiss: Svf::new(1500.0, 0.8),
+            tick: 0.0,
+            head: Svf::new(3800.0, 2.5),
             limiter: 0.0,
             spark: 1.0,
             sag: 0.0,
             cylinder: 0,
             pop: 0.0,
             lifted: 10.0,
-            turbo: Turbo::new(),
+            turbo: voice.turbo.as_ref().map(Turbo::new),
         }
     }
 
@@ -136,18 +306,22 @@ impl Engine {
         // Pulses sharpen as the throttle opens; at idle they run together.
         self.inv_rise = 1.0 / (0.020 - 0.013 * self.hard);
         self.inv_fall = 1.0 / (0.075 - 0.033 * self.hard);
-        let loose = 1.5 - self.hard;
-        for k in 0..CYLINDERS {
+        let v = self.voice;
+        let loose = (1.5 - self.hard) * v.rough;
+        for (k, &(at, _)) in v.firing.iter().enumerate() {
             let jitter = 0.004 * loose * self.timing[k].next();
-            self.offset[k] = k as f32 / CYLINDERS as f32 + jitter;
+            self.offset[k] = at + jitter;
             self.gain[k] = 1.0 + SPREAD[k] + 0.05 * loose * self.strength[k].next();
         }
+        let [shut, open] = v.muffler;
         self.muffler
-            .tune(650.0 + 2800.0 * self.hard * self.hard.sqrt(), 0.75);
+            .tune(shut + open * self.hard * self.hard.sqrt(), 0.75);
         // The throttle plate hisses narrowly when nearly shut and roars wide open.
         self.hiss
             .tune(900.0 + 1600.0 * d.throttle, 2.5 - 1.7 * d.throttle);
-        self.turbo.retune();
+        if let Some(turbo) = &mut self.turbo {
+            turbo.retune();
+        }
     }
 
     pub fn next(&mut self, d: &Drive) -> Out {
@@ -176,17 +350,18 @@ impl Engine {
         );
         let rpm = d.rpm - self.sag;
 
+        let v = self.voice;
         self.phase = (self.phase + rpm / 120.0 * DT).fract();
         let (mut banks, mut flow) = ([0.0; 2], 0.0);
         // Idle and light load vary most from one firing to the next.
-        let spread = 0.04 + 0.08 * (1.0 - hard);
-        for k in 0..CYLINDERS {
+        let spread = (0.04 + 0.08 * (1.0 - hard)) * v.rough;
+        for (k, &(_, bank)) in v.firing.iter().enumerate() {
             let (strength, late) = self.firing[k];
             // Time since this cylinder's exhaust valve opened, in cycles.
             let x = (self.phase - self.offset[k] - late).rem_euclid(1.0);
             // Its pulse and intake are both over: draw the next firing.
             if x >= 0.7 && !self.drawn[k] {
-                let late = (0.003 + 0.004 * (1.0 - hard)) * self.noise.next();
+                let late = (0.003 + 0.004 * (1.0 - hard)) * v.rough * self.noise.next();
                 self.firing[k] = (1.0 + spread * self.noise.next(), late);
                 self.drawn[k] = true;
             } else if x < 0.5 {
@@ -196,7 +371,11 @@ impl Engine {
                 // Starting flat keeps the pulse's top harmonics from folding
                 // back below the sample rate's limit.
                 let rise = 1.0 - exp(-x * self.inv_rise);
-                banks[k % 2] += rise * rise * exp(-x * self.inv_fall) * self.gain[k] * strength;
+                banks[bank] += rise * rise * exp(-x * self.inv_fall) * self.gain[k] * strength;
+            }
+            // Its valves seat as the pulse starts and as the intake closes.
+            if x < DT * rpm / 120.0 || (0.65..0.65 + DT * rpm / 120.0).contains(&x) {
+                self.tick = 1.0;
             }
             // Its intake valve opens about 250 degrees later, for 0.3 cycles.
             let open = (x - 0.35).rem_euclid(1.0) / 0.3;
@@ -212,7 +391,7 @@ impl Engine {
         } else {
             0.0
         };
-        let cylinder = (self.phase * CYLINDERS as f32) as usize;
+        let cylinder = (self.phase * v.firing.len() as f32) as usize;
         if cylinder != self.cylinder {
             self.cylinder = cylinder;
             let overrun = d.throttle < 0.05 && self.lifted < 2.5 && rpm > 2400.0;
@@ -224,12 +403,14 @@ impl Engine {
         self.pop *= 1.0 - DT / 0.004;
 
         let mut gas = 0.0;
-        for (i, weight) in [1.0, 0.93].into_iter().enumerate() {
+        for (i, &(_, _, weight)) in v.banks.iter().enumerate() {
             let (runner, loss) = &mut self.runners[i];
             let ringing = self.banks[i].low(banks[i]) + 0.35 * loss.low(runner.tap());
             runner.push(ringing);
             gas += weight * ringing;
         }
+        // Fewer cylinders make fewer, stronger-sounding pulses.
+        gas *= (6.0 / v.firing.len() as f32).sqrt();
         let n = self.noise.next();
         let turbulence = 1.0 + (0.2 + 0.6 * hard) * self.rough.low(n);
         let spark = self.spark * pressure * running;
@@ -245,7 +426,7 @@ impl Engine {
         let tone = tone + 0.25 * self.tailpipe.tap();
         self.tailpipe.push(tone);
         let tone = self.presence.peak(tone, 1.0 + 0.8 * hard);
-        let rasp = self.rasp.band(n * gas) * 0.3 * hard * hard * spark;
+        let rasp = self.rasp.band(n * gas) * 0.3 * v.rasp * hard * hard * spark;
         let drive = 1.0 + 3.0 * hard;
         let exhaust = soft((tone + rasp) * drive) / drive.sqrt();
 
@@ -256,12 +437,19 @@ impl Engine {
         let tone = 0.6 * self.airbox.band(pulse) + 0.25 * self.runner.band(pulse);
         let hiss = 0.5 * self.hiss.band(self.noise.next() * flow);
         let intake = (tone * (0.35 + 0.65 * d.throttle) + hiss * (0.15 + 0.85 * d.throttle))
-            * (0.6 + 0.4 * pressure);
+            * (0.6 + 0.4 * pressure)
+            * v.intake;
+        // The valvetrain ticks on under everything, plainest at idle.
+        let tick = self.head.band(self.tick * self.noise.next()) * 0.25 * v.tick * running;
+        self.tick *= 1.0 - DT / 0.0008;
 
         Out {
             exhaust,
-            intake,
-            turbo: self.turbo.next(d, &mut self.noise),
+            intake: intake + tick,
+            turbo: match &mut self.turbo {
+                Some(turbo) => turbo.next(d, &mut self.noise),
+                None => 0.0,
+            },
         }
     }
 }
@@ -269,6 +457,7 @@ impl Engine {
 /// Whistle while the turbines spin, and the blow-off valve venting the
 /// boost when the throttle shuts.
 struct Turbo {
+    voice: &'static TurboVoice,
     spin: f32,
     whistle: [f32; 2],
     whoosh: Svf,
@@ -283,8 +472,9 @@ struct Turbo {
 }
 
 impl Turbo {
-    fn new() -> Self {
+    fn new(voice: &'static TurboVoice) -> Self {
         Self {
+            voice,
             spin: 0.0,
             whistle: [0.0; 2],
             whoosh: Svf::new(1000.0, 1.2),
@@ -313,12 +503,14 @@ impl Turbo {
         ease(&mut self.spin, d.boost, k);
         let mut sound = 0.0;
         if self.spin > 1e-3 {
-            let hz = 1900.0 + 5600.0 * self.spin;
+            let [slow, climb] = self.voice.whistle;
+            let hz = slow + climb * self.spin;
             self.whistle[0] = (self.whistle[0] + hz * DT).fract();
             self.whistle[1] = (self.whistle[1] + 1.023 * hz * DT).fract();
             let tone = (TAU * self.whistle[0]).sin() + 0.8 * (TAU * self.whistle[1]).sin();
-            sound += tone * self.spin * self.spin * (0.3 + 0.7 * d.throttle) * 0.035;
-            sound += self.whoosh.band(noise.next()) * self.spin * d.throttle * 0.08;
+            let level = self.voice.level;
+            sound += tone * self.spin * self.spin * (0.3 + 0.7 * d.throttle) * 0.035 * level;
+            sound += self.whoosh.band(noise.next()) * self.spin * d.throttle * 0.08 * level;
         }
 
         // Shutting the throttle on boost opens the valve.
@@ -334,7 +526,7 @@ impl Turbo {
             let flutter =
                 1.0 - 0.55 * exp(-self.vent / 0.12) * (0.5 + 0.5 * (TAU * 24.0 * self.vent).sin());
             let air = self.valve.band(self.valve_hp.high(noise.next()));
-            sound += air * attack * release * flutter * self.vented * 1.5;
+            sound += air * attack * release * flutter * self.vented * 1.5 * self.voice.valve;
         }
         sound
     }
@@ -346,7 +538,7 @@ mod tests {
 
     /// The exhaust's loudness over 10 ms windows, flat out at `rpm`.
     fn loudness(rpm: f32, limiting: bool) -> Vec<f32> {
-        let mut engine = Engine::new();
+        let mut engine = Engine::new(&VOICES[0]);
         let d = Drive {
             rpm,
             throttle: 1.0,
@@ -373,6 +565,63 @@ mod tests {
             .iter()
             .fold((f32::MAX, 0.0_f32), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
         hi / lo
+    }
+
+    /// One second of exhaust from `voice` at `rpm` and half throttle, and
+    /// its strength at a share `order` of the crank's turns per second.
+    fn strength(voice: &'static EngineVoice, rpm: f32, orders: &[f32]) -> Vec<f32> {
+        let mut engine = Engine::new(voice);
+        let d = Drive {
+            rpm,
+            throttle: 0.5,
+            boost: 0.0,
+            limiting: false,
+        };
+        let sound: Vec<f32> = (0..RATE as u32)
+            .map(|i| {
+                if i % BLOCK == 0 {
+                    engine.retune(&d);
+                }
+                engine.next(&d).exhaust
+            })
+            .collect();
+        assert!(
+            sound.iter().all(|x| x.is_finite() && x.abs() < 1.0),
+            "{}",
+            voice.name
+        );
+        orders
+            .iter()
+            .map(|order| {
+                let w = TAU * order * rpm / 60.0 * DT;
+                let (re, im) = sound
+                    .iter()
+                    .enumerate()
+                    .fold((0.0, 0.0), |(re, im), (i, x)| {
+                        (re + x * (w * i as f32).cos(), im + x * (w * i as f32).sin())
+                    });
+                (re * re + im * im).sqrt() / sound.len() as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_voice_fires_at_its_own_rate() {
+        for voice in &VOICES {
+            // Even firing: as many pulses a turn as half the cylinders.
+            let firing = voice.firing.len() as f32 / 2.0;
+            let s = strength(voice, 3000.0, &[firing, firing * 1.1]);
+            assert!(s[0] > 3.0 * s[1], "{} {s:?}", voice.name);
+        }
+        // A V6 with its banks apart lets each bank's beat through, at one and
+        // a half times the revs; a straight six's banks hide it.
+        let growl = |v| {
+            let s = strength(v, 3000.0, &[1.5, 3.0]);
+            s[0] / s[1]
+        };
+        let (v6, six) = (growl(voice("v6-mid")), growl(&VOICES[0]));
+        assert!(v6 > 1.5 * six, "{v6} {six}");
+        assert_eq!(voice("no such car").name, VOICES[0].name);
     }
 
     #[test]
