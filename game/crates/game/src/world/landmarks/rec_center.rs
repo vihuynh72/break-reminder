@@ -246,6 +246,8 @@ fn service(kit: &mut Kit, face: impl Fn(f64) -> [f64; 2], facing: f64, door: f64
     }
     let frame = rect(on(door, 0.03), [0.06, 2.6], facing);
     f.extrude(&frame, 0.0, 2.55, INK, INK);
+    let [x, z] = on(door, 0.05);
+    f.door_drawn([x, 0.0, z], facing, 2.2);
     // A lamp over the door.
     f.extrude(
         &rect(on(door, 0.15), [0.3, 0.45], facing),
@@ -276,6 +278,8 @@ fn entrance(kit: &mut Kit) {
     let west = ACROSS + 180.0;
     let frame = rect(at(-47.15, -34.4), [0.3, 9.0], west);
     kit.body.extrude(&frame, 0.0, 3.4, DOORS, DOORS);
+    let [x, z] = at(-47.3, -34.4);
+    kit.fine.door_drawn([x, 0.0, z], west, 9.0);
     for k in 0..4 {
         let mullion = rect(at(-47.35, -38.0 + 2.4 * f64::from(k)), [0.1, 0.12], west);
         kit.fine.extrude(&mullion, 0.0, 3.4, METAL, METAL);

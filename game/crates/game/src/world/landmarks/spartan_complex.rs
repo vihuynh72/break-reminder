@@ -394,6 +394,7 @@ fn porch(kit: &mut Kit) {
             WOOD,
             WOOD,
         );
+        f.door_drawn(on(m, TERRACE, DOORS + 0.03), FRONT, 1.7);
         f.upright(
             &arch(1.7, [TERRACE + 2.45, TERRACE + 2.45], 0.85),
             on(m, 0.0, DOORS + 0.03),
@@ -467,6 +468,7 @@ fn porch(kit: &mut Kit) {
             BRICK,
         );
     }
+    f.steps_foot(at((s0 + s1) / 2.0, 29.9), FRONT, s1 - s0 - 2.4);
     for u in [[s0, s0 + 1.2], [s1 - 1.2, s1]] {
         f.extrude(&block(u, [PORCH_FRONT, 29.9]), 0.0, 1.0, STUCCO, STUCCO);
         f.extrude(&block(u, [PORCH_FRONT, 29.95]), 1.0, 1.12, BRICK, BRICK);

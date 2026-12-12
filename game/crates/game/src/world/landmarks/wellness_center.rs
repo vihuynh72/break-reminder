@@ -378,6 +378,8 @@ fn door(kit: &mut Kit, face: &Face, s: f64, width: f64, leaf: Finish) {
         leaf,
         leaf,
     );
+    let [x, z] = face.point(s, 0.17);
+    f.door_drawn([x, 0.0, z], face.facing(), width);
 }
 
 /// The flush stretch on Paseo de César Chávez: the two floors above glazed

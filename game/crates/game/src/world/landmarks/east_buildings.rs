@@ -258,10 +258,12 @@ fn service_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], facing: f64, openings: &[O
             Opening::Roll => {
                 f.extrude(&slab(3.6, 0.1), 0.0, 4.0, ROLL, ROLL);
                 f.extrude(&slab(4.0, 0.35), 4.0, 4.5, METAL, METAL);
+                f.door_drawn([at.x, 0.0, at.y], facing, 3.6);
             }
             Opening::Steel => {
                 f.extrude(&slab(1.2, 0.08), 0.0, 2.3, FRAME, FRAME);
                 f.extrude(&slab(1.0, 0.12), 0.05, 2.2, STEEL, STEEL);
+                f.door_drawn([at.x, 0.0, at.y], facing, 1.0);
             }
             Opening::Louvre => {
                 f.extrude(&slab(1.8, 0.1), 3.0, 4.2, LOUVRE, LOUVRE);

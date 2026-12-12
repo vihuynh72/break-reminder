@@ -420,6 +420,9 @@ fn exit_stair(kit: &mut Kit) {
         DOOR,
         DOOR,
     );
+    f.door_drawn(on(-32.45, LANDING, FRONT + 0.06), SOUTH, 1.1);
+    let middle = (WIDE[0] + WIDE[1]) / 2.0;
+    f.steps_foot(at(foot, middle), ALONG, WIDE[1] - WIDE[0] - 0.2);
     // The balcony on the west end's tower, at its east end.
     const BALCONY: [f64; 2] = [-37.4, -35.6];
     const DEEP: [f64; 2] = [11.8, 12.9];

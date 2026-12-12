@@ -288,6 +288,10 @@ fn door(kit: &mut Kit) {
         0.1,
         DARK,
     );
+    let [x, _, z] = on(at, WEST, 0.08);
+    f.door_drawn([x, 1.1, z], WEST, 2.2);
+    let [x, _, z] = on([a - 2.2, DOOR], WEST, 0.0);
+    f.steps_foot([x, z], WEST, 3.8);
     for side in [-1.9, 1.9] {
         // A lantern of pale glass in a dark cage, on a bracket.
         let lamp = on([a, DOOR + side], WEST, 0.4);

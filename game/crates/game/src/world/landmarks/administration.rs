@@ -111,6 +111,8 @@ fn west_end(kit: &mut Kit) {
     f.doors([x, 0.0, z], WEST, [1.3, 2.15], [COPING, GLASS]);
     f.extrude(&panel([17.4, 17.6], 0.22), 3.2, 3.5, LAMP, LAMP);
     f.extrude(&panel([22.0, 23.0], 0.08), 0.0, 2.1, DOOR, DOOR);
+    let [x, z] = out(22.5, 0.08);
+    f.door_drawn([x, 0.0, z], WEST, 1.0);
     f.extrude(&panel([22.2, 22.9], 0.08), 5.6, 6.5, VENT, VENT);
     // The name, real size, its strokes thickened to read across the lot.
     let middle = out(18.0, 0.03);

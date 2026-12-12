@@ -321,6 +321,8 @@ fn entrance(kit: &mut Kit) {
     // The leaves, their meeting stile and panels, and the fanlight.
     let leaves = [[-1.1, SILL], [1.1, SILL], [1.1, SPRING], [-1.1, SPRING]];
     f.upright(&leaves, at(0.28, 0.0), FRONT, 0.06, GOLD);
+    f.door_drawn(at(0.28, SILL), FRONT, 2.2);
+    f.steps_foot(p(0.0, FACE + 1.05), FRONT, 5.2);
     let fan = arch(2.2, [SPRING, SPRING], 1.1);
     f.upright(&fan, at(0.28, 0.0), FRONT, 0.06, FANLIGHT);
     let lines = [
