@@ -347,6 +347,12 @@ impl Looks {
     }
 }
 
+/// Where a car's cabin starts and ends, back from the front of its box, and
+/// the top of its roof, as drawn, m.
+pub fn cabin(kind: Kind) -> [f64; 3] {
+    Style::of(kind).cabin().map(f64::from)
+}
+
 /// Mass by body, for sharing a shove with the player's car, kg.
 fn mass(kind: Kind) -> f64 {
     match kind {

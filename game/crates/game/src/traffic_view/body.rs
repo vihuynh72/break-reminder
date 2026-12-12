@@ -63,6 +63,18 @@ impl Style {
         }
     }
 
+    /// Where the cabin starts and ends, back from the front of the box, and
+    /// the top of its roof above the ground, m.
+    pub fn cabin(self) -> [f32; 3] {
+        let roof = self.shape().roof;
+        let top = roof
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0.0, |t: f32, &h| t.max(h));
+        [roof[0], roof[roof.len() - 2], top]
+    }
+
     fn shape(self) -> &'static Shape {
         match self {
             Style::Sedan => &SEDAN,
