@@ -25,6 +25,10 @@ pub enum Cover {
     Bed,
     /// A sports court.
     Court,
+    /// A sports field of grass.
+    Field,
+    /// A sand court, as for beach volleyball.
+    Sand,
     Pool,
     /// The basin of a fountain.
     Fountain,
