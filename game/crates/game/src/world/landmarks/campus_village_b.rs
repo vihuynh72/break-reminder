@@ -15,7 +15,7 @@
 //! from photographs on Wikimedia Commons (category "Campus Village Building
 //! B"), for shape and color only.
 
-use super::kit::{arch, dir, inset, rect, Finish, Kit, Room};
+use super::kit::{arch, dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -60,13 +60,24 @@ const GLASS: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The brick wings' windows' glass, onto the residents' rooms.
+/// The brick floors' windows' glass, onto the residents' rooms, and the
+/// doors' glass, onto the lobby.
 const PANE: Finish = Finish::Glass {
     room: Room::Residence,
-    tint: 0x2A2C2E,
+    tint: 0x3E4A52,
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x4A5660,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The brick floors' dark green window and door frames, and the shadow
+/// their reveals cast on the glass.
+const FRAME: Finish = Finish::Paint(0x2E4A40, 0.5, 0.2);
+const REVEAL: Finish = Finish::Paint(0x24211F, 0.9, 0.0);
 /// Cornices, bands and the pediment.
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
 const TILES: Finish = Finish::Tile(0x9A4230);
@@ -223,9 +234,9 @@ pub(super) fn village(
 }
 
 /// The windows of the two brick floors, about [`BAY`] m apart along every
-/// wall of `outline` long enough for one, standing out of it; in the
-/// middle of each wall over [`ENTRY`] m long a door instead, in a cream
-/// surround under a canopy.
+/// wall of `outline` long enough for one; in the middle of each wall over
+/// [`ENTRY`] m long a pair of glass doors in a dark green frame instead, in
+/// a cream surround under a canopy.
 fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
     let ring: Vec<DVec2> = outline.iter().map(|&p| DVec2::from(p)).collect();
     let n = ring.len();
@@ -250,16 +261,56 @@ fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
             if Some(j) == door {
                 let f = &mut kit.fine;
                 f.extrude(&rect(at(0.1), [0.3, 3.6], facing), 0.0, 3.7, TRIM, TRIM);
-                f.extrude(&rect(at(0.3), [0.2, 2.2], facing), 0.0, 3.0, DARK, DARK);
+                let [x, z] = at(0.32);
+                f.doors([x, 0.0, z], facing, [2.0, 2.8], [FRAME, LOBBY]);
                 f.extrude(&rect(at(1.0), [1.8, 3.9], facing), 3.8, 4.05, TRIM, TRIM);
                 continue;
             }
-            for (sill, head) in [(0.8, 3.4), (GROUND + 0.8, GROUND + 2.4)] {
-                let pane = rect(at(0.05), [0.2, 1.5], facing);
-                kit.fine.extrude(&pane, sill, head, PANE, PANE);
-            }
+            window(&mut kit.fine, at(0.0), facing, [0.8, 3.4], true);
+            window(
+                &mut kit.fine,
+                at(0.0),
+                facing,
+                [GROUND + 0.8, GROUND + 2.4],
+                false,
+            );
         }
     }
+}
+
+/// A window 1.5 m wide from `sill` to `head` m up, in the wall at `on`
+/// facing `facing`, all flat on the brick: its glass, a dark green frame
+/// parted down the middle, a cream sill, and with `reveal` the shadow the
+/// reveal casts along its head and one side. Flat strokes rather than
+/// solids, as the village has some 200 of them a building.
+fn window(s: &mut Shapes, [x, z]: [f64; 2], facing: f64, [sill, head]: [f64; 2], reveal: bool) {
+    let (half, out) = (0.75, dir(facing));
+    let place = |d: f64| [x + out.x * d, 0.0, z + out.y * d];
+    // The glass as one stroke as wide as the window, up its middle.
+    let glass = [[[0.0, sill + half], [0.0, head - half]]];
+    s.strokes(place(0.01), facing, &glass, 2.0 * half, PANE);
+    if reveal {
+        let shadow = [
+            [[-half, head - 0.08], [half, head - 0.08]],
+            [[-half + 0.08, sill], [-half + 0.08, head]],
+        ];
+        s.strokes(place(0.015), facing, &shadow, 0.14, REVEAL);
+    }
+    let frame = [
+        [[-half, sill], [half, sill]],
+        [[half, sill], [half, head]],
+        [[half, head], [-half, head]],
+        [[-half, head], [-half, sill]],
+        [[0.0, sill], [0.0, head]],
+    ];
+    s.strokes(place(0.02), facing, &frame, 0.07, FRAME);
+    s.strokes(
+        place(0.025),
+        facing,
+        &[[[-half - 0.1, sill - 0.05], [half + 0.1, sill - 0.05]]],
+        0.1,
+        TRIM,
+    );
 }
 
 /// The crown of the middle bay: a round pediment with the clock facing the
