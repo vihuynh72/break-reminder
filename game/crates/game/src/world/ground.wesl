@@ -139,6 +139,51 @@ fn aged(albedo: vec3<f32>, age: f32) -> vec3<f32> {
     return mix(albedo, vec3(luma(albedo)), 0.5 * age) * tone;
 }
 
+// Sealed cracks: wandering lines of glossy tar, more on older roads, in
+// world space so they cross lanes and intersections alike.
+fn cracks(look: Look, p: vec2<f32>, age: f32, pix: f32) -> Look {
+    let warp = vec2(noise(p, 2.0, 21u), noise(p, 2.0, 22u)) - 0.5;
+    let f = noise(p + warp * 2.5, 8.0, 23u);
+    // Meters from the line where the field crosses its middle.
+    let d = abs(f - 0.5) * 8.0 * 1.6;
+    let shown = smoothstep(0.55, 0.75, noise(p, 16.0, 24u) + age * 0.35);
+    let tar = line(d, 0.05, pix) * shown;
+    var out = look;
+    out.albedo = mix(out.albedo, vec3(0.025, 0.025, 0.027), tar * 0.85);
+    out.rough = mix(out.rough, 0.38, tar);
+    out.n = mix(out.n, vec2(0.0), tar);
+    return out;
+}
+
+// A cast-iron cover `r` meters round, centered `at` in the street's own
+// meters (right of its middle, along it); with the ring of newer asphalt
+// laid round it.
+fn manhole(look: Look, q: vec2<f32>, at: vec2<f32>, r: f32, seed: u32, pix: f32) -> Look {
+    let v = q - at;
+    let d = length(v);
+    if d > r + 0.3 {
+        return look;
+    }
+    var out = look;
+    let ring = 1.0 - smoothstep(r + 0.18, r + 0.22, d);
+    out.albedo *= mix(1.0, 0.7, ring);
+    let lid = 1.0 - smoothstep(r - pix, r + pix, d);
+    // A waffle of raised squares, polished on top by tires.
+    let g = abs(fract(v / 0.07) - 0.5);
+    let ridge = smoothstep(0.3, 0.42, max(g.x, g.y));
+    let worn = 0.5 + 0.5 * rnd(seed);
+    let iron = Look(
+        mix(vec3(0.055, 0.05, 0.045), vec3(0.11, 0.105, 0.1) * worn, 1.0 - ridge),
+        -normalize(v + 1e-5) * 0.25 * smoothstep(r - 0.04, r, d),
+        mix(0.35, 0.7, ridge),
+        mix(0.55, 0.2, ridge),
+    );
+    let rim = line(abs(d - r + 0.015), 0.02, pix);
+    out = blend(out, iron, lid);
+    out.albedo = mix(out.albedo, vec3(0.02), rim);
+    return out;
+}
+
 // Asphalt of a street: `lane` meters from the nearest drive lane's middle,
 // `q` in the street's meters (right of its middle, along it), `age` 0 to 1,
 // `len` meters long, `stops` which ends traffic stops at.
@@ -148,6 +193,7 @@ fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, 
     let big = noise(p, 32.0, 1u);
     let mid = noise(p, 8.0, 2u);
     look.albedo = aged(look.albedo, age) * (0.88 + 0.24 * big) * (0.93 + 0.14 * mid);
+    let seed = bitcast<u32>(age) ^ (bitcast<u32>(len) * 2654435761u);
 
     if lane < NO_LANE {
         // Tires polish the wheel paths lighter and smoother, so they catch
@@ -171,6 +217,47 @@ fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, 
         look.rough -= 0.3 * oil;
     }
 
+    // Utility cuts: rectangles of newer asphalt edged with tar.
+    let cell = floor(q.y / 11.0);
+    let cut = pcg(seed ^ (bitcast<u32>(i32(cell)) * 2246822519u));
+    if rnd(cut) < 0.05 + 0.12 * age && len > 20.0 {
+        let s0 = cell * 11.0 + 2.0 + rnd(cut + 1u) * 5.0;
+        let along = 1.2 + rnd(cut + 2u) * 3.5;
+        let x0 = (rnd(cut + 3u) - 0.5) * 6.0;
+        let across = 1.0 + rnd(cut + 4u) * 2.2;
+        let e = max(abs(q.y - s0 - along * 0.5) - along * 0.5, abs(q.x - x0) - across * 0.5);
+        if e < 0.05 {
+            let inside = 1.0 - smoothstep(-pix, pix, e);
+            look.albedo = mix(look.albedo, look.albedo * (0.78 + 0.1 * noise(p, 0.5, 25u)), inside);
+            look.rough = mix(look.rough, 0.86, inside);
+            let seam = line(abs(e + 0.01), 0.04, pix);
+            look.albedo = mix(look.albedo, vec3(0.025), seam * 0.6);
+            look.rough = mix(look.rough, 0.4, seam);
+        }
+    }
+    // A trench patch along some streets, where a pipe was laid.
+    let trench = pcg(seed + 99u);
+    if rnd(trench) < 0.3 && len > 30.0 {
+        let x0 = (rnd(trench + 1u) - 0.5) * 5.0;
+        let start = rnd(trench + 2u) * len * 0.5;
+        let stop = start + len * (0.2 + 0.5 * rnd(trench + 3u));
+        let e = max(abs(q.x - x0) - 0.45, max(start - q.y, q.y - stop));
+        if e < 0.05 {
+            let inside = 1.0 - smoothstep(-pix, pix, e);
+            look.albedo = mix(look.albedo, look.albedo * 0.75, inside);
+            look.albedo = mix(look.albedo, vec3(0.03), line(abs(e + 0.01), 0.04, pix) * 0.7);
+        }
+    }
+    look = cracks(look, p, age, pix);
+    // Sewer and utility covers along the street, clear of the crosswalks.
+    if len > 16.0 {
+        let m = floor(q.y / 30.0);
+        let h = pcg(seed ^ (bitcast<u32>(i32(m)) * 3266489917u));
+        let at = vec2((rnd(h + 1u) - 0.5) * 2.4, m * 30.0 + 4.0 + rnd(h + 2u) * 22.0);
+        if rnd(h) < 0.45 && at.y > 7.0 && at.y < len - 7.0 {
+            look = manhole(look, q, at, 0.33, h, pix);
+        }
+    }
     return look;
 }
 
@@ -236,6 +323,11 @@ fn walk(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, w:
     let across = select(abs(fract((x - 0.15) / 1.5 + 0.5) - 0.5) * 1.5, 1e3, x < 0.15);
     let joint = max(max(line(along, 0.03, w.y), line(wide, 0.04, w.y)), max(line(across, 0.03, w.x), line(abs(x - 0.15), 0.03, w.x)));
     look.albedo *= 1.0 - 0.75 * joint;
+    // A crack across one square in a few.
+    if r < 0.06 {
+        let c = (fract(s / 1.5) - 0.5) - (fract((x - 0.15) / 1.5) - 0.5) * (0.6 + r * 5.0);
+        look.albedo *= 1.0 - 0.5 * line(abs(c) * 1.5, 0.01, max(w.x, w.y));
+    }
     return look;
 }
 
@@ -302,6 +394,11 @@ fn terrain(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, shares: vec4<f32>, uv: ve
     if w.w > 0.01 {
         var a = tex(ASPHALT, p, dx, dy, ASPHALT_M);
         a.albedo = aged(a.albedo, 0.7) * (0.85 + 0.3 * noise(p, 16.0, 77u));
+        // Inside a car park uv runs along and out from its longest side
+        // (landcover.rs); near its edge it is mixed with other ground's.
+        if shares.w > 0.98 {
+            a = stalls(a, p, uv, uvw);
+        }
         look.albedo += a.albedo * w.w;
         look.n += a.n * w.w;
         look.rough += a.rough * w.w;
@@ -314,6 +411,32 @@ fn terrain(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, shares: vec4<f32>, uv: ve
         look.rough += 0.06 * water;
     }
     return look;
+}
+
+// A car park's stalls, 9 ft by 18 ft in back-to-back rows along its
+// longest side with 24 ft aisles between, lined in worn white paint, an oil
+// stain under each car's engine. `at` is meters along that side and out
+// from it, `w` how far each changes across a pixel.
+fn stalls(look: Look, p: vec2<f32>, at: vec2<f32>, w: vec2<f32>) -> Look {
+    let row = 5.5;
+    let bay = 2.75;
+    let v = at.y % (2.0 * row + 7.3);
+    var out = look;
+    if v > 2.0 * row {
+        return out;
+    }
+    let u = abs(fract(at.x / bay + 0.5) - 0.5) * bay;
+    let head = abs(v - row);
+    let lines = max(line(u, 0.1, w.x), line(head, 0.1, w.y));
+    let worn = smoothstep(0.3, 0.6, noise(p, 0.5, 83u) * 0.7 + noise(p, 2.0, 84u) * 0.3);
+    out.albedo = mix(out.albedo, vec3(0.55, 0.55, 0.52), lines * worn);
+    out.rough = mix(out.rough, 0.6, lines * worn);
+    // Engines stand about a meter in from the stall's head end.
+    let engine = vec2((fract(at.x / bay) - 0.5) * bay, head - (row - 1.3));
+    let drip = 1.0 - smoothstep(0.2, 0.75, length(engine * vec2(1.0, 0.7)) + (noise(p, 0.25, 85u) - 0.5) * 0.5);
+    out.albedo *= 1.0 - 0.55 * drip * rnd(bitcast<u32>(i32(floor(at.x / bay))) * 7919u + u32(floor(v / row)));
+    out.rough = mix(out.rough, 0.5, drip * 0.5);
+    return out;
 }
 
 // Pavement paint: it lies in the asphalt's grain, wears through where
