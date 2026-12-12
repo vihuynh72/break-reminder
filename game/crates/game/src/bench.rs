@@ -341,13 +341,13 @@ fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
                 let tile = parent.map(ChildOf::parent).filter(|p| roots.contains(p));
                 let shared = uses[&mesh.id()] > 1;
                 let kind = match band {
+                    _ if lamp || post => Kind::Signals,
                     Some(Band::CarNear) => Kind::ParkedNear,
                     Some(Band::CarFar) => Kind::ParkedFar,
                     Some(Band::Small) => Kind::Small,
                     Some(Band::Large) => Kind::Large,
-                    Some(Band::Pole) => Kind::Poles,
+                    Some(Band::Pole | Band::Signal) => Kind::Poles,
                     None if grove => Kind::TreeCards,
-                    None if lamp || post => Kind::Signals,
                     None if skinned => Kind::People,
                     None if tile.is_none() => Kind::Cars,
                     None if !shared => Kind::Tile,
