@@ -747,21 +747,14 @@ mod tests {
 
     #[test]
     fn the_campus_ground_keeps_to_its_budget() {
-        let mut triangles = [0; 3];
+        let mut triangles = [0; 2];
         for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
-            let tile = sloping(tx, tz);
-            build(&tile, DVec3::ZERO, &mut |part, g: Geometry| {
+            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
                 triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
             });
-            // The shrubs, roses and hedges share the detail mesh and have a
-            // budget of their own; the trees are drawn with the street's.
-            let mut planting = lot(&tile);
-            plants::build(&mut planting);
-            triangles[1] -= planting.detail.indices.len() / 3;
-            triangles[2] += planting.detail.indices.len() / 3;
         }
-        println!("campus: {triangles:?} ground, solid and planting triangles");
-        assert!(triangles[0] < 200_000 && triangles[1] < 50_000 && triangles[2] < 40_000);
+        println!("campus: {triangles:?} ground and solid triangles");
+        assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
     }
 
     #[test]

@@ -49,6 +49,12 @@ pub enum Shape {
     Conifer,
     /// An Italian cypress: a narrow column of foliage to the ground.
     Column,
+    /// A shrub: a mound of leaf clusters to the ground, with no trunk.
+    Shrub,
+    /// A shrub dotted with pale flowers, such as a rose.
+    Blooming,
+    /// A length of clipped hedge: straight sides and a flat top.
+    Hedge,
     FanPalm,
     FeatherPalm,
     /// Several short fan palms from one root.
@@ -57,13 +63,16 @@ pub enum Shape {
 
 /// The shapes whose crowns are leaf cards in a unit box, in the order of
 /// [`Shape`].
-const CARD_SHAPES: [Shape; 6] = [
+const CARD_SHAPES: [Shape; 9] = [
     Shape::Round,
     Shape::Upright,
     Shape::Spreading,
     Shape::Weeping,
     Shape::Conifer,
     Shape::Column,
+    Shape::Shrub,
+    Shape::Blooming,
+    Shape::Hedge,
 ];
 
 impl Shape {
@@ -76,12 +85,18 @@ impl Shape {
             Shape::Weeping => 0.75,
             Shape::Conifer => 2.0,
             Shape::Column => 5.0,
+            Shape::Shrub | Shape::Blooming => 0.8,
+            Shape::Hedge => 1.1,
             Shape::FanPalm | Shape::FeatherPalm | Shape::Clump => 1.0,
         }
     }
 
     fn is_palm(self) -> bool {
         matches!(self, Shape::FanPalm | Shape::FeatherPalm | Shape::Clump)
+    }
+
+    fn is_shrub(self) -> bool {
+        matches!(self, Shape::Shrub | Shape::Blooming | Shape::Hedge)
     }
 }
 
@@ -95,6 +110,9 @@ fn shape(tree: &Tree, seed: u64) -> Shape {
         TreeKind::Cypress => Shape::Column,
         TreeKind::Weeping => Shape::Weeping,
         TreeKind::ClumpPalm => Shape::Clump,
+        TreeKind::Shrub => Shape::Shrub,
+        TreeKind::FloweringShrub => Shape::Blooming,
+        TreeKind::Hedge => Shape::Hedge,
         TreeKind::Palm if tree.crown >= 0.45 * tree.height || tree.crown >= 7.0 => {
             Shape::FeatherPalm
         }
@@ -107,12 +125,22 @@ fn shape(tree: &Tree, seed: u64) -> Shape {
     }
 }
 
+/// Whether a record is a shrub's, low, with no trunk, and planted against
+/// walls.
+fn shrub(kind: TreeKind) -> bool {
+    matches!(
+        kind,
+        TreeKind::Shrub | TreeKind::FloweringShrub | TreeKind::Hedge
+    )
+}
+
 /// The tile's trees as drawn, relative to `corner`. The records put a few
 /// inside a building's outline or against its wall, where only a crown
 /// would show, sticking out of the wall: those are left out. Others stand
 /// close to a wall with a crown wider than the room they have, which would
 /// show through the wall with no trunk below it: those crowns are cut back
-/// to the wall, as pruning does.
+/// to the wall, as pruning does. Shrubs are planted against walls, which
+/// hide what of them reaches in, so all of them stand as recorded.
 pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
     const WALL: f64 = 0.5;
     // How far a crown's leaves reach from its trunk, per meter across.
@@ -131,6 +159,10 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
         .collect();
     let mut plants = Vec::new();
     'trees: for tree in &tile.trees {
+        if shrub(tree.kind) {
+            plants.push(Plant::new(tree, corner));
+            continue;
+        }
         let p = DVec2::new(tree.pos.x, tree.pos.z);
         let mut room = f64::INFINITY;
         for (b, &(lo, hi)) in tile.buildings.iter().zip(&boxes) {
@@ -172,12 +204,19 @@ impl Plant {
         let seed = (tree.pos.x * 10.0) as i64 as u64 ^ ((tree.pos.z * 10.0) as i64 as u64) << 20;
         // A tenth either way, so rows of one size do not look stamped.
         let scale = 0.9 + 0.2 * hash(seed ^ 0x51e) as f32;
-        let height = tree.height.min(TALLEST_TREE).max(3.0) * scale;
+        let shrub = shrub(tree.kind);
+        // A shrub may be low and much wider than it is tall.
+        let (lowest, narrowest, per_height) = if shrub {
+            (0.3, 0.5, 3.0)
+        } else {
+            (3.0, 1.5, CROWN_PER_HEIGHT)
+        };
+        let height = tree.height.min(TALLEST_TREE).max(lowest) * scale;
         let crown = tree
             .crown
-            .min(height * CROWN_PER_HEIGHT)
+            .min(height * per_height)
             .min(WIDEST_CROWN)
-            .max(1.5)
+            .max(narrowest)
             * scale;
         Self {
             base: (tree.pos - corner).as_vec3(),
@@ -196,6 +235,8 @@ impl Plant {
             Shape::FeatherPalm => 0.26,
             // Its trunks stand round a root about a meter across.
             Shape::Clump => 0.5,
+            // Nothing that would stop a car.
+            shape if shape.is_shrub() => 0.0,
             _ => 0.1 + 0.012 * self.height,
         }
     }
@@ -251,6 +292,10 @@ impl Plant {
                         .with_rotation(spin)
                         .with_scale(Vec3::new(wide, self.height, wide))
                 }
+                // A shrub's leaves fill its box from the ground.
+                shape if shape.is_shrub() => Transform::from_translation(self.base)
+                    .with_rotation(spin)
+                    .with_scale(Vec3::new(self.crown, self.height, self.crown)),
                 _ => Transform::from_translation(
                     self.base + lean * Vec3::Y * (self.height - crown_h),
                 )
@@ -266,12 +311,13 @@ impl Plant {
         }
     }
 
-    /// The tree in full at quality `q`: its trunk, and its crown or head.
+    /// The tree in full at quality `q`: its trunk, but for a shrub, and its
+    /// crown or head.
     pub fn near(
         &self,
         kit: &TreeKit,
         q: Quality,
-    ) -> [(Handle<Mesh>, Handle<StandardMaterial>, Transform); 2] {
+    ) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> {
         let pose = self.pose();
         let (trunk, bark) = match self.shape {
             Shape::FanPalm | Shape::Clump => (&kit.fan_trunk, &kit.palm_bark),
@@ -286,10 +332,12 @@ impl Plant {
             Shape::Conifer | Shape::Column => (kit.crown(self.shape, q), &kit.needles),
             shape => (kit.crown(shape, q), &kit.leaves[pose.tint]),
         };
-        [
-            (trunk.clone(), bark.clone(), pose.trunk),
-            (top, leaves.clone(), pose.top),
-        ]
+        let crown = (top, leaves.clone(), pose.top);
+        match self.shape {
+            Shape::Blooming => vec![crown, (kit.blooms.clone(), kit.petals.clone(), pose.top)],
+            shape if shape.is_shrub() => vec![crown],
+            _ => vec![(trunk.clone(), bark.clone(), pose.trunk), crown],
+        }
     }
 
     /// The tree as a few cards, as it is seen from further than its leaves
@@ -305,7 +353,9 @@ impl Plant {
             Shape::Conifer | Shape::Column => ((1.0, 1.0, 1.0), &forms.cone, linear(CONIFER)),
             _ => ((1.0, 1.0, 1.0), &forms.crown, linear(TINTS[pose.tint])),
         };
-        b.add(&forms.stem, pose.trunk, linear(stem));
+        if !self.shape.is_shrub() {
+            b.add(&forms.stem, pose.trunk, linear(stem));
+        }
         b.add(top, pose.top, tint);
     }
 }
@@ -469,7 +519,7 @@ pub struct TreeKit {
     fan_trunk: Handle<Mesh>,
     feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, full and with fewer cards, by [`CARD_SHAPES`].
-    cards: [[Handle<Mesh>; 6]; 2],
+    cards: [[Handle<Mesh>; 9]; 2],
     /// A fan palm's head with and without its skirt of dead fronds.
     fan: [Handle<Mesh>; 2],
     feather: Handle<Mesh>,
@@ -481,6 +531,9 @@ pub struct TreeKit {
     palm_leaves: [Handle<StandardMaterial>; 2],
     /// A conifer's or cypress's darker, bluer needles.
     needles: Handle<StandardMaterial>,
+    /// A flowering shrub's flowers, and their color.
+    blooms: Handle<Mesh>,
+    petals: Handle<StandardMaterial>,
 }
 
 /// Greens a crown's leaves are tinted, as sRGB multipliers.
@@ -497,6 +550,8 @@ const CONIFER: (f32, f32, f32) = (0.8, 0.85, 1.3);
 const PALM_STEM: (f32, f32, f32) = (0.95, 0.92, 0.88);
 /// A conifer's or cypress's needles near, as a tint of the leaf picture.
 const NEEDLES: (f32, f32, f32) = (0.55, 0.68, 0.62);
+/// A flowering shrub's flowers: the white of the campus's roses.
+const PETALS: (f32, f32, f32) = (0.93, 0.92, 0.87);
 
 /// An sRGB multiplier as a vertex color multiplier.
 fn linear((r, g, b): (f32, f32, f32)) -> Vec3 {
@@ -545,6 +600,7 @@ impl TreeKit {
         let fan = [false, true].map(|skirt| meshes.add(fan_palm(skirt)));
         let feather = meshes.add(feather_palm());
         let clump = meshes.add(clump_palm());
+        let blooms = meshes.add(blooms());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let mut leaves = |tint: (f32, f32, f32)| {
             materials.add(StandardMaterial {
@@ -584,6 +640,8 @@ impl TreeKit {
             leaves: greens,
             palm_leaves,
             needles,
+            blooms,
+            petals: matte(Color::srgb(PETALS.0, PETALS.1, PETALS.2), None),
         };
         world.insert_resource(kit.clone());
         kit
@@ -749,6 +807,10 @@ fn profile(shape: Shape, y: f32) -> f32 {
         Shape::Conifer => 0.5 * (1.0 - y).powf(0.9) * (y / 0.2).min(1.0).sqrt(),
         // Swelling a little a third of the way up, closing to a blunt tip.
         Shape::Column => 0.5 * (PI * y).sin().powf(0.3) * (1.0 - 0.4 * y),
+        // A mound, wide at the ground and rounded over the top.
+        Shape::Shrub | Shape::Blooming => 0.5 * (PI * (0.25 + 0.75 * y)).sin().powf(0.4),
+        // Clipped straight up the sides and rounded off over the top.
+        Shape::Hedge => 0.5 * ((1.0 - y) / 0.15).min(1.0).sqrt(),
         _ => 0.48 * (PI * y).sin().powf(0.6),
     }
 }
@@ -773,9 +835,13 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
         let reach = profile(shape, p.y).max(0.05);
         (p.with_y(0.0).length() / reach).min(1.0)
     };
-    let needles = matches!(shape, Shape::Conifer | Shape::Column);
-    let (tall, low, high) = if needles {
+    // A crown whose box is drawn not as tall as it is wide is stretched in
+    // its box, so its cards are squat there to be square when drawn. A
+    // conifer's or shrub's foliage reaches near the ground.
+    let (tall, low, high) = if matches!(shape, Shape::Conifer | Shape::Column) {
         (shape.depth(), 0.03, 0.96)
+    } else if shape.is_shrub() {
+        (shape.depth(), 0.04, 0.92)
     } else {
         (1.0, 0.18, 0.9)
     };
@@ -786,11 +852,23 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     for k in 0..outer {
         let y = low + (high - low) * r(4 * k);
         let a = (k as f32 * 2.4) + r(4 * k + 1);
-        let out = profile(shape, y) * (0.55 + 0.4 * r(4 * k + 2).sqrt());
+        // A clipped hedge's leaves are all at its faces.
+        let out = profile(shape, y)
+            * if shape == Shape::Hedge {
+                0.82 + 0.14 * r(4 * k + 2)
+            } else {
+                0.55 + 0.4 * r(4 * k + 2).sqrt()
+            };
         clusters.push(Vec3::new(a.cos() * out, y, a.sin() * out));
     }
-    // Limbs from the trunk out to the lower clusters, under the leaves.
-    for (k, &end) in clusters.iter().take(cards.outer as usize / 5).enumerate() {
+    // Limbs from the trunk out to the lower clusters, under the leaves; a
+    // shrub's stems are hidden in its leaves.
+    let limbs = if shape.is_shrub() {
+        0
+    } else {
+        cards.outer as usize / 5
+    };
+    for (k, &end) in clusters.iter().take(limbs).enumerate() {
         let start = Vec3::new(0.0, 0.08 + 0.05 * k as f32, 0.0);
         let mid = start.lerp(end, 0.55) + Vec3::Y * 0.06;
         b.tube(&[(start, 0.03), (mid, 0.02), (end * 0.9, 0.01)], 5, 0.7);
@@ -810,7 +888,8 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
                 r(400 + 7 * k + j) - 0.5,
                 r(500 + 7 * k + j) - 0.5,
             );
-            let facing = (out * 0.5 + wild * 1.2).normalize_or(out);
+            let wild = wild * if shape == Shape::Hedge { 0.5 } else { 1.2 };
+            let facing = (out * 0.5 + wild).normalize_or(out);
             let u = facing.any_orthonormal_vector();
             let turn = Quat::from_axis_angle(facing, j as f32 * PI / 3.0 + r(600 + k) * TAU);
             let squat = Vec3::new(1.0, 1.0 / tall, 1.0);
@@ -818,7 +897,16 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
                 turn * u * size * squat,
                 turn * facing.cross(u) * size * squat,
             );
-            let corners = [c - u - v, c + u - v, c + u + v, c - u + v];
+            let mut corners = [c - u - v, c + u - v, c + u + v, c - u + v];
+            if shape.is_shrub() {
+                // A shrub's cards are kept between the ground and a little
+                // over its top, moved whole so their leaves keep their shape.
+                let (lo, hi) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                    (lo.min(p.y), hi.max(p.y))
+                });
+                let lift = (-lo).max(0.0) - (hi - 1.1).max(0.0);
+                corners = corners.map(|p| p + Vec3::Y * lift);
+            }
             let region = CLUSTERS[((k + j) % 2) as usize];
             b.quad(corners, region, normal, |p| {
                 0.45 + 0.55 * depth(p) * (0.75 + 0.25 * p.y)
@@ -842,6 +930,36 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
                     |p| 0.5 + 0.4 * depth(p),
                 );
             }
+        }
+    }
+    b.mesh()
+}
+
+/// A flowering shrub's flowers over the outside of its unit box: small
+/// five-petalled disks facing out, as a rose's are.
+fn blooms() -> Mesh {
+    let r = |k: u64| hash(0xb100 ^ k.wrapping_mul(0x9e37)) as f32;
+    let mut b = Build::default();
+    for k in 0..48 {
+        let y = 0.3 + 0.62 * r(3 * k);
+        let a = k as f32 * 2.4 + r(3 * k + 1);
+        let out = profile(Shape::Blooming, y) * (0.9 + 0.12 * r(3 * k + 2));
+        let at = Vec3::new(a.cos() * out, y, a.sin() * out);
+        let facing = (at - Vec3::Y * 0.2).normalize();
+        let (u, v) = (
+            facing.any_orthonormal_vector(),
+            facing.cross(facing.any_orthonormal_vector()),
+        );
+        let middle = b.vertex(at, facing, [0.5, 0.5], 1.0);
+        let rim: Vec<u32> = (0..5)
+            .map(|j| {
+                let t = j as f32 * TAU / 5.0;
+                let p = at + (u * t.cos() + v * t.sin()) * 0.03;
+                b.vertex(p, facing, [0.5, 0.5], 0.9)
+            })
+            .collect();
+        for j in 0..5 {
+            b.indices.extend([middle, rim[j], rim[(j + 1) % 5]]);
         }
     }
     b.mesh()
@@ -1233,18 +1351,30 @@ mod tests {
                 kind: Default::default(),
                 name: None,
             }],
-            trees: vec![at(20.0, 20.0), at(30.2, 20.0), at(32.0, 20.0), at(0.0, 0.0)],
+            trees: vec![
+                at(20.0, 20.0),
+                at(30.2, 20.0),
+                // A shrub planted against the wall, inside its outline.
+                Tree {
+                    kind: TreeKind::Shrub,
+                    ..at(29.9, 25.0)
+                },
+                at(32.0, 20.0),
+                at(0.0, 0.0),
+            ],
             lights: Vec::new(),
             areas: Vec::new(),
             rails: Vec::new(),
         };
         let kept = plants(&tile, DVec3::ZERO);
         let xs: Vec<f32> = kept.iter().map(|p| p.base.x).collect();
-        assert_eq!(xs, [32.0, 0.0]);
-        // The one 2 m from the wall keeps its crown out of it; the one in
-        // the open keeps its own.
-        assert!(kept[0].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[0]);
-        assert!(kept[1].crown > 3.5, "{:?}", kept[1]);
+        assert_eq!(xs, [29.9, 32.0, 0.0]);
+        // The shrub stands with nothing a car would hit; the tree 2 m from
+        // the wall keeps its crown out of it; the one in the open keeps its
+        // own.
+        assert!(kept[0].trunk() == 0.0 && kept[0].shape == Shape::Shrub);
+        assert!(kept[1].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[1]);
+        assert!(kept[2].crown > 3.5, "{:?}", kept[2]);
     }
 
     #[test]

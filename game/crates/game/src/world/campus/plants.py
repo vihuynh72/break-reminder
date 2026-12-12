@@ -254,8 +254,10 @@ def shrubs(canopy, above, green, keep, box):
                 bj, bi = np.nonzero(block)
                 x = box[0] + (i + bi.mean() + 0.5) * CELL
                 z = box[1] + (j + bj.mean() + 0.5) * CELL
-                tall = float(np.percentile(height[j:j + 3, i:i + 3][block], 90))
-                mounds.append((x, z, 0.5 + 0.06 * block.sum(), min(max(tall, 0.5), 2.5)))
+                # The block's typical height rather than its tallest twig;
+                # anything over 2 m there is a small tree's edge.
+                tall = float(np.percentile(height[j:j + 3, i:i + 3][block], 75))
+                mounds.append((x, z, 0.5 + 0.06 * block.sum(), min(max(tall, 0.4), 2.0)))
     return mounds
 
 
