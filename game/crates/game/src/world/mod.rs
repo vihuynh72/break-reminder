@@ -179,12 +179,9 @@ pub struct Palette {
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
-    /// Unit shapes that poles and signals scale.
-    cylinder: Handle<Mesh>,
+    /// A unit ball for signal lenses.
     sphere: Handle<Mesh>,
-    cube: Handle<Mesh>,
     metal: Handle<StandardMaterial>,
-    housing: Handle<StandardMaterial>,
     lamp_off: Handle<StandardMaterial>,
     /// Red, yellow, green.
     lamp_on: [Handle<StandardMaterial>; 3],
@@ -230,11 +227,8 @@ impl Palette {
             road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
             building,
-            cylinder: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(10)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
-            cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
-            housing: matte(Color::srgb(0.12, 0.12, 0.1)),
             lamp_off: matte(Color::srgb(0.08, 0.08, 0.07)),
             lamp_on,
         });
