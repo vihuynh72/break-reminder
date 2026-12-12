@@ -46,8 +46,9 @@ impl Drivetrain {
     }
 
     /// The gear to ask for this step, if any: one waiting for the car to
-    /// slow, and with the automatic `on`, first from neutral, and up and
-    /// down as the `throttle` and the car's `lateral` m/s² of cornering ask.
+    /// slow, and with the automatic `on`, first from neutral on the
+    /// throttle, and up and down as the `throttle` and the car's `lateral`
+    /// m/s² of cornering ask.
     /// The automatic also creeps in gear at rest.
     pub fn next_gear(&mut self, on: bool, dt: f64, throttle: f64, lateral: f64) -> Option<i8> {
         self.creep = if on {
@@ -68,7 +69,9 @@ impl Drivetrain {
         } else if !on {
             None
         } else if gear == 0 {
-            Some(1)
+            // A car left in neutral, as one set down at rest is, stays put
+            // until the throttle asks it to go, as if in park.
+            (throttle > 0.0).then_some(1)
         } else {
             next
         }
