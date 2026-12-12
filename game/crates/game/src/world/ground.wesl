@@ -1,7 +1,9 @@
-// The ground shader: the terrain (see ground.rs for what its vertices
-// carry). Photographed surfaces are laid in world meters and sampled twice,
-// turned and scaled apart, so they never show a repeat. Lines thinner than
-// a pixel fade to their share of it, so the distance stays calm.
+// The ground shader: terrain, roads and walks, and the paint on them (see
+// ground.rs for what each mesh's vertices carry). Photographed surfaces are
+// laid in world meters and sampled twice, turned and scaled apart, so they
+// never show a repeat; the wear, patches, joints and stains of a real
+// street are worked out here per pixel. Lines thinner than a pixel fade to
+// their share of it, so the distance stays calm.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -41,6 +43,17 @@ const GRASS_M: f32 = 1.6;
 const SOIL_M: f32 = 1.28;
 const GRAVEL_M: f32 = 1.6;
 
+// Road surfaces, numbered as in ground.rs.
+const S_ASPHALT: u32 = 0u;
+const S_GUTTER: u32 = 1u;
+const S_CURB: u32 = 2u;
+const S_WALK: u32 = 3u;
+const S_STRIP: u32 = 4u;
+
+// A drive lane's wheels run this far either side of its middle; a vertex
+// further than NO_LANE from any lane's middle has none.
+const WHEEL: f32 = 0.85;
+const NO_LANE: f32 = 50.0;
 
 struct Look {
     albedo: vec3<f32>,
@@ -126,6 +139,127 @@ fn aged(albedo: vec3<f32>, age: f32) -> vec3<f32> {
     return mix(albedo, vec3(luma(albedo)), 0.5 * age) * tone;
 }
 
+// Asphalt of a street: `lane` meters from the nearest drive lane's middle,
+// `q` in the street's meters (right of its middle, along it), `age` 0 to 1,
+// `len` meters long, `stops` which ends traffic stops at.
+fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, age: f32, len: f32, stops: u32, pix: f32) -> Look {
+    var look = tex(ASPHALT, p, dx, dy, ASPHALT_M);
+    // Resurfaced in patches and stained over years.
+    let big = noise(p, 32.0, 1u);
+    let mid = noise(p, 8.0, 2u);
+    look.albedo = aged(look.albedo, age) * (0.88 + 0.24 * big) * (0.93 + 0.14 * mid);
+
+    if lane < NO_LANE {
+        // Tires polish the wheel paths lighter and smoother, so they catch
+        // the sun.
+        let track = exp(-pow((lane - WHEEL) / 0.32, 2.0));
+        look.albedo *= 1.0 + 0.07 * track * (0.4 + age);
+        look.rough -= 0.14 * track;
+        // Oil drips between the wheels, thickest where cars wait.
+        var to_end = 1e4;
+        if (stops & 1u) != 0u {
+            to_end = min(to_end, q.y);
+        }
+        if (stops & 2u) != 0u {
+            to_end = min(to_end, len - q.y);
+        }
+        let waiting = 1.0 - smoothstep(3.0, 28.0, to_end);
+        let middle = exp(-pow(lane / (0.32 + 0.15 * waiting), 2.0));
+        let drips = noise(p, 0.5, 3u) * 0.6 + noise(p, 2.0, 4u) * 0.4;
+        let oil = middle * smoothstep(0.35, 0.75, drips + 0.3 * waiting) * (0.15 + 0.85 * waiting);
+        look.albedo *= 1.0 - 0.5 * oil;
+        look.rough -= 0.3 * oil;
+    }
+
+    return look;
+}
+
+// The concrete gutter pan, `x` meters out from the asphalt toward the curb.
+fn gutter(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, len: f32, stops: u32, w: vec2<f32>) -> Look {
+    var look = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+    look.albedo *= 0.8 + 0.25 * noise(p, 4.0, 31u) - 0.15 * age;
+    // Silt, leaves and dust settle against the curb.
+    let silt = smoothstep(0.15, 0.42, x) * smoothstep(0.3, 0.7, noise(p, 1.0, 32u) * 0.7 + noise(p, 0.25, 33u) * 0.3);
+    look.albedo = mix(look.albedo, vec3(0.06, 0.05, 0.035), silt * 0.6);
+    // The joint with the asphalt and the pan's own joints every 3 m.
+    look.albedo *= 1.0 - 0.75 * line(x, 0.03, w.x);
+    look.albedo *= 1.0 - 0.6 * line(abs(fract(s / 3.0 + 0.5) - 0.5) * 3.0, 0.015, w.y);
+    // A storm drain grate ahead of each corner traffic stops at.
+    var grate = -1.0;
+    if (stops & 2u) != 0u {
+        grate = len - 9.0;
+    } else if (stops & 1u) != 0u {
+        grate = 8.0;
+    }
+    if grate > 0.0 && abs(s - grate) < 0.5 && x > 0.04 && x < 0.42 {
+        let slot = smoothstep(0.3, 0.4, abs(fract((s - grate) / 0.06) - 0.5));
+        look = Look(mix(vec3(0.004), vec3(0.06, 0.055, 0.05), slot), vec2(0.0), 0.5, 0.5 * slot);
+    }
+    return look;
+}
+
+// A curb's face or a walk's back, `up` meters above the road.
+fn curb(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, up: f32, corner: bool, age: f32) -> Look {
+    var look = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+    look.albedo *= 1.05 + 0.2 * noise(p, 2.0, 41u);
+    // Tire scuffs and road dirt along its foot.
+    let foot = 1.0 - smoothstep(0.0, 0.06, up);
+    look.albedo *= 1.0 - 0.35 * foot * noise(vec2(p.x, 0.0), 0.5, 42u);
+    // Corners kept clear for turning cars are painted red.
+    if corner && rnd(bitcast<u32>(age)) < 0.35 {
+        let worn = smoothstep(0.3, 0.6, noise(p, 0.25, 43u) + 0.25);
+        look.albedo = mix(look.albedo, vec3(0.32, 0.03, 0.025), worn);
+        look.rough = mix(look.rough, 0.6, worn);
+    }
+    return look;
+}
+
+// A walk's top, `x` meters out from the curb's face and `s` along it; `w`
+// is how far each of those changes across a pixel.
+fn walk(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, w: vec2<f32>) -> Look {
+    var look = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+    // Poured in 5 ft squares, each its own shade; a few replaced since.
+    let slab = vec2<i32>(i32(floor(s / 1.5)), i32(floor((x - 0.15) / 1.5)));
+    let r = cell_rnd(slab, bitcast<u32>(age));
+    var tone = 0.8 + 0.3 * r;
+    if r > 0.95 {
+        tone = 1.15;
+    }
+    look.albedo *= tone * (0.9 + 0.2 * noise(p, 8.0, 51u));
+    // Spills and gum, darker where people walk most.
+    let stain = smoothstep(0.55, 0.85, noise(p, 1.0, 52u) * 0.6 + noise(p, 0.25, 53u) * 0.4);
+    look.albedo *= 1.0 - 0.3 * stain;
+    // Tooled joints between the squares; wider ones every third, and one
+    // behind the curb.
+    let along = abs(fract(s / 1.5 + 0.5) - 0.5) * 1.5;
+    let wide = abs(fract(s / 4.5 + 0.5) - 0.5) * 4.5;
+    let across = select(abs(fract((x - 0.15) / 1.5 + 0.5) - 0.5) * 1.5, 1e3, x < 0.15);
+    let joint = max(max(line(along, 0.03, w.y), line(wide, 0.04, w.y)), max(line(across, 0.03, w.x), line(abs(x - 0.15), 0.03, w.x)));
+    look.albedo *= 1.0 - 0.75 * joint;
+    return look;
+}
+
+// The planting strip behind the curb, with the curb's top along its front:
+// a lawn, watered or going dry and bare, or, on a third of the streets,
+// rock mulch laid instead of a lawn.
+fn strip(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, age: f32, w: vec2<f32>) -> Look {
+    if x < 0.15 {
+        return walk(p, dx, dy, x, 0.0, age, w);
+    }
+    let kind = rnd(bitcast<u32>(age) + 7u);
+    let soil = tex(SOIL, p, dx, dy, SOIL_M);
+    if kind < 0.33 {
+        let rock = tex(GRAVEL, p, dx, dy, GRAVEL_M);
+        return blend(rock, soil, 0.35 * smoothstep(0.5, 0.8, noise(p, 1.0, 63u)));
+    }
+    let kept = (kind - 0.33) / 0.67;
+    let grass = tex(GRASS, p, dx, dy, GRASS_M);
+    let bare = smoothstep(0.35, 0.75, noise(p, 1.0, 61u) * 0.6 + noise(p, 4.0, 62u) * 0.4 + 0.5 - kept);
+    var look = blend(grass, soil, bare);
+    look.albedo = mix(look.albedo, look.albedo * vec3(1.25, 1.05, 0.6), (1.0 - kept) * 0.6 * (1.0 - bare));
+    return look;
+}
+
 // Ground off the streets, from the shares its vertex holds.
 fn terrain(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, shares: vec4<f32>, uv: vec2<f32>, uvw: vec2<f32>) -> Look {
     let dry = clamp(uv.x, 0.0, 1.0);
@@ -182,25 +316,92 @@ fn terrain(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, shares: vec4<f32>, uv: ve
     return look;
 }
 
+// Pavement paint: it lies in the asphalt's grain, wears through where
+// tires and years take it, and is smoother than the road, so it shines
+// differently in the sun.
+fn paint(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, color: vec3<f32>) -> vec4<f32> {
+    let road = tex(ASPHALT, p, dx, dy, ASPHALT_M);
+    // Repainted a street or a block at a time.
+    let wear = noise(p, 64.0, 94u);
+    let grain = clamp(luma(road.albedo) / 0.095, 0.6, 1.4);
+    let dirt = noise(p, 1.0, 91u) * 0.6 + noise(p, 0.25, 92u) * 0.4;
+    let albedo = color * mix(1.0, grain, 0.35) * (1.0 - 0.3 * dirt * (0.4 + wear));
+    let gone = smoothstep(0.6, 0.85, dirt * 0.6 + noise(p, 4.0, 93u) * 0.3 + wear * 0.3 - 0.15 + (grain - 1.0) * 0.25);
+    return vec4(albedo, 1.0 - gone);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
+    let part = i32(round(settings.y));
     // Where on the ground, the same whichever tile the origin is at.
     let world = in.world_position.xyz + vec3(settings.x, 0.0, settings.z);
     let flat = world.xz;
+    let side = vec2(in.uv.y, world.y);
     // Derivatives only in uniform control flow, so here.
     let fdx = dpdx(flat);
     let fdy = dpdy(flat);
-    // How far uv changes across a pixel.
+    let sdx = dpdx(side);
+    let sdy = dpdy(side);
+    let wdx = dpdx(world);
+    let wdy = dpdy(world);
+    // Meters a pixel spans across the ground.
+    let pix = 0.5 * (length(wdx) + length(wdy));
+    // How far uv changes across a pixel, for lines along and across a street.
     let uvw = fwidth(in.uv);
     let N = pbr.world_normal;
-    // The frame the normal maps tilt in: x and z across the ground.
-    let t = normalize(vec3(1.0, 0.0, 0.0) - N * N.x);
-    let b = normalize(vec3(0.0, 0.0, 1.0) - N * N.z);
-    let look = terrain(flat, fdx, fdy, in.color, in.uv, uvw);
+    // The frame the normal maps tilt in: flat surfaces take x and z; walls
+    // the frame their uv runs in.
+    let flat_t = normalize(vec3(1.0, 0.0, 0.0) - N * N.x);
+    let flat_b = normalize(vec3(0.0, 0.0, 1.0) - N * N.z);
+    let perp_x = cross(N, wdx);
+    let perp_y = cross(wdy, N);
+    var side_t = perp_y * sdx.x + perp_x * sdy.x;
+    var side_b = perp_y * sdx.y + perp_x * sdy.y;
+    let scale = inverseSqrt(max(max(dot(side_t, side_t), dot(side_b, side_b)), 1e-12));
+    side_t *= scale;
+    side_b *= scale;
+
+    var look: Look;
+    var alpha = 1.0;
+    var walled = false;
+    if part == 0 {
+        look = terrain(flat, fdx, fdy, in.color, in.uv, uvw);
+    } else if part == 1 {
+        let code = u32(round(in.color.r));
+        let surface = code / 4u;
+        let flags = code % 4u;
+        let age = in.color.g;
+        let len = in.color.b;
+        if surface == S_ASPHALT {
+            look = asphalt(flat, fdx, fdy, in.uv.x, vec2(in.color.a, in.uv.y), age, len, flags, pix);
+        } else if surface == S_GUTTER {
+            look = gutter(flat, fdx, fdy, in.uv.x, in.uv.y, age, len, flags, uvw);
+        } else if surface == S_CURB {
+            // Alpha holds the height of the road beside it.
+            look = curb(side, sdx, sdy, world.y - in.color.a, flags == 1u, age);
+            walled = true;
+        } else if surface == S_WALK {
+            look = walk(flat, fdx, fdy, in.uv.x, in.uv.y, age, uvw);
+        } else {
+            look = strip(flat, fdx, fdy, in.uv.x, age, uvw);
+        }
+    } else {
+        let p = paint(flat, fdx, fdy, in.color.rgb);
+        let road = tex(ASPHALT, flat, fdx, fdy, ASPHALT_M);
+        look = Look(p.rgb, road.n * 0.6, 0.55, 0.0);
+        alpha = p.a;
+    }
+
+    var t = flat_t;
+    var b = flat_b;
+    if walled {
+        t = side_t;
+        b = side_b;
+    }
     let n = clamp(look.n, vec2(-0.9), vec2(0.9));
     pbr.N = normalize(t * n.x - b * n.y + N * sqrt(max(1.0 - dot(n, n), 0.05)));
-    pbr.material.base_color = vec4(look.albedo, 1.0);
+    pbr.material.base_color = vec4(look.albedo, alpha);
     pbr.material.perceptual_roughness = clamp(look.rough, 0.06, 1.0);
     pbr.material.metallic = look.metal;
     // Bevy works the ambient occlusion out from the base color times the

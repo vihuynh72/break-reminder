@@ -43,8 +43,9 @@ const LETTER_ACROSS: f64 = 0.75;
 const STROKE: f64 = 0.2;
 const LEGEND_EVERY: f64 = 90.0;
 
-const WHITE: Color = Color::srgb(0.92, 0.92, 0.9);
-const YELLOW: Color = Color::srgb(0.95, 0.7, 0.12);
+/// The paint as laid; the ground shader wears and dirties it.
+const WHITE: Color = Color::srgb(0.86, 0.86, 0.83);
+const YELLOW: Color = Color::srgb(0.9, 0.64, 0.12);
 
 pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
     for &id in segments {
