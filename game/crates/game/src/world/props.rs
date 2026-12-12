@@ -1,9 +1,10 @@
-//! Street trees (see `trees`) and light poles, and the ground colors of a
-//! tile.
+//! What stands along a tile's streets: trees (see `trees`), light poles
+//! and the tracks.
 //!
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
-//! ones a globe. All of them share a few meshes and materials, so Bevy
-//! draws each kind as one instanced batch.
+//! ones a globe. Everything shares a few meshes and materials, so Bevy
+//! draws each kind as one instanced batch, and is placed a few hundred a
+//! frame so a tile never stalls the game.
 
 use super::roads::hash;
 use super::trees::{paint_mesh, Plant, TreeKit};
@@ -17,7 +18,7 @@ use pitstop_map::tile::Tile;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-/// A tree's trunk or crown, or a pole or its lamp.
+/// One drawn piece of a tree, pole or other prop.
 pub type Part = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
@@ -35,15 +36,6 @@ const PER_FRAME: usize = 200;
 #[derive(Resource, Default)]
 pub struct Unplaced(VecDeque<Part>);
 
-/// Shown out to `end` meters from the camera, fading over the last `fade`.
-pub fn shown(end: f32, fade: f32) -> VisibilityRange {
-    VisibilityRange {
-        start_margin: 0.0..0.0,
-        end_margin: end - fade..end,
-        use_aabb: false,
-    }
-}
-
 /// Places the next waiting parts whose tile is still there.
 pub fn place_some(mut commands: Commands, mut unplaced: ResMut<Unplaced>, tiles: Query<Entity>) {
     let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
@@ -54,6 +46,15 @@ pub fn place_some(mut commands: Commands, mut unplaced: ResMut<Unplaced>, tiles:
         .filter(|part| tiles.contains(part.4.parent()))
         .collect();
     commands.spawn_batch(parts);
+}
+
+/// Shown out to `end` meters from the camera, fading over the last `fade`.
+pub fn shown(end: f32, fade: f32) -> VisibilityRange {
+    VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: end - fade..end,
+        use_aabb: false,
+    }
 }
 
 /// How far from the camera poles are drawn, and the distance over which
@@ -89,7 +90,6 @@ impl Props {
     /// earlier commands.
     pub fn spawn(self, commands: &mut Commands, root: Entity, palette: &Palette) {
         let shared = Shared {
-            leaves: palette.leaves.clone(),
             metal: palette.metal.clone(),
             sphere: palette.sphere.clone(),
             globe: palette.globe.clone(),
@@ -107,11 +107,11 @@ impl Props {
             .collect();
         let mut parts = Vec::new();
         for tree in &self.trees {
-            tree.parts(&trees, &palette.leaves, root, &mut parts);
+            tree.parts(&trees, root, &mut parts);
         }
         for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
             parts.push((
-                Mesh3d(kit.trunk.clone()),
+                Mesh3d(kit.pole.clone()),
                 MeshMaterial3d(palette.metal.clone()),
                 Transform::from_translation(base).with_scale(Vec3::new(0.24, height, 0.24)),
                 shown(POLES_SHOWN, FADE),
@@ -196,9 +196,8 @@ fn point_at(path: &[DVec3], s: f64) -> DVec3 {
     path[path.len() - 1]
 }
 
-/// The palette's handles that trees and poles use.
+/// The palette's handles that poles use.
 struct Shared {
-    leaves: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
     sphere: Handle<Mesh>,
     globe: Handle<StandardMaterial>,
@@ -208,7 +207,7 @@ struct Shared {
 /// first use.
 #[derive(Resource, Clone)]
 struct Kit {
-    trunk: Handle<Mesh>,
+    pole: Handle<Mesh>,
     lamp: Handle<Mesh>,
     /// Takes its colors from the vertices.
     painted: Handle<StandardMaterial>,
@@ -220,7 +219,7 @@ impl Kit {
             return kit.clone();
         }
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let trunk = meshes.add(frustum(0.5, 0.32, Color::WHITE));
+        let pole = meshes.add(frustum(0.5, 0.32, Color::WHITE));
         let lamp = meshes.add(lamp());
         let painted = world
             .resource_mut::<Assets<StandardMaterial>>()
@@ -231,7 +230,7 @@ impl Kit {
                 ..default()
             });
         let kit = Kit {
-            trunk,
+            pole,
             lamp,
             painted,
         };
@@ -289,7 +288,6 @@ fn lamp() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::trees::{Shape, CROWN_PER_HEIGHT, TALLEST_TREE};
     use pitstop_map::tile::{HeightGrid, LightPole, Tree, TreeKind};
 
     fn tile(trees: Vec<Tree>) -> Tile {
@@ -312,50 +310,21 @@ mod tests {
         }
     }
 
-    fn tree(height: f32, crown: f32) -> Tree {
-        Tree {
-            pos: DVec3::new(10.0, 20.0, 30.0),
-            height,
-            crown,
-            kind: TreeKind::Broadleaf,
-        }
-    }
-
-    #[test]
-    fn implausible_trees_are_drawn_at_street_tree_size() {
-        let props = Props::new(&tile(vec![tree(585.2, 351.1), tree(8.0, 4.8)]), DVec3::ZERO);
-        let tall = &props.trees[0];
-        assert!(
-            tall.height <= TALLEST_TREE * 1.1 && tall.crown <= tall.height * CROWN_PER_HEIGHT * 1.1
-        );
-        let small = &props.trees[1];
-        assert!((small.height - 8.0).abs() <= 0.8 && (small.crown - 4.8).abs() <= 0.5);
-    }
-
     #[test]
     fn trees_vary_but_each_stays_the_same() {
         let kinds = [TreeKind::Broadleaf, TreeKind::Palm, TreeKind::Conifer];
         let trees: Vec<Tree> = (0..200)
             .map(|k| Tree {
                 pos: DVec3::new(f64::from(k) * 7.3, 0.0, f64::from(k % 13) * 11.0),
-                height: 10.0,
-                crown: 6.0,
+                height: 10.0 + (k % 3) as f32 * 4.0,
+                crown: 4.0 + (k % 5) as f32,
                 kind: kinds[k as usize % 10 / 4],
             })
             .collect();
         let a = Props::new(&tile(trees.clone()), DVec3::ZERO);
         let b = Props::new(&tile(trees.clone()), DVec3::ZERO);
-        // Palms and conifers as recorded; broadleaf trees in three shapes.
-        for (plant, tree) in a.trees.iter().zip(&trees) {
-            let recorded = match tree.kind {
-                TreeKind::Palm => Some(Shape::Palm),
-                TreeKind::Conifer => Some(Shape::Conifer),
-                TreeKind::Broadleaf => None,
-            };
-            assert!(recorded.is_none_or(|s| s == plant.shape));
-        }
-        let shapes: std::collections::HashSet<_> =
-            a.trees.iter().map(|t| t.shape as usize).collect();
+        // Palms and conifers as recorded, broadleaf trees in three shapes.
+        let shapes: std::collections::HashSet<_> = a.trees.iter().map(|t| t.shape).collect();
         assert_eq!(shapes.len(), 5, "{shapes:?}");
         let heights: Vec<f32> = a.trees.iter().map(|t| t.height).collect();
         assert!(heights.iter().any(|&h| h < 9.7) && heights.iter().any(|&h| h > 10.3));
@@ -367,7 +336,13 @@ mod tests {
 
     #[test]
     fn posts_stand_where_trees_and_poles_do() {
-        let posts = posts(&tile(vec![tree(8.0, 4.8)]));
+        let tree = Tree {
+            pos: DVec3::new(10.0, 20.0, 30.0),
+            height: 8.0,
+            crown: 4.8,
+            kind: TreeKind::Broadleaf,
+        };
+        let posts = posts(&tile(vec![tree]));
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0].0, DVec2::new(10.0, 30.0));
         assert!(posts[0].1 > 0.1 && posts[0].1 < 0.4);

@@ -177,11 +177,10 @@ pub struct Palette {
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
-    /// Unit shapes that trees, poles and signals scale.
+    /// Unit shapes that poles and signals scale.
     cylinder: Handle<Mesh>,
     sphere: Handle<Mesh>,
     cube: Handle<Mesh>,
-    leaves: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
     globe: Handle<StandardMaterial>,
     housing: Handle<StandardMaterial>,
@@ -233,7 +232,6 @@ impl Palette {
             cylinder: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(10)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-            leaves: matte(Color::srgb(0.18, 0.29, 0.13)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
             globe: matte(Color::srgb(0.95, 0.93, 0.85)),
             housing: matte(Color::srgb(0.12, 0.12, 0.1)),
