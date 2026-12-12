@@ -2,9 +2,9 @@
 //! (`parked`), street furniture (`furniture`), and light poles.
 //!
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
-//! ones a globe. Everything shares a few meshes and materials, so Bevy
-//! draws each kind as one instanced batch, and is placed a few hundred a
-//! frame so a tile never stalls the game.
+//! ones an acorn lantern, both on a footing. Everything shares a few meshes
+//! and materials, so Bevy draws each kind as one instanced batch, and is
+//! placed a few hundred a frame so a tile never stalls the game.
 
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
@@ -66,7 +66,7 @@ const POLES_SHOWN: f32 = 260.0;
 const FADE: f32 = 60.0;
 /// A light pole's arm reaches toward lanes within this distance.
 const ARM_REACH: f64 = 30.0;
-/// Poles shorter than this light the walk, with a globe on top.
+/// Poles shorter than this light the walk, with a lantern on top.
 const WALK_LIGHT: f32 = 6.5;
 
 /// Trees and poles as (base, height), relative to the tile corner; parked
@@ -117,8 +117,6 @@ impl Props {
     pub fn spawn(self, commands: &mut Commands, root: Entity, palette: &Palette) {
         let shared = Shared {
             metal: palette.metal.clone(),
-            sphere: palette.sphere.clone(),
-            globe: palette.globe.clone(),
         };
         commands.queue(move |world: &mut World| self.place(world, root, &shared));
     }
@@ -148,37 +146,33 @@ impl Props {
                 .map(|p| furniture.part(p, self.corner, root)),
         );
         for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
-            parts.push((
-                Mesh3d(kit.pole.clone()),
-                MeshMaterial3d(palette.metal.clone()),
-                Transform::from_translation(base).with_scale(Vec3::new(0.24, height, 0.24)),
-                shown(POLES_SHOWN, FADE),
-                ChildOf(root),
-            ));
-            // Short poles light the walk with a globe on top; tall ones the
-            // road from an arm.
-            let (mesh, material, transform) = if height < WALK_LIGHT {
+            // Short poles light the walk with a lantern on top; tall ones
+            // the road from an arm. Both stand on a footing.
+            let walk = height < WALK_LIGHT;
+            let width = if walk { 0.16 } else { 0.24 };
+            let top = Transform::from_translation(base + Vec3::Y * height)
+                .with_rotation(Quat::from_rotation_y(yaw));
+            for (mesh, material, transform) in [
                 (
-                    &palette.sphere,
-                    &palette.globe,
-                    Transform::from_translation(base + Vec3::Y * (height + 0.25))
-                        .with_scale(Vec3::new(0.5, 0.65, 0.5)),
-                )
-            } else {
+                    &kit.pole,
+                    &palette.metal,
+                    Transform::from_translation(base).with_scale(Vec3::new(width, height, width)),
+                ),
+                (&kit.foot, &kit.painted, Transform::from_translation(base)),
                 (
-                    &kit.lamp,
+                    if walk { &kit.lantern } else { &kit.lamp },
                     &kit.painted,
-                    Transform::from_translation(base + Vec3::Y * height)
-                        .with_rotation(Quat::from_rotation_y(yaw)),
-                )
-            };
-            parts.push((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                transform,
-                shown(POLES_SHOWN, FADE),
-                ChildOf(root),
-            ));
+                    top,
+                ),
+            ] {
+                parts.push((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    transform,
+                    shown(POLES_SHOWN, FADE),
+                    ChildOf(root),
+                ));
+            }
         }
         world.resource_mut::<Unplaced>().0.extend(parts);
     }
@@ -237,8 +231,6 @@ fn point_at(path: &[DVec3], s: f64) -> DVec3 {
 /// The palette's handles that poles use.
 struct Shared {
     metal: Handle<StandardMaterial>,
-    sphere: Handle<Mesh>,
-    globe: Handle<StandardMaterial>,
 }
 
 /// The meshes and materials poles share beyond the palette's, made on
@@ -246,7 +238,11 @@ struct Shared {
 #[derive(Resource, Clone)]
 struct Kit {
     pole: Handle<Mesh>,
+    /// A concrete plinth and the pole's wider base on it.
+    foot: Handle<Mesh>,
     lamp: Handle<Mesh>,
+    /// An acorn lantern on a short pole's top.
+    lantern: Handle<Mesh>,
     /// Takes its colors from the vertices.
     painted: Handle<StandardMaterial>,
 }
@@ -258,7 +254,9 @@ impl Kit {
         }
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let pole = meshes.add(frustum(0.5, 0.32, Color::WHITE));
+        let foot = meshes.add(foot());
         let lamp = meshes.add(lamp());
+        let lantern = meshes.add(lantern());
         let painted = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
@@ -269,12 +267,65 @@ impl Kit {
             });
         let kit = Kit {
             pole,
+            foot,
             lamp,
+            lantern,
             painted,
         };
         world.insert_resource(kit.clone());
         kit
     }
+}
+
+/// A round part from `y` up `height`, `bottom` and `top` in radius.
+fn round(bottom: f32, top: f32, y: f32, height: f32, color: Color) -> Mesh {
+    let mesh = ConicalFrustum {
+        radius_top: top,
+        radius_bottom: bottom,
+        height,
+    }
+    .mesh()
+    .resolution(10)
+    .build()
+    .translated_by(Vec3::Y * (y + height / 2.0));
+    paint_mesh(mesh, |_| color)
+}
+
+/// A concrete plinth with the pole's base sleeve on it.
+fn foot() -> Mesh {
+    let mut plinth = paint_mesh(
+        Cuboid::new(0.5, 0.14, 0.5)
+            .mesh()
+            .build()
+            .translated_by(Vec3::Y * 0.05),
+        |_| Color::srgb(0.56, 0.55, 0.52),
+    );
+    plinth
+        .merge(&round(
+            0.17,
+            0.13,
+            0.12,
+            0.65,
+            Color::srgb(0.22, 0.23, 0.24),
+        ))
+        .expect("parts share attributes");
+    plinth
+}
+
+/// An acorn lantern: a dark collar and cap over a pale glass globe.
+fn lantern() -> Mesh {
+    let dark = Color::srgb(0.12, 0.14, 0.13);
+    let glass = Color::srgb(0.93, 0.9, 0.8);
+    let mut mesh = round(0.12, 0.17, 0.0, 0.12, dark);
+    for part in [
+        round(0.16, 0.22, 0.12, 0.25, glass),
+        round(0.22, 0.12, 0.37, 0.35, glass),
+        round(0.15, 0.05, 0.68, 0.18, dark),
+        round(0.03, 0.0, 0.86, 0.14, dark),
+    ] {
+        mesh.merge(&part).expect("parts share attributes");
+    }
+    mesh
 }
 
 /// A tapering post one meter tall standing on the origin, `bottom` and

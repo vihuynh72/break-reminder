@@ -184,7 +184,6 @@ pub struct Palette {
     sphere: Handle<Mesh>,
     cube: Handle<Mesh>,
     metal: Handle<StandardMaterial>,
-    globe: Handle<StandardMaterial>,
     housing: Handle<StandardMaterial>,
     lamp_off: Handle<StandardMaterial>,
     /// Red, yellow, green.
@@ -235,7 +234,6 @@ impl Palette {
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
-            globe: matte(Color::srgb(0.95, 0.93, 0.85)),
             housing: matte(Color::srgb(0.12, 0.12, 0.1)),
             lamp_off: matte(Color::srgb(0.08, 0.08, 0.07)),
             lamp_on,
