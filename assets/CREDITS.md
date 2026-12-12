@@ -50,7 +50,10 @@ Map packs are baked from open data and keep each source's terms:
 The university campus's ground plans, `game/crates/game/src/world/campus/osm.rs`
 for the main campus and `south.rs` beside it for the South Campus, are
 derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
-`osm.py` beside them. What the campus layers place by hand, such as its
+`osm.py` beside them. The main campus's planted ground that OpenStreetMap
+does not map, `planted.rs` beside them, is read by `planted.py` from USGS
+National Agriculture Imagery Program (NAIP) four-band imagery (public
+domain) and cleared of what OpenStreetMap maps. What the campus layers place by hand, such as its
 entrances and Boccardo Gate's forecourt, was measured on USGS National
 Agriculture Imagery Program (NAIP) aerial imagery (public domain).
 

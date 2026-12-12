@@ -72,6 +72,8 @@ mod objects;
 mod osm;
 pub mod people;
 mod plan;
+#[rustfmt::skip]
+mod planted;
 mod plants;
 #[rustfmt::skip]
 mod south;
@@ -104,6 +106,9 @@ pub struct Precinct {
     pub points: &'static [Point],
     /// The trees the planting plants there.
     pub trees: &'static [plants::Plant],
+    /// Planted ground seen from the air that the plan lacks, in layers
+    /// laid each over the last and under the plan's own areas.
+    pub seen: &'static [&'static [Area]],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -118,6 +123,7 @@ const PRECINCTS: &[Precinct] = &[
         lines: osm::LINES,
         points: osm::POINTS,
         trees: plants::data::TREES,
+        seen: planted::LAYERS,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -137,6 +143,7 @@ const PRECINCTS: &[Precinct] = &[
         lines: south::LINES,
         points: south::POINTS,
         trees: plants::south::TREES,
+        seen: &[],
         base: None,
         layers: &[
             ground::build,

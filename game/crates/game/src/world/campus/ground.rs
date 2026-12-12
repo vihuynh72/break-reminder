@@ -17,6 +17,12 @@ const PLANTED: f64 = 0.03;
 const PAVED: f64 = 0.04;
 const PATH: f64 = 0.05;
 
+/// The lift of the `k`th layer of planting seen from the air: over the
+/// grounds' paving, under the plan's own areas.
+fn seen_lift(k: usize) -> f64 {
+    BASE + 0.002 * (k + 1) as f64
+}
+
 fn lift(cover: Cover) -> f64 {
     match cover {
         Cover::Lawn | Cover::Bed | Cover::Field | Cover::Soccer | Cover::Football => PLANTED,
@@ -35,9 +41,26 @@ const PAVED_BY_HAND: &[(Cover, [f32; 2], [f32; 2], f32)] = &[
 pub fn build(lot: &mut Lot) {
     let plan = lot.precinct();
     let precinct: Vec<DVec2> = plan.outline.iter().map(|&p| point(p)).collect();
-    if let Some(cover) = plan.base {
-        let base = finish(cover, bearing(&precinct), precinct[0], None);
-        lot.lay(&precinct, BASE, base);
+    let paving = finish(
+        plan.base.unwrap_or(Cover::Concrete),
+        bearing(&precinct),
+        precinct[0],
+        None,
+    );
+    if plan.base.is_some() {
+        lot.lay(&precinct, BASE, paving);
+    }
+    // Planted ground seen from the air, between the grounds' paving and
+    // the plan's own areas; the grounds' paving where it shows through.
+    for (k, layer) in plan.seen.iter().enumerate() {
+        for area in layer.iter() {
+            let outline: Vec<DVec2> = area.outline.iter().map(|&p| point(p)).collect();
+            let finish = match area.cover {
+                Cover::Grounds => paving,
+                cover => laid(cover, &outline),
+            };
+            lot.lay(&outline, seen_lift(k), finish);
+        }
     }
     // Planted areas first, so paved ones over them show.
     let mut areas: Vec<_> = plan.areas.iter().collect();
@@ -56,7 +79,17 @@ pub fn build(lot: &mut Lot) {
         // Walks are scored across their width; malls into squares.
         let across = (width < 3.0).then_some(width);
         for (piece, along, origin) in band(&path, width) {
-            lot.lay(&piece, PATH, finish(line.cover, along, origin, across));
+            // A concrete walk across concrete is that concrete; laid again
+            // it would lie on it like a plate.
+            let middle = piece.iter().sum::<DVec2>() / piece.len() as f64;
+            let flush = line.cover == Cover::Concrete
+                && piece.iter().chain([&middle]).all(|&p| {
+                    let cover = on(plan, p).or(plan.base.filter(|_| holds(plan.outline, p)));
+                    matches!(cover, Some(Cover::Concrete | Cover::Grounds))
+                });
+            if !flush {
+                lot.lay(&piece, PATH, finish(line.cover, along, origin, across));
+            }
         }
     }
     let ours = |p: DVec2| inside(std::slice::from_ref(&precinct), p);
@@ -136,18 +169,50 @@ fn paved(plan: &Precinct, p: DVec2) -> Option<(f64, bool)> {
             }
         }
     }
-    let on = plan
-        .areas
-        .iter()
-        .filter(|a| {
-            let ring: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
-            inside(&[ring], p)
-        })
-        .max_by(|a, b| lift(a.cover).total_cmp(&lift(b.cover)))
-        .map(|a| a.cover)
-        .or(plan.base);
-    on.filter(|&cover| hard(cover))
+    let hard = |cover| hard(cover) || cover == Cover::Grounds;
+    on(plan, p)
+        .or(plan.base)
+        .filter(|&cover| hard(cover))
         .map(|_| (bearing(&outline), false))
+}
+
+/// The cover of the topmost of `plan`'s areas at `p`, the planting seen
+/// from the air under the plan's own, if any lies there.
+fn on(plan: &Precinct, p: DVec2) -> Option<Cover> {
+    let seen = plan
+        .seen
+        .iter()
+        .enumerate()
+        .flat_map(|(k, layer)| layer.iter().map(move |a| (a, seen_lift(k))));
+    let mapped = plan.areas.iter().map(|a| (a, lift(a.cover)));
+    seen.chain(mapped)
+        .filter(|(a, _)| holds(a.outline, p))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(a, _)| a.cover)
+}
+
+/// Whether the polygon `outline` holds `p`, quickly where it is far.
+fn holds(outline: &[[f32; 2]], p: DVec2) -> bool {
+    let (x, z) = (p.x as f32, p.y as f32);
+    let (lo, hi) = outline
+        .iter()
+        .fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), q| {
+            (
+                [lo[0].min(q[0]), lo[1].min(q[1])],
+                [hi[0].max(q[0]), hi[1].max(q[1])],
+            )
+        });
+    if x < lo[0] || x > hi[0] || z < lo[1] || z > hi[1] {
+        return false;
+    }
+    let mut odd = false;
+    for k in 0..outline.len() {
+        let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+        if (a[1] > z) != (b[1] > z) && x < a[0] + (z - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            odd = !odd;
+        }
+    }
+    odd
 }
 
 /// How each cover is finished, laid along `bearing` from `origin`: concrete
@@ -168,6 +233,7 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
         Cover::Soccer => (Paving::Soccer, [0.0; 2]),
         Cover::Football => (Paving::Football, [0.0; 2]),
         Cover::Lot => (Paving::Lot, [0.0; 2]),
+        Cover::Grounds => (Paving::Concrete, [1.5, 1.5]),
         Cover::Pool => (Paving::Water, [0.0; 2]),
         Cover::Fountain => (Paving::Rings, [0.6, 0.3]),
     };
@@ -333,6 +399,39 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn planting_seen_from_the_air_keeps_off_paths_gates_and_doors() {
+        use super::super::{plan::Thing, planted::DOORS};
+        let main = &PRECINCTS[0];
+        let mut clear: Vec<DVec2> = DOORS.iter().map(|&p| point(p)).collect();
+        let gates = main.points.iter().filter(|p| p.thing == Thing::Gate);
+        clear.extend(gates.map(|p| point(p.at)));
+        for line in main.lines {
+            if matches!(line.stroke, Stroke::Path | Stroke::Steps) {
+                for w in line.path.windows(2) {
+                    let (a, b) = (point(w[0]), point(w[1]));
+                    clear.extend([a, (a + b) / 2.0]);
+                }
+            }
+        }
+        let planted = |p: DVec2| {
+            let top = main.seen.iter().rev().find_map(|layer| {
+                layer.iter().find(|a| {
+                    let ring: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
+                    inside(&[ring], p)
+                })
+            });
+            top.is_some_and(|a| matches!(a.cover, Cover::Lawn | Cover::Bed))
+        };
+        let bad: Vec<DVec2> = clear.into_iter().filter(|&p| planted(p)).collect();
+        assert!(
+            bad.is_empty(),
+            "{} planted: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(5)]
+        );
     }
 
     #[test]
