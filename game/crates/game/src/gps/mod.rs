@@ -1,8 +1,9 @@
 //! Navigation. `/` opens a search box over the game: type a street, a
 //! corner such as "1st and Santa Clara", a building, a park or a
 //! neighborhood, or pick a suggestion, and the quickest route there shows
-//! on the mini-map, with the next turn above it and a beam of light over the
-//! place. Leaving the route plans a new one; Command-Delete ends it.
+//! on the road ahead and on the mini-map, with the next turn over its
+//! intersection and above the map, and a beam of light over the place.
+//! Leaving the route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
@@ -10,6 +11,7 @@
 mod guide;
 mod panel;
 pub mod places;
+mod road;
 mod search;
 
 use crate::autodrive::Autodrive;
@@ -71,6 +73,7 @@ impl Plugin for GpsPlugin {
                     search::spawn,
                     panel::spawn.after(crate::minimap::spawn),
                     beam_setup,
+                    road::spawn,
                 ),
             )
             .add_systems(PreUpdate, search::keys.after(InputSystems))
@@ -85,6 +88,8 @@ impl Plugin for GpsPlugin {
                     search::show,
                     panel::show,
                     beam,
+                    road::band,
+                    road::sign,
                 )
                     .chain(),
             );
