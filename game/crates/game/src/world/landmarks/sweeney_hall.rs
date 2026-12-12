@@ -27,7 +27,9 @@ pub const SWEENEY_HALL: Landmark = Landmark {
 
 /// White stucco, a little warm.
 const STUCCO: Finish = Finish::Stucco(0xEAE8E0);
-/// The blue glass of the ribbons and its light frames.
+/// The blue glass of the ribbons and its light frames. Flat paint reads
+/// as blue panels at eye level, where the ground floor's glass wants the
+/// reflection and depth of the facade shader's glass when it is retuned.
 const GLASS: Finish = Finish::Paint(0x4D6C8A, 0.08, 0.6);
 const FRAMES: Finish = Finish::Paint(0xD8DBD8, 0.5, 0.3);
 /// The columns, the ledge and the steps.

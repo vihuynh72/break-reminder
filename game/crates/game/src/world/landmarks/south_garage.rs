@@ -7,13 +7,16 @@
 //! Sources: the outlines and height are OpenStreetMap's (ways 25774762,
 //! the garage at 13.3 m, and 359599136, the offices; © OpenStreetMap
 //! contributors, ODbL), simplified to half a meter; the stair towers are
-//! the outline's bumps. The offices are by eye from street photographs on
-//! Wikimedia Commons (Mapillary, South 7th Street, January 2020), for shape
-//! and color only.
+//! the outline's bumps, and the entrances are where its driveways (ways
+//! 836189644 and 764633059) meet the faces. The offices are by eye from
+//! street photographs on Wikimedia Commons (Mapillary, South 7th Street,
+//! January 2020), for shape and color only.
 
 use super::kit::{inset, Finish, Kit};
+use super::west_garage::entrance;
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
+use bevy::math::DVec2;
 
 pub const SOUTH_GARAGE: Landmark = Landmark {
     name: "South Parking Garage",
@@ -60,6 +63,10 @@ fn build(kit: &mut Kit) {
         b.extrude(&skin, sill, sill + 2.4, GLASS, GLASS);
     }
     b.extrude(&inset(&OFFICES, -0.8), 12.6, 13.2, MAROON, MAROON);
+    // The drive from 7th Street through the offices, and the entrance
+    // from San Salvador Street, where their driveways meet the faces.
+    entrance(kit, DVec2::new(58.0, -35.0), DVec2::new(0.867, -0.498), 7.0);
+    entrance(kit, DVec2::new(42.1, 24.8), DVec2::new(0.519, 0.855), 7.0);
     kit.solid(&OUTLINE);
     kit.solid(&OFFICES);
     for tower in &STAIRS {

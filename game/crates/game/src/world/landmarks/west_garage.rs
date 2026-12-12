@@ -4,11 +4,13 @@
 //!
 //! Sources: the outline and height are OpenStreetMap's (way 25774765,
 //! 13.7 m; © OpenStreetMap contributors, ODbL), simplified to half a
-//! meter; the stair towers are the outline's bumps.
+//! meter; the stair towers are the outline's bumps, and the entrance is
+//! where its driveway (way 749675338) meets the face.
 
-use super::kit::{Finish, Kit};
+use super::kit::{bearing, rect, Finish, Kit};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
+use bevy::math::DVec2;
 
 pub const WEST_GARAGE: Landmark = Landmark {
     name: "SJSU West Garage",
@@ -29,6 +31,9 @@ const DECKS: Finish = Finish::Windows {
 /// The stair towers' concrete.
 const CONCRETE: Finish = Finish::Paint(0xCFCBC0, 0.85, 0.0);
 const ROOF: Finish = Finish::Deck(1);
+/// The dark of the entrance and the yellow of its clearance bar.
+const DARK: Finish = Finish::Paint(0x161616, 0.9, 0.0);
+const YELLOW: Finish = Finish::Paint(0xE6B422, 0.5, 0.2);
 
 fn build(kit: &mut Kit) {
     kit.body.extrude(&OUTLINE, 0.0, 13.7, DECKS, ROOF);
@@ -36,6 +41,43 @@ fn build(kit: &mut Kit) {
     for tower in [&SOUTH_STAIR, &NORTH_STAIR] {
         kit.body.extrude(tower, 0.0, 16.6, CONCRETE, ROOF);
         kit.solid(tower);
+    }
+    // The ramp from 4th Street, where the driveway meets the face.
+    entrance(kit, DVec2::new(-6.6, 17.0), DVec2::new(-0.860, 0.511), 7.0);
+}
+
+/// A car entrance `width` m wide in the face at `on` whose way out is
+/// `out`: a dark opening under a concrete header, and a yellow clearance
+/// bar hung before it. The South Garage's entrances are these too.
+pub(super) fn entrance(kit: &mut Kit, on: DVec2, out: DVec2, width: f64) {
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let at = |d: f64| (on + out * d).to_array();
+    kit.body
+        .extrude(&rect(at(0.06), [0.12, width], facing), 0.0, 3.2, DARK, DARK);
+    kit.body.extrude(
+        &rect(at(0.2), [0.4, width + 1.2], facing),
+        3.2,
+        3.9,
+        CONCRETE,
+        CONCRETE,
+    );
+    let f = &mut kit.fine;
+    f.extrude(
+        &rect(at(1.2), [0.15, width], facing),
+        2.35,
+        2.5,
+        YELLOW,
+        YELLOW,
+    );
+    for side in [-0.5, 0.5] {
+        let p = on + out * 1.2 + out.perp() * (width - 0.3) * side;
+        f.extrude(
+            &rect(p.to_array(), [0.06, 0.06], facing),
+            2.5,
+            3.2,
+            DARK,
+            DARK,
+        );
     }
 }
 
