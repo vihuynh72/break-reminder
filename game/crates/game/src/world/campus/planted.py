@@ -71,6 +71,9 @@ SLAB = 1.5
 # this wide, a main entrance's pair or another's single leaf, m. A mapped
 # entrance whose landing lies this near a drawn door's is that door, m.
 ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
+# A service door's apron of concrete runs this deep, m, and as wide as a
+# landing.
+APRON = 3.0
 # A landing with planting before it gets a walk out to paving this near, m,
 # which may run out at most this far before it turns along the wall, m;
 # it keeps this far from a trunk, half a tree well's side, m.
@@ -523,14 +526,17 @@ def main():
         inward = (math.sin(math.radians(along - 90)), -math.cos(math.radians(along - 90)))
         middle = (at[0] + inward[0] * 5.0, at[1] + inward[1] * 5.0)
         fill(cw, corners(middle, (14.0, max(width, CAR_WAY) + 0.5), along - 90))
-    # A landing before each door the buildings draw, and before each mapped
-    # entrance on a wall drawn that is not one of those.
-    landings = []
-    for x, z, facing, width in json.load(open(args.doors)):
+    # A landing before each entrance the buildings draw, and before each
+    # mapped entrance on a wall drawn that is not one of those; a concrete
+    # apron before each service door.
+    landings, aprons = [], []
+    for x, z, facing, width, *service in json.load(open(args.doors)):
+        depth = APRON if service and service[0] else LANDING
         out = (math.sin(math.radians(facing)), -math.cos(math.radians(facing)))
-        middle = (x + out[0] * LANDING / 2, z + out[1] * LANDING / 2)
-        landings.append((middle, (width + 1.0, LANDING), (facing + 90) % 360, out))
-    drawn, mapped_doors = len(landings), 0
+        middle = (x + out[0] * depth / 2, z + out[1] * depth / 2)
+        (aprons if depth == APRON else landings).append(
+            (middle, (width + 1.0, depth), (facing + 90) % 360, out))
+    drawn, mapped_doors = len(landings) + len(aprons), 0
     for e in els:
         tags = e.get("tags", {})
         if e["type"] == "node" and tags.get("barrier") == "gate":
@@ -541,14 +547,15 @@ def main():
             if tags.get("indoor") == "door":
                 continue
             found = landing((nodes[e["id"]], tags["entrance"]), walls)
-            if found and not any(math.dist(found[0], other[0]) < SAME_DOOR for other in landings):
+            if found and not any(math.dist(found[0], other[0]) < SAME_DOOR for other in landings + aprons):
                 landings.append(found)
                 mapped_doors += 1
-    landings = [d for d in landings if all(osm.inside(p, precinct) for p in corners(*d[:3]))]
-    for middle, (length, depth), bearing, _ in landings:
+    landings, aprons = ([d for d in pieces if all(osm.inside(p, precinct) for p in corners(*d[:3]))]
+                        for pieces in (landings, aprons))
+    for middle, (length, depth), bearing, _ in landings + aprons:
         fill(m, corners(middle, (length + 2 * CLEAR, depth + 2 * CLEAR), bearing))
-    print(f"{drawn} doors drawn and {mapped_doors} more mapped: {len(landings)} landings on the grounds",
-          file=sys.stderr)
+    print(f"{drawn} doors drawn and {mapped_doors} more mapped: {len(landings)} landings and "
+          f"{len(aprons)} aprons before service doors on the grounds", file=sys.stderr)
     for p, crown in trees():
         disk(c, p, crown / 2)
     grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard = map(
@@ -734,7 +741,8 @@ def main():
             fill(ImageDraw.Draw(cleared), corners(walk[0], (walk[1][0], width + 2 * CLEAR), walk[2]))
             planted &= ~mask(cleared)
             beds &= ~mask(cleared)
-    planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
+    planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings + aprons,
+                                              walks)
     shrubbery, bare = shrub_beds(others, green, allowed, clear)
     beds |= shrubbery
     print(f"{len(walks)} pieces of walk laid out to landings; no way to paving within {farthest:.0f} m of "
@@ -759,6 +767,10 @@ def main():
     rects = lambda pieces: ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})"
                                      for (x, z), (l, d), b in pieces)
     pieces = [d[:3] for d in landings]
+    concrete = ("/// The aprons of plain concrete before the service doors, as the\n"
+                "/// landings" + (", and the walks of it out to the paving.\n" if args.landings_only else ".\n")
+                + "pub const APRONS: &[([f32; 2], [f32; 2], f32)] = &["
+                + rects([d[:3] for d in aprons] + (walks if args.landings_only else [])) + "];\n")
     if args.landings_only:
         out.write(
             f"//! The landings before the doors of the buildings on the grounds within\n"
@@ -770,8 +782,7 @@ def main():
             "/// Each landing's middle, its length and width, and the bearing of\n"
             "/// its length, m and degrees clockwise from north.\n"
             f"pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &[{rects(pieces)}];\n\n"
-            "/// The walks of plain concrete out to the paving, as the landings.\n"
-            f"pub const APRONS: &[([f32; 2], [f32; 2], f32)] = &[{rects(walks)}];\n")
+            + concrete)
         return
     landed = f"pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &[{rects(pieces + walks)}];\n"
     out.write(
@@ -790,6 +801,7 @@ def main():
         "/// planting: each one's middle, its length and width, and the bearing\n"
         "/// of its length, m and degrees clockwise from north.\n"
         + landed + "\n"
+        + concrete + "\n"
         "/// Raised planters round the shrubs that stand free in the paving:\n"
         "/// each one's middle, its length and width, and the bearing of its\n"
         "/// length.\n"
