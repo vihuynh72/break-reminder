@@ -1,8 +1,9 @@
 //! Joe West Hall (1968), San José State University's twelve-floor residence
 //! hall on East San Salvador Street at the foot of 9th Street: a pale
 //! concrete slab end-on to the street, its long sides studded with columns
-//! of box windows, its end on San Salvador a stack of salmon balconies, a
-//! thin roof slab cantilevered over the top, blank stair shafts at its
+//! of box windows, its end on San Salvador a stack of salmon balconies
+//! down to a lowest one with a white rail before a row of white-framed
+//! windows, over a salmon wall with basement windows; a thin roof slab cantilevered over the top, blank stair shafts at its
 //! corners standing above it, and a dark glass ground floor set back under
 //! the floors above, raised over a semi-basement whose small windows look
 //! out at the foot of the walls. Its entrance is on the 9th Street side,
@@ -223,11 +224,64 @@ fn boxes(kit: &mut Kit) {
 /// slabs a floor apart.
 fn balconies(kit: &mut Kit) {
     let back = plan(&[[-6.6, 21.0], [3.3, 21.0], [3.3, 21.3], [-6.6, 21.3]]);
-    kit.body.extrude(&back, GROUND, TOP, SALMON, SALMON);
-    for floor in 1..12 {
+    kit.body.extrude(&back, 0.0, TOP, SALMON, SALMON);
+    for floor in 0..12 {
         let y = GROUND + FLOOR * f64::from(floor);
         let slab = plan(&[[-6.6, 21.0], [3.3, 21.0], [3.3, 23.6], [-6.6, 23.6]]);
         kit.fine.extrude(&slab, y - 0.25, y, PALE, PALE);
+    }
+    lowest_balcony(kit);
+}
+
+/// The foot of the balconies' stack on San Salvador: the lowest balcony
+/// with a white rail along its edge and a row of windows in white frames
+/// behind it, and under it the salmon wall with two basement windows, the
+/// glass and frames flat on the back wall.
+fn lowest_balcony(kit: &mut Kit) {
+    let f = &mut kit.fine;
+    let rail = |u: f64, y: f64| {
+        let [x, z] = at(u, 23.5);
+        [x, y, z]
+    };
+    for k in 0..=9 {
+        let u = -6.5 + 9.7 * f64::from(k) / 9.0;
+        f.bar(rail(u, GROUND), rail(u, GROUND + 1.05), 0.06, RAIL);
+    }
+    for y in [GROUND + 0.5, GROUND + 1.05] {
+        f.bar(rail(-6.5, y), rail(3.2, y), 0.06, RAIL);
+    }
+    let over = [GROUND + 0.4, GROUND + 2.3];
+    let windows = [
+        (-5.25, 2.0, over, GLASS),
+        (-2.75, 2.0, over, GLASS),
+        (-0.25, 2.0, over, GLASS),
+        (2.25, 2.0, over, GLASS),
+        (-4.0, 1.2, [0.35, 1.05], BASEMENT),
+        (1.0, 1.2, [0.35, 1.05], BASEMENT),
+    ];
+    // The back wall's face is 21.3 m along; the strokes' u is the hall's.
+    let plane = |v: f64| {
+        let [x, z] = at(0.0, v);
+        [x, 0.0, z]
+    };
+    for (u, width, [sill, head], pane) in windows {
+        let (half, tall) = (width / 2.0, head - sill);
+        // The glass as one stroke as wide as the window's shorter side.
+        let line = if tall >= width {
+            [[u, sill + half], [u, head - half]]
+        } else {
+            let h = tall / 2.0;
+            [[u - half + h, sill + h], [u + half - h, sill + h]]
+        };
+        f.strokes(plane(21.32), ALONG, &[line], width.min(tall), pane);
+        let frame = [
+            [[u - half, sill], [u + half, sill]],
+            [[u + half, sill], [u + half, head]],
+            [[u + half, head], [u - half, head]],
+            [[u - half, head], [u - half, sill]],
+            [[u, sill], [u, head]],
+        ];
+        f.strokes(plane(21.34), ALONG, &frame, 0.08, RAIL);
     }
 }
 
