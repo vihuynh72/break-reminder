@@ -17,7 +17,7 @@ use bevy::{
     light::{
         atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, AtmosphereEnvironmentMapLight,
         CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap, EnvironmentMapLight,
-        NotShadowCaster,
+        NotShadowCaster, ShadowFilteringMethod,
     },
     math::{vec2, DVec3},
     pbr::{
@@ -55,7 +55,7 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 /// |---|---|---|---|
 /// | World's pixels a point of the window (`screen`) | 1 | 1.25 | 2 |
 /// | Sun's shadow map; cascades; reach, m | 1024; 2; 120 | 2048; 2; 200 | 4096; 4; 450 |
-/// | Shadow edges | 5 by 5 Gaussian | 5 by 5 Gaussian | 5 by 5 Gaussian |
+/// | Shadow edges | 2 by 2 hardware | 5 by 5 Gaussian | 5 by 5 Gaussian |
 /// | Ambient occlusion | off | lower preset | 6 slices |
 /// | Bloom | off | off | on |
 /// | Edge smoothing (SMAA) | low | medium | high |
@@ -397,13 +397,23 @@ pub fn apply(
     }
     for camera in &main {
         let mut camera = commands.entity(camera);
-        camera.insert(Smaa {
-            preset: match q {
-                Quality::Low => SmaaPreset::Low,
-                Quality::Medium => SmaaPreset::Medium,
-                Quality::High => SmaaPreset::High,
+        camera.insert((
+            Smaa {
+                preset: match q {
+                    Quality::Low => SmaaPreset::Low,
+                    Quality::Medium => SmaaPreset::Medium,
+                    Quality::High => SmaaPreset::High,
+                },
             },
-        });
+            // At Low one hardware-filtered sample a pixel. The main pass
+            // samples the sun's shadow at every pixel, and again at every
+            // layer of leaf cards, so the Gaussian's many samples cost most
+            // there; its shade is crisper and steps at the map's texels.
+            match q {
+                Quality::Low => ShadowFilteringMethod::Hardware2x2,
+                _ => ShadowFilteringMethod::Gaussian,
+            },
+        ));
         // Fewer samples than High's leave grain on the car's paint and trim,
         // which fill much of the driver's view; Medium takes the engine's
         // own lower setting for its cost. Bloom at 0.06 shows only at High.
