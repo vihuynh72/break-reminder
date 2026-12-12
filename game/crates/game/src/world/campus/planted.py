@@ -53,6 +53,8 @@ SMOOTH, NARROWEST, REACH = 0.5, 1.5, 1.5
 # lies beyond the ground along a wall is read this far past it, m.
 STRIP, BEYOND = 6.0, 2.0
 SMALLEST = 12.0
+# Planting is squared in cells this wide, the grounds' slabs, m.
+SLAB = 1.5
 # An entrance stands on the wall drawn within this of it, m; its landing
 # runs half a meter past its doors either side, this deep, before doors
 # this wide, a main entrance's pair or another's single leaf, m. A mapped
@@ -125,6 +127,82 @@ def along_walls(band, walls):
         labels[side > 0] = side[side > 0] + n
         n += m
     return labels, n
+
+
+def best_rectangle(w):
+    """The rectangle of cells, at least two either way, whose weights in
+    `w` sum highest: its sum and its rows and columns, end exclusive."""
+    rows, cols = w.shape
+    best = (-np.inf, 0, 0, 0, 0)
+    if rows < 2 or cols < 2:
+        return best
+    for r0 in range(rows - 1):
+        # Each later row's sums of the columns from r0, then along them.
+        sums = np.cumsum(w[r0:], axis=0)[1:]
+        run = np.concatenate([np.zeros((len(sums), 1)), np.cumsum(sums, axis=1)], axis=1)
+        low = np.minimum.accumulate(run, axis=1)
+        gain = run[:, 2:] - low[:, :-2]
+        r, c = np.unravel_index(np.argmax(gain), gain.shape)
+        if gain[r, c] > best[0]:
+            end = c + 2
+            start = int(np.argmin(run[r, :end - 1]))
+            best = (gain[r, c], r0, r0 + r + 2, start, end)
+    return best
+
+
+def square(planted, allowed, none, grid):
+    """Each piece of planting as the few rectangles that cover it best, laid
+    square to the walls or walks it meets, or else to the slabs of the
+    grounds' paving, on their joints: no edge wanders, and nothing narrower
+    than two slabs stands out of it. Where a rectangle meets a walk, a wall
+    or an area it ends at it."""
+    regions, _ = ndimage.label(allowed)
+    pieces, _ = ndimage.label(planted)
+    reach = metres(allowed)
+    edge = allowed & (reach <= REACH)
+    gz, gx = np.gradient(ndimage.gaussian_filter(reach, 2.0))
+    facing = np.degrees(np.arctan2(gz, gx)) % 90
+    out = np.zeros_like(planted)
+    pad = int(SLAB * 2 / R)
+    for k, box in enumerate(ndimage.find_objects(pieces), 1):
+        box = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in box)
+        piece = pieces[box] == k
+        region = regions[box] == regions[box][piece][0]
+        # Square to what it meets most, along at least a few meters; else
+        # to the slabs, from their origin.
+        bearing, origin = grid
+        met = piece & edge[box]
+        if met.sum() * R * R / REACH >= 6.0:
+            seen = np.bincount(facing[box][met].astype(int) % 90, minlength=90)
+            seen = np.convolve(np.concatenate([seen[-3:], seen, seen[:3]]), np.ones(5), "valid")[1:-1]
+            peak = float(np.argmax(seen)) + 0.5
+            if abs((peak - grid[0] + 45) % 90 - 45) > 1.5:
+                bearing, origin = peak, (0.0, 0.0)
+        b = math.radians(bearing)
+        zs, xs = np.mgrid[box[0], box[1]]
+        x, z = X0 + (xs + 0.5) * R - origin[0], Z0 + (zs + 0.5) * R - origin[1]
+        iu = np.floor((x * math.sin(b) - z * math.cos(b)) / SLAB).astype(int)
+        iv = np.floor((x * math.cos(b) + z * math.sin(b)) / SLAB).astype(int)
+        iu, iv = iu - iu.min(), iv - iv.min()
+        # Its planting gains and paving lost to it costs twice as much, so
+        # a rectangle that pays is two thirds planted: a strip standing out
+        # of it narrower than two slabs does not. Paving costs little along
+        # a walk or wall the planting would run to; beyond its region the
+        # rectangle is cut off anyway.
+        w = np.where(piece, 1.0, np.where(region & ~planted[box], np.where(edge[box], -0.1, -2.0),
+                                          np.where(region, 0.0, -0.01)))
+        shape = (iv.max() + 1, iu.max() + 1)
+        cells = np.zeros(shape)
+        np.add.at(cells, (iv, iu), w)
+        kept = np.zeros(shape, bool)
+        for _ in range(12):
+            gain, r0, r1, c0, c1 = best_rectangle(cells)
+            if gain * R * R < SMALLEST / 3:
+                break
+            kept[r0:r1, c0:c1] = True
+            cells[r0:r1, c0:c1] = 0.0
+        out[box] |= kept[iv, iu] & region
+    return out & ~none
 
 
 def landing(door, walls):
@@ -462,11 +540,14 @@ def main():
     # Pieces and necks narrower than a mower's pass are dropped, but for
     # those beside a lawn the map has.
     planted = opening(traced | lawns, NARROWEST / 2) & allowed
-    # Within reach of a walk, an area, a wall or the grounds' edge, an
-    # edge runs flush with it, square at the corners, and so does a mapped
-    # lawn's with a walk or wall; never back into ground left bare whole.
-    near = (metres(~planted) <= REACH) & (metres(allowed) <= REACH)
-    near |= (metres(~lawns) <= REACH) & (metres(allowed | lawns) <= REACH)
+    # The grounds' slabs are laid along the precinct's longest side from its
+    # first corner (campus/ground.rs).
+    longest = max(range(len(precinct)), key=lambda k: math.dist(precinct[k], precinct[k - 1]))
+    (ax, az), (bx, bz) = precinct[longest - 1], precinct[longest]
+    planted = square(planted, allowed, none, (math.degrees(math.atan2(bx - ax, az - bz)) % 90, precinct[0]))
+    # Within reach of a walk or wall a mapped lawn's edge runs flush with
+    # it too; never back into ground left bare whole.
+    near = (metres(~lawns) <= REACH) & (metres(allowed | lawns) <= REACH)
     planted = (planted | near) & allowed & ~none
     # Where planting meets a mapped lawn it runs half a meter under it, so
     # no seam opens between them when their edges are simplified.

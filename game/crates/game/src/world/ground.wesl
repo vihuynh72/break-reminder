@@ -597,6 +597,45 @@ fn bed(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, l: vec2<f32>, e: vec3<f32>, p
     return blend(mulch, leaves, cover);
 }
 
+// A lawn is mown in passes along the campus's grid, its stripes a whole
+// number of times across PERIOD either way, so they keep their place
+// wherever the render origin is: 701 and 1172 stripes, 3 m wide at 59.1°.
+const MOWN: vec2<f32> = vec2(701.0 / 4096.0, 1172.0 / 4096.0);
+// Where a lawn meets paving: a concrete mow curb, then a line of bare soil
+// the blades lean over, m.
+const MOW_CURB: f32 = 0.15;
+const SOIL_LINE: f32 = 0.04;
+
+// A watered, kept lawn: greener than the streets' grass, thicker and
+// thinner patches, and the mower's stripes, light and dark as the blades
+// lean, gone before they would shimmer. `l` and `e` are what its corners
+// carry, as a bed's (campus/margin.rs), for its edges against paving.
+fn lawn(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, l: vec2<f32>, e: vec3<f32>, pix: f32) -> Look {
+    var g = tex(GRASS, p, dx, dy, GRASS_M);
+    g.albedo *= vec3(0.78, 1.0, 0.62) * (0.8 + 0.35 * noise(p, 9.0, 147u) * (0.7 + 0.3 * noise(p, 2.5, 148u)));
+    let mown = fract(p.x * MOWN.x) + fract(p.y * MOWN.y);
+    let stripe = smoothstep(-0.4, 0.4, sin(mown * 6.2832));
+    g.albedo *= 1.0 + 0.12 * (stripe - 0.5) * (1.0 - smoothstep(0.4, 1.2, pix));
+    let edge = min(min(length(vec2(l.x, max(l.y, 0.0))), length(vec2(e.x, max(e.y, 0.0)))), abs(e.z));
+    if edge > MOW_CURB + SOIL_LINE + 0.1 {
+        return g;
+    }
+    // Fresh, smooth concrete, lighter than the paving, a tooled joint where
+    // it meets it and the grass's shade along its inner edge.
+    var curb = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+    curb.albedo *= 1.1 * (1.0 - TOOLED * line(edge, TOOLED_W * 2.0, pix));
+    curb.albedo *= 1.0 - 0.35 * smoothstep(MOW_CURB - 0.04, MOW_CURB, edge);
+    curb.rough = mix(curb.rough, 0.9, 0.3);
+    // Damp, dark soil.
+    var soil = tex(SOIL, p, dx, dy, SOIL_M);
+    soil.albedo *= vec3(0.5, 0.48, 0.45);
+    // The blades lean over the soil, farther in clumps.
+    let ragged = (noise(p, 0.3, 166u) - 0.5) * 0.05 + (noise(p, 0.07, 167u) - 0.5) * 0.03;
+    let on_soil = smoothstep(-pix, pix, edge - MOW_CURB);
+    let on_grass = smoothstep(-pix, pix, edge - MOW_CURB - SOIL_LINE + ragged);
+    return blend(blend(curb, soil, on_soil), g, on_grass);
+}
+
 // Of a ball diamond laid from home plate (q from it toward center
 // field, `base` its base path): how much is skinned infield clay, and how
 // much is painted foul line. Baseball's grass infield is the diamond of
@@ -767,18 +806,13 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         clay.rough = 0.95;
         return painted(blend(g, clay, marks.x), marks.y);
     }
-    if kind == C_LAWN || kind == C_SOCCER || kind == C_FOOTBALL {
+    if kind == C_SOCCER || kind == C_FOOTBALL {
         var g = tex(GRASS, p, dx, dy, GRASS_M);
-        // A watered, kept lawn: greener than the streets' grass, thicker
-        // and thinner patches, and the mower's stripes, light and dark as
-        // the blades lean, gone before they would shimmer.
+        // A pitch, kept as a lawn is, mown along its length.
         g.albedo *= vec3(0.78, 1.0, 0.62) * (0.8 + 0.35 * noise(p, 9.0, 147u) * (0.7 + 0.3 * noise(p, 2.5, 148u)));
         let stripe = smoothstep(-0.4, 0.4, sin(q.y * 2.094));
         g.albedo *= 1.0 + 0.12 * (stripe - 0.5) * (1.0 - smoothstep(0.4, 1.2, max(w.x, w.y)));
-        if kind != C_LAWN {
-            return painted(g, markings(kind, q, size, w));
-        }
-        return g;
+        return painted(g, markings(kind, q, size, w));
     }
     if kind == C_TENNIS || kind == C_BASKETBALL || kind == C_SURROUND {
         var c = tex(ASPHALT, p, dx, dy, ASPHALT_M);
@@ -969,6 +1003,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let kind = u32(round(in.color.r));
         if kind == C_BED {
             look = bed(flat, fdx, fdy, in.uv, in.color.gba, pix);
+        } else if kind == C_LAWN {
+            look = lawn(flat, fdx, fdy, in.uv, in.color.gba, pix);
         } else {
             let seed = u32(round(in.color.a));
             look = campus(flat, fdx, fdy, kind, in.color.gb, seed, in.uv, udx, udy, uvw, pix);
