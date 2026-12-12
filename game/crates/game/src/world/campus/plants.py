@@ -61,7 +61,18 @@ KNOWN = [
     # Canary Island date palms round the fountain on Paseo de San Carlos
     # ("Fountain (San José State University) - DSC03933.JPG").
     ([(806, 37), (826, 37), (826, 56), (806, 56)], ("Broadleaf",), 6.0, "DatePalm"),
+    # The two tall date palms either side of the brick walk to Tower Hall's
+    # Morris Dailey door ("San José State University 1 2017-08-28.jpg").
+    ([(543, -9), (551, -9), (551, 0), (543, 0)], ("Broadleaf",), 6.0, "DatePalm"),
+    ([(550, 3), (559, 3), (559, 12), (550, 12)], ("Broadleaf",), 6.0, "DatePalm"),
+    # The big layered cedar on the lawn north-west of Tower Hall
+    # ("USA-San Jose State University-Tower Hall-1.jpg").
+    ([(557, -57), (567, -57), (567, -47), (557, -47)], ("Broadleaf",), 10.0, "Conifer"),
 ]
+# The bed of white roses along Tower Hall's front to the lawn, from the
+# tower to the auditorium's door ("USA-San Jose State University-Tower
+# Hall-1.jpg"): shrubs in it are roses.
+ROSES = [(566.4, -36.0), (597.0, -0.4), (592.4, 3.5), (561.8, -32.1)]
 
 
 def get(url, data=None):
@@ -171,6 +182,14 @@ def rasterize(polygons, box, shape):
     return np.array(img) > 0
 
 
+def rasterize_lines(lines, box, shape):
+    img = Image.new("L", (shape[1], shape[0]), 0)
+    draw = ImageDraw.Draw(img)
+    for line in lines:
+        draw.line([((x - box[0]) / CELL, (z - box[1]) / CELL) for x, z in line], fill=255)
+    return np.array(img) > 0
+
+
 def ground_and_canopy(x, z, h, cls, box, shape):
     """The ground's height on each cell, and the vegetation's over it."""
     nz, nx = shape
@@ -195,7 +214,32 @@ def ground_and_canopy(x, z, h, cls, box, shape):
     top = np.full(shape, -np.inf)
     np.maximum.at(top, (j[veg], i[veg]), h[veg])
     canopy = np.clip(np.where(np.isfinite(top), top - ground, 0.0), 0, 60)
-    return ground, canopy, veg
+    # Shrubs are often left unclassified rather than marked vegetation.
+    low = ok & np.isin(cls, (1, 3, 4, 5))
+    top = np.full(shape, -np.inf)
+    np.maximum.at(top, (j[low], i[low]), h[low])
+    above = np.clip(np.where(np.isfinite(top), top - ground, 0.0), 0, 60)
+    return ground, canopy, above, veg
+
+
+def shrubs(canopy, above, green, keep, box):
+    """Mounds [x, z, radius, height] over the cells 0.4 to 3 m high that no
+    tree stands over and that were green in 2022, one for each 1.5 m square
+    that is mostly shrub."""
+    height = ndimage.median_filter(above, 3)
+    low = (height >= 0.4) & (height < 3.0) & (ndimage.gaussian_filter(canopy, 1.0) < 3.0)
+    low = ndimage.binary_opening(low & (green > 0.18) & keep)
+    mounds = []
+    for j in range(0, low.shape[0] - 2, 3):
+        for i in range(0, low.shape[1] - 2, 3):
+            block = low[j:j + 3, i:i + 3]
+            if block.sum() >= 4:
+                bj, bi = np.nonzero(block)
+                x = box[0] + (i + bi.mean() + 0.5) * CELL
+                z = box[1] + (j + bj.mean() + 0.5) * CELL
+                tall = float(np.percentile(height[j:j + 3, i:i + 3][block], 90))
+                mounds.append((x, z, 0.5 + 0.06 * block.sum(), min(max(tall, 0.5), 2.5)))
+    return mounds
 
 
 def trees(canopy, ground, x, z, h, veg, box):
@@ -266,6 +310,75 @@ def kind(t):
     return "Broadleaf"
 
 
+class Ways:
+    """The plan's paths, and the gates' passages, that no trunk may stand in."""
+
+    # How far a trunk keeps from a path's edge, m; and a gate's passage:
+    # half its width and how far it runs either side of the gate, or for a
+    # gate mapped at one point, how near it none stands.
+    MARGIN = 0.5
+    PASSAGE = (3.0, 10.0)
+    GATE = 7.0
+
+    def __init__(self, data, nodes):
+        self.segments = []
+        for w in (e for e in data["elements"] if e["type"] == "way"):
+            tags = w.get("tags", {})
+            if osm.line_kind(tags) == "Path":
+                half = osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 0.0)) / 2
+                pts = [nodes[n] for n in w["nodes"] if n in nodes]
+                self.segments += [(a, b, half) for a, b in zip(pts, pts[1:])]
+        # A gate's entrances in OpenStreetMap: at its middle, or at either
+        # end of its line.
+        named = {}
+        for e in data["elements"]:
+            tags = e.get("tags", {})
+            if e["type"] == "node" and "entrance" in tags and "Gate" in tags.get("name", ""):
+                named.setdefault(tags["name"], []).append(nodes[e["id"]])
+        self.gates = list(named.values())
+
+    def in_gate(self, p):
+        for ends in self.gates:
+            if len(ends) == 1:
+                if math.hypot(p[0] - ends[0][0], p[1] - ends[0][1]) < self.GATE:
+                    return True
+                continue
+            (ax, az), (bx, bz) = ends[:2]
+            cx, cz, length = (ax + bx) / 2, (az + bz) / 2, math.hypot(bx - ax, bz - az)
+            ux, uz = (bx - ax) / length, (bz - az) / length
+            s = (p[0] - cx) * ux + (p[1] - cz) * uz
+            t = -(p[0] - cx) * uz + (p[1] - cz) * ux
+            if abs(s) < self.PASSAGE[0] and abs(t) < self.PASSAGE[1]:
+                return True
+        return False
+
+    def clear(self, p):
+        """How far `p` must move to stand clear of every path, and which way."""
+        worst, away = 0.0, (0.0, 0.0)
+        for (ax, az), (bx, bz), half in self.segments:
+            dx, dz = bx - ax, bz - az
+            length = dx * dx + dz * dz
+            t = 0.0 if length < 1e-9 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - az) * dz) / length))
+            ox, oz = p[0] - ax - dx * t, p[1] - az - dz * t
+            d = math.hypot(ox, oz)
+            need = half + self.MARGIN - d
+            if need > worst:
+                worst = need
+                away = (ox / d, oz / d) if d > 1e-6 else (-dz / math.sqrt(length), dx / math.sqrt(length))
+        return worst, away
+
+    def place(self, p, reach):
+        """`p` moved off any path by no more than `reach`, or None, also in
+        a gate's passage."""
+        if self.in_gate(p):
+            return None
+        need, (ux, uz) = self.clear(p)
+        if need <= 0:
+            return p
+        moved = (p[0] + ux * (need + 0.05), p[1] + uz * (need + 0.05))
+        return moved if need <= reach and self.clear(moved)[0] <= 0 else None
+
+
 def main():
     cache = sys.argv[1]
     os.makedirs(cache, exist_ok=True)
@@ -281,10 +394,17 @@ def main():
     shape = (int((box[3] - box[1]) / CELL), int((box[2] - box[0]) / CELL))
 
     x, z, h, cls = lidar(cache, box)
-    ground, canopy, veg = ground_and_canopy(x, z, h, cls, box, shape)
+    ground, canopy, above, veg = ground_and_canopy(x, z, h, cls, box, shape)
     green = ndvi(cache, box, shape)
     built = rasterize([b for b in buildings if len(b) > 2], box, shape)
     recorded = city_trees(cache, box)
+    # OpenStreetMap's hedges are drawn from the plan; no mounds over them.
+    hedges = [[nodes[n] for n in w["nodes"] if n in nodes] for w in ways.values()
+              if w.get("tags", {}).get("barrier") == "hedge"]
+    hedged = ndimage.binary_dilation(rasterize_lines(hedges, box, shape), iterations=3)
+    keep = rasterize([ring], box, shape) & ~built & ~hedged
+    paths = Ways(data, nodes)
+    moved = dropped = 0
 
     found = []
     for t in trees(canopy, ground, x, z, h, veg, box):
@@ -308,7 +428,14 @@ def main():
             crown = max(crown * 1.25, 7.0)
         elif k == "FanPalm":
             crown = min(max(crown, 3.0), 4.5)
-        found.append((k, at, t["height"], crown))
+        # A trunk found from its crown's middle may stand anywhere under
+        # the crown; one found at its top is within a meter.
+        placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer") else 1.0)
+        if placed is None:
+            dropped += 1
+            continue
+        moved += placed != at
+        found.append((k, placed, t["height"], crown))
 
     out = sys.stdout
     out.write(
@@ -326,10 +453,22 @@ def main():
     for k, (px, pz), height, crown in sorted(found, key=lambda f: (f[1][0], f[1][1])):
         out.write(f"    Plant({k}, [{px:.1f}, {pz:.1f}], {height:.1f}, {crown:.1f}),\n")
     out.write("];\n")
+    # Shrubs on a path or in a gate are left out; roses keep to a bush's
+    # height.
+    low = [s for s in shrubs(canopy, above, green, keep, box) if paths.place(s[:2], 0.0) is not None]
+    for name, what, keep_roses in (("SHRUBS", "Shrubs and hedges", False), ("ROSES", "Rose bushes", True)):
+        out.write(f"\n/// {what} as mounds: [x, z], radius and height in meters.\n")
+        out.write(f"pub const {name}: &[[f32; 4]] = &[\n")
+        for sx, sz, radius, tall in low:
+            if osm.inside((sx, sz), ROSES) == keep_roses:
+                tall = min(tall, 1.5) if keep_roses else tall
+                out.write(f"    [{sx:.1f}, {sz:.1f}, {radius:.1f}, {tall:.1f}],\n")
+        out.write("];\n")
     counts = {}
     for f in found:
         counts[f[0]] = counts.get(f[0], 0) + 1
-    print(f"{len(found)} trees: {counts}", file=sys.stderr)
+    print(f"{len(found)} trees: {counts}; {len(low)} shrubs", file=sys.stderr)
+    print(f"trunks moved off a path: {moved}; left out on a path or in a gate: {dropped}", file=sys.stderr)
 
 
 if __name__ == "__main__":
