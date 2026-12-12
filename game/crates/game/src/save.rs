@@ -34,7 +34,9 @@ pub fn load() -> Option<SaveFile> {
 pub fn store(player: &Player) {
     let file = SaveFile {
         version: VERSION,
-        car: player.spec.id.into(),
+        car: player.entry.id.clone(),
+        paint: player.paint,
+        app_car: player.app_car.clone(),
         pos: player.now.pos.to_array(),
         yaw: player.yaw(),
         gear: player.now.gear,
