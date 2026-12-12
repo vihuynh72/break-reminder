@@ -522,8 +522,9 @@ fn stalls(look: Look, p: vec2<f32>, at: vec2<f32>, w: vec2<f32>) -> Look {
     let worn = smoothstep(0.3, 0.6, noise(p, 0.5, 83u) * 0.7 + noise(p, 2.0, 84u) * 0.3);
     out.albedo = mix(out.albedo, vec3(0.55, 0.55, 0.52), lines * worn);
     out.rough = mix(out.rough, 0.6, lines * worn);
-    // Engines stand about a meter in from the stall's head end.
-    let engine = vec2((fract(at.x / bay) - 0.5) * bay, head - (row - 1.3));
+    // Cars park nose in: engines stand about a meter in from the stall's
+    // head end.
+    let engine = vec2((fract(at.x / bay) - 0.5) * bay, head - 1.2);
     let drip = 1.0 - smoothstep(0.2, 0.75, length(engine * vec2(1.0, 0.7)) + (noise(p, 0.25, 85u) - 0.5) * 0.5);
     out.albedo *= 1.0 - 0.55 * drip * rnd(bitcast<u32>(i32(floor(at.x / bay))) * 7919u + u32(floor(v / row)));
     out.rough = mix(out.rough, 0.5, drip * 0.5);
@@ -901,6 +902,11 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         cell = vec2<i32>(floor(q / size));
         joint = max(line(off_grid(q.x, size.x), TOOLED_W, w.x), line(off_grid(q.y, size.y), TOOLED_W, w.y));
         spans = max(w.x, w.y) / min(size.x, size.y);
+        if size.y < 0.5 {
+            // A header band, poured apart from the paving either side of
+            // it: a shade darker and greyer, so it reads as a line.
+            look.albedo *= vec3(0.8, 0.8, 0.79);
+        }
         if size.x == size.y {
             // A plaza's expansion joints, every fourth: sawn and filled with
             // dark sealant, one line narrower and darker than a tooled joint.

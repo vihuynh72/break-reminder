@@ -188,8 +188,9 @@ def area_kind(tags):
     paved = tags.get("highway") == "pedestrian" and tags.get("area") == "yes"
     if paved or tags.get("leisure") == "outdoor_seating" or tags.get("historic") == "monument":
         return SURFACES.get(tags.get("surface", ""), "Concrete")
-    # Lots on the ground; garages are buildings.
-    if tags.get("amenity") == "parking" and tags.get("parking", "surface") in ("surface", "street_side"):
+    # Lots on the ground; garages are buildings, and parking at a street's
+    # side is the street's own lane, which the street draws and parks.
+    if tags.get("amenity") == "parking" and tags.get("parking", "surface") == "surface":
         return "Lot"
     return None
 
