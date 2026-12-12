@@ -19,8 +19,10 @@ pub static WORLD_LOADED: AtomicBool = AtomicBool::new(false);
 /// Set once a frame of the loaded world has been drawn with no pipeline
 /// left to make.
 pub static DRAWN: AtomicBool = AtomicBool::new(false);
-/// Set once the sky's light has formed and is kept.
+/// Set once the sky's light has formed and is kept, and once the mirrors
+/// have looked all round.
 static SKY_KEPT: AtomicBool = AtomicBool::new(false);
+static LOOKED: AtomicBool = AtomicBool::new(false);
 /// Set once `ready` has been sent.
 pub static READY: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +52,7 @@ impl Plugin for IpcPlugin {
         app.insert_resource(Inbox(Mutex::new(rx)))
             .add_message::<Received>()
             .add_systems(PreUpdate, receive)
-            .add_systems(Update, (rest_when_loaded, sky_kept))
+            .add_systems(Update, (rest_when_loaded, sky_kept, look_around))
             .add_systems(Last, exit_on_request);
         app.sub_app_mut(RenderApp)
             .add_systems(Render, report_ready.in_set(RenderSystems::Cleanup));
@@ -171,10 +173,49 @@ fn sky_kept(kept: Option<Res<crate::world::sky::KeptSky>>) {
     }
 }
 
+/// Frames the mirrors' camera spends looking round before `ready`, a
+/// quarter turn each.
+const LOOK: u32 = 8;
+
+/// Once the sky's light is kept, turns the mirrors' camera right round with
+/// a wide view, twice, then puts it back. Each kind of mesh near the car is
+/// then drawn in the mirrors once while loading, rather than freezing the
+/// game to make its pipeline when it first passes behind the car.
+fn look_around(
+    mut views: Query<(&mut Transform, &mut Projection), With<crate::car::mirrors::MirrorView>>,
+    mut step: Local<u32>,
+    mut saved: Local<Vec<(Transform, f32)>>,
+) {
+    if LOOKED.load(Relaxed) || !SKY_KEPT.load(Relaxed) {
+        return;
+    }
+    for (i, (mut transform, mut projection)) in views.iter_mut().enumerate() {
+        let Projection::Perspective(p) = &mut *projection else {
+            continue;
+        };
+        if i >= saved.len() {
+            saved.push((*transform, p.fov));
+        }
+        let (rest, fov) = saved[i];
+        if *step == LOOK {
+            (*transform, p.fov) = (rest, fov);
+        } else {
+            let turn = std::f32::consts::FRAC_PI_2 * (*step % 4) as f32;
+            transform.rotation = rest.rotation * Quat::from_rotation_y(turn);
+            p.fov = 1.7;
+        }
+    }
+    if *step == LOOK {
+        LOOKED.store(true, Relaxed);
+    }
+    *step += 1;
+}
+
 /// Runs in the render world after each frame: once the world has loaded,
 /// counts the frames in a row that made no pipeline and left none waiting.
-/// `ready` goes once the sky's light is kept and [`QUIET`] such frames have
-/// passed, so everything the break shows is ready to draw.
+/// `ready` goes once the sky's light is kept, the mirrors have looked round
+/// and [`QUIET`] such frames have passed, so everything the break shows is
+/// ready to draw.
 fn report_ready(mut quiet: Local<u32>, mut made: Local<usize>, cache: Res<PipelineCache>) {
     if READY.load(Relaxed) || !WORLD_LOADED.load(Relaxed) {
         return;
@@ -187,7 +228,7 @@ fn report_ready(mut quiet: Local<u32>, mut made: Local<usize>, cache: Res<Pipeli
         crate::startup::mark("drawn");
         DRAWN.store(true, Relaxed);
     }
-    if *quiet >= QUIET && SKY_KEPT.load(Relaxed) {
+    if *quiet >= QUIET && LOOKED.load(Relaxed) {
         crate::startup::mark("ready");
         send(&FromGame::Ready);
         READY.store(true, Relaxed);
