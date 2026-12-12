@@ -142,6 +142,7 @@ pub fn stream(
         let wanted = ring.wanted.contains(&id) && !spawned.contains_key(&id);
         if let Some((built, tile)) = built.filter(|_| wanted) {
             ground.add(&tile);
+            ground.add_posts(id, built.props.posts());
             tiles.0.insert(id, tile);
             let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
             spawned.insert(id, root);

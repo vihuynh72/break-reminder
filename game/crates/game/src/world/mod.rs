@@ -12,6 +12,7 @@ mod landcover;
 pub mod landmarks;
 mod markings;
 mod materials;
+pub(crate) mod parked;
 pub(crate) mod props;
 mod roads;
 mod roofs;
@@ -333,7 +334,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     campus::build(tile, middle, &mut add);
     BuiltTile {
         meshes,
-        props: props::Props::new(tile, corner),
+        props: props::Props::new(tile, graph, segments, corner),
         campus: campus::placed(tile),
         signals: signals::heads(graph, nodes, corner),
     }

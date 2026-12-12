@@ -92,6 +92,40 @@ pub fn mix(id: u32) -> u32 {
     x ^ (x >> 15)
 }
 
+/// Paints as how often each is seen on the road, sRGB, metalness and
+/// roughness.
+pub const PAINTS: [(u32, [f32; 3], f32, f32); 12] = [
+    (22, [0.82, 0.83, 0.83], 0.0, 0.3),
+    (18, [0.015, 0.015, 0.018], 0.0, 0.2),
+    (14, [0.55, 0.56, 0.58], 0.8, 0.3),
+    (15, [0.22, 0.23, 0.24], 0.6, 0.35),
+    (7, [0.03, 0.06, 0.16], 0.4, 0.3),
+    (4, [0.12, 0.25, 0.5], 0.3, 0.3),
+    (9, [0.5, 0.03, 0.03], 0.0, 0.3),
+    (3, [0.22, 0.02, 0.03], 0.4, 0.3),
+    (3, [0.55, 0.5, 0.4], 0.0, 0.4),
+    (2, [0.25, 0.17, 0.11], 0.4, 0.35),
+    (2, [0.08, 0.18, 0.12], 0.4, 0.3),
+    (1, [0.7, 0.55, 0.08], 0.0, 0.3),
+];
+
+/// The paint for a roll below 100, by how common each is; most vans are
+/// white, the first paint.
+pub fn paint(style: Style, roll: u32) -> usize {
+    if style == Style::Van && roll < 60 {
+        return 0;
+    }
+    let total: u32 = PAINTS.iter().map(|p| p.0).sum();
+    let mut pick = roll * total / 100;
+    for (k, p) in PAINTS.iter().enumerate() {
+        if pick < p.0 {
+            return k;
+        }
+        pick -= p.0;
+    }
+    0
+}
+
 /// A body's outline. Distances run back from the front of the box, in meters.
 struct Shape {
     kind: Kind,

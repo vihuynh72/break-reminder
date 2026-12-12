@@ -4,7 +4,7 @@
 //! the road, with wheels that roll and steer, brake lamps, turn signals and
 //! head lamp flashes. Horns and hits go to the sound as cues.
 
-mod body;
+pub(crate) mod body;
 
 use crate::autodrive::Autodrive;
 use crate::car::{Player, PlayerState};
@@ -156,9 +156,8 @@ struct Looks {
     /// Each style's left and right wheel, where its wheels sit, and the
     /// distance between its axles.
     wheels: Vec<([Handle<Mesh>; 2], [Wheel; 4], f32)>,
-    /// Paints with how common each is, out of their sum.
-    paints: Vec<(u32, Handle<StandardMaterial>)>,
-    white: Handle<StandardMaterial>,
+    /// One per entry of `body::PAINTS`.
+    paints: Vec<Handle<StandardMaterial>>,
     glass: Handle<StandardMaterial>,
     trim: Handle<StandardMaterial>,
     /// Rubber and metal, colored by vertex.
@@ -185,23 +184,7 @@ impl Looks {
             })
         };
         let m = &mut *materials;
-        // Roughly how often each color is seen on the road.
-        let paints = [
-            (22, [0.82, 0.83, 0.83], 0.0, 0.3),
-            (18, [0.015, 0.015, 0.018], 0.0, 0.2),
-            (14, [0.55, 0.56, 0.58], 0.8, 0.3),
-            (15, [0.22, 0.23, 0.24], 0.6, 0.35),
-            (7, [0.03, 0.06, 0.16], 0.4, 0.3),
-            (4, [0.12, 0.25, 0.5], 0.3, 0.3),
-            (9, [0.5, 0.03, 0.03], 0.0, 0.3),
-            (3, [0.22, 0.02, 0.03], 0.4, 0.3),
-            (3, [0.55, 0.5, 0.4], 0.0, 0.4),
-            (2, [0.25, 0.17, 0.11], 0.4, 0.35),
-            (2, [0.08, 0.18, 0.12], 0.4, 0.3),
-            (1, [0.7, 0.55, 0.08], 0.0, 0.3),
-        ]
-        .map(|(n, rgb, metal, rough)| (n, mat(m, rgb, metal, rough)));
-        let white = paints[0].1.clone();
+        let paints = body::PAINTS.map(|(_, rgb, metal, rough)| mat(m, rgb, metal, rough));
         let glass = materials.add(StandardMaterial {
             base_color: Color::srgb(0.04, 0.05, 0.06),
             perceptual_roughness: 0.08,
@@ -248,7 +231,6 @@ impl Looks {
                 })
                 .collect(),
             paints: paints.into_iter().collect(),
-            white,
             glass,
             trim: mat(&mut materials, [0.03, 0.03, 0.03], 0.0, 0.6),
             wheel: mat(&mut materials, [1.0, 1.0, 1.0], 0.3, 0.5),
@@ -260,21 +242,9 @@ impl Looks {
         commands.insert_resource(looks);
     }
 
-    /// The paint of a car, fixed by its id. Most vans are white.
+    /// The paint of a car, fixed by its id.
     fn paint(&self, style: Style, id: u32) -> Handle<StandardMaterial> {
-        let roll = mix(id.wrapping_add(7)) % 100;
-        if style == Style::Van && roll < 60 {
-            return self.white.clone();
-        }
-        let total: u32 = self.paints.iter().map(|p| p.0).sum();
-        let mut pick = roll * total / 100;
-        for (n, paint) in &self.paints {
-            if pick < *n {
-                return paint.clone();
-            }
-            pick -= n;
-        }
-        self.white.clone()
+        self.paints[body::paint(style, mix(id.wrapping_add(7)) % 100)].clone()
     }
 
     fn spawn(&self, commands: &mut Commands, v: &Vehicle) -> Entity {
