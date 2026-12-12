@@ -73,6 +73,12 @@ impl Place {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or((from, f64::INFINITY))
     }
+
+    /// How much its name says it is worth a drive: above nothing for
+    /// sights, below for the likes of garages and dining halls.
+    pub fn appeal(&self) -> f32 {
+        appeal(&self.words)
+    }
 }
 
 /// An intersection of two streets. Each side lists the street places that
@@ -349,13 +355,14 @@ impl Places {
         self.distinct(known.into_iter().map(|n| n.1), max)
     }
 
-    /// The landmarks, nearest first, but for any the car is already at.
+    /// The landmarks, nearest first, but for any the car is already at and
+    /// any whose name says it is not worth a drive.
     pub fn landmarks(&self, from: DVec2) -> Vec<usize> {
         let mut near: Vec<(f64, usize)> = self
             .list
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.kind == Kind::Landmark)
+            .filter(|(_, p)| p.kind == Kind::Landmark && p.appeal() >= 0.0)
             .map(|(k, p)| (p.nearest(from).1, k))
             .filter(|(d, _)| *d > NEARBY.0 / 2.0)
             .collect();
@@ -890,10 +897,11 @@ pub(super) mod tests {
         let (graph, tiles) = named_city();
         let museum = ("Children's Discovery Museum", DVec2::new(0.0, 0.0));
         let tower = ("Tower Hall", DVec2::new(400.0, 0.0));
-        let places = Places::build(&graph, &[], tiles, &[museum, tower]);
+        let garage = ("West Garage", DVec2::ZERO);
+        let places = Places::build(&graph, &[], tiles, &[museum, tower, garage]);
         let named = |name: &str| places.list.iter().filter(|p| p.name == name).count();
         assert_eq!((named(museum.0), named(tower.0)), (1, 1));
-        // Nearest first, and not the one the car stands at.
+        // Nearest first, and not the one the car stands at nor the garage.
         let names = |from: DVec2| -> Vec<&str> {
             let ks = places.landmarks(from);
             ks.iter().map(|&k| places.list[k].name.as_str()).collect()

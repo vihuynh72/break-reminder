@@ -24,9 +24,10 @@ pub(super) fn listed(places: &Places, from: DVec2) -> Vec<usize> {
     rows.truncate(LANDMARKS);
     // Grounds and squares: places to go for themselves.
     let others = places.nearby(from, usize::MAX);
-    let others = others
-        .into_iter()
-        .filter(|&k| matches!(places.list[k].kind, Kind::Park | Kind::Plaza));
+    let others = others.into_iter().filter(|&k| {
+        let place = &places.list[k];
+        matches!(place.kind, Kind::Park | Kind::Plaza) && place.appeal() >= 0.0
+    });
     rows.extend(others.take(NEARBY));
     rows
 }

@@ -152,13 +152,15 @@ pub(super) fn make(
     weighed.retain(|&k| places.list[k].nearest(from).1 >= NEAREST);
     weighed.truncate(WEIGHED);
     let at = (player.now.pos, player.yaw());
-    let away: Vec<(usize, f64, bool)> = weighed
+    let away: Vec<(usize, f64, u8)> = weighed
         .into_iter()
         .filter_map(|k| {
             let place = &places.list[k];
             let mut trip = Trip::new(&roads.0, &ways.0, &place.name, &place.target, 0.0);
             trip.replan(&roads.0, &ways.0, &lanes.0, at, 0.0);
-            Some((k, trip.plan?.route.time, place.kind == Kind::Landmark))
+            // Landmarks, and sights by their names, first.
+            let rank = u8::from(place.kind == Kind::Landmark) + u8::from(place.appeal() > 0.0);
+            Some((k, trip.plan?.route.time, rank))
         })
         .collect();
     // Where the last drive ended differs each time, and so does the clock.
@@ -171,21 +173,14 @@ pub(super) fn make(
     }
 }
 
-/// Of places, each with the seconds a drive there takes and whether it is
-/// a landmark, one a drive of the right length away, a landmark if any is:
-/// the `seed`th of them, counting round.
-fn pick(away: &[(usize, f64, bool)], seed: usize) -> Option<(usize, f64)> {
-    let fits: Vec<&(usize, f64, bool)> = away
-        .iter()
-        .filter(|a| (DRIVE.0..DRIVE.1).contains(&a.1))
-        .collect();
-    let landmarks: Vec<_> = fits.iter().copied().filter(|a| a.2).collect();
-    let pool = if landmarks.is_empty() {
-        fits
-    } else {
-        landmarks
-    };
-    pool.get(seed % pool.len().max(1)).map(|a| (a.0, a.1))
+/// Of places, each with the seconds a drive there takes and how high it
+/// ranks, one a drive of the right length away, of the highest rank there
+/// is: the `seed`th of them, counting round.
+fn pick(away: &[(usize, f64, u8)], seed: usize) -> Option<(usize, f64)> {
+    let fits = away.iter().filter(|a| (DRIVE.0..DRIVE.1).contains(&a.1));
+    let best = fits.clone().map(|a| a.2).max()?;
+    let pool: Vec<_> = fits.filter(|a| a.2 == best).collect();
+    pool.get(seed % pool.len()).map(|a| (a.0, a.1))
 }
 
 /// Return takes the offer while it shows. The key counts when it goes
@@ -282,19 +277,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offers_a_landmark_a_few_minutes_away_or_else_another_place() {
+    fn offers_the_best_place_a_few_minutes_away() {
         let away = [
-            (1, 60.0, true),
-            (2, 200.0, false),
-            (3, 150.0, true),
-            (4, 400.0, true),
-            (5, 240.0, true),
+            (1, 60.0, 2),
+            (2, 200.0, 0),
+            (3, 150.0, 2),
+            (4, 400.0, 2),
+            (5, 240.0, 2),
+            (6, 120.0, 1),
         ];
-        // Too near and too far are never offered; landmarks come first.
+        // Too near and too far are never offered; the best ranked come first.
         assert_eq!(pick(&away, 0), Some((3, 150.0)));
         assert_eq!(pick(&away, 1), Some((5, 240.0)));
         assert_eq!(pick(&away, 2), Some((3, 150.0)));
         assert_eq!(pick(&away[..2], 7), Some((2, 200.0)));
+        assert_eq!(pick(&[away[3], away[5], away[1]], 0), Some((6, 120.0)));
         assert_eq!(pick(&away[..1], 0), None);
     }
 }
