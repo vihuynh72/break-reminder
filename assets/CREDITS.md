@@ -16,6 +16,24 @@
   (<https://github.com/google/fonts/tree/main/ofl/barlowsemicondensed>).
   Licensed under the SIL Open Font License 1.1 (see `fonts/OFL.txt`).
 
+## Textures
+
+`textures/ground.color.jpg` and `textures/ground.surface.jpg` stack six
+photographed surfaces, each cut to 1024 by 1024 pixels with its large-scale
+shading taken out; the second file holds each one's normal map (red, green)
+and roughness (blue). All are dedicated to the public domain under CC0 1.0
+(<https://creativecommons.org/publicdomain/zero/1.0/>):
+
+1. Asphalt: "Asphalt 015" from ambientCG, <https://ambientcg.com/a/Asphalt015>.
+2. Concrete: "Brushed Concrete 03" by Amal Kumar, Poly Haven,
+   <https://polyhaven.com/a/brushed_concrete_03>.
+3. Brick pavers: "Brick Floor 003" by Dimitrios Savva and Rob Tuytel, Poly
+   Haven, <https://polyhaven.com/a/brick_floor_003>.
+4. Grass: "Grass 004" from ambientCG, <https://ambientcg.com/a/Grass004>.
+5. Soil: "Brown Mud Dry" by Rob Tuytel, Poly Haven,
+   <https://polyhaven.com/a/brown_mud_dry>.
+6. Gravel: "Gravel 022" from ambientCG, <https://ambientcg.com/a/Gravel022>.
+
 ## Map data
 
 Map packs are baked from open data and keep each source's terms:
