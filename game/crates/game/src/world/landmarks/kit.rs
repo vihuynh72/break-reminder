@@ -9,6 +9,7 @@
 
 use crate::street_names::signs;
 use crate::world::buildings::{self, Kind, Wall};
+pub use crate::world::facade::Room;
 use crate::world::facade::{tag, Pattern, Surface};
 use crate::world::shape::triangulate;
 use crate::world::Geometry;
@@ -31,8 +32,19 @@ const STROKE: f64 = 0.12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Finish {
     /// One color as it looks, sRGB `0xRRGGBB`, then roughness and
-    /// metalness from 0 to 1. Glass is dark, smooth and metallic.
+    /// metalness from 0 to 1. Not for glass: see [`Finish::Glass`].
     Paint(u32, f32, f32),
+    /// Glass of a color, sRGB `0xRRGGBB`, reflecting the sky, with the
+    /// `room` a person there knows is behind it on each floor: floors
+    /// `floor` m apart over a ground floor `ground` m tall, the rooms as
+    /// wide and deep as their kind. Every window, glazed wall and glass
+    /// door takes it, so a classroom reads from a lobby or the stacks.
+    Glass {
+        room: Room,
+        tint: u32,
+        floor: f32,
+        ground: f32,
+    },
     /// Paint cut into horizontal blades with dark glass between, as on
     /// louvres and sunscreens.
     Slats(u32, f32, f32),
@@ -74,6 +86,20 @@ impl Finish {
         };
         match self {
             Finish::Paint(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Flat),
+            Finish::Glass {
+                room,
+                tint,
+                floor,
+                ground,
+            } => {
+                let surface = Surface::Glass {
+                    room,
+                    tint,
+                    floor,
+                    ground,
+                };
+                tag(0, 0, surface)
+            }
             Finish::Slats(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Slats),
             Finish::Tile(rgb) => paint(rgb, 0.75, 0.0, Pattern::Tile),
             Finish::Stucco(rgb) => paint(rgb, 0.9, 0.0, Pattern::Stucco),
