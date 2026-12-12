@@ -127,9 +127,12 @@ impl Plugin for WorldPlugin {
             )
             .add_systems(
                 PostUpdate,
-                sky::keep_own_cascades
-                    .after(SimulationLightSystems::UpdateDirectionalLightCascades)
-                    .before(SimulationLightSystems::UpdateLightFrusta),
+                (
+                    sky::lend_sky_light,
+                    sky::keep_own_cascades
+                        .after(SimulationLightSystems::UpdateDirectionalLightCascades)
+                        .before(SimulationLightSystems::UpdateLightFrusta),
+                ),
             );
     }
 }
