@@ -32,6 +32,7 @@ use bevy::{
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    shape::Aabb3d,
 };
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
@@ -454,9 +455,17 @@ impl Geometry {
 
     fn into_mesh(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
+            // Its bounds, worked out here on the loader thread, so the main
+            // thread need not go through every vertex for them in the frame
+            // the tile arrives.
+            let (min, max) = self
+                .positions
+                .iter()
+                .map(|&p| Vec3::from_array(p))
+                .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
             // Only the GPU needs them: a copy kept here would also be cloned
             // on the main thread to hand to the render world.
-            Mesh::new(
+            let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::RENDER_WORLD,
             )
@@ -464,7 +473,33 @@ impl Geometry {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-            .with_inserted_indices(Indices::U32(self.indices))
+            .with_inserted_indices(Indices::U32(self.indices));
+            mesh.final_aabb = Some(Aabb3d {
+                min: min.into(),
+                max: max.into(),
+            });
+            mesh
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::camera::primitives::MeshAabb;
+
+    #[test]
+    fn a_tile_mesh_comes_with_the_bounds_the_engine_would_find() {
+        let corner = DVec3::new(1000.0, 30.0, -2000.0);
+        let mut geometry = Geometry::new(corner);
+        for p in [(-3.0, 1.5, 7.25), (4.5, -0.75, 2.0), (0.1, 9.0, -6.5)] {
+            let at = corner + DVec3::new(p.0, p.1, p.2);
+            geometry.vertex(at, Vec3::Y, Vec2::ZERO, Color::WHITE);
+        }
+        geometry.triangle(0, 1, 2);
+        let mesh = geometry.into_mesh().unwrap();
+        let mut found = mesh.clone();
+        found.final_aabb = None;
+        assert_eq!(mesh.get_aabb().unwrap(), found.get_aabb().unwrap());
     }
 }
