@@ -9,6 +9,7 @@
 use super::ground::{self, Surface};
 use super::shape::{hull, length, polygon, right_of};
 use super::Geometry;
+use crate::ground::{DeckEdge, BARRIER};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
@@ -25,8 +26,8 @@ const FOOTING: f64 = 1.0;
 const NO_LANE: f32 = 99.0;
 /// How deep a bridge's deck reaches below its road.
 const DECK: f64 = 1.2;
-/// A bridge parapet's height above the road and its thickness, m.
-const PARAPET: (f64, f64) = (0.85, 0.3);
+/// How thick a bridge parapet is, m.
+const PARAPET: f64 = 0.3;
 /// Meters between a bridge's piers at most, and a pier's side.
 const PIER_EVERY: f64 = 24.0;
 const PIER: f64 = 1.4;
@@ -140,10 +141,8 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
 }
 
 /// A bridge's deck below its road: its two sides and its underside, so the
-/// road over a street is a slab and not a strip seen only from above, and
-/// a concrete parapet along each edge.
+/// road over a street is a slab and not a strip seen only from above.
 fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f64) {
-    let (height, thick) = PARAPET;
     let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
     let mut along = 0.0;
     for w in stations.windows(2) {
@@ -165,13 +164,51 @@ fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f6
             );
         };
         for side in [-1.0, 1.0] {
-            let (outer, inner) = (side * edge, side * (edge - thick));
-            slab(outer, LIFT + height, outer, -DECK, r * side);
-            slab(inner, LIFT, inner, LIFT + height, -r * side);
-            slab(inner, LIFT + height, outer, LIFT + height, DVec3::Y);
+            slab(side * edge, LIFT, side * edge, -DECK, r * side);
         }
         slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
         along = next;
+    }
+}
+
+/// A concrete parapet along each open deck edge (`ground::deck_edges`), as
+/// high as the barrier the car meets there, its outer face on the edge and
+/// its body on the deck: toward the middle of the nearest bridge.
+pub fn parapets(geometry: &mut Geometry, graph: &RoadGraph, edges: &[DeckEdge]) {
+    let flat = |q: DVec3| DVec2::new(q.x, q.z);
+    let color = ground::road(Surface::Deck, 0, 0.5, 0.0, 0.0);
+    for edge in edges {
+        let middle = flat((edge.a + edge.b) / 2.0);
+        let nearest = graph
+            .segments
+            .iter()
+            .filter(|s| s.bridge)
+            .flat_map(|s| s.centerline.windows(2))
+            .map(|w| {
+                let (a, d) = (flat(w[0]), flat(w[1]) - flat(w[0]));
+                a + d * ((middle - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
+            })
+            .min_by(|p, q| p.distance(middle).total_cmp(&q.distance(middle)));
+        let Some(inward) = nearest.map(|c| (c - middle).normalize_or_zero()) else {
+            continue;
+        };
+        let inward = DVec3::new(inward.x, 0.0, inward.y);
+        let up = DVec3::Y * BARRIER;
+        let (a, b) = (edge.a, edge.b);
+        let (c, d) = (a + inward * PARAPET, b + inward * PARAPET);
+        let length = flat(b - a).length() as f32;
+        for (quad, toward) in [
+            ([a, b, b + up, a + up], -inward),
+            ([c, d, d + up, c + up], inward),
+            ([a + up, b + up, d + up, c + up], DVec3::Y),
+        ] {
+            let along = [0.0, length, length, 0.0];
+            face(
+                geometry,
+                [0, 1, 2, 3].map(|k| (quad[k], Vec2::new(0.0, along[k]), color)),
+                toward,
+            );
+        }
     }
 }
 
@@ -518,10 +555,36 @@ mod tests {
             .iter()
             .map(|p| f64::from(p[1]))
             .fold(f64::MIN, f64::max);
-        assert!(
-            (top - hi - LIFT - PARAPET.0).abs() < 1e-3,
-            "parapets {top} high"
-        );
+        assert!((top - hi - LIFT).abs() < 1e-3, "the deck reaches {top}");
+        // Its parapets stand on its edges as high as the barrier, on the deck.
+        let tile = pitstop_map::tile::tile_of(line[0].x, line[0].z);
+        let edges = crate::ground::deck_edges(&graph, tile);
+        assert!(!edges.is_empty());
+        let mut walls = Geometry::new(DVec3::ZERO);
+        parapets(&mut walls, &graph, &edges);
+        lit_side_out(&walls);
+        let half = f64::from(graph.segments[0].width) / 2.0;
+        let from_middle = |q: DVec2| {
+            line.windows(2)
+                .map(|w| {
+                    let (a, d) = (
+                        DVec2::new(w[0].x, w[0].z),
+                        DVec2::new(w[1].x - w[0].x, w[1].z - w[0].z),
+                    );
+                    let t = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
+                    q.distance(a + d * t)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        for p in &walls.positions {
+            let y = f64::from(p[1]);
+            assert!(y > hi && y < hi + LIFT + BARRIER + 1e-3, "a parapet at {y}");
+            let off = from_middle(DVec2::new(f64::from(p[0]), f64::from(p[2])));
+            assert!(
+                off > half - PARAPET - 1e-3 && off < half + 1e-3,
+                "a parapet {off} out"
+            );
+        }
         // Piers reach the ground far below, but not where the deck is low.
         let mut under = Geometry::new(DVec3::ZERO);
         piers(&mut under, &graph, &[0], |_, _| lo - 20.0);
@@ -532,7 +595,7 @@ mod tests {
         for p in &decks.positions {
             let y = f64::from(p[1]);
             assert!(
-                y >= lo - DECK - 1e-3 && y <= hi + LIFT + PARAPET.0 + 1e-3,
+                y >= lo - DECK - 1e-3 && y <= hi + LIFT + 1e-3,
                 "a deck at {y}"
             );
         }
