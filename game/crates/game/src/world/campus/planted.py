@@ -58,8 +58,9 @@ SMALLEST = 12.0
 # this wide, a main entrance's pair or another's single leaf, m. A mapped
 # entrance whose landing lies this near a drawn door's is that door, m.
 ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
-# A landing with planting before it gets a walk out to paving this near, m.
-WALK = 12.0
+# A landing with planting before it gets a walk out to paving this near, m;
+# it keeps this far from a trunk, half a tree well's side, m.
+WALK, WELL_HALF = 12.0, 0.75
 
 
 def cell(p):
@@ -352,7 +353,7 @@ def main():
     # Before a landing with planting before it, a walk of its pavers as
     # wide as its doors runs straight out to the nearest paving, if near.
     paved = grounds & ~buildings & ~planted & ~lawns
-    walks, far = [], []
+    walks, far, treed, trunks = [], [], [], trees()
     for middle, (length, depth), bearing, out in landings:
         along = (math.sin(math.radians(bearing)), -math.cos(math.radians(bearing)))
         width = length - 1.0
@@ -377,15 +378,31 @@ def main():
             far.append(middle)
             continue
         long = reach + 0.3
-        walk = ((edge[0] + out[0] * long / 2, edge[1] + out[1] * long / 2), (long, width),
-                math.degrees(math.atan2(out[0], -out[1])) % 360)
+
+        def walk_at(shift):
+            """The walk shifted `shift` m along the wall, if no trunk's
+            well would lie on it."""
+            middle = (edge[0] + out[0] * long / 2 + along[0] * shift, edge[1] + out[1] * long / 2 + along[1] * shift)
+            for (x, z), _ in trunks:
+                u = (x - middle[0]) * out[0] + (z - middle[1]) * out[1]
+                v = (x - middle[0]) * along[0] + (z - middle[1]) * along[1]
+                if abs(u) < long / 2 + WELL_HALF and abs(v) < width / 2 + WELL_HALF:
+                    return None
+            return middle, (long, width), math.degrees(math.atan2(out[0], -out[1])) % 360
+
+        # Beside a tree on its line rather than into its well.
+        walk = walk_at(0.0) or walk_at(width) or walk_at(-width)
+        if walk is None:
+            treed.append(middle)
+            continue
         walks.append(walk)
         cleared = canvas()
         fill(ImageDraw.Draw(cleared), corners(walk[0], (long, width + 2 * CLEAR), walk[2]))
         planted &= ~mask(cleared)
         beds &= ~mask(cleared)
-    print(f"{len(walks)} walks laid out to landings; none within {WALK:.0f} m of "
-          + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far), file=sys.stderr)
+    print(f"{len(walks)} walks laid out to landings; no paving within {WALK:.0f} m of "
+          + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
+          + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
 
     layers = {"PLANTED": [], "PAVED": [], "BEDS": [], "CLEARINGS": []}
     for r, depth in rings(planted):
