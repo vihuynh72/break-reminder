@@ -309,9 +309,18 @@ pub struct Shapes {
     /// shape, how long and thin, and where.
     pub(in crate::world) dropped: Vec<String>,
     /// The doors drawn: each pair's sill middle [x, y, z] m from the
-    /// landmark's point, the bearing it faces out toward and its width, m,
-    /// so the ground before it can be laid to meet it.
-    pub(in crate::world) doors: Vec<([f64; 3], f64, f64)>,
+    /// landmark's point, the bearing it faces out toward, its width, m, and
+    /// its kind, so the ground before it can be laid to meet it.
+    pub(in crate::world) doors: Vec<([f64; 3], f64, f64, Door)>,
+}
+
+/// What a recorded door is, and so what the ground before it is laid as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// A way in for people: glass pairs, entrances, the foot of steps.
+    Entrance,
+    /// A loading, roll-up, plant-room or equipment door.
+    Service,
 }
 
 impl Shapes {
@@ -1004,7 +1013,7 @@ impl Shapes {
         [width, height]: [f64; 2],
         [frame, glass]: [Finish; 2],
     ) {
-        self.doors.push((at, facing, width));
+        self.doors.push((at, facing, width, Door::Entrance));
         let [x, y, z] = at;
         let (half, f) = (width / 2.0, 0.1);
         // Thicker than the 5 cm cleaning merges, inside the frame's 12.
@@ -1048,7 +1057,8 @@ impl Shapes {
     /// bearing one walks off the steps toward and their width, among the
     /// doors, so the ground before the steps is laid as before a door.
     pub fn steps_foot(&mut self, [x, z]: [f64; 2], facing: f64, width: f64) {
-        self.doors.push(([x, 0.0, z], facing, width));
+        self.doors
+            .push(([x, 0.0, z], facing, width, Door::Entrance));
     }
 
     /// Records a door drawn by hand rather than by [`Shapes::doors`],
@@ -1056,7 +1066,28 @@ impl Shapes {
     /// it faces out toward and its width, among the doors, so the ground
     /// before it is laid as before theirs.
     pub fn door_drawn(&mut self, at: [f64; 3], facing: f64, width: f64) {
-        self.doors.push((at, facing, width));
+        self.doors.push((at, facing, width, Door::Entrance));
+    }
+
+    /// Records a service door drawn by hand (loading, roll-up, plant room,
+    /// equipment bay) as [`Shapes::door_drawn`] records an entrance,
+    /// drawing nothing, so the ground before it is laid for service.
+    pub fn service_door(&mut self, at: [f64; 3], facing: f64, width: f64) {
+        self.doors.push((at, facing, width, Door::Service));
+    }
+
+    /// A pair of steel doors drawn as [`Shapes::doors`] draws a pair,
+    /// recorded as a service door: a plant room's, a shed's, a yard's gate.
+    pub fn service_doors(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        size: [f64; 2],
+        finishes: [Finish; 2],
+    ) {
+        self.doors(at, facing, size, finishes);
+        self.doors.pop();
+        self.service_door(at, facing, size[0]);
     }
 
     /// A panel `size` = [width, height, depth] m standing on its bottom
@@ -1641,17 +1672,21 @@ pub(super) mod tests {
         assert_eq!(
             s.doors,
             [
-                ([3.0, 0.0, -2.0], 120.0, 1.8),
-                ([0.0, 4.2, 5.0], 300.0, 2.4)
+                ([3.0, 0.0, -2.0], 120.0, 1.8, Door::Entrance),
+                ([0.0, 4.2, 5.0], 300.0, 2.4, Door::Entrance)
             ]
         );
+        s.service_door([1.0, 0.0, 6.0], 30.0, 3.6);
+        assert_eq!(s.doors[2], ([1.0, 0.0, 6.0], 30.0, 3.6, Door::Service));
+        s.service_doors([0.0, 0.0, 1.0], 90.0, [1.0, 2.2], [PAINT, PAINT]);
+        assert_eq!(s.doors[3..], [([0.0, 0.0, 1.0], 90.0, 1.0, Door::Service)]);
     }
 
     #[test]
     fn the_foot_of_steps_is_recorded_on_the_ground_and_draws_nothing() {
         let mut s = shapes();
         s.steps_foot([1.0, -4.0], 210.0, 2.2);
-        assert_eq!(s.doors, [([1.0, 0.0, -4.0], 210.0, 2.2)]);
+        assert_eq!(s.doors, [([1.0, 0.0, -4.0], 210.0, 2.2, Door::Entrance)]);
         assert!(s.geometry.indices.is_empty());
     }
 
@@ -1659,7 +1694,7 @@ pub(super) mod tests {
     fn a_door_drawn_by_hand_is_recorded_where_it_stands_and_draws_nothing() {
         let mut s = shapes();
         s.door_drawn([2.0, 0.6, -1.0], 30.0, 1.7);
-        assert_eq!(s.doors, [([2.0, 0.6, -1.0], 30.0, 1.7)]);
+        assert_eq!(s.doors, [([2.0, 0.6, -1.0], 30.0, 1.7, Door::Entrance)]);
         assert!(s.geometry.indices.is_empty());
     }
 
