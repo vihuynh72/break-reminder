@@ -1051,8 +1051,11 @@ fn glass(
     let fresnel = 0.05 + 0.6 * pow(1.0 - clamp(view.z, 0.0, 1.0), 5.0);
     let opposite = mix(srgb(vec3(0.62, 0.58, 0.52)), srgb(vec3(0.30, 0.33, 0.29)), smoothstep(-0.04, 0.04, -view.y));
     let mirrored = 3.0 * opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5);
-    // The glass's own color, and a little of it in what it reflects.
-    var g = Shade(Look(tint * 0.45, 0.04, 0.25, 0.8), vec3(0.0, 0.0, 1.0), glow + mirrored);
+    // The glass's own color, and some of it in what it reflects: blue or
+    // green glass, coated, gives back the sky in its own color.
+    let sat = 1.0 - min(min(hue.r, hue.g), hue.b);
+    let pane = Look(tint * mix(0.45, 1.0, sat), 0.04, 0.25 + 0.3 * sat, 0.8);
+    var g = Shade(pane, vec3(0.0, 0.0, 1.0), glow + mirrored);
     // Blinds or curtains down from the ceiling in some rooms, lit by the
     // day through the glass in front of them.
     let b = rnd(seed + 11u);
@@ -1062,7 +1065,7 @@ fn glass(
         g = Shade(Look(blind * 0.8, 0.06, 0.0, 0.6), g.n, glow * 0.2);
     }
     // The slab and the ceiling's void behind the glass at each floor.
-    let slab = solid(Look(tint * 0.3, 0.05, 0.25, 0.8));
+    let slab = solid(Look(pane.color * 0.6, 0.05, pane.metal, 0.8));
     return mixs(g, slab, (1.0 - span(y, 0.0, ceiling, w.y)) * upright);
 }
 
