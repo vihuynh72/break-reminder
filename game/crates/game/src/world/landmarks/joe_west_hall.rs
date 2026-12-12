@@ -4,13 +4,17 @@
 //! of box windows, its end on San Salvador a stack of salmon balconies, a
 //! thin roof slab cantilevered over the top, blank stair shafts at its
 //! corners standing above it, and a dark glass ground floor set back under
-//! the floors above.
+//! the floors above, raised over a semi-basement whose small windows look
+//! out at the foot of the walls. Its entrance is on the 9th Street side,
+//! up a yellow stair with white rails to blue doors under the slab, behind
+//! a white post-and-rail balustrade along the walk.
 //!
 //! Sources: the outline and the heights of its parts are OpenStreetMap's
 //! (way 25774755, relation 13671325 and ways 1020998404 to 1020998411; ©
 //! OpenStreetMap contributors, ODbL), simplified to half a meter. The look
 //! is by eye from a photograph on Wikimedia Commons ("Joe West Hall, SJSU,
-//! SE corner 2024-02-28.jpg"), for shape and color only.
+//! SE corner 2024-02-28.jpg"), for shape and color only; the university's
+//! building access map (2017) marks the door on the 9th Street side.
 
 use super::kit::{dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
@@ -45,8 +49,22 @@ const LOBBY: Finish = Finish::Glass {
     ground: GROUND as f32,
 };
 const ROOF: Finish = Finish::Deck(4);
+/// The semi-basement's small windows, onto plant and storerooms.
+const BASEMENT: Finish = Finish::Glass {
+    room: Room::Service,
+    tint: 0x2B3238,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The entrance stair's yellow paint, the white rails along it and the
+/// walk, and the blue door frames.
+const YELLOW: Finish = Finish::Paint(0xE0BE48, 0.6, 0.0);
+const RAIL: Finish = Finish::Paint(0xEEEBE2, 0.6, 0.1);
+const BLUE: Finish = Finish::Paint(0x2E5CA6, 0.5, 0.2);
 
 const GROUND: f64 = 4.0;
+/// The raised ground floor's level over the semi-basement.
+const ENTRY: f64 = 1.5;
 const FLOOR: f64 = 2.75;
 /// The roof, the stair shafts and the lift room on the roof.
 const TOP: f64 = GROUND + 11.0 * FLOOR;
@@ -60,9 +78,11 @@ const ALONG: f64 = ACROSS + 90.0;
 fn build(kit: &mut Kit) {
     let slab = plan(&SLAB);
     let ground = inset(&slab, 1.0);
-    kit.solid(&ground);
+    kit.solid(&slab);
     let b = &mut kit.body;
     b.extrude(&ground, 0.0, GROUND, LOBBY, ROOF);
+    // The semi-basement's wall comes out to the slab's edge.
+    b.extrude(&slab, 0.0, ENTRY, PALE, PALE);
     b.extrude(&slab, GROUND, TOP, PALE, ROOF);
     b.extrude(&inset(&slab, -1.0), TOP, TOP + 0.6, PALE, ROOF);
     for shaft in [&NW_SHAFT, &NE_SHAFT, &SW_SHAFT, &SE_SHAFT] {
@@ -74,6 +94,100 @@ fn build(kit: &mut Kit) {
     kit.solid(&west);
     boxes(kit);
     balconies(kit);
+    basement_windows(kit);
+    entrance(kit);
+}
+
+/// Small windows of the semi-basement in the foot of the long sides, under
+/// the columns of boxes.
+fn basement_windows(kit: &mut Kit) {
+    // The sides' outer lines: they lean a little off the street grid.
+    for (face, out) in [(12.5, ACROSS), (-9.1, ACROSS + 180.0)] {
+        let side = if out == ACROSS { 1.0 } else { -1.0 };
+        for v in [-12.0, -6.5, -1.0, 4.5, 8.5] {
+            // The stair stands in front of the east side's middle ones.
+            if side > 0.0 && (-2.5..6.0).contains(&v) {
+                continue;
+            }
+            let pane = rect(at(face + side * 0.06, v), [0.1, 1.5], out);
+            kit.fine.extrude(&pane, 0.35, 1.1, BASEMENT, BASEMENT);
+        }
+    }
+}
+
+/// The entrance on the 9th Street side: a yellow stair climbing south
+/// along the wall to a landing at the raised ground floor, white rails up
+/// its outer side, blue-framed doors in the glass under the slab, and a
+/// white post-and-rail balustrade along the walk north of the stair.
+fn entrance(kit: &mut Kit) {
+    const FACE: f64 = 12.4;
+    const OUTER: f64 = FACE + 2.2;
+    // Nine steps from the walk, then the landing, 0.15 m a riser.
+    let (foot, top) = (-1.5, 1.2);
+    let f = &mut kit.fine;
+    for k in 0..9 {
+        let v = foot + 0.3 * f64::from(k);
+        let step = plan(&[[FACE, v], [OUTER, v], [OUTER, v + 0.3], [FACE, v + 0.3]]);
+        f.extrude(&step, 0.0, 0.15 * f64::from(k + 1), PALE, PALE);
+    }
+    let landing = plan(&[[FACE, top], [OUTER, top], [OUTER, 5.5], [FACE, 5.5]]);
+    kit.body.extrude(&landing, 0.0, ENTRY, PALE, PALE);
+    kit.solid(&plan(&[
+        [FACE, foot],
+        [OUTER + 0.2, foot],
+        [OUTER + 0.2, 5.5],
+        [FACE, 5.5],
+    ]));
+    // The yellow cheek wall up the outer side and along the landing.
+    let cheek = plan(&[
+        [OUTER, foot],
+        [OUTER + 0.2, foot],
+        [OUTER + 0.2, top],
+        [OUTER, top],
+    ]);
+    kit.body
+        .slab(&cheek, [0.45, ENTRY + 0.15], ALONG, 0.6, YELLOW);
+    let side = plan(&[
+        [OUTER, top],
+        [OUTER + 0.2, top],
+        [OUTER + 0.2, 5.5],
+        [OUTER, 5.5],
+    ]);
+    kit.body.extrude(&side, 0.0, ENTRY + 0.15, YELLOW, YELLOW);
+    // White rails on the cheek: posts, and a rail sloping with the stair.
+    let f = &mut kit.fine;
+    let rail = |v: f64| {
+        let y = if v < top {
+            0.45 + (v - foot) / (top - foot) * (ENTRY - 0.3)
+        } else {
+            ENTRY + 0.15
+        };
+        let [x, z] = at(OUTER + 0.1, v);
+        [x, y + 1.0, z]
+    };
+    for v in [foot + 0.3, 0.0, top, 3.3, 5.4] {
+        let [x, y, z] = rail(v);
+        f.bar([x, y - 1.0, z], [x, y, z], 0.06, RAIL);
+    }
+    f.bar(rail(foot + 0.3), rail(top), 0.06, RAIL);
+    f.bar(rail(top), rail(5.4), 0.06, RAIL);
+    // The doors at the top, in the glass under the slab.
+    let [x, z] = at(FACE - 0.9, 3.4);
+    f.doors([x, ENTRY, z], ACROSS, [2.4, 2.3], [BLUE, LOBBY]);
+    // The balustrade along the walk north of the stair.
+    let (from, to) = (-19.0, foot - 0.4);
+    let posts = ((to - from) / 1.6).ceil() as usize;
+    let along = |v: f64, y: f64| {
+        let [x, z] = at(FACE + 1.6, v);
+        [x, y, z]
+    };
+    for k in 0..=posts {
+        let v = from + (to - from) * k as f64 / posts as f64;
+        f.bar(along(v, 0.0), along(v, 1.05), 0.08, RAIL);
+    }
+    for y in [0.55, 1.0] {
+        f.bar(along(from, y), along(to, y), 0.06, RAIL);
+    }
 }
 
 /// The point `u` m toward the village and `v` m along 9th Street southward
