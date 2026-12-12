@@ -416,8 +416,9 @@ pub fn doors(tile: &Tile) -> Vec<(DVec2, f64, f64)> {
             [kit.body.doors, kit.fine.doors, kit.signature.doors]
                 .into_iter()
                 .flatten()
-                // Not those opening onto a balcony or a raised terrace.
-                .filter(|&([_, y, _], _, _)| y < 1.5)
+                // Not those up steps, a balcony or a raised terrace: a
+                // raised door's steps record their foot.
+                .filter(|&([_, y, _], _, _)| y < 0.3)
                 .map(move |([x, _, z], facing, width)| (p + DVec2::new(x, z), facing, width))
         })
         .collect()
