@@ -95,6 +95,7 @@ mod bank_of_italy;
 mod campus_village_b;
 mod cathedral_basilica;
 mod city_hall;
+mod clark_hall;
 mod diridon_station;
 mod hotel_de_anza;
 mod king_library;
@@ -108,6 +109,7 @@ mod performing_arts;
 mod plaza_hotel;
 mod rec_center;
 mod science_building;
+mod spartan_complex;
 mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
@@ -154,6 +156,8 @@ const LANDMARKS: &[Landmark] = &[
     science_building::SCIENCE_BUILDING,
     campus_village_b::CAMPUS_VILLAGE_B,
     rec_center::REC_CENTER,
+    spartan_complex::SPARTAN_COMPLEX,
+    clark_hall::CLARK_HALL,
 ];
 
 pub struct Landmark {
