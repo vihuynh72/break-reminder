@@ -253,6 +253,7 @@ impl<'a> Lot<'a> {
     }
 
     /// Adds a tree to the map's, if this lot owns its point.
+    #[allow(dead_code)] // The planting draws its own until street trees are batched.
     pub fn tree(&mut self, at: [f32; 2], height: f32, crown: f32, kind: TreeKind) {
         if self.want == Want::Data && self.owns(at) {
             let p = point(at);
@@ -791,14 +792,20 @@ mod tests {
 
     #[test]
     fn the_campus_ground_keeps_to_its_budget() {
-        let mut triangles = [0; 2];
+        let mut triangles = [0; 3];
         for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
-            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
+            let tile = sloping(tx, tz);
+            build(&tile, DVec3::ZERO, &mut |part, g: Geometry| {
                 triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
             });
+            // The planting shares the detail mesh and has a budget of its own.
+            let mut planting = lot(&tile);
+            plants::build(&mut planting);
+            triangles[1] -= planting.detail.indices.len() / 3;
+            triangles[2] += planting.detail.indices.len() / 3;
         }
-        println!("campus: {triangles:?} ground and solid triangles");
-        assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
+        println!("campus: {triangles:?} ground, solid and planting triangles");
+        assert!(triangles[0] < 200_000 && triangles[1] < 50_000 && triangles[2] < 200_000);
     }
 
     #[test]
@@ -826,7 +833,6 @@ mod tests {
             .iter()
             .map(|&(tx, tz)| grounds.tile(tx, tz).unwrap())
             .collect();
-        assert!(campus.iter().any(|t| !t.trees.is_empty()));
         assert!(campus.iter().any(|t| !t.lights.is_empty()));
         let far = grounds.tile(-3, 2).unwrap();
         assert!(far.trees.is_empty() && far.lights.is_empty());
