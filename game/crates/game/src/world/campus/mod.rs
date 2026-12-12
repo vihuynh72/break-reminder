@@ -61,6 +61,7 @@
 //! Gate, `--fly --at 552,28.2,198,-60,0`. The South Campus from the air:
 //! `--fly --at 1990,420,1560,0,-89.9`.
 
+mod banks;
 mod entrances;
 mod fences;
 mod gates;
@@ -134,6 +135,7 @@ const PRECINCTS: &[Precinct] = &[
             ground::build,
             steps::build,
             planters::build,
+            banks::build,
             entrances::build,
             plants::build,
             objects::build,

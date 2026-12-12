@@ -49,6 +49,7 @@ pub fn build(lot: &mut Lot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::campus::banks::BANKS;
     use crate::world::campus::plan::{Stroke, Thing};
     use crate::world::campus::{entrances, planted::LANDINGS, point, PRECINCTS};
     use bevy::math::DVec2;
@@ -67,10 +68,18 @@ mod tests {
             .collect()
     }
 
-    fn planters() -> Vec<Vec<DVec2>> {
+    /// The planters' outlines, then the banks' (`banks.rs`), each whole:
+    /// its toe, then its top back.
+    fn solids() -> Vec<Vec<DVec2>> {
+        let banks = BANKS.iter().map(|bank| {
+            let toe = bank.iter().map(|&(toe, _)| point(toe));
+            toe.chain(bank.iter().rev().map(|&(_, top)| point(top)))
+                .collect()
+        });
         PLANTERS
             .iter()
             .map(|&(m, [l, w], b)| outline(point(m), [l, w].map(f64::from), f64::from(b)))
+            .chain(banks)
             .collect()
     }
 
@@ -130,13 +139,13 @@ mod tests {
     /// The car's way along the middle of every mapped walk and mall,
     /// through every gate, across every landing and walk to a door and
     /// through every mouth, as wide as the car and a margin, meets no
-    /// planter.
+    /// planter or bank.
     #[test]
     fn the_cars_way_meets_no_planter() {
         let main = &PRECINCTS[0];
         let mut bad = Vec::new();
-        for p in planters() {
-            let middle = p.iter().sum::<DVec2>() / 4.0;
+        for p in solids() {
+            let middle = p.iter().sum::<DVec2>() / p.len() as f64;
             for line in main.lines.iter().filter(|l| l.stroke == Stroke::Path) {
                 let path: Vec<DVec2> = line.path.iter().map(|&q| point(q)).collect();
                 if from_path(&p, &path) < CAR_WAY / 2.0 {
@@ -165,12 +174,12 @@ mod tests {
         assert!(bad.is_empty(), "{} in the way: {bad:?}", bad.len());
     }
 
-    /// Between a planter and another planter, a low wall or a flight of
+    /// Between a planter or bank and another, a low wall or a flight of
     /// steps there is no gap a car could wedge in.
     #[test]
     fn planters_leave_no_gap_a_car_could_wedge_in() {
         let main = &PRECINCTS[0];
-        let all = planters();
+        let all = solids();
         let mut bad = Vec::new();
         let pocket = |gap: f64| (POCKET[0]..POCKET[1]).contains(&gap);
         for (k, p) in all.iter().enumerate() {
@@ -203,10 +212,11 @@ mod tests {
         use pitstop_map::tile::tile_of;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         let grounds = super::super::Grounds::new(pack);
-        let tiles: std::collections::BTreeSet<_> = PLANTERS
+        let all = solids();
+        let tiles: std::collections::BTreeSet<_> = all
             .iter()
-            .flat_map(|&(m, ..)| {
-                let (tx, tz) = tile_of(f64::from(m[0]), f64::from(m[1]));
+            .flat_map(|p| {
+                let (tx, tz) = tile_of(p[0].x, p[0].y);
                 (tx - 1..=tx + 1).flat_map(move |x| (tz - 1..=tz + 1).map(move |z| (x, z)))
             })
             .collect();
@@ -216,11 +226,11 @@ mod tests {
             .flat_map(|tile| crate::world::landmarks::solids(&tile).0)
             .collect();
         let mut bad = Vec::new();
-        for (p, &(m, ..)) in planters().iter().zip(PLANTERS) {
+        for p in &all {
             for wall in &walls {
                 let gap = apart(p, wall);
                 if (POCKET[0]..POCKET[1]).contains(&gap) {
-                    bad.push((m, gap));
+                    bad.push((p[0], gap));
                 }
             }
         }
