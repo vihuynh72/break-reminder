@@ -1,16 +1,18 @@
-//! Navigation. M opens a map of the whole area with places to drive to,
-//! and `/` opens a search box over the game: type a street, a corner such
-//! as "1st and Santa Clara", a building, a park or a neighborhood, or pick
-//! a suggestion. The quickest route there shows on the road ahead and on
-//! the mini-map, with the next turn over its intersection, across the top
-//! as it nears and above the map, and a beam of light over the place.
-//! Leaving the route plans a new one; Command-Delete ends it.
+//! Navigation. Each drive starts with a place a few minutes away on offer,
+//! M opens a map of the whole area with places to drive to, and `/` opens
+//! a search box over the game: type a street, a corner such as "1st and
+//! Santa Clara", a building, a park or a neighborhood, or pick a
+//! suggestion. The quickest route there shows on the road ahead and on the
+//! mini-map, with the next turn over its intersection, across the top as it
+//! nears and above the map, and a beam of light over the place. Leaving the
+//! route plans a new one; Command-Delete ends it.
 //!
 //! `--goto <query>` sets out for the best match at the start, and
 //! `--search <query>` opens the box with that typed, for picture runs.
 
 mod guide;
 mod map;
+mod offer;
 mod panel;
 pub mod places;
 mod prompt;
@@ -37,9 +39,10 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use search::SearchBox;
 
-/// Off the route this far, m, for this long, s, plans a new one.
+/// Off the route this far, m, for this long, s, plans a new one; on a
+/// street the route does not take, half as far is off.
 const OFF_ROUTE: f64 = 12.0;
-const OFF_FOR: f64 = 0.6;
+const OFF_FOR: f64 = 0.4;
 /// Without a route, how often to try again, s.
 const RETRY: f64 = 2.0;
 /// This close to the end of the route counts as there, m.
@@ -73,6 +76,7 @@ impl Plugin for GpsPlugin {
             .init_resource::<NextTurn>()
             .init_resource::<SearchBox>()
             .init_resource::<map::FullMap>()
+            .init_resource::<offer::Offer>()
             .add_systems(
                 Startup,
                 (
@@ -82,6 +86,7 @@ impl Plugin for GpsPlugin {
                     road::spawn,
                     prompt::spawn,
                     map::spawn,
+                    offer::spawn,
                 ),
             )
             .add_systems(
@@ -92,6 +97,8 @@ impl Plugin for GpsPlugin {
                 Update,
                 (
                     receive,
+                    offer::make,
+                    offer::take,
                     search::pick,
                     navigate,
                     keep_autodrive,
@@ -100,6 +107,7 @@ impl Plugin for GpsPlugin {
                     panel::show,
                     prompt::show,
                     map::show,
+                    offer::show,
                     beam,
                     road::band,
                     road::sign,
@@ -232,8 +240,10 @@ impl Trip {
         let on = along.filter(|&(s, d)| {
             let dir = plan.line.at(s + 2.0) - plan.line.at(s - 2.0);
             let back = dir.dot(vel) < 0.0 && vel.length() > 2.0;
-            let beside = d < 2.0 * OFF_ROUTE && legs.iter().any(|l| Some(l.way) == way);
-            (d < OFF_ROUTE || beside) && !back
+            let on_way = legs.iter().any(|l| Some(l.way) == way);
+            let near = d < if on_way { OFF_ROUTE } else { OFF_ROUTE / 2.0 };
+            let beside = d < 2.0 * OFF_ROUTE && on_way;
+            (near || beside) && !back
         });
         match on {
             Some((s, _)) => {
@@ -447,6 +457,7 @@ fn navigate(
         Follow::Lost => {
             let at = (player.now.pos, player.yaw());
             trip.replan(&roads.0, &ways.0, &lanes.0, at, now);
+            info!("off the route: planned again to {}", trip.name);
             nav.version += 1;
         }
         Follow::Arrived => {

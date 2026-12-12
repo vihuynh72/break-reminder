@@ -1,0 +1,310 @@
+//! A reason to drive. As each drive starts, a card across the top offers
+//! one place a few minutes away, a landmark if one is, chosen afresh each
+//! time: Return sets out for it, and driving on lets it go. Arriving
+//! anywhere is met with a card of its own and a chime.
+
+use super::guide::minutes;
+use super::places::Kind;
+use super::search::{font, key_cap, GREY};
+use super::{choose, Nav, RoadWays, Trip, LANDMARK};
+use crate::car::{Lanes, Player};
+use crate::sound::{CueKind, SoundCue};
+use crate::world::Roads;
+use crate::{ipc, Args};
+use bevy::{math::DVec2, prelude::*};
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Offered places take this long to drive to, s, and lie at least this
+/// far off, m, however long the way round.
+const DRIVE: (f64, f64) = (90.0, 330.0);
+const NEAREST: f64 = 600.0;
+/// Places weighed for the offer, at most, and how long it shows, s.
+const WEIGHED: usize = 16;
+const OFFER_FOR: f64 = 20.0;
+/// How long the arrival shows, s, what it says over the place, and how
+/// loud its chime is, 0 to 1.
+const ARRIVED_FOR: f64 = 7.0;
+const ARRIVED: &str = "YOU'VE ARRIVED";
+const CHIME: f32 = 0.8;
+
+#[derive(Resource, Default)]
+pub(super) struct Offer {
+    /// The place offered, when it was and how many seconds away it is.
+    place: Option<(usize, f64, f64)>,
+    made: bool,
+}
+
+#[derive(Component)]
+pub(super) struct Card;
+
+#[derive(Component)]
+pub(super) enum Line {
+    Over,
+    Name,
+    Under,
+}
+
+#[derive(Component)]
+pub(super) struct Keys;
+
+pub(super) fn spawn(mut commands: Commands) {
+    let px = Val::Px;
+    commands
+        .spawn((
+            Card,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(18.0),
+                width: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    padding: UiRect::axes(px(26.0), px(14.0)),
+                    column_gap: px(30.0),
+                    align_items: AlignItems::Center,
+                    border: UiRect::left(px(6.0)),
+                    border_radius: BorderRadius::all(px(10.0)),
+                    ..default()
+                },
+                BorderColor::all(LANDMARK),
+                BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.88)),
+            ))
+            .with_children(|card| {
+                card.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|words| {
+                    let line = |line: Line, size: f32, bold: bool, color: Color| {
+                        (
+                            line,
+                            Text::new(""),
+                            font(size, bold),
+                            TextColor(color),
+                            TextLayout::no_wrap(),
+                        )
+                    };
+                    words.spawn(line(Line::Over, 14.0, true, LANDMARK));
+                    words.spawn(line(Line::Name, 34.0, true, Color::WHITE));
+                    words.spawn(line(Line::Under, 17.0, false, GREY));
+                });
+                card.spawn((
+                    Keys,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(8.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|keys| {
+                    // The one key that matters, as a button.
+                    keys.spawn((
+                        Node {
+                            padding: UiRect::axes(px(14.0), px(6.0)),
+                            justify_content: JustifyContent::Center,
+                            border_radius: BorderRadius::all(px(6.0)),
+                            ..default()
+                        },
+                        BackgroundColor(LANDMARK),
+                        children![(
+                            Text::new("RETURN  Go there"),
+                            font(18.0, true),
+                            TextColor(Color::srgb(0.06, 0.06, 0.07)),
+                        )],
+                    ));
+                    key_cap(keys, "M", "more places");
+                });
+            });
+        });
+}
+
+/// Makes the offer once the drive can be seen: never over a route already
+/// set, and not at all with `--goto`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn make(
+    args: Res<Args>,
+    windows: Query<&Window>,
+    time: Res<Time<Real>>,
+    player: Res<Player>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    nav: Res<Nav>,
+    mut offer: ResMut<Offer>,
+) {
+    let seen = args.offscreen() || windows.iter().any(|w| w.visible);
+    let Some(places) = &nav.places else {
+        return;
+    };
+    if offer.made || !seen || !ipc::READY.load(Relaxed) {
+        return;
+    }
+    offer.made = true;
+    if nav.trip.is_some() || args.goto.is_some() {
+        return;
+    }
+    let from = DVec2::new(player.now.pos.x, player.now.pos.z);
+    let mut weighed = places.landmarks(from);
+    for k in places.famous(from, WEIGHED) {
+        if !weighed.contains(&k) {
+            weighed.push(k);
+        }
+    }
+    weighed.retain(|&k| places.list[k].nearest(from).1 >= NEAREST);
+    weighed.truncate(WEIGHED);
+    let at = (player.now.pos, player.yaw());
+    let away: Vec<(usize, f64, u8)> = weighed
+        .into_iter()
+        .filter_map(|k| {
+            let place = &places.list[k];
+            let mut trip = Trip::new(&roads.0, &ways.0, &place.name, &place.target, 0.0);
+            trip.replan(&roads.0, &ways.0, &lanes.0, at, 0.0);
+            // Landmarks, and sights by their names, first.
+            let rank = u8::from(place.kind == Kind::Landmark) + u8::from(place.appeal() > 0.0);
+            Some((k, trip.plan?.route.time, rank))
+        })
+        .collect();
+    // Where the last drive ended differs each time, and so does the clock.
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as usize);
+    if let Some((k, seconds)) = pick(&away, seed) {
+        info!("offering {}, {seconds:.0} s away", places.list[k].name);
+        offer.place = Some((k, time.elapsed_secs_f64(), seconds));
+    }
+}
+
+/// Of places, each with the seconds a drive there takes and how high it
+/// ranks, one a drive of the right length away, of the highest rank there
+/// is: the `seed`th of them, counting round.
+fn pick(away: &[(usize, f64, u8)], seed: usize) -> Option<(usize, f64)> {
+    let fits = away.iter().filter(|a| (DRIVE.0..DRIVE.1).contains(&a.1));
+    let best = fits.clone().map(|a| a.2).max()?;
+    let pool: Vec<_> = fits.filter(|a| a.2 == best).collect();
+    pool.get(seed % pool.len()).map(|a| (a.0, a.1))
+}
+
+/// Return takes the offer while it shows. The key counts when it goes
+/// down, as a script holds it, too.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn take(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut held: Local<bool>,
+    time: Res<Time<Real>>,
+    player: Res<Player>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    mut nav: ResMut<Nav>,
+    mut offer: ResMut<Offer>,
+) {
+    let down = keys.pressed(KeyCode::Enter);
+    let tapped = down && !*held;
+    *held = down;
+    let now = time.elapsed_secs_f64();
+    let Some((k, at, _)) = offer.place else {
+        return;
+    };
+    if nav.trip.is_some() || now - at > OFFER_FOR {
+        offer.place = None;
+        return;
+    }
+    if tapped {
+        keys.reset(KeyCode::Enter);
+        choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
+        offer.place = None;
+    }
+}
+
+/// Shows the offer while it stands, then the arrival when there is one.
+#[allow(clippy::type_complexity)]
+pub(super) fn show(
+    nav: Res<Nav>,
+    offer: Res<Offer>,
+    player: Res<Player>,
+    mut cues: MessageWriter<SoundCue>,
+    time: Res<Time<Real>>,
+    mut card: Single<&mut Node, With<Card>>,
+    mut keys: Single<&mut Node, (With<Keys>, Without<Card>)>,
+    mut lines: Query<(&Line, &mut Text)>,
+    mut shown: Local<Option<[String; 3]>>,
+) {
+    let now = time.elapsed_secs_f64();
+    let places = nav.places.as_deref();
+    let words = match (&offer.place, &nav.arrived, places) {
+        (Some((k, _, seconds)), _, Some(places)) => {
+            let place = &places.list[*k];
+            Some([
+                "TAKE A DRIVE".to_string(),
+                place.name.clone(),
+                format!("{} · {} from here", place.kind.label(), minutes(*seconds)),
+            ])
+        }
+        (None, Some((name, side, at)), _) if now - at < ARRIVED_FOR => Some([
+            ARRIVED.to_string(),
+            name.clone(),
+            if side.is_empty() {
+                "Press M for somewhere else".to_string()
+            } else {
+                format!("On your {side} · press M for somewhere else")
+            },
+        ]),
+        _ => None,
+    };
+    if *shown == words {
+        return;
+    }
+    if words.as_ref().is_some_and(|w| w[0] == ARRIVED) {
+        cues.write(SoundCue {
+            at: player.now.pos,
+            kind: CueKind::Chime,
+            strength: CHIME,
+        });
+    }
+    card.display = if words.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    keys.display = if offer.place.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if let Some(words) = &words {
+        for (line, mut text) in &mut lines {
+            let k = match line {
+                Line::Over => 0,
+                Line::Name => 1,
+                Line::Under => 2,
+            };
+            text.0.clone_from(&words[k]);
+        }
+    }
+    *shown = words;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_the_best_place_a_few_minutes_away() {
+        let away = [
+            (1, 60.0, 2),
+            (2, 200.0, 0),
+            (3, 150.0, 2),
+            (4, 400.0, 2),
+            (5, 240.0, 2),
+            (6, 120.0, 1),
+        ];
+        // Too near and too far are never offered; the best ranked come first.
+        assert_eq!(pick(&away, 0), Some((3, 150.0)));
+        assert_eq!(pick(&away, 1), Some((5, 240.0)));
+        assert_eq!(pick(&away, 2), Some((3, 150.0)));
+        assert_eq!(pick(&away[..2], 7), Some((2, 200.0)));
+        assert_eq!(pick(&[away[3], away[5], away[1]], 0), Some((6, 120.0)));
+        assert_eq!(pick(&away[..1], 0), None);
+    }
+}
