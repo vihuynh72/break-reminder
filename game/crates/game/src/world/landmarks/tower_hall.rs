@@ -27,12 +27,12 @@ pub const TOWER_HALL: Landmark = Landmark {
     build,
 };
 
-/// The cool grey stucco of every wall, rough and mottled. Bluer and darker
-/// than the wall looks, because the sun here warms and lightens it: in sun
-/// it draws the neutral grey the photographs show.
-const STUCCO: Finish = Finish::Stucco(0x3C4A55);
+/// The light grey stucco of every wall, rough and mottled. A little greener
+/// and bluer than the wall looks, because the sun here warms it: in sun it
+/// draws the light neutral grey, as light, that the photographs show.
+const STUCCO: Finish = Finish::Stucco(0xB7C0BD);
 /// The auditorium's walls, rising above the wings.
-const HALL: Finish = Finish::Stucco(0x394651);
+const HALL: Finish = Finish::Stucco(0xAEB6B4);
 /// The tile ends along the eaves, the joints between them, and the
 /// rolls of tile up the gables' edges.
 const EAVE_TILE: Finish = Finish::Panels {
