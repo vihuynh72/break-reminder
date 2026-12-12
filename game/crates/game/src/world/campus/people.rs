@@ -6,12 +6,15 @@
 //! traffic does. Each person is a figure skinned to thirteen bones, posed
 //! every frame from the crowd's walk cycle so the feet keep pace with the
 //! ground (`gait`). Figures are fine near the camera and coarse further
-//! out (`figure`). How many people there are, and how far out, follows the
-//! quality level.
+//! out (`figure`). A few ride bikes, boards and scooters (`rides`), their
+//! cranks and pushes in step with the ground too (`riding`). How many
+//! people there are, and how far out, follows the quality level.
 
 mod figure;
 mod gait;
 mod places;
+mod rides;
+mod riding;
 
 use crate::car::Player;
 use crate::ground::WorldGround;
@@ -28,7 +31,7 @@ use bevy::{
 };
 use gait::{Act, Frame, Mind, JOINTS, TALL};
 use pitstop_core::ipc::Quality;
-use pitstop_crowd::{Car, Config, Crowd, Doing, Person};
+use pitstop_crowd::{Car, Config, Crowd, Doing, Person, Ride};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::collide::{self, Post};
 use std::collections::HashMap;
@@ -47,10 +50,10 @@ pub struct PeoplePlugin;
 
 impl Plugin for PeoplePlugin {
     fn build(&self, app: &mut App) {
-        let (most, radius) = budget(app.world().resource::<crate::Args>().quality);
+        let (most, riders, radius) = budget(app.world().resource::<crate::Args>().quality);
         let cfg = Config {
             most,
-            riders: 0,
+            riders,
             radius,
             seed: 11,
         };
@@ -68,14 +71,25 @@ impl Plugin for PeoplePlugin {
     }
 }
 
-/// The most people, and how far from the car they are, at each quality.
-fn budget(quality: Quality) -> (usize, f64) {
+/// The most people, the most of them riding, and how far from the car
+/// they are, at each quality.
+fn budget(quality: Quality) -> (usize, usize, f64) {
     match quality {
-        Quality::Low => (40, 110.0),
-        Quality::Medium => (80, 150.0),
-        Quality::High => (130, 190.0),
+        Quality::Low => (40, 2, 110.0),
+        Quality::Medium => (80, 5, 150.0),
+        Quality::High => (130, 8, 190.0),
     }
 }
+
+/// Paints for frames, decks and stems.
+const PAINTS: [[f32; 3]; 6] = [
+    [0.05, 0.05, 0.06],
+    [0.85, 0.85, 0.83],
+    [0.07, 0.2, 0.5],
+    [0.55, 0.08, 0.07],
+    [0.45, 0.46, 0.47],
+    [0.12, 0.38, 0.36],
+];
 
 #[derive(Resource)]
 struct People {
@@ -112,6 +126,18 @@ struct Walker {
     frame: Frame,
     quirk: f32,
     bones: [Entity; JOINTS],
+    /// What they ride, its wheels' pivots and radius, and a bike's cranks.
+    ride: Option<(Ride, Vec<Entity>, f32, Option<Entity>)>,
+}
+
+/// A ride's fine and coarse frame, wheel and cranks, where its wheels turn,
+/// and how big they are.
+struct RideLook {
+    frame: [Handle<Mesh>; 2],
+    wheel: [Handle<Mesh>; 2],
+    cranks: Option<[Handle<Mesh>; 2]>,
+    axles: Vec<Vec3>,
+    radius: f32,
 }
 
 /// Every outfit's frame, fine and coarse figure and bind poses, and the
@@ -123,6 +149,8 @@ struct Looks {
         [Handle<Mesh>; 2],
         Handle<SkinnedMeshInverseBindposes>,
     )>,
+    /// Each ride in each paint.
+    rides: Vec<(Ride, RideLook)>,
     material: Handle<StandardMaterial>,
 }
 
@@ -141,12 +169,35 @@ impl Looks {
                 (frame, [meshes.add(fine), meshes.add(coarse)], bind)
             })
             .collect();
+        let mut rides = Vec::new();
+        for ride in [Ride::Bike, Ride::Board, Ride::Scooter] {
+            for paint in PAINTS {
+                let [fine, coarse] = [true, false].map(|fine| {
+                    rides::parts(ride, figure::rgb(paint[0], paint[1], paint[2]), fine)
+                });
+                let look = RideLook {
+                    axles: fine.axles,
+                    radius: fine.radius,
+                    cranks: fine
+                        .cranks
+                        .zip(coarse.cranks)
+                        .map(|(a, b)| [a, b].map(|m| meshes.add(m))),
+                    frame: [fine.frame, coarse.frame].map(|m| meshes.add(m)),
+                    wheel: [fine.wheel, coarse.wheel].map(|m| meshes.add(m)),
+                };
+                rides.push((ride, look));
+            }
+        }
         let material = materials.add(StandardMaterial {
             perceptual_roughness: 0.85,
             reflectance: 0.3,
             ..default()
         });
-        commands.insert_resource(Looks { outfits, material });
+        commands.insert_resource(Looks {
+            outfits,
+            rides,
+            material,
+        });
     }
 
     fn spawn(&self, commands: &mut Commands, p: &Person, state: State) -> Entity {
@@ -190,6 +241,15 @@ impl Looks {
                 figure.insert(NotShadowCaster);
             }
         }
+        let ride = p.ride.map(|ride| {
+            let paint = places::mix(p.id ^ 0x2c9e) as usize % PAINTS.len();
+            let looks = self.rides.iter().filter(|(r, _)| *r == ride);
+            let (_, look) = looks
+                .clone()
+                .nth(paint)
+                .unwrap_or_else(|| looks.clone().next().unwrap());
+            self.ride(commands, root, ride, look)
+        });
         commands.entity(root).insert(Walker {
             before: state,
             now: state,
@@ -202,8 +262,58 @@ impl Looks {
             frame: *frame,
             quirk: (places::mix(p.id ^ 0x5bd1) % 1000) as f32 / 1000.0,
             bones,
+            ride,
         });
         root
+    }
+
+    /// Draws `look` under `root`, fine near and coarse far, and gives back
+    /// what turns.
+    fn ride(
+        &self,
+        commands: &mut Commands,
+        root: Entity,
+        ride: Ride,
+        look: &RideLook,
+    ) -> (Ride, Vec<Entity>, f32, Option<Entity>) {
+        let pivot = |commands: &mut Commands, at: Vec3, parent: Entity| {
+            let place = (Transform::from_translation(at), Visibility::default());
+            commands.spawn((place, ChildOf(parent))).id()
+        };
+        let wheels: Vec<Entity> = look
+            .axles
+            .iter()
+            .map(|&at| pivot(commands, at, root))
+            .collect();
+        let cranks = look
+            .cranks
+            .as_ref()
+            .map(|_| pivot(commands, rides::CRANK, root));
+        let mut parts = vec![(&look.frame, root)];
+        parts.extend(wheels.iter().map(|&w| (&look.wheel, w)));
+        if let (Some(meshes), Some(c)) = (&look.cranks, cranks) {
+            // The cranks are built round the crank point, which they turn about.
+            parts.push((meshes, pivot(commands, -rides::CRANK, c)));
+        }
+        for (meshes, parent) in parts {
+            for (k, mesh) in meshes.iter().enumerate() {
+                let range = if k == 0 {
+                    VisibilityRange::abrupt(0.0, NEAR)
+                } else {
+                    VisibilityRange::abrupt(NEAR, f32::INFINITY)
+                };
+                let mut part = commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(self.material.clone()),
+                    range,
+                    ChildOf(parent),
+                ));
+                if k > 0 {
+                    part.insert(NotShadowCaster);
+                }
+            }
+        }
+        (ride, wheels, look.radius, cranks)
     }
 }
 
@@ -221,8 +331,8 @@ fn car(obs: &PlayerObs) -> Car {
 /// Takes the quality level's number of people.
 fn settings(graphics: Res<Graphics>, mut people: ResMut<People>) {
     if graphics.is_changed() {
-        let (most, radius) = budget(graphics.0);
-        people.crowd.resize(most, 0, radius);
+        let (most, riders, radius) = budget(graphics.0);
+        people.crowd.resize(most, riders, radius);
     }
 }
 
@@ -343,28 +453,58 @@ fn pose(
             }
         });
         w.head += (look - w.head) * (1.0 - (-4.0 * dt).exp());
-        let act = match w.doing {
-            Doing::Sit(h) => Act::Sit {
-                height: h as f32 / w.scale,
-            },
-            _ => Act::Walk {
-                phase: (f0 + (f1 - f0) * a).rem_euclid(1.0) as f32,
-                stride: w.stride as f32 / w.scale,
-                amount: ((w.speed as f32 - 0.15) / 0.45).clamp(0.0, 1.0),
-            },
-        };
+        let phase = f0 + (f1 - f0) * a;
+        let amount = ((w.speed as f32 - 0.15) / 0.45).clamp(0.0, 1.0);
         let mind = Mind {
             look: w.head,
             t: t + 50.0 * w.quirk,
             quirk: w.quirk,
-            // About one in six reads their phone.
-            phone: w.quirk > 0.83,
+            // About one in six on foot reads their phone.
+            phone: w.quirk > 0.83 && w.ride.is_none(),
         };
-        let posed = gait::pose(&w.frame, act, mind);
+        let cycle = w.stride as f32 / w.scale;
+        let posed = match (&w.ride, w.doing) {
+            (Some((ride, ..)), _) => riding::pose(
+                &w.frame,
+                *ride,
+                phase.rem_euclid(1.0) as f32,
+                cycle,
+                amount,
+                mind,
+            ),
+            (None, Doing::Sit(h)) => {
+                let height = h as f32 / w.scale;
+                gait::pose(&w.frame, Act::Sit { height }, mind)
+            }
+            (None, _) => {
+                let phase = phase.rem_euclid(1.0) as f32;
+                let walk = Act::Walk {
+                    phase,
+                    stride: cycle,
+                    amount,
+                };
+                gait::pose(&w.frame, walk, mind)
+            }
+        };
         for (bone, &entity) in posed.iter().zip(&w.bones) {
             if let Ok(mut b) = bones.get_mut(entity) {
                 b.translation = bone.pos;
                 b.rotation = bone.rot;
+            }
+        }
+        // Wheels roll and cranks turn with the distance ridden.
+        if let Some((_, wheels, radius, cranks)) = &w.ride {
+            let rolled = (phase * w.stride / f64::from(radius * w.scale)).rem_euclid(TAU);
+            let spin = Quat::from_rotation_x(-rolled as f32);
+            let turn = Quat::from_rotation_x(-(TAU * phase.rem_euclid(1.0)) as f32);
+            let turning = wheels
+                .iter()
+                .map(|&e| (e, spin))
+                .chain(cranks.map(|e| (e, turn)));
+            for (e, rotation) in turning {
+                if let Ok(mut t) = bones.get_mut(e) {
+                    t.rotation = rotation;
+                }
             }
         }
     }

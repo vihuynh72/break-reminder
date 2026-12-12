@@ -31,9 +31,9 @@ pub const WAIST: f32 = 1.1;
 pub const SHOULDER: f32 = 1.42;
 pub const NECK: f32 = 1.47;
 /// The pelvis turns about a point this far over the hip joints, m.
-const PELVIS_UP: f32 = 0.03;
-const THIGH_LEN: f32 = HIP - KNEE;
-const SHIN_LEN: f32 = KNEE - ANKLE;
+pub(super) const PELVIS_UP: f32 = 0.03;
+pub(super) const THIGH_LEN: f32 = HIP - KNEE;
+pub(super) const SHIN_LEN: f32 = KNEE - ANKLE;
 /// Shoulder to elbow, m.
 pub const UPPER: f32 = 0.28;
 /// From the ankle forward to the tip of the shoe, and back to the heel, m.
@@ -215,7 +215,14 @@ fn sit(f: &Frame, height: f32, m: Mind) -> [Bone; JOINTS] {
 
 /// The thigh, shin and foot of leg `k` reaching from its hip to an ankle
 /// at `at`, the knee bending toward `bend`, the toes down `pitch`.
-fn legs(b: &mut [Bone; JOINTS], rest: &[Vec3; JOINTS], k: usize, at: Vec3, bend: Vec3, pitch: f32) {
+pub(super) fn legs(
+    b: &mut [Bone; JOINTS],
+    rest: &[Vec3; JOINTS],
+    k: usize,
+    at: Vec3,
+    bend: Vec3,
+    pitch: f32,
+) {
     let pelvis = b[PELVIS];
     let hip = pelvis.pos + pelvis.rot * (rest[THIGH[k]] - rest[PELVIS]);
     let to = at - hip;
@@ -243,7 +250,13 @@ fn legs(b: &mut [Bone; JOINTS], rest: &[Vec3; JOINTS], k: usize, at: Vec3, bend:
 /// The chest turned `chest` over the pelvis, and the head on it turned
 /// as the mind has it, wandering `idle` (0 to 1) as they talk or wait, or
 /// bowed over a phone unless something has their eye.
-fn upper(b: &mut [Bone; JOINTS], rest: &[Vec3; JOINTS], chest: Quat, m: Mind, idle: f32) {
+pub(super) fn upper(
+    b: &mut [Bone; JOINTS],
+    rest: &[Vec3; JOINTS],
+    chest: Quat,
+    m: Mind,
+    idle: f32,
+) {
     let pelvis = b[PELVIS];
     let at = pelvis.pos + pelvis.rot * (rest[CHEST] - rest[PELVIS]);
     b[CHEST] = Bone {
@@ -265,7 +278,7 @@ fn upper(b: &mut [Bone; JOINTS], rest: &[Vec3; JOINTS], chest: Quat, m: Mind, id
 
 /// Arm `k` swung `forward` and `out` from hanging, radians, the elbow
 /// bent `bend`.
-fn arm(
+pub(super) fn arm(
     b: &mut [Bone; JOINTS],
     rest: &[Vec3; JOINTS],
     k: usize,
@@ -327,7 +340,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+pub(super) fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

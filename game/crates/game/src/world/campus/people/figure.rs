@@ -16,7 +16,7 @@ pub const OUTFITS: usize = 64;
 
 /// A body's vertices, each following up to two bones.
 #[derive(Default)]
-struct Skin {
+pub(super) struct Skin {
     positions: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     joints: Vec<[u16; 4]>,
@@ -27,14 +27,14 @@ struct Skin {
 /// A ring of a tube: its middle, its half sizes across, its color, and
 /// the bones it follows with the first one's share.
 #[derive(Clone, Copy)]
-struct Ring {
+pub(super) struct Ring {
     at: Vec3,
     size: Vec2,
     color: [f32; 4],
     bones: (usize, usize, f32),
 }
 
-fn ring(at: Vec3, size: Vec2, color: [f32; 4], bone: usize) -> Ring {
+pub(super) fn ring(at: Vec3, size: Vec2, color: [f32; 4], bone: usize) -> Ring {
     Ring {
         at,
         size,
@@ -46,7 +46,7 @@ fn ring(at: Vec3, size: Vec2, color: [f32; 4], bone: usize) -> Ring {
 impl Skin {
     /// A tube through `rings`, each of `sides` points: rings lying level
     /// (`upright`) or standing across z.
-    fn tube(&mut self, rings: &[Ring], sides: usize, upright: bool) {
+    pub(super) fn tube(&mut self, rings: &[Ring], sides: usize, upright: bool) {
         let first = self.positions.len() as u32;
         for r in rings {
             for s in 0..sides {
@@ -90,7 +90,7 @@ impl Skin {
     /// An ellipsoid round `at`, its rings from `from` to `to` degrees of
     /// latitude, each point lifted to no lower than `floor` of its z.
     #[allow(clippy::too_many_arguments)]
-    fn ball(
+    pub(super) fn ball(
         &mut self,
         at: Vec3,
         size: Vec3,
@@ -120,7 +120,43 @@ impl Skin {
         }
     }
 
-    fn into_mesh(self) -> Mesh {
+    /// A wheel's tire: a ring of `radius` about an axle along x through
+    /// `at`, `tire` thick, in `around` pieces of `sides` points.
+    pub(super) fn wheel(
+        &mut self,
+        at: Vec3,
+        radius: f32,
+        tire: f32,
+        color: [f32; 4],
+        around: usize,
+        sides: usize,
+    ) {
+        let first = self.positions.len() as u32;
+        for k in 0..around {
+            let (sa, ca) = (TAU * k as f32 / around as f32).sin_cos();
+            let out = Vec3::new(0.0, sa, ca);
+            for s in 0..sides {
+                let (ss, cs) = (TAU * s as f32 / sides as f32).sin_cos();
+                let p = at + out * (radius + tire * cs) + Vec3::X * tire * ss;
+                self.positions.push(p.into());
+                self.colors.push(color);
+                self.joints.push([0; 4]);
+                self.weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        let (n, m) = (around as u32, sides as u32);
+        for k in 0..n {
+            for s in 0..m {
+                let a = first + k * m + s;
+                let b = first + k * m + (s + 1) % m;
+                let c = first + (k + 1) % n * m + (s + 1) % m;
+                let d = first + (k + 1) % n * m + s;
+                self.indices.extend([a, b, c, a, c, d]);
+            }
+        }
+    }
+
+    pub(super) fn into_mesh(self) -> Mesh {
         let mut normals = vec![Vec3::ZERO; self.positions.len()];
         for t in self.indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(self.positions[t[k] as usize]));
@@ -150,10 +186,10 @@ impl Skin {
 }
 
 /// A steady stream of rolls from one seed.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self) -> f32 {
+    pub(super) fn roll(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -162,7 +198,7 @@ impl Dice {
     }
 
     /// One of `items`, by how often each is seen.
-    fn pick<T: Copy>(&mut self, items: &[(u32, T)]) -> T {
+    pub(super) fn pick<T: Copy>(&mut self, items: &[(u32, T)]) -> T {
         let total: u32 = items.iter().map(|i| i.0).sum();
         let mut roll = (self.roll() * total as f32) as u32;
         for &(n, item) in items {
@@ -175,7 +211,7 @@ impl Dice {
     }
 }
 
-fn rgb(r: f32, g: f32, b: f32) -> [f32; 4] {
+pub(super) fn rgb(r: f32, g: f32, b: f32) -> [f32; 4] {
     Color::srgb(r, g, b).to_linear().to_f32_array()
 }
 
