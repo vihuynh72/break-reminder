@@ -405,9 +405,11 @@ impl Geometry {
 
     fn into_mesh(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
+            // Only the GPU needs them: a copy kept here would also be cloned
+            // on the main thread to hand to the render world.
             Mesh::new(
                 PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
+                RenderAssetUsages::RENDER_WORLD,
             )
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)

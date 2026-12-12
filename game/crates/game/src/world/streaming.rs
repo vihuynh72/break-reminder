@@ -1,9 +1,10 @@
-//! Tiles within 1,000 m of the camera load on a worker thread; tiles beyond
-//! 1,400 m are dropped. The gap keeps a tile on the border from flickering.
+//! Tiles within 1,000 m of the camera load on worker threads, nearest
+//! first; tiles beyond 1,400 m are dropped. The gap keeps a tile on the
+//! border from flickering.
 
 use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
 use crate::ground::WorldGround;
-use crate::ipc::WORLD_LOADED;
+use crate::ipc::{READY, WORLD_LOADED};
 use crate::origin::{OriginFocus, WorldPos};
 use bevy::prelude::*;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
@@ -13,6 +14,9 @@ use std::sync::{mpsc, Arc, Mutex};
 
 pub const LOAD: f64 = 1_000.0;
 pub const UNLOAD: f64 = 1_400.0;
+/// Threads reading and building tiles. Building is most of a tile's cost,
+/// tens of milliseconds each.
+const WORKERS: usize = 3;
 
 /// The tiles to keep around a moving point.
 #[derive(Default)]
@@ -21,7 +25,8 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// Moves the ring to `(x, z)`; returns the tiles to load and the tiles to drop.
+    /// Moves the ring to `(x, z)`; returns the tiles to load, nearest first,
+    /// and the tiles to drop.
     pub fn update(&mut self, x: f64, z: f64) -> (Vec<TileId>, Vec<TileId>) {
         let reach = (LOAD / TILE_SIZE).ceil() as i32 + 1;
         let (cx, cz) = tile_of(x, z);
@@ -33,6 +38,7 @@ impl Ring {
                 }
             }
         }
+        load.sort_by(|&a, &b| distance(a, x, z).total_cmp(&distance(b, x, z)));
         let drop: Vec<TileId> = self
             .wanted
             .iter()
@@ -67,22 +73,28 @@ pub struct Streaming {
 impl Streaming {
     pub fn new(source: Arc<dyn WorldSource>) -> Self {
         let (requests, jobs) = mpsc::channel::<TileId>();
+        let jobs = Arc::new(Mutex::new(jobs));
         let (done, results) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("tile loader".into())
-            .spawn(move || {
-                let graph = source.graph();
-                let index = super::TileIndex::new(&graph);
-                for id in jobs {
+        let graph = source.graph();
+        let index = Arc::new(super::TileIndex::new(&graph));
+        for n in 0..WORKERS {
+            let (source, graph, index) = (source.clone(), graph.clone(), index.clone());
+            let (jobs, done) = (jobs.clone(), done.clone());
+            std::thread::Builder::new()
+                .name(format!("tile loader {n}"))
+                .spawn(move || loop {
+                    let Ok(id) = jobs.lock().unwrap().recv() else {
+                        break;
+                    };
                     let built = source
                         .tile(id.0, id.1)
                         .map(|tile| (super::build(&tile, &graph, &index, id), Arc::new(tile)));
                     if done.send((id, built)).is_err() {
                         break;
                     }
-                }
-            })
-            .expect("the tile loader thread starts");
+                })
+                .expect("the tile loader threads start");
+        }
         Self {
             ring: Ring::default(),
             requests,
@@ -121,8 +133,10 @@ pub fn stream(
             commands.entity(root).despawn();
         }
     }
-    // One tile a frame: each brings meshes to upload and props to place.
-    if let Ok((id, built)) = results.get_mut().unwrap().try_recv() {
+    // Until the game is ready every loaded tile goes in at once; then one a
+    // frame, as each brings meshes to upload and props to place.
+    let take = if READY.load(Relaxed) { 1 } else { usize::MAX };
+    for (id, built) in results.get_mut().unwrap().try_iter().take(take) {
         *pending -= 1;
         // Dropped while it loaded, or loaded twice after a quick return.
         let wanted = ring.wanted.contains(&id) && !spawned.contains_key(&id);
