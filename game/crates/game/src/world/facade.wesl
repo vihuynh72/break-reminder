@@ -351,7 +351,7 @@ var<private> wall_render: u32 = 0u;
 fn render_paint(k: u32) -> vec3<f32> {
     var c = array<vec3<f32>, 5>(
         vec3(0.0), vec3(0.90, 0.85, 0.75), vec3(0.88, 0.78, 0.76),
-        vec3(0.66, 0.69, 0.74), vec3(0.64, 0.46, 0.43),
+        vec3(0.60, 0.64, 0.70), vec3(0.557, 0.369, 0.341),
     );
     return srgb(c[min(k, 4u)]);
 }
