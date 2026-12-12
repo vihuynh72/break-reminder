@@ -92,6 +92,7 @@
 
 mod administration;
 mod arena;
+mod art_building;
 mod athletics_center;
 mod bank_of_italy;
 mod business_tower;
@@ -118,6 +119,7 @@ pub(super) mod kit;
 mod macquarrie_hall;
 mod moorhead_hall;
 mod museum_of_art;
+mod music;
 mod old_courthouse;
 mod old_science_building;
 mod park_avenue_towers;
@@ -214,6 +216,8 @@ const LANDMARKS: &[Landmark] = &[
     event_center::EVENT_CENTER,
     engineering::ENGINEERING,
     industrial_studies::INDUSTRIAL_STUDIES,
+    music::MUSIC,
+    art_building::ART_BUILDING,
 ];
 
 pub struct Landmark {
