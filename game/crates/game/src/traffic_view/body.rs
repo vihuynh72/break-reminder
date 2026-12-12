@@ -1,7 +1,8 @@
 //! Generic car bodies built in code, one set of meshes per body style: a
 //! lofted lower body and cabin, lamps and plates, and no badges, plus wheels
-//! drawn on their own so they can turn. Body meshes are in the car's frame:
-//! x right, y up from the ground, z back, with the middle of the box at z = 0.
+//! on rounded tires, drawn on their own so they can turn. Body meshes are in
+//! the car's frame: x right, y up from the ground, z back, with the middle of
+//! the box at z = 0.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -9,6 +10,7 @@ use bevy::{
     prelude::*,
 };
 use pitstop_traffic::Kind;
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 /// The parts of a body that take different materials: glass and bright trim
@@ -298,6 +300,7 @@ const BLACK: Skin = Skin(Part::Matte, [0.035, 0.035, 0.035]);
 const DARK: Skin = Skin(Part::Matte, [0.01, 0.01, 0.01]);
 const PLATE: Skin = Skin(Part::Matte, [0.8, 0.8, 0.76]);
 const TIRE: Skin = Skin(Part::Matte, [0.045, 0.045, 0.045]);
+const SIDEWALL: Skin = Skin(Part::Matte, [0.07, 0.07, 0.07]);
 const RIM: Skin = Skin(Part::Matte, [0.6, 0.61, 0.62]);
 const HUB: Skin = Skin(Part::Matte, [0.28, 0.28, 0.29]);
 const HEAD: Skin = Skin(Part::Head, [0.72, 0.72, 0.7]);
@@ -347,6 +350,18 @@ impl Builder {
 struct Body([Builder; 7]);
 
 impl Body {
+    /// A quad, its corners counterclockwise seen from outside, each with
+    /// its normal.
+    fn quad(&mut self, skin: Skin, pts: [Vec3; 4], normals: [Vec3; 4]) {
+        let b = &mut self.0[skin.0 as usize];
+        let base = b.positions.len() as u32;
+        for (p, n) in pts.into_iter().zip(normals) {
+            b.corner(p, n, linear(skin.1));
+        }
+        b.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
     /// A flat convex polygon, its corners in order, turned to face `out`.
     fn face(&mut self, skin: Skin, pts: &[Vec3], out: Vec3) {
         let n: Vec3 = (0..pts.len())
@@ -365,6 +380,58 @@ impl Body {
         for k in 1..pts.len() as u32 - 1 {
             let (b1, c) = if flip { (k + 1, k) } else { (k, k + 1) };
             b.indices.extend([base, base + b1, base + c]);
+        }
+    }
+
+    /// A surface through rows of points, each row's in the same order, that
+    /// faces away from `inside`. Each quad takes the skin `skin(row,
+    /// segment)` gives, and is shaded smooth into its neighbours of the same
+    /// skin but across the points `creases` names; `closed` joins the last
+    /// row, which repeats the first, to the first.
+    fn surface(
+        &mut self,
+        rows: &[Vec<Vec3>],
+        creases: &[usize],
+        closed: bool,
+        inside: Vec3,
+        skin: impl Fn(usize, usize) -> Skin,
+    ) {
+        let last = rows.len() - 1;
+        let group = |k: usize| creases.iter().filter(|&&c| c <= k).count();
+        let key = |j: usize, p: usize, k: usize, s: Skin| {
+            let j = if closed && j == last { 0 } else { j };
+            (j, p, group(k), s.0, s.1.map(f32::to_bits))
+        };
+        let mut quads = Vec::new();
+        let mut facing = 0.0;
+        for i in 0..last {
+            for k in 0..rows[i].len() - 1 {
+                let (a0, a1) = (rows[i][k], rows[i][k + 1]);
+                let (c0, c1) = (rows[i + 1][k], rows[i + 1][k + 1]);
+                let normal = (c1 - a0).cross(a1 - c0);
+                if normal.length_squared() < 1e-12 {
+                    continue;
+                }
+                facing += normal.dot((a0 + a1 + c0 + c1) / 4.0 - inside);
+                quads.push((i, k, skin(i, k), normal));
+            }
+        }
+        let mut sums: HashMap<_, Vec3> = HashMap::new();
+        for &(i, k, s, normal) in &quads {
+            for (j, p) in [(i, k), (i + 1, k), (i + 1, k + 1), (i, k + 1)] {
+                *sums.entry(key(j, p, k, s)).or_default() += normal;
+            }
+        }
+        // The rows may run either way round; the surface faces out.
+        let sign = if facing < 0.0 { -1.0 } else { 1.0 };
+        for (i, k, s, _) in quads {
+            let mut corners = [(i, k), (i + 1, k), (i + 1, k + 1), (i, k + 1)];
+            if sign < 0.0 {
+                corners.reverse();
+            }
+            let pts = corners.map(|(j, p)| rows[j][p]);
+            let normals = corners.map(|(j, p)| sign * sums[&key(j, p, k, s)].normalize_or_zero());
+            self.quad(s, pts, normals);
         }
     }
 }
@@ -618,6 +685,12 @@ pub struct Wheel {
 /// Tire width, m.
 const TREAD: f32 = 0.23;
 
+/// How far a body `width` wide sets the middle of its wheels out from its
+/// middle line: the tires' faces 2.5 cm inside the arches' lips.
+fn track(width: f32) -> f32 {
+    0.97 * width / 2.0 - 0.025 - TREAD / 2.0
+}
+
 /// The four wheels of a body style, front left, front right, rear left and
 /// rear right, and the distance between its axles.
 pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
@@ -625,12 +698,7 @@ pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
     let (length, width) = shape.kind.size();
     let r = shape.wheel;
     let wheel = |k: usize, side: f32| Wheel {
-        // Tucked just inside the body's side.
-        at: Vec3::new(
-            side * (0.96 * width / 2.0 - 0.03 - TREAD / 2.0),
-            r,
-            shape.axles[k] - length / 2.0,
-        ),
+        at: Vec3::new(side * track(width), r, shape.axles[k] - length / 2.0),
         radius: r,
         side,
     };
@@ -641,62 +709,61 @@ pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
     )
 }
 
-/// A wheel centred on its hub with its axle along x: tread and outer
-/// sidewall in rubber, a dished disc with darker spokes and hub, colored by
-/// vertex for one shared material. `side` is -1 on the left and 1 on the right.
+/// A wheel centred on its hub with its axle along x, colored by vertex for
+/// one shared material: a tire with a flat tread, rounded shoulders and a
+/// sidewall that falls in to the rim, and a dished rim whose five spokes
+/// stand between dark gaps, so the turning shows. `side` is -1 on the left
+/// and 1 on the right.
 pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
-    const N: u32 = 15;
-    let (outer, inner) = (side * TREAD / 2.0, -side * TREAD / 2.0);
-    let ring = |x: f32, rad: f32, j: u32| {
-        let a = j as f32 * TAU / N as f32;
-        Vec3::new(x, rad * a.cos(), rad * a.sin())
+    let mut body = Body::default();
+    wheel(&mut body, r, side, 15, Vec3::ZERO);
+    let [_, _, matte, ..] = body.0;
+    matte.into_mesh().expect("a wheel has faces")
+}
+
+/// A wheel of `n` sides at `at`; fewer than nine draws only the tire's
+/// tread and face and a plain rim.
+fn wheel(body: &mut Body, r: f32, side: f32, n: usize, at: Vec3) {
+    // `d` in from the tire's outer face.
+    let x = |d: f32| side * (TREAD / 2.0 - d);
+    let (rim, hub) = (0.63 * r, 0.2 * r);
+    let fine = n > 8;
+    let profile = if fine {
+        vec![
+            (x(TREAD - 0.03), r),
+            (x(0.035), r),
+            (x(0.004), r - 0.04),
+            (x(0.01), rim + 0.012),
+            (x(0.018), rim - 0.02),
+            (x(0.05), hub),
+        ]
+    } else {
+        vec![(x(TREAD), r), (x(0.0), r), (x(0.01), rim)]
     };
-    let (rim, hub) = (0.64 * r, 0.22 * r);
-    let face = outer - side * 0.015;
-    let dish = Vec3::new(outer - side * 0.05, 0.0, 0.0);
-    let mut b = Body::default();
-    for j in 0..N {
-        let mid = (j as f32 + 0.5) * TAU / N as f32;
-        let radial = Vec3::new(0.0, mid.cos(), mid.sin());
-        b.face(
-            TIRE,
-            &[
-                ring(outer, r, j),
-                ring(outer, r, j + 1),
-                ring(inner, r, j + 1),
-                ring(inner, r, j),
-            ],
-            radial,
-        );
-        b.face(
-            TIRE,
-            &[
-                ring(outer, r, j),
-                ring(outer, rim, j),
-                ring(outer, rim, j + 1),
-                ring(outer, r, j + 1),
-            ],
-            Vec3::X * side,
-        );
-        // Dark gaps between five spokes, so the turning shows.
-        b.face(
-            if j % 3 == 0 { HUB } else { RIM },
-            &[
-                ring(face, rim, j),
-                ring(face, hub, j),
-                ring(face, hub, j + 1),
-                ring(face, rim, j + 1),
-            ],
-            Vec3::X * side + radial * 0.3,
-        );
-        b.face(
-            HUB,
-            &[dish, ring(face, hub, j), ring(face, hub, j + 1)],
+    let rows: Vec<Vec<Vec3>> = (0..=n)
+        .map(|j| {
+            let a = j as f32 * TAU / n as f32;
+            profile
+                .iter()
+                .map(|&(px, rad)| at + Vec3::new(px, rad * a.cos(), rad * a.sin()))
+                .collect()
+        })
+        .collect();
+    body.surface(&rows, &[], true, at, |j, k| match k {
+        0 | 1 => TIRE,
+        2 if fine => SIDEWALL,
+        4 if j % 3 == 0 => DARK,
+        _ => RIM,
+    });
+    let last = profile.len() - 1;
+    let cap = at + Vec3::X * x(if fine { 0.035 } else { 0.012 });
+    for j in 0..n {
+        body.face(
+            if fine { HUB } else { RIM },
+            &[cap, rows[j][last], rows[j + 1][last]],
             Vec3::X * side,
         );
     }
-    let [_, _, matte, ..] = b.0;
-    matte.into_mesh().expect("a wheel has faces")
 }
 
 #[cfg(test)]
@@ -710,6 +777,10 @@ mod tests {
             panic!("a mesh has positions");
         };
         ps
+    }
+
+    fn triangles(mesh: &Mesh) -> usize {
+        mesh.indices().map_or(0, |i| i.len() / 3)
     }
 
     #[test]
@@ -736,6 +807,62 @@ mod tests {
             assert!(
                 lo.y >= 0.0 && hi.y > 1.3 && hi.y < 2.1,
                 "{style:?} {lo} {hi}"
+            );
+        }
+    }
+
+    /// The body's sides face out, as do the wheels' treads and faces.
+    #[test]
+    fn skins_face_out() {
+        for style in STYLES {
+            let meshes = meshes(style);
+            let (_, paint) = meshes.iter().find(|(p, _)| *p == Part::Paint).unwrap();
+            let ps = positions(paint);
+            let Some(Indices::U32(ix)) = paint.indices() else {
+                panic!("indexed");
+            };
+            let (mut out, mut sides) = (0, 0);
+            let edge = 0.93 * style.shape().kind.size().1 / 2.0;
+            for t in ix.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(ps[t[k] as usize]));
+                let n = (b - a).cross(c - a).normalize_or_zero();
+                // The doors and sills, not the mirrors' inner ends.
+                if n.x.abs() > 0.9 && (a + b + c).x.abs() / 3.0 > edge {
+                    sides += 1;
+                    out += usize::from(n.x * (a + b + c).x > 0.0);
+                }
+            }
+            assert!(sides > 50 && out == sides, "{style:?}: {out} of {sides}");
+        }
+        for side in [-1.0, 1.0] {
+            let mesh = wheel_mesh(0.3, side);
+            let ps = positions(&mesh);
+            let Some(Indices::U32(ix)) = mesh.indices() else {
+                panic!("indexed");
+            };
+            for t in ix.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(ps[t[k] as usize]));
+                let n = (b - a).cross(c - a);
+                let middle = (a + b + c) / 3.0;
+                // Out from the axle on the tread, out from the car on the face.
+                let radial = middle.with_x(0.0).normalize_or_zero();
+                assert!(
+                    n.dot(Vec3::X * side + radial * 0.3) > -1e-9,
+                    "{side} {middle}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bodies_keep_to_their_budget() {
+        for style in STYLES {
+            let body: usize = meshes(style).iter().map(|(_, m)| triangles(m)).sum();
+            let (wheels, _) = wheels(style);
+            let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
+            assert!(
+                body + 4 * wheel <= 2_500,
+                "{style:?}: {body} and 4 × {wheel}"
             );
         }
     }
