@@ -32,7 +32,7 @@ pub const JOE_WEST_HALL: Landmark = Landmark {
 };
 
 /// The pale render of the slab, the boxes and the stair shafts.
-const PALE: Finish = Finish::Stucco(0xE8D9CB);
+const PALE: Finish = Finish::Stucco(0xE8E1DD);
 /// The balconies' salmon render on the end to San Salvador.
 const SALMON: Finish = Finish::Stucco(0xD3A493);
 /// The box windows' glass, onto the residents' rooms.
