@@ -20,14 +20,17 @@ const STEP: f64 = 1.0 / 60.0;
 /// Samples per step.
 const PER_STEP: usize = dsp::RATE as usize / 60;
 /// The audio device asks for this many samples at once, so the synthesizer
-/// sees only the newest frame when each burst starts, as measured in the game.
+/// hears of the steps finished when each burst starts.
 const BURST: usize = super::DEVICE_BUFFER as usize;
 
 /// One step of a recorded drive: what the synthesizer is told.
+#[derive(Default)]
 struct Step {
-    frame: Frame,
+    car: synth::Car,
     cues: Vec<Cue>,
     gear: i8,
+    horn: bool,
+    traffic: [traffic::Passer; traffic::VOICES],
 }
 
 /// Drives the car on flat ground, the script choosing controls from the
@@ -47,16 +50,15 @@ fn record(
             let controls = script(i as f64 * STEP, &before);
             car.step(STEP, &controls, &assists, &ground);
             let now = car.telemetry();
-            let mut frame = frame(&spec, &before, &now, &controls, &assists, STEP);
-            frame.gain = 1.0;
             let mut cues = Vec::new();
             watch.see(&spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
             });
             Step {
-                frame,
+                car: watch::car(&spec, &now, &controls, &assists),
                 cues,
                 gear: now.gear,
+                ..Step::default()
             }
         })
         .collect()
@@ -142,8 +144,7 @@ fn ride(
             player.step(STEP, controls, world, lanes, graph);
             let now = player.now;
             let spec = &player.spec;
-            let mut frame = frame(spec, &before, &now, &controls, &player.assists, STEP);
-            frame.gain = 1.0;
+            let car = watch::car(spec, &now, &controls, &player.assists);
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
@@ -154,9 +155,10 @@ fn ride(
                 }
             }
             Step {
-                frame,
+                car,
                 cues,
                 gear: now.gear,
+                ..Step::default()
             }
         })
         .collect()
@@ -177,13 +179,20 @@ fn render(steps: &[Step], chase: bool) -> (Vec<[f32; 2]>, f64) {
         // The steps finished by the time this burst is asked for.
         let done = out.len() / PER_STEP;
         if done > sent {
+            let last = &steps[done - 1];
             synth.set(Frame {
                 chase,
                 pan,
-                ..steps[done - 1].frame
+                horn: last.horn,
+                traffic: last.traffic,
+                gain: 1.0,
             });
-            for cue in steps[sent..done].iter().flat_map(|s| &s.cues) {
-                synth.cue(*cue);
+            for (i, step) in steps.iter().enumerate().take(done).skip(sent) {
+                let t = (i + 1) as f64 * STEP;
+                synth.step(t, step.car);
+                for cue in &step.cues {
+                    synth.cue(t, *cue);
+                }
             }
             sent = done;
         }
@@ -225,7 +234,7 @@ fn write_csv(path: &std::path::Path, steps: &[Step]) {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
     writeln!(f, "t,rpm,throttle,boost,speed,squeal,gear,cues").unwrap();
     for (i, s) in steps.iter().enumerate() {
-        let r = &s.frame;
+        let r = &s.car;
         let cues = s.cues.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
         writeln!(
             f,
@@ -336,7 +345,7 @@ fn drives() {
     // traffic at 70.
     let mut thirty = record(30.0, Assists::default(), cruise(3, 30.0 * 0.44704, 3000.0));
     for step in &mut thirty[1500..1560] {
-        step.frame.horn = true;
+        step.horn = true;
     }
     let mut seventy = record(50.0, Assists::default(), cruise(6, 70.0 * 0.44704, 3500.0));
     seventy[2700].cues.push(Cue::Hit {
@@ -348,18 +357,16 @@ fn drives() {
     // Held still for measuring: two seconds flat out on boost at 4,500 rpm,
     // then two of a hard slide at part throttle.
     let held = |i: usize| Step {
-        frame: Frame {
+        car: synth::Car {
             rpm: if i < 120 { 4500.0 } else { 3000.0 },
             throttle: if i < 120 { 1.0 } else { 0.3 },
             boost: if i < 120 { 1.0 } else { 0.2 },
             speed: 20.0,
             squeal: if i < 120 { 0.0 } else { 1.0 },
             grounded: 1.0,
-            gain: 1.0,
-            ..Frame::default()
         },
-        cues: Vec::new(),
         gear: 3,
+        ..Step::default()
     };
     let steady: Vec<Step> = (0..240).map(held).collect();
 
@@ -378,18 +385,17 @@ fn drives() {
             let ear = me + DVec3::new(-0.37, 1.1, 0.0);
             let heard = traffic::hear(ear, DVec3::X, north * 15.0, cars.into_iter(), &mut voices);
             Step {
-                frame: Frame {
+                car: synth::Car {
                     rpm: 2200.0,
                     throttle: 0.25,
                     boost: 0.05,
                     speed: 15.0,
                     grounded: 1.0,
-                    traffic: heard,
-                    gain: 1.0,
-                    ..Frame::default()
+                    ..synth::Car::default()
                 },
-                cues: Vec::new(),
                 gear: 4,
+                traffic: heard,
+                ..Step::default()
             }
         })
         .collect();
@@ -456,22 +462,30 @@ fn cost() {
         distance: 10.0,
     };
     synth.set(Frame {
-        rpm: 5000.0,
-        throttle: 1.0,
-        boost: 1.0,
-        speed: 30.0,
-        squeal: 0.8,
-        grounded: 1.0,
         horn: true,
         traffic: [car; traffic::VOICES],
         gain: 1.0,
         ..Frame::default()
     });
-    synth.cue(Cue::Hit {
-        what: Struck::Pole,
-        strength: 1.0,
-        pan: 0.0,
-    });
+    synth.step(
+        0.0,
+        synth::Car {
+            rpm: 5000.0,
+            throttle: 1.0,
+            boost: 1.0,
+            speed: 30.0,
+            squeal: 0.8,
+            grounded: 1.0,
+        },
+    );
+    synth.cue(
+        0.0,
+        Cue::Hit {
+            what: Struck::Pole,
+            strength: 1.0,
+            pan: 0.0,
+        },
+    );
     let seconds = 60.0;
     let started = Instant::now();
     let sum: f32 = (0..(seconds * dsp::RATE) as usize)

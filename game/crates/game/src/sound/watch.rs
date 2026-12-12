@@ -1,9 +1,9 @@
-//! What the synthesizer hears of the car: a frame of its state after each
-//! step, and one-off cues for gear changes, curb strikes and hits.
+//! What the synthesizer hears of the car: its state after each step, and
+//! one-off cues for gear changes, curb strikes and hits.
 
 use super::dsp::smoothstep;
 use super::knock::Struck;
-use super::synth::{Cue, Frame};
+use super::synth::{Car, Cue};
 use bevy::math::DVec3;
 use pitstop_vehicle::{Assists, CarSpec, Controls, Telemetry};
 
@@ -15,15 +15,8 @@ const HIT: f64 = 30.0;
 const CURB: f64 = 1.0;
 const CURB_FULL: f64 = 8.0;
 
-/// What the synthesizer needs from the car's last step, `dt` seconds long.
-pub fn frame(
-    spec: &CarSpec,
-    before: &Telemetry,
-    now: &Telemetry,
-    controls: &Controls,
-    assists: &Assists,
-    dt: f64,
-) -> Frame {
+/// What the synthesizer needs from the car after a step.
+pub fn car(spec: &CarSpec, now: &Telemetry, controls: &Controls, assists: &Assists) -> Car {
     // The automatic clutch shuts the throttle while the lever moves.
     let shifting = now.shift_progress > 0.0 || now.gear != now.shift_from;
     let throttle = if now.stalled || (shifting && assists.auto_clutch) {
@@ -46,15 +39,14 @@ pub fn frame(
         squeal += smoothstep(0.8, 1.8, combined) * smoothstep(0.8, 4.0, slide) * load / 2.0;
     }
     let grounded = now.wheels.iter().filter(|w| w.contact).count() as f32 / 4.0;
-    Frame {
+    let full = spec.turbo.max_boost_bar;
+    Car {
         rpm: now.rpm as f32,
-        rpm_rate: ((now.rpm - before.rpm) / dt) as f32,
         throttle: throttle as f32,
-        boost: (now.boost / spec.turbo.max_boost_bar) as f32,
+        boost: if full > 0.0 { now.boost / full } else { 0.0 } as f32,
         speed: now.speed as f32,
         squeal,
         grounded,
-        ..Frame::default()
     }
 }
 
