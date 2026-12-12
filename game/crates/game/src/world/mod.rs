@@ -9,6 +9,7 @@ mod fronts;
 mod landcover;
 pub mod landmarks;
 mod markings;
+mod materials;
 pub(crate) mod props;
 mod roads;
 mod roofs;
@@ -99,6 +100,7 @@ impl Plugin for WorldPlugin {
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
                 facade::FacadePlugin,
+                materials::MaterialsPlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
             .add_systems(Startup, (Palette::setup, sky::setup))

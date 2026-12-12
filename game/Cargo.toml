@@ -19,7 +19,7 @@ serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
 fastrand = "2"
 # Sound goes straight to the device through rodio, with a short buffer.
-bevy = { version = "=0.20.1", default-features = false, features = ["2d", "3d", "ui"] }
+bevy = { version = "=0.20.1", default-features = false, features = ["2d", "3d", "ui", "jpeg"] }
 rodio = { version = "0.22", default-features = false, features = ["playback"] }
 
 # The simulation and the engine are too slow to test or play unoptimized.
