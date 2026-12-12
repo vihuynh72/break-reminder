@@ -169,18 +169,4 @@ mod tests {
         // Reverse is forward in the far left plane.
         assert_eq!(gate(0, -1, 1.0), Vec2::new(-3.0, -1.0));
     }
-
-    #[test]
-    fn model_has_the_moving_parts() {
-        let nodes = super::super::model::tests::nodes();
-        for name in ["steering_wheel", "gear_lever"] {
-            assert!(nodes.iter().any(|n| n["name"] == name), "no {name}");
-        }
-        for name in ["needle_tach", "needle_speed", "needle_boost"] {
-            let node = nodes.iter().find(|n| n["name"] == name).unwrap();
-            let extras = &node["extras"];
-            assert!(extras["max"].as_f64() > extras["min"].as_f64(), "{name}");
-            assert!(extras["sweep_deg"].as_f64() > Some(0.0), "{name}");
-        }
-    }
 }

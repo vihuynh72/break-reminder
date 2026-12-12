@@ -1,24 +1,50 @@
-//! The car's model, `assets/cars/coupe90/coupe90.glb` (built by the Blender
-//! scripts beside it), placed from the telemetry: the body from the car's
-//! pose, and the wheels where the suspension holds them, steered and turning.
+//! The car's model, `assets/cars/<id>/<id>.glb` (built by the Blender
+//! scripts beside it, see `assets/cars/README.md`), placed from the
+//! telemetry: the body from the car's pose, and the wheels where the
+//! suspension holds them, steered and turning. It is built again when the
+//! player chooses another car or paint.
 
 use super::{cockpit, lights, mirrors, paint, Player};
 use crate::origin::WorldPos;
 use bevy::{math::DVec3, prelude::*, world_serialization::WorldInstanceReady};
 use pitstop_vehicle::CarSpec;
 
-pub const PATH: &str = "cars/coupe90/coupe90.glb";
-/// The model's `driver_eye` node: x right, y up, z back from its origin.
-pub const EYE: Vec3 = Vec3::new(-0.37, 1.07, 0.7);
-/// The box the eye can move in, corners in the model's frame: at least 5 cm
-/// clear of the seats, roof lining and glass.
-pub const HEAD_ROOM: [Vec3; 2] = [Vec3::new(-0.52, 1.0, 0.45), Vec3::new(0.25, 1.13, 0.82)];
 /// Wheel nodes in the telemetry's order.
 const WHEELS: [&str; 4] = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"];
 
-/// The model's root, on the ground under the middle of the wheelbase.
+/// The model of the car `id`, under the assets folder.
+pub fn path(id: &str) -> String {
+    format!("cars/{id}/{id}.glb")
+}
+
+/// Where the driver sits, from the model's `driver_eye` node and the cube of
+/// its `head_room` node: x right, y up, z back from the model's origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cabin {
+    pub eye: Vec3,
+    /// Corners of the box the eye can move in, at least 5 cm clear of the
+    /// cabin.
+    pub head_room: [Vec3; 2],
+}
+
+impl Default for Cabin {
+    /// A seat for the moment before the model says where its seat is.
+    fn default() -> Self {
+        let eye = Vec3::new(-0.37, 1.1, 0.6);
+        Self {
+            eye,
+            head_room: [eye; 2],
+        }
+    }
+}
+
+/// The model's root, on the ground under the middle of the wheelbase, and the
+/// car and paint it shows.
 #[derive(Component)]
-pub struct Body;
+pub struct Body {
+    car: &'static str,
+    paint: usize,
+}
 
 #[derive(Component)]
 pub struct Wheel(usize);
@@ -29,12 +55,27 @@ pub fn origin(spec: &CarSpec) -> DVec3 {
     DVec3::Z * (spec.front.z + spec.rear.z) / 2.0
 }
 
-pub fn spawn(mut commands: Commands, assets: Res<AssetServer>, player: Res<Player>) {
+/// Builds the model of the player's car, and builds it again, saving the
+/// choice, once the car or its paint changes.
+pub fn build(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    player: Res<Player>,
+    body: Option<Single<(Entity, &Body)>>,
+) {
+    let (car, paint) = (player.entry.id.as_str(), player.paint);
+    if let Some((old, shown)) = body.as_deref() {
+        if (shown.car, shown.paint) == (car, paint) {
+            return;
+        }
+        commands.entity(*old).despawn();
+        crate::save::store(&player);
+    }
     commands
         .spawn((
-            Body,
+            Body { car, paint },
             WorldPos(player.now.pos),
-            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(PATH))),
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path(car)))),
         ))
         .observe(tag)
         .observe(cockpit::tag)
@@ -43,20 +84,45 @@ pub fn spawn(mut commands: Commands, assets: Res<AssetServer>, player: Res<Playe
         .observe(mirrors::fit);
 }
 
+/// The cabin of the model under `root`, if it has one.
+pub fn cabin(
+    root: Entity,
+    children: &Query<&Children>,
+    nodes: &Query<(&Name, &Transform)>,
+) -> Option<Cabin> {
+    let node = |name: &str| {
+        children.iter_descendants(root).find_map(|e| {
+            let (n, t) = nodes.get(e).ok()?;
+            (n.as_str() == name).then_some(*t)
+        })
+    };
+    let (eye, room) = (node("driver_eye")?, node("head_room")?);
+    let half = room.scale.abs();
+    Some(Cabin {
+        eye: eye.translation,
+        head_room: [room.translation - half, room.translation + half],
+    })
+}
+
 fn tag(
     ready: On<WorldInstanceReady>,
     children: Query<&Children>,
-    names: Query<&Name>,
+    nodes: Query<(&Name, &Transform)>,
+    mut player: ResMut<Player>,
     mut commands: Commands,
 ) {
     for node in children.iter_descendants(ready.entity) {
-        let wheel = names
+        let wheel = nodes
             .get(node)
             .ok()
-            .and_then(|n| WHEELS.iter().position(|w| n.as_str() == *w));
+            .and_then(|(n, _)| WHEELS.iter().position(|w| n.as_str() == *w));
         if let Some(i) = wheel {
             commands.entity(node).insert(Wheel(i));
         }
+    }
+    match cabin(ready.entity, &children, &nodes) {
+        Some(cabin) => player.cabin = cabin,
+        None => error!("{} has no driver_eye or head_room", path(&player.entry.id)),
     }
 }
 
@@ -85,74 +151,146 @@ pub fn place(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-    use pitstop_vehicle::coupe90;
+    use pitstop_vehicle::cars::catalogue;
+    use serde_json::Value;
 
-    /// The model file's JSON chunk and binary chunk.
-    fn glb() -> (serde_json::Value, Vec<u8>) {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/");
-        let glb = std::fs::read(format!("{path}{PATH}")).unwrap();
+    /// A model's JSON chunk and binary chunk.
+    fn glb(id: &str) -> (Value, Vec<u8>) {
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/");
+        let glb = std::fs::read(format!("{assets}{}", path(id))).unwrap();
         let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json = serde_json::from_slice(&glb[20..20 + len]).unwrap();
         (json, glb[28 + len..].to_vec())
     }
 
-    pub fn nodes() -> Vec<serde_json::Value> {
-        glb().0["nodes"].as_array().unwrap().clone()
+    fn transform(node: &Value) -> Transform {
+        let get = |key: &str, or: [f32; 4]| -> [f32; 4] {
+            let v: Vec<f32> = serde_json::from_value(node[key].clone()).unwrap_or_default();
+            std::array::from_fn(|i| v.get(i).copied().unwrap_or(or[i]))
+        };
+        let (t, r) = (
+            get("translation", [0.0; 4]),
+            get("rotation", [0.0, 0.0, 0.0, 1.0]),
+        );
+        let s = get("scale", [1.0; 4]);
+        Transform {
+            translation: Vec3::from_slice(&t),
+            rotation: Quat::from_array(r),
+            scale: Vec3::from_slice(&s),
+        }
     }
 
-    /// The vertices of a mesh, in its node's frame.
-    fn vertices(name: &str) -> Vec<Vec3> {
-        let (json, bin) = glb();
-        let meshes = json["meshes"].as_array().unwrap();
-        let mesh = meshes.iter().find(|m| m["name"] == name).unwrap();
-        let at = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
-        let mut out = Vec::new();
-        for p in mesh["primitives"].as_array().unwrap() {
-            let accessor = &json["accessors"][at(&p["attributes"]["POSITION"])];
-            let view = &json["bufferViews"][at(&accessor["bufferView"])];
-            let start = at(&view["byteOffset"]) + at(&accessor["byteOffset"]);
-            for v in bin[start..].chunks_exact(12).take(at(&accessor["count"])) {
-                let f = |k: usize| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().unwrap());
-                out.push(Vec3::new(f(0), f(1), f(2)));
+    /// Each mesh node's name and vertices, in the model's frame.
+    fn vertices(json: &Value, bin: &[u8]) -> Vec<(String, Vec<Vec3>)> {
+        let at = |v: &Value| v.as_u64().unwrap_or(0) as usize;
+        let nodes = json["nodes"].as_array().unwrap();
+        let meshes = nodes.iter().filter(|n| n.get("mesh").is_some());
+        meshes
+            .map(|node| {
+                let place = transform(node);
+                let mut out = Vec::new();
+                for p in json["meshes"][at(&node["mesh"])]["primitives"]
+                    .as_array()
+                    .unwrap()
+                {
+                    let accessor = &json["accessors"][at(&p["attributes"]["POSITION"])];
+                    let view = &json["bufferViews"][at(&accessor["bufferView"])];
+                    let start = at(&view["byteOffset"]) + at(&accessor["byteOffset"]);
+                    for v in bin[start..].chunks_exact(12).take(at(&accessor["count"])) {
+                        let f =
+                            |k: usize| f32::from_le_bytes(v[k * 4..k * 4 + 4].try_into().unwrap());
+                        out.push(place.transform_point(Vec3::new(f(0), f(1), f(2))));
+                    }
+                }
+                (node["name"].as_str().unwrap_or_default().to_string(), out)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_model_has_what_the_game_reads() {
+        for car in catalogue() {
+            let id = &car.id;
+            let (json, bin) = glb(id);
+            let nodes = json["nodes"].as_array().unwrap();
+            let top: Vec<&Value> = json["scenes"][0]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| &nodes[i.as_u64().unwrap() as usize])
+                .collect();
+            let node = |name: &str| top.iter().copied().find(|n| n["name"] == name);
+            let lamps =
+                ["head", "tail", "brake", "turn_left", "turn_right"].map(|l| format!("lights_{l}"));
+            let required = ["driver_eye", "head_room", "steering_wheel"]
+                .into_iter()
+                .chain(WHEELS)
+                .chain(lamps.iter().map(String::as_str));
+            for name in required {
+                assert!(
+                    node(name).is_some(),
+                    "{id}: no {name} at the top of the scene"
+                );
             }
-        }
-        out
-    }
 
-    pub fn translation(nodes: &[serde_json::Value], name: &str) -> Vec3 {
-        let node = nodes.iter().find(|n| n["name"] == name);
-        let t = &node.unwrap_or_else(|| panic!("no node {name}"))["translation"];
-        serde_json::from_value::<[f32; 3]>(t.clone()).map_or(Vec3::ZERO, Vec3::from)
-    }
+            // The wheels where the simulation has them, turned only by the game.
+            let spec = car.spec();
+            let z = origin(&spec).z;
+            for (i, name) in WHEELS.iter().enumerate() {
+                let axle = if i < 2 { &spec.front } else { &spec.rear };
+                let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+                let sim = DVec3::new(side * axle.half_track, axle.tire.radius, axle.z - z);
+                let at = transform(node(name).unwrap());
+                let off = at.translation.distance(sim.as_vec3());
+                assert!(off < 0.01, "{id}: {name} {off} m from the simulation's");
+                assert!(
+                    at.rotation.angle_between(Quat::IDENTITY) < 1e-4,
+                    "{id}: {name}"
+                );
+                assert!(at.scale.distance(Vec3::ONE) < 1e-4, "{id}: {name}");
+            }
 
-    #[test]
-    fn model_matches_the_simulation() {
-        let nodes = nodes();
-        assert!(translation(&nodes, "driver_eye").distance(EYE) < 1e-4);
-        let spec = coupe90();
-        let z = origin(&spec).z;
-        for (i, name) in WHEELS.iter().enumerate() {
-            let axle = if i < 2 { &spec.front } else { &spec.rear };
-            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
-            let sim = Vec3::new((side * axle.half_track) as f32, 0.0, (axle.z - z) as f32);
-            let at = translation(&nodes, name).with_y(0.0);
+            // The eye in a head room clear of every part of the car.
+            let eye = transform(node("driver_eye").unwrap()).translation;
+            let room = transform(node("head_room").unwrap());
+            let (lo, hi) = (room.translation - room.scale, room.translation + room.scale);
             assert!(
-                at.distance(sim) < 0.01,
-                "{name} at {at}, simulated at {sim}"
+                eye.cmpgt(lo).all() && eye.cmplt(hi).all(),
+                "{id}: eye out of its room"
             );
-        }
-    }
+            for (name, points) in vertices(&json, &bin) {
+                for v in points {
+                    let gap = (lo - v).max(v - hi).max(Vec3::ZERO).length();
+                    assert!(
+                        gap > 0.05,
+                        "{id}: {name} at {v} is {gap} m from the head room"
+                    );
+                }
+            }
 
-    #[test]
-    fn head_room_is_clear_of_the_cabin() {
-        let [lo, hi] = HEAD_ROOM;
-        assert!(EYE.cmpge(lo).all() && EYE.cmple(hi).all());
-        for name in ["interior", "glass"] {
-            for v in vertices(name) {
-                let gap = (lo - v).max(v - hi).max(Vec3::ZERO).length();
-                assert!(gap > 0.05, "{name} at {v} is {gap} m from the head room");
+            for name in ["needle_tach", "needle_speed", "needle_boost"] {
+                let Some(needle) = node(name) else { continue };
+                let dial = &needle["extras"];
+                assert!(dial["max"].as_f64() > dial["min"].as_f64(), "{id}: {name}");
+                assert!(dial["sweep_deg"].as_f64() > Some(0.0), "{id}: {name}");
+            }
+            let materials: Vec<&str> = json["materials"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["name"].as_str())
+                .collect();
+            for name in [
+                "paint",
+                "glass",
+                "lamp_head",
+                "lamp_tail",
+                "lamp_brake",
+                "lamp_turn",
+            ] {
+                assert!(materials.contains(&name), "{id}: no {name} material");
             }
         }
     }

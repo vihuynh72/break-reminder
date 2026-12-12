@@ -1,0 +1,14 @@
+[
+  {
+    "id": "coupe90",
+    "name": "Supero 3.0",
+    "voice": "twin_turbo_six",
+    "paints": [
+      { "name": "Red", "color": "#8a0a0a" },
+      { "name": "Pearl White", "color": "#dcdad2" },
+      { "name": "Midnight Blue", "color": "#101c3c" },
+      { "name": "Silver", "color": "#9da1a6" },
+      { "name": "Black", "color": "#0d0d0e" }
+    ]
+  }
+]

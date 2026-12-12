@@ -1,7 +1,7 @@
-//! The player's car: stepped at 60 Hz on the loaded ground, pushed out of
-//! building walls and off trees and poles, and put back on a lane when it
-//! leaves the map. Its model follows the simulation, with a working
-//! cockpit, lamps and mirrors.
+//! The player's car, chosen from the catalogue: stepped at 60 Hz on the
+//! loaded ground, pushed out of building walls and off trees and poles, and
+//! put back on a lane when it leaves the map. Its model follows the
+//! simulation, with a working cockpit, lamps and mirrors.
 
 mod cockpit;
 pub mod lights;
@@ -25,7 +25,8 @@ use bevy::{
 use pitstop_core::ground::Ground;
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_traffic::PlayerObs;
-use pitstop_vehicle::{collide, coupe90, Assists, Car, CarSpec, Controls, Telemetry};
+use pitstop_vehicle::cars::{self, Entry};
+use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Seconds with no wheel on the ground before the car is set back on its
@@ -49,14 +50,23 @@ impl Plugin for CarPlugin {
     fn build(&self, app: &mut App) {
         let graph = app.world().resource::<Roads>().0.clone();
         let lanes = LaneIndex::new(&graph);
-        let saved = save::load(coupe90().id);
+        let args = app.world().resource::<Args>();
+        let saved = save::load();
         let (pos, yaw) = saved.as_ref().map_or_else(
             || start(&graph, &lanes),
             |s| (DVec3::from_array(s.pos), s.yaw),
         );
         let mut player = Player::new(pos, yaw);
+        // `--car`, else the saved car.
+        let car = args
+            .car
+            .as_deref()
+            .or(saved.as_ref().map(|s| s.car.as_str()));
+        if let Some(id) = car.filter(|id| !player.choose(id, 0)) {
+            error!("there is no car {id} in the catalogue");
+        }
         player.odometer = saved.map_or(0.0, |s| s.odometer_m);
-        let auto = app.world().resource::<Args>().autodrive;
+        let auto = args.autodrive;
         app.insert_resource(player)
             .insert_resource(Autodrive::new(auto))
             .insert_resource(Lanes(lanes))
@@ -64,14 +74,14 @@ impl Plugin for CarPlugin {
             .init_resource::<PlayerState>()
             .init_resource::<CockpitView>()
             .init_resource::<mirrors::MirrorQuality>()
-            .add_systems(Startup, model::spawn)
             .add_systems(FixedUpdate, drive)
             .add_systems(
                 Update,
                 (
                     switches,
                     autodrive::toggle,
-                    model::place,
+                    model::build,
+                    model::place.after(model::build),
                     cockpit::animate,
                     cockpit::view,
                     lights::glow,
@@ -91,7 +101,12 @@ pub struct PlayerState(pub PlayerObs);
 
 #[derive(Resource)]
 pub struct Player {
+    /// The car's place in the catalogue, the paint chosen from it, and its spec.
+    pub entry: &'static Entry,
+    pub paint: usize,
     pub spec: CarSpec,
+    /// Where the driver sits, once the model has said.
+    cabin: model::Cabin,
     pub car: Car,
     /// Telemetry before and after the last step, to draw between steps.
     pub before: Telemetry,
@@ -108,12 +123,17 @@ pub struct Player {
 }
 
 impl Player {
+    /// The catalogue's first car at rest in neutral at `pos`.
     pub fn new(pos: DVec3, yaw: f64) -> Self {
-        let spec = coupe90();
+        let entry = cars::first();
+        let spec = entry.spec();
         let car = Car::new(spec.clone(), pos, yaw);
         let now = car.telemetry();
         Self {
+            entry,
+            paint: 0,
             spec,
+            cabin: model::Cabin::default(),
             car,
             before: now,
             now,
@@ -123,6 +143,27 @@ impl Player {
             lost: 0.0,
             arrived: false,
         }
+    }
+
+    /// Swaps to the catalogue's car `id` in its `paint` (the first if there
+    /// is no such paint), where the car stands, if it is at rest. Returns
+    /// whether it did; the model follows and the choice is saved. This and
+    /// [`cars::catalogue`] are what a menu needs.
+    pub fn choose(&mut self, id: &str, paint: usize) -> bool {
+        let Some(entry) = cars::entry(id).filter(|_| self.at_rest()) else {
+            return false;
+        };
+        self.paint = if paint < entry.paints.len() { paint } else { 0 };
+        if entry.id != self.entry.id {
+            (self.entry, self.spec) = (entry, entry.spec());
+            self.place(self.now.pos, self.yaw());
+        }
+        true
+    }
+
+    /// Stopped, or as good as.
+    pub fn at_rest(&self) -> bool {
+        self.now.speed < 0.1
     }
 
     /// Puts the car at rest in neutral with its ground point at `pos`.
@@ -135,14 +176,16 @@ impl Player {
 
     /// The driver's eye in the car's frame: x right, y up, z back.
     pub fn eye(&self) -> DVec3 {
-        model::origin(&self.spec) + model::EYE.as_dvec3()
+        model::origin(&self.spec) + self.cabin.eye.as_dvec3()
     }
 
     /// The box the eye can move in, corners in the car's frame, at least 5 cm
     /// clear of the cabin: a view with its near plane at 5 cm or less never
     /// cuts into the trim.
     pub fn head_room(&self) -> [DVec3; 2] {
-        model::HEAD_ROOM.map(|c| model::origin(&self.spec) + c.as_dvec3())
+        self.cabin
+            .head_room
+            .map(|c| model::origin(&self.spec) + c.as_dvec3())
     }
 
     pub fn yaw(&self) -> f64 {

@@ -1,5 +1,6 @@
-//! The coupe's paint. The model gives the color; the finish is a rule here
-//! that holds for any color, and replaces the model's own.
+//! The car's paint. The catalogue gives the colors to choose from; the
+//! finish is a rule here that holds for any color, and replaces the model's
+//! own.
 //!
 //! The city's fill light lights the shade from every side at once, and a
 //! paint's reflection of it is the same white veil from every angle, which
@@ -9,6 +10,7 @@
 //! again with the sky's reflection, so it is a thin, smooth one: a glint of
 //! the sky where it lines up, not a sheen over the whole car.
 
+use super::Player;
 use bevy::{gltf::GltfMaterialName, prelude::*, world_serialization::WorldInstanceReady};
 
 /// The base coat: reflectance (0.5 is any plain dielectric; under 0.35 the
@@ -28,17 +30,24 @@ pub fn finish(paint: &mut StandardMaterial) {
     paint.clearcoat_perceptual_roughness = COAT_ROUGHNESS;
 }
 
-/// Finishes the model's paint, which every painted part shares.
+/// Paints the model in the player's chosen color, which every painted part
+/// shares, and finishes it.
 pub fn tag(
     ready: On<WorldInstanceReady>,
     children: Query<&Children>,
     surfaces: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    player: Res<Player>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let paint = children
         .iter_descendants(ready.entity)
         .find_map(|e| surfaces.get(e).ok().filter(|(name, _)| name.0 == "paint"));
     if let Some(mut paint) = paint.and_then(|(_, m)| materials.get_mut(&m.0)) {
+        let chosen = &player.entry.paints[player.paint].color;
+        match Srgba::hex(chosen) {
+            Ok(color) => paint.base_color = color.into(),
+            Err(err) => error!("the paint {chosen}: {err}"),
+        }
         finish(&mut paint);
     }
 }
