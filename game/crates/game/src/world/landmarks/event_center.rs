@@ -33,14 +33,15 @@ pub const EVENT_CENTER: Landmark = Landmark {
 /// Sand-coloured stucco, painted cooler than it is because the sun warms
 /// it toward cream.
 const SAND: Finish = Finish::Stucco(0xCDBB9C);
-/// The terracotta base and the wings' walls.
-const TERRA: Finish = Finish::Stucco(0xA8644A);
+/// The muted brick-salmon base and the wings' walls, pinker than they
+/// look because the sun here warms them toward orange.
+const TERRA: Finish = Finish::Stucco(0xA87F74);
 const TILE: Finish = Finish::Tile(0xB8603F);
 /// The arena's own walls, scored into panels.
 /// Their scored joints are wide, as stucco reveals are, to read along the
 /// paseo.
 const TERRA_PANELS: Finish = Finish::Panels {
-    rgb: 0xA8644A,
+    rgb: 0xA87F74,
     size: [3.0, 1.75],
     joint: 0.04,
     tone: 0.3,
@@ -57,7 +58,7 @@ const OPENING: Finish = Finish::Paint(0x3A3632, 0.9, 0.0);
 const BLUE: Finish = Finish::Paint(0x4F9BE0, 0.5, 0.0);
 const METAL: Finish = Finish::Paint(0x9A9C9A, 0.4, 0.6);
 /// The stair's terracotta treads.
-const STEPS: Finish = Finish::Paint(0xB06A50, 0.85, 0.0);
+const STEPS: Finish = Finish::Paint(0xB0877D, 0.85, 0.0);
 /// The medallion's green tile, the window frames, and the windows' glass
 /// onto the sport club's gym.
 const GREEN: Finish = Finish::Paint(0x4E8C6A, 0.4, 0.0);
