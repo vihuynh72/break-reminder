@@ -76,7 +76,7 @@ def a_pillar(M):
 def quarter_edge(ref, M):
     """Inside, a strip along the quarter window's leaning rear edge, as outside."""
     edge = [(0.4, shell.quarter_glass_rear(z), z) for z in (0.962 + i * 0.01 for i in range(29))]
-    return ribbon(ref, edge, (1, 0, 0), 0.036, M["headliner"], "quarter_edge_in", offset=-0.027)
+    return ribbon(ref, edge, (1, 0, 0), 0.08, M["headliner"], "quarter_edge_in", offset=-0.029)
 
 
 def side_trim(M):
