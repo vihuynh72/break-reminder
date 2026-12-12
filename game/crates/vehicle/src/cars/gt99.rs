@@ -102,14 +102,13 @@ pub fn spec() -> CarSpec {
             spool_up: 0.5,
             spool_down: 1.0,
         },
-        // About 1.3 times the measured peak, so the clutch bites softly enough
-        // at a hard launch for the boost to build.
-        clutch_torque: 540.0,
+        clutch_torque: 700.0,
         gearbox: GearboxSpec {
             ratios: vec![3.827, 2.360, 1.685, 1.312, 1.000, 0.793],
             reverse: 3.280,
             final_drive: 3.545,
-            efficiency: 0.86,
+            // The gears, the transfer to the front axle and three differentials.
+            efficiency: 0.82,
             shift_time: 0.24,
         },
         drive: Drive::All {
