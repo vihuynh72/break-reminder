@@ -67,9 +67,11 @@ public enum CarCatalogue {
     public static func load(game: URL?) -> [CarChoice] {
         guard let folder = game?.deletingLastPathComponent() else { return [] }
         // Inside the game's bundle beside its Contents/MacOS, or in the repo
-        // beside game/target/debug when developing.
+        // beside game/target/debug when developing. The path is worked out in
+        // the name, so it holds where a folder on the way up was never made.
         for assets in ["../Resources/assets", "../../../assets"] {
             let url = folder.appendingPathComponent(assets).appendingPathComponent("cars/cars.json")
+                .standardized
             if let data = try? Data(contentsOf: url) { return parse(data) }
         }
         return []
