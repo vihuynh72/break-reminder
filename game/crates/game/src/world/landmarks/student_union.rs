@@ -66,7 +66,7 @@ const GRID: f64 = 59.1;
 const WING_GROUND: f64 = 5.0;
 const RECESS: f64 = 0.6;
 const WING_TOP: f64 = 18.0;
-const PYLON_TOP: f64 = 19.8;
+const PYLON_TOP: f64 = 17.0;
 /// The Kump building: its glass ground floor, its roof and the atrium's.
 const KUMP_GROUND: f64 = 3.8;
 const KUMP_TOP: f64 = 9.5;
@@ -164,7 +164,10 @@ const EAST_WING: [[f64; 2]; 13] = [
     [37.6, 5.5],
 ];
 /// The pylon at the patio's east end.
-const PYLON: [[f64; 2]; 2] = [[-46.1, -41.1], [23.2, 28.2]];
+/// The pylon at the patio's east end, a slab 3.5 m wide and 1.2 m deep
+/// as the photographs show it, its face to the paseo, in the middle of the
+/// map's 5 m square.
+const PYLON: [[f64; 2]; 2] = [[-44.2, -43.0], [23.95, 27.45]];
 
 fn build(kit: &mut Kit) {
     wing(kit, &EAST_WING);
@@ -220,7 +223,7 @@ fn wing(kit: &mut Kit, outline: &[[f64; 2]]) {
     let n = glass.len();
     for k in 0..n {
         let side = [glass[k], glass[(k + 1) % n]];
-        mullions(&mut kit.fine, side, [0.0, WING_GROUND], 2.4, JOINT);
+        mullions(&mut kit.fine, side, [0.0, WING_GROUND], 3.2, JOINT);
     }
     bands(&mut kit.fine, &glass, [3.2, 3.32], 0.14, 0.0, JOINT);
     // A joint at every floor and between panels, and a coping.
@@ -306,15 +309,22 @@ fn canopy(kit: &mut Kit) {
     kit.body
         .extrude(&strip, CANOPY_AT, CANOPY_AT + FASCIA, CANOPY, CANOPY);
     let f = &mut kit.fine;
-    let [x, z] = g([-132.6 - CANOPY_DEEP - 0.02, 2.5]);
-    bold(
-        f,
-        [x, CANOPY_AT + 0.1, z],
-        GRID + 180.0,
-        "STUDENT UNION WEST",
-        0.58,
-        INK,
-    );
+    // On the fascia facing the paseo, and again on the one facing the
+    // patio and Paseo de San Carlos, as tall as the fascia allows.
+    for (at, facing) in [
+        ([-132.6 - CANOPY_DEEP - 0.02, 2.5], GRID + 180.0),
+        ([-124.0, 8.55 + CANOPY_DEEP + 0.02], GRID + 90.0),
+    ] {
+        let [x, z] = g(at);
+        bold(
+            f,
+            [x, CANOPY_AT + 0.06, z],
+            facing,
+            "STUDENT UNION WEST",
+            0.68,
+            INK,
+        );
+    }
     // Over the glass on the straight stretch east of the curve, clear of
     // the canopy, which would hide it from the patio.
     let [x, z] = g([-35.5, 18.61]);
