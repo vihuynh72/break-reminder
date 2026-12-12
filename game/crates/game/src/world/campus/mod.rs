@@ -64,6 +64,7 @@
 mod entrances;
 mod fences;
 mod gates;
+mod goals;
 mod ground;
 mod monuments;
 mod objects;
@@ -150,6 +151,7 @@ const PRECINCTS: &[Precinct] = &[
             ground::build,
             steps::build,
             fences::build,
+            goals::build,
             plants::build_south,
         ],
     },
@@ -297,6 +299,26 @@ impl<'a> Lot<'a> {
             }
         }
         lot
+    }
+
+    /// Hangs a panel of see-through mesh, chain link or a net, with four
+    /// corners, each a ground point and a height in world meters, its
+    /// diamonds counted along its first edge and across it.
+    pub fn net(&mut self, corners: [(DVec2, f64); 4]) {
+        if !matches!(self.want, Want::Meshes(_)) {
+            return;
+        }
+        const LINK: f64 = 0.05;
+        let at = corners.map(|(p, y)| DVec3::new(p.x, y, p.y));
+        let e1 = (at[1] - at[0]).normalize_or_zero();
+        let e2 = (at[3] - at[0] - e1 * (at[3] - at[0]).dot(e1)).normalize_or_zero();
+        let normal = e1.cross(e2).as_vec3();
+        let quad = at.map(|p| {
+            let d = p - at[0];
+            let uv = Vec2::new((d.dot(e1) / LINK) as f32, (d.dot(e2) / LINK) as f32);
+            self.mesh.vertex(p, normal, uv, Color::WHITE)
+        });
+        self.mesh.quad(quad);
     }
 
     /// The precinct whose layers are running.
