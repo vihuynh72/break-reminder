@@ -1,7 +1,7 @@
 //! The South Garage of San José State University, at San Salvador and 7th
 //! Streets: a broad concrete parking garage of open floors with a stair
-//! tower in precast panels at each corner, dressed as the West Garage's,
-//! and along 7th Street the offices of the campus
+//! tower in precast panels at each corner, its decks and towers dressed
+//! as the West Garage's, and along 7th Street the offices of the campus
 //! police and parking services, silver panels and glass over a tan base
 //! under a maroon roof edge.
 //!
@@ -15,7 +15,7 @@
 //! name sign or its stair towers was found: it carries no sign.
 
 use super::kit::{bearing, inset, Finish, Kit, Room};
-use super::west_garage::{entrance, stair_tower};
+use super::west_garage::{decks, entrance, stair_tower};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -69,6 +69,8 @@ const DOORS: Finish = Finish::Glass {
 fn build(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&OUTLINE, 0.0, 13.3, DECKS, ROOF);
+    decks(kit, &OUTLINE, [3.4, 3.05], 13.3);
+    let b = &mut kit.body;
     // The offices: a tan base, two floors of silver panels with bands of
     // glass, and a maroon roof edge overhanging them.
     b.extrude(&OFFICES, 0.0, 4.2, TAN, ROOF);
