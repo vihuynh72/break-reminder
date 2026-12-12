@@ -1,18 +1,19 @@
-//! What stands along a tile's streets: trees (see `trees`), parked cars
-//! (`parked`), street furniture (`furniture`), and light poles.
+//! What stands along a tile's streets: trees (see `trees`, which draws
+//! them by the square), parked cars (`parked`), street furniture
+//! (`furniture`), and light poles.
 //!
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
-//! ones an acorn lantern, both on a footing. Everything shares a few meshes
-//! and materials, so Bevy draws each kind as one instanced batch, and is
-//! placed a few hundred a frame so a tile never stalls the game. How far
-//! each kind is drawn, and in how much detail, follows the quality level
-//! (see [`Band`]), also when it changes.
+//! ones an acorn lantern, both on a footing. Everything but the trees
+//! shares a few meshes and materials, so Bevy draws each kind as one
+//! instanced batch, and is placed a few hundred a frame so a tile never
+//! stalls the game. How far each kind is drawn, and in how much detail,
+//! follows the quality level (see [`Band`]), also when it changes.
 
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::sky::Graphics;
-use super::trees::{self, paint_mesh, Plant, TreeKit};
+use super::trees::{self, paint_mesh, Grove, Plant};
 use super::{Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
@@ -25,7 +26,7 @@ use pitstop_map::tile::Tile;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-/// One drawn piece of a tree, pole or other prop, waiting to be placed.
+/// One drawn piece of a pole or other prop, waiting to be placed.
 pub type Part = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
@@ -35,18 +36,10 @@ pub type Part = (
 );
 
 /// What a prop's part is, for how far from the camera it is drawn at each
-/// quality level. Low draws trees in full only near the car and as a few
-/// cards beyond, parked cars as boxes from 25 m and none past 90 m, and
-/// furniture only near the car; Medium sits between; High draws every
-/// crown in full to 450 m.
+/// quality level. Low draws parked cars as boxes from 25 m and none past
+/// 90 m, and furniture only near the car; Medium sits between.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Band {
-    /// Trunks, conifers and palm heads.
-    Tree,
-    /// A broadleaf crown of leaf cards, by shape: fewer cards at Low.
-    Crown(u8),
-    /// The few cards that stand in for a crown further out.
-    FarCrown,
     /// A parked car's body and its glass, lamps and wheels.
     CarNear,
     /// The boxes that stand in for a parked car further out.
@@ -75,15 +68,6 @@ impl Band {
             use_aabb: false,
         };
         match self {
-            Band::Tree => shown(at([300.0, 450.0, 450.0]), at([50.0, 60.0, 60.0])),
-            Band::Crown(_) => shown(at([70.0, 160.0, 450.0]), at([15.0, 25.0, 60.0])),
-            Band::FarCrown if q == Quality::High => NEVER,
-            Band::FarCrown => between(
-                at([70.0, 160.0, 0.0]),
-                at([15.0, 25.0, 0.0]),
-                at([300.0, 450.0, 0.0]),
-                50.0,
-            ),
             Band::CarNear => shown(at([25.0, 40.0, 55.0]), at([7.0, 10.0, 10.0])),
             Band::CarFar => between(
                 at([25.0, 40.0, 55.0]),
@@ -98,19 +82,12 @@ impl Band {
     }
 }
 
-/// Never drawn.
-const NEVER: VisibilityRange = VisibilityRange {
-    start_margin: f32::MAX..f32::MAX,
-    end_margin: f32::MAX..f32::MAX,
-    use_aabb: false,
-};
-
 /// Parts placed a frame once the game is shown: a tile brings a thousand or
 /// more, which in one frame stall it for tens of milliseconds. Tiles load
-/// 1,000 m out and trees show within 450 m, so none is seen arriving.
+/// 1,000 m out and props show within 320 m, so none is seen arriving.
 const PER_FRAME: usize = 200;
 
-/// Trees and poles waiting to be placed.
+/// Parked cars, furniture and poles waiting to be placed.
 #[derive(Resource, Default)]
 pub struct Unplaced(VecDeque<Part>);
 
@@ -121,40 +98,26 @@ pub fn place_some(
     mut unplaced: ResMut<Unplaced>,
     tiles: Query<Entity>,
     graphics: Res<Graphics>,
-    trees: Option<Res<TreeKit>>,
 ) {
     let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
     let take = if shown { PER_FRAME } else { usize::MAX }.min(unplaced.0.len());
-    let q = graphics.0;
     let parts: Vec<_> = unplaced
         .0
         .drain(..take)
         .filter(|part| tiles.contains(part.4.parent()))
-        .map(|(mesh, material, transform, band, parent)| {
-            let mesh = match (band, &trees) {
-                (Band::Crown(k), Some(kit)) => Mesh3d(kit.crown(k, q)),
-                _ => mesh,
-            };
-            (mesh, material, transform, band, parent, band.range(q))
+        .map(|part| {
+            let range = part.3.range(graphics.0);
+            (part, range)
         })
         .collect();
     commands.spawn_batch(parts);
 }
 
-/// Draws the placed parts as the quality level says when it changes.
-pub fn follow_quality(
-    graphics: Res<Graphics>,
-    trees: Option<Res<TreeKit>>,
-    mut parts: Query<(&Band, &mut VisibilityRange, &mut Mesh3d)>,
-) {
-    if !graphics.is_changed() {
-        return;
-    }
-    let q = graphics.0;
-    for (&band, mut range, mut mesh) in &mut parts {
-        *range = band.range(q);
-        if let (Band::Crown(k), Some(kit)) = (band, &trees) {
-            mesh.0 = kit.crown(k, q);
+/// Draws the placed parts as far as the quality level says when it changes.
+pub fn follow_quality(graphics: Res<Graphics>, mut parts: Query<(&Band, &mut VisibilityRange)>) {
+    if graphics.is_changed() {
+        for (&band, mut range) in &mut parts {
+            *range = band.range(graphics.0);
         }
     }
 }
@@ -177,7 +140,8 @@ const WALK_LIGHT: f32 = 6.5;
 /// cars and street furniture in world meters.
 pub struct Props {
     corner: DVec3,
-    trees: Vec<Plant>,
+    /// The trees by the square they stand on, each with its far mesh.
+    groves: Vec<(Grove, Mesh)>,
     poles: Vec<(Vec3, f32)>,
     cars: Vec<Parked>,
     furniture: Vec<Placed>,
@@ -194,9 +158,7 @@ impl Props {
     ) -> Self {
         Self {
             corner,
-            trees: trees::standing(tile)
-                .map(|t| Plant::new(t, corner))
-                .collect(),
+            groves: trees::groves(trees::standing(tile).map(|t| Plant::new(t, corner))),
             poles: tile
                 .lights
                 .iter()
@@ -229,16 +191,13 @@ impl Props {
 
     fn place(self, world: &mut World, root: Entity, palette: &Shared) {
         let kit = Kit::get(world);
-        let trees = TreeKit::get(world);
+        trees::plant(world, root, self.groves);
         let arms: Vec<f32> = self
             .poles
             .iter()
             .map(|&(base, _)| arm_yaw(world, self.corner + base.as_dvec3()))
             .collect();
         let mut parts = Vec::new();
-        for tree in &self.trees {
-            tree.parts(&trees, root, &mut parts);
-        }
         let cars = CarKit::get(world);
         for car in &self.cars {
             let at = Transform::from_translation((car.pos - self.corner).as_vec3())
@@ -514,18 +473,31 @@ mod tests {
             })
             .collect();
         let none = RoadGraph::default();
-        let a = Props::new(&tile(trees.clone()), &none, &[], &[], DVec3::ZERO);
-        let b = Props::new(&tile(trees.clone()), &none, &[], &[], DVec3::ZERO);
+        let plants = |props: Props| -> Vec<Plant> {
+            let groves = props.groves.into_iter();
+            groves.flat_map(|(g, _)| g.plants).collect()
+        };
+        let a = plants(Props::new(
+            &tile(trees.clone()),
+            &none,
+            &[],
+            &[],
+            DVec3::ZERO,
+        ));
+        let b = plants(Props::new(
+            &tile(trees.clone()),
+            &none,
+            &[],
+            &[],
+            DVec3::ZERO,
+        ));
         // Palms one of two shapes, conifers as recorded, broadleaf trees in
         // three shapes.
-        let shapes: std::collections::HashSet<_> = a.trees.iter().map(|t| t.shape).collect();
+        let shapes: std::collections::HashSet<_> = a.iter().map(|t| t.shape).collect();
         assert_eq!(shapes.len(), 6, "{shapes:?}");
-        let heights: Vec<f32> = a.trees.iter().map(|t| t.height).collect();
+        let heights: Vec<f32> = a.iter().map(|t| t.height).collect();
         assert!(heights.iter().any(|&h| h < 9.7) && heights.iter().any(|&h| h > 10.3));
-        assert_eq!(
-            heights,
-            b.trees.iter().map(|t| t.height).collect::<Vec<_>>()
-        );
+        assert_eq!(heights, b.iter().map(|t| t.height).collect::<Vec<_>>());
     }
 
     #[test]
@@ -544,11 +516,9 @@ mod tests {
     }
 
     #[test]
-    fn lower_quality_draws_less_and_hands_crowns_on_without_a_gap() {
+    fn lower_quality_draws_less_and_hands_cars_on_without_a_gap() {
         let levels = [Quality::Low, Quality::Medium, Quality::High];
         let bands = [
-            Band::Tree,
-            Band::Crown(0),
             Band::CarNear,
             Band::CarFar,
             Band::Small,
@@ -562,22 +532,12 @@ mod tests {
                 "{band:?}"
             );
         }
-        // Each level's far crown and far car take over where the near ones
-        // fade, and High draws its crowns in full all the way.
-        for q in [Quality::Low, Quality::Medium] {
-            for (near, far) in [
-                (Band::Crown(0), Band::FarCrown),
-                (Band::CarNear, Band::CarFar),
-            ] {
-                assert_eq!(
-                    near.range(q).end_margin,
-                    far.range(q).start_margin,
-                    "{near:?}"
-                );
-            }
+        // Each level's far car takes over where the near one fades.
+        for q in levels {
+            assert_eq!(
+                Band::CarNear.range(q).end_margin,
+                Band::CarFar.range(q).start_margin
+            );
         }
-        assert!(Band::FarCrown.range(Quality::High) == NEVER);
-        let high = Band::Crown(0).range(Quality::High).end_margin.end;
-        assert_eq!(high, Band::Tree.range(Quality::High).end_margin.end);
     }
 }

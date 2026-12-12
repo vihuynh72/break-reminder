@@ -1,24 +1,32 @@
 //! Street trees as a driver sees them. A broadleaf crown is clusters of
 //! leaf cards round limbs from the trunk, lit as one rounded mass and
 //! letting light through; its leaf texture keeps its coverage with
-//! distance (see `foliage`). Below High quality, three crossed cards stand
-//! in for it further out, and at Low the near crown has fewer, larger
-//! cards (see `props::Band`). Trunks flare at the ground and carry bark.
-//! Palms come in the two shapes the city's streets are known for: tall thin
-//! fan palms with a small head of fans, trimmed or over a skirt of dead
-//! fronds, and stout feather palms with a full head of arching fronds.
-//! Every model is one shared mesh, so each kind draws as a batch.
+//! distance (see `foliage`). At Low the crown has fewer, larger cards.
+//! Trunks flare at the ground and carry bark. Palms come in the two shapes
+//! the city's streets are known for: tall thin fan palms with a small head
+//! of fans, trimmed or over a skirt of dead fronds, and stout feather palms
+//! with a full head of arching fronds.
+//!
+//! Trees are drawn by the square of ground they stand on (see [`Grove`]):
+//! each square's trees are one mesh of a few cards a tree, until the camera
+//! comes near and they are drawn one by one in full from shared meshes. So
+//! a tile of hundreds of trees costs a few dozen entities, and only the
+//! trees near the car cost two each.
 
 use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
-use super::props::{Band, Part};
 use super::roads::hash;
+use super::sky::Graphics;
+use crate::origin::OriginFocus;
 use bevy::{
+    camera::visibility::VisibilityRange,
     math::{DVec2, DVec3},
     prelude::*,
 };
 use pitstop_core::ipc::Quality;
 use pitstop_map::tile::{inside, Tile, Tree, TreeKind};
+use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 /// The city's records list a few trees far taller than any street tree,
 /// up to 585 m; they are drawn at this height, with crowns in proportion.
@@ -149,8 +157,8 @@ impl Plant {
         }
     }
 
-    /// The tree's parts: a trunk, and a crown near and far or a palm's head.
-    pub fn parts(&self, kit: &TreeKit, root: Entity, parts: &mut Vec<Part>) {
+    /// Where the tree's trunk and crown or head stand, and its shade.
+    fn pose(&self) -> Pose {
         let h = |salt: u64| hash(self.seed ^ salt) as f32;
         let lean = Quat::from_axis_angle(
             Vec3::new((h(1) * TAU).cos(), 0.0, (h(1) * TAU).sin()),
@@ -171,64 +179,221 @@ impl Plant {
                 crown_h * 0.5
             };
         let r = self.trunk();
+        let turn = lean * spin;
+        let head = |scale: f32| {
+            Transform::from_translation(self.base + lean * Vec3::Y * self.height)
+                .with_rotation(turn)
+                .with_scale(Vec3::splat(scale))
+        };
+        Pose {
+            trunk: Transform::from_translation(self.base)
+                .with_rotation(turn)
+                .with_scale(Vec3::new(2.0 * r, trunk_h, 2.0 * r)),
+            top: match self.shape {
+                Shape::FanPalm => head((self.crown / 4.0).clamp(0.75, 1.35)),
+                Shape::FeatherPalm => head((self.crown / 9.0).clamp(0.6, 1.3)),
+                _ => Transform::from_translation(
+                    self.base + lean * Vec3::Y * (self.height - crown_h),
+                )
+                .with_rotation(turn)
+                .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
+            },
+            tint: (h(4) * TINTS.len() as f32) as usize % TINTS.len(),
+            skirt: h(5) < 0.35,
+        }
+    }
+
+    /// The tree in full at quality `q`: its trunk, and its crown or head.
+    pub fn near(
+        &self,
+        kit: &TreeKit,
+        q: Quality,
+    ) -> [(Handle<Mesh>, Handle<StandardMaterial>, Transform); 2] {
+        let pose = self.pose();
         let (trunk, bark) = match self.shape {
             Shape::FanPalm => (&kit.fan_trunk, &kit.palm_bark),
             Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
             _ => (&kit.trunk, &kit.bark),
         };
-        let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform, band| {
-            (
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                transform,
-                band,
-                ChildOf(root),
-            )
+        let palm = &kit.palm_leaves[pose.tint % PALM_TINTS.len()];
+        let (top, leaves) = match self.shape {
+            Shape::FanPalm => (kit.fan[usize::from(pose.skirt)].clone(), palm),
+            Shape::FeatherPalm => (kit.feather.clone(), palm),
+            Shape::Conifer => (kit.cones.clone(), &kit.conifer),
+            shape => (kit.crown(shape, q), &kit.leaves[pose.tint]),
         };
-        parts.push(part(
-            trunk,
-            bark,
-            Transform::from_translation(self.base)
-                .with_rotation(lean * spin)
-                .with_scale(Vec3::new(2.0 * r, trunk_h, 2.0 * r)),
-            Band::Tree,
-        ));
-        let tint = (h(4) * TINTS.len() as f32) as usize % TINTS.len();
-        if self.shape.is_palm() {
-            let (head, scale) = match self.shape {
-                Shape::FanPalm => (
-                    &kit.fan[usize::from(h(5) < 0.35)],
-                    (self.crown / 4.0).clamp(0.75, 1.35),
-                ),
-                _ => (&kit.feather, (self.crown / 9.0).clamp(0.6, 1.3)),
+        [
+            (trunk.clone(), bark.clone(), pose.trunk),
+            (top, leaves.clone(), pose.top),
+        ]
+    }
+
+    /// The tree as a few cards, as it is seen from further than its leaves
+    /// can be told apart, added to `b`.
+    fn far(&self, b: &mut Build) {
+        let forms = forms();
+        let pose = self.pose();
+        let palm = linear(PALM_TINTS[pose.tint % PALM_TINTS.len()]);
+        let (stem, top, tint) = match self.shape {
+            Shape::FanPalm => (PALM_STEM, &forms.fan[usize::from(pose.skirt)], palm),
+            Shape::FeatherPalm => (PALM_STEM, &forms.feather, palm),
+            Shape::Conifer => ((1.0, 1.0, 1.0), &forms.cone, linear(CONIFER)),
+            _ => ((1.0, 1.0, 1.0), &forms.crown, linear(TINTS[pose.tint])),
+        };
+        b.add(&forms.stem, pose.trunk, linear(stem));
+        b.add(top, pose.top, tint);
+    }
+}
+
+/// Where a tree's parts stand, the same near and far.
+struct Pose {
+    /// Scales a trunk one meter wide and tall.
+    trunk: Transform,
+    /// Scales a crown's unit box, or places a palm's head.
+    top: Transform,
+    /// Which of the greens its leaves are.
+    tint: usize,
+    /// Whether a fan palm keeps its skirt of dead fronds.
+    skirt: bool,
+}
+
+/// Trees are drawn by the square of ground they stand on, this wide, m.
+const CELL: f32 = 64.0;
+
+/// How near the camera the edge of a square comes before its trees are
+/// drawn in full, by quality, and how much further it must go again before
+/// they are drawn as cards.
+fn near(q: Quality) -> f32 {
+    match q {
+        Quality::Low => 50.0,
+        Quality::Medium => 120.0,
+        Quality::High => 400.0,
+    }
+}
+const LEAVE: f32 = 15.0;
+
+/// How far a square's cards are drawn, to its middle, fading out over the
+/// last stretch.
+fn far_range(q: Quality) -> VisibilityRange {
+    let (end, fade) = match q {
+        Quality::Low => (300.0, 50.0),
+        Quality::Medium => (450.0, 60.0),
+        Quality::High => (600.0, 60.0),
+    };
+    VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: end - fade..end,
+        use_aabb: true,
+    }
+}
+
+/// The trees standing on one square of ground, drawn as one mesh of cards
+/// (on the same entity) until the camera comes near; then each in full,
+/// as the parts in `near`.
+#[derive(Component)]
+pub struct Grove {
+    pub plants: Vec<Plant>,
+    /// The square's middle, in the frame the plants stand in.
+    middle: Vec3,
+    near: Vec<Entity>,
+}
+
+/// Sorts `plants` by the square they stand on, each square with its mesh
+/// of cards. Meant for a tile's worker thread.
+pub fn groves(plants: impl IntoIterator<Item = Plant>) -> Vec<(Grove, Mesh)> {
+    let mut squares: BTreeMap<(i32, i32), Vec<Plant>> = BTreeMap::new();
+    for plant in plants {
+        let at = (plant.base / CELL).floor();
+        squares
+            .entry((at.x as i32, at.z as i32))
+            .or_default()
+            .push(plant);
+    }
+    squares
+        .into_iter()
+        .map(|((x, z), plants)| {
+            let mut cards = Build::default();
+            for plant in &plants {
+                plant.far(&mut cards);
+            }
+            let middle = Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * CELL;
+            let grove = Grove {
+                plants,
+                middle,
+                near: Vec::new(),
             };
-            parts.push(part(
-                head,
-                &kit.palm_leaves[tint % 2],
-                Transform::from_translation(self.base + lean * Vec3::Y * self.height)
-                    .with_rotation(lean * spin)
-                    .with_scale(Vec3::splat(scale)),
-                Band::Tree,
-            ));
-            return;
-        }
-        let crown =
-            Transform::from_translation(self.base + lean * Vec3::Y * (self.height - crown_h))
-                .with_rotation(lean * spin)
-                .with_scale(Vec3::new(self.crown, crown_h, self.crown));
-        if self.shape == Shape::Conifer {
-            parts.push(part(&kit.cones, &kit.conifer, crown, Band::Tree));
-            return;
-        }
-        let k = self.shape as u8;
-        let leaves = &kit.leaves[tint];
-        parts.push(part(
-            &kit.cards[0][k as usize],
-            leaves,
-            crown,
-            Band::Crown(k),
+            (grove, cards.mesh())
+        })
+        .collect()
+}
+
+/// Places `groves` under `root`, the frame their plants stand in.
+pub fn plant(world: &mut World, root: Entity, groves: Vec<(Grove, Mesh)>) {
+    let kit = TreeKit::get(world);
+    let range = far_range(world.resource::<Graphics>().0);
+    for (grove, cards) in groves {
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(cards);
+        world.spawn((
+            Mesh3d(mesh),
+            // White: each tree's green is in its cards' colors.
+            MeshMaterial3d(kit.leaves[0].clone()),
+            Transform::default(),
+            range.clone(),
+            grove,
+            ChildOf(root),
         ));
-        parts.push(part(&kit.far, leaves, crown, Band::FarCrown));
+    }
+}
+
+/// Draws in full the trees of squares the camera has come near, a few
+/// squares a frame, and as cards again those it has left; when the
+/// quality changes, redraws them all.
+pub fn follow_camera(
+    mut commands: Commands,
+    camera: Option<Single<&GlobalTransform, With<OriginFocus>>>,
+    graphics: Res<Graphics>,
+    kit: Option<Res<TreeKit>>,
+    roots: Query<&GlobalTransform, Without<OriginFocus>>,
+    mut groves: Query<(&mut Grove, &ChildOf, &mut Visibility, &mut VisibilityRange)>,
+) {
+    let (Some(camera), Some(kit)) = (camera, kit) else {
+        return;
+    };
+    let q = graphics.0;
+    let eye = camera.translation();
+    let mut budget = 16;
+    for (mut grove, parent, mut cards, mut range) in &mut groves {
+        let drawn = !grove.near.is_empty();
+        if graphics.is_changed() {
+            *range = far_range(q);
+        }
+        let Ok(root) = roots.get(parent.parent()) else {
+            continue;
+        };
+        let middle = root.transform_point(grove.middle);
+        let off = Vec2::new(middle.x - eye.x, middle.z - eye.z).abs() - CELL / 2.0;
+        let gap = off.max(Vec2::ZERO).length();
+        let leave = gap > near(q) + LEAVE;
+        if drawn && (leave || graphics.is_changed()) {
+            for part in grove.near.drain(..) {
+                commands.entity(part).despawn();
+            }
+            *cards = Visibility::Inherited;
+        }
+        if grove.near.is_empty() && gap < near(q) && budget > 0 {
+            budget -= 1;
+            let parts: Vec<Entity> = grove
+                .plants
+                .iter()
+                .flat_map(|plant| plant.near(&kit, q))
+                .map(|(mesh, material, transform)| {
+                    let part = (Mesh3d(mesh), MeshMaterial3d(material), transform);
+                    commands.spawn((part, ChildOf(parent.parent()))).id()
+                })
+                .collect();
+            grove.near = parts;
+            *cards = Visibility::Hidden;
+        }
     }
 }
 
@@ -240,8 +405,6 @@ pub struct TreeKit {
     feather_trunk: Handle<Mesh>,
     /// Leaf-card crowns, full and with fewer cards, by broadleaf shape.
     cards: [[Handle<Mesh>; 3]; 2],
-    /// The few crossed cards that stand in for a crown further out.
-    far: Handle<Mesh>,
     cones: Handle<Mesh>,
     /// A fan palm's head with and without its skirt of dead fronds.
     fan: [Handle<Mesh>; 2],
@@ -261,6 +424,17 @@ const TINTS: [(f32, f32, f32); 4] = [
     (1.08, 1.0, 0.78),
     (0.82, 0.9, 0.92),
 ];
+const PALM_TINTS: [(f32, f32, f32); 2] = [(1.0, 1.0, 1.0), (0.92, 0.98, 0.86)];
+/// A conifer's darker needles, and a palm trunk's greyer bark, from far
+/// off, as multipliers of the leaf and limb pictures.
+const CONIFER: (f32, f32, f32) = (0.8, 0.85, 1.3);
+const PALM_STEM: (f32, f32, f32) = (0.95, 0.92, 0.88);
+
+/// An sRGB multiplier as a vertex color multiplier.
+fn linear((r, g, b): (f32, f32, f32)) -> Vec3 {
+    let c = Color::srgb(r, g, b).to_linear();
+    Vec3::new(c.red, c.green, c.blue)
+}
 
 impl TreeKit {
     pub fn get(world: &mut World) -> TreeKit {
@@ -275,7 +449,6 @@ impl TreeKit {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let broadleaf = [Shape::Round, Shape::Upright, Shape::Spreading];
         let cards = [FULL, LIGHT].map(|cards| broadleaf.map(|s| meshes.add(card_crown(s, cards))));
-        let far = meshes.add(far_crown());
         let cones = meshes.add(conifer());
         let bole = meshes.add(trunk(
             &[
@@ -319,7 +492,7 @@ impl TreeKit {
             })
         };
         let greens = TINTS.map(&mut leaves);
-        let palm_leaves = [(1.0, 1.0, 1.0), (0.92, 0.98, 0.86)].map(&mut leaves);
+        let palm_leaves = PALM_TINTS.map(&mut leaves);
         let mut matte = |color: Color, texture: Option<Handle<Image>>| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -334,7 +507,6 @@ impl TreeKit {
             fan_trunk,
             feather_trunk,
             cards,
-            far,
             cones,
             fan,
             feather,
@@ -348,10 +520,10 @@ impl TreeKit {
         kit
     }
 
-    /// The leaf-card crown of broadleaf shape `k` drawn at quality `q`.
-    pub fn crown(&self, k: u8, q: Quality) -> Handle<Mesh> {
+    /// The leaf-card crown of a broadleaf `shape` drawn at quality `q`.
+    fn crown(&self, shape: Shape, q: Quality) -> Handle<Mesh> {
         let light = usize::from(q == Quality::Low);
-        self.cards[light][usize::from(k)].clone()
+        self.cards[light][shape as usize].clone()
     }
 }
 
@@ -440,6 +612,22 @@ impl Build {
                 self.indices.extend([a, b, a + 1, a + 1, b, b + 1]);
             }
         }
+    }
+
+    /// Adds `form` moved by `at`, its colors times `rgb`.
+    fn add(&mut self, form: &Build, at: Transform, rgb: Vec3) {
+        let first = self.positions.len() as u32;
+        let moved = |p: &[f32; 3]| at.transform_point(Vec3::from(*p)).to_array();
+        let turned = |n: &[f32; 3]| (at.rotation * Vec3::from(*n)).to_array();
+        self.positions.extend(form.positions.iter().map(moved));
+        self.normals.extend(form.normals.iter().map(turned));
+        self.uvs.extend_from_slice(&form.uvs);
+        self.colors.extend(
+            form.colors
+                .iter()
+                .map(|c| [c[0] * rgb.x, c[1] * rgb.y, c[2] * rgb.z, c[3]]),
+        );
+        self.indices.extend(form.indices.iter().map(|i| i + first));
     }
 
     fn mesh(self) -> Mesh {
@@ -552,10 +740,145 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     b.mesh()
 }
 
+/// Each kind of tree as it is seen from far off, in the frame its near
+/// model is placed in: a few cards from the leaf picture.
+struct Forms {
+    stem: Build,
+    crown: Build,
+    cone: Build,
+    /// A fan palm's head without and with its skirt of dead fronds.
+    fan: [Build; 2],
+    feather: Build,
+}
+
+fn forms() -> &'static Forms {
+    static FORMS: OnceLock<Forms> = OnceLock::new();
+    FORMS.get_or_init(|| Forms {
+        stem: far_stem(),
+        crown: far_crown(),
+        cone: far_cone(),
+        fan: [false, true].map(far_fan),
+        feather: far_feather(),
+    })
+}
+
+/// A trunk one meter wide and tall from far off: two crossed cards of bark.
+fn far_stem() -> Build {
+    let mut b = Build::default();
+    for (side, facing) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
+        let side = side * 0.45;
+        b.quad(
+            [-side, side, side + Vec3::Y, Vec3::Y - side],
+            LIMB,
+            |p| p.with_y(0.0) + facing * 0.5,
+            |p| 0.7 + 0.2 * p.y,
+        );
+    }
+    b
+}
+
+/// A conifer from far off: two crossed cards narrowing to its tip.
+fn far_cone() -> Build {
+    let middle = Vec3::Y * 0.45;
+    let mut b = Build::default();
+    for side in [Vec3::X * 0.5, Vec3::Z * 0.5] {
+        let (foot, tip) = (Vec3::Y * 0.03, Vec3::Y * 1.0);
+        b.quad(
+            [
+                foot - side,
+                foot + side,
+                tip + side * 0.06,
+                tip - side * 0.06,
+            ],
+            CLUSTERS[0],
+            |p| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.3,
+            |p| 0.55 + 0.4 * p.y,
+        );
+    }
+    b
+}
+
+/// A fan palm's head from far off: a ring of fans on the near head's
+/// stalks, rising and hanging, over its skirt if it keeps one.
+fn far_fan(skirt: bool) -> Build {
+    let middle = Vec3::Y * 0.2;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.4;
+    let shade = |p: Vec3| 0.7 + 0.3 * ((p.y + 1.5) / 3.0).clamp(0.0, 1.0);
+    let mut b = Build::default();
+    if skirt {
+        for k in 0..5 {
+            let a = k as f32 / 5.0 * TAU;
+            let out = Vec3::new(a.cos(), 0.0, a.sin());
+            let side = Vec3::new(-out.z, 0.0, out.x) * 0.55;
+            let (top, bottom) = (out * 0.2 - Vec3::Y * 0.2, out * 0.32 - Vec3::Y * 1.9);
+            let n = |_: Vec3| out + Vec3::Y * 0.2;
+            b.quad(
+                [bottom - side, bottom + side, top + side, top - side],
+                DEAD,
+                n,
+                |_| 0.7,
+            );
+        }
+    }
+    let n = 9;
+    for k in 0..n {
+        let t = k as f32 / (n - 1) as f32;
+        let a = k as f32 * 2.4;
+        let rise = (60.0 - 95.0 * t).to_radians();
+        let dir = Vec3::new(a.cos() * rise.cos(), rise.sin(), a.sin() * rise.cos());
+        let tip = Vec3::Y * 0.15 + dir * 1.1;
+        let ahead = (dir - Vec3::Y * 0.35).normalize();
+        let side = ahead.cross(Vec3::Y).normalize_or(Vec3::X) * 0.9;
+        let end = tip + ahead * 1.7;
+        b.quad(
+            [tip - side, tip + side, end + side, end - side],
+            FAN,
+            normal,
+            shade,
+        );
+    }
+    b
+}
+
+/// A feather palm's head from far off: a ring of fronds arching out and
+/// down, each two cards.
+fn far_feather() -> Build {
+    let middle = Vec3::Y * 0.8;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.5;
+    let shade = |p: Vec3| 0.65 + 0.35 * ((p.y + 2.0) / 4.0).clamp(0.0, 1.0);
+    let mut b = Build::default();
+    for k in 0..14 {
+        let a = k as f32 / 14.0 * TAU;
+        let flat = Vec3::new(a.cos(), 0.0, a.sin());
+        let side = flat.cross(Vec3::Y) * 0.8;
+        let (rise, length) = if k % 2 == 0 { (0.75, 4.2) } else { (0.2, 4.6) };
+        let at = |t: f32| {
+            Vec3::Y * 0.55 + flat * (0.3 + length * t) + Vec3::Y * (length * t * rise - 2.0 * t * t)
+        };
+        for (t0, t1) in [(0.0, 0.5), (0.5, 1.0)] {
+            let (p0, p1) = (at(t0), at(t1));
+            let (w0, w1) = (0.5 + t0, 0.5 + t1.min(0.8));
+            let region = FROND.band(1.0 - t1, 1.0 - t0);
+            b.quad(
+                [
+                    p0 - side * w0,
+                    p0 + side * w0,
+                    p1 + side * w1,
+                    p1 - side * w1,
+                ],
+                region,
+                normal,
+                shade,
+            );
+        }
+    }
+    b
+}
+
 /// What a broadleaf crown is from further than its clusters can be told
 /// apart: three upright cards crossing at its middle and one across it,
 /// lit as one mass like the near crown.
-fn far_crown() -> Mesh {
+fn far_crown() -> Build {
     let middle = Vec3::new(0.0, 0.55, 0.0);
     let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.3;
     let shade = |p: Vec3| 0.6 + 0.35 * p.y;
@@ -579,7 +902,7 @@ fn far_crown() -> Mesh {
         normal,
         shade,
     );
-    b.mesh()
+    b
 }
 
 /// Three stacked cones.
@@ -847,5 +1170,65 @@ mod tests {
         );
         let (lo, hi) = span(&feather_palm());
         assert!((7.0..11.0).contains(&(hi.x - lo.x)), "{lo} {hi}");
+        // Each far form fills about the box its near model does.
+        let forms = forms();
+        let far = |form: &Build| {
+            let mut b = Build::default();
+            b.add(form, Transform::IDENTITY, Vec3::ONE);
+            span(&b.mesh())
+        };
+        for form in [&forms.stem, &forms.crown, &forms.cone] {
+            let (lo, hi) = far(form);
+            assert!(lo.y > -0.05 && hi.y < 1.1 && hi.x - lo.x > 0.8, "{lo} {hi}");
+        }
+        let (lo, hi) = far(&forms.fan[1]);
+        assert!(
+            (3.0..6.0).contains(&(hi.x - lo.x)) && lo.y < -1.5,
+            "{lo} {hi}"
+        );
+        let (lo, hi) = far(&forms.feather);
+        assert!((7.0..11.0).contains(&(hi.x - lo.x)), "{lo} {hi}");
+    }
+
+    #[test]
+    fn a_tile_of_trees_is_a_few_dozen_squares_of_cards() {
+        let kinds = [TreeKind::Broadleaf, TreeKind::Palm, TreeKind::Conifer];
+        let plants: Vec<Plant> = (0..500u32)
+            .map(|k| {
+                let at = DVec3::new(f64::from(k * 37 % 512), 0.0, f64::from(k * 91 % 509));
+                let tree = Tree {
+                    pos: at,
+                    ..tree(8.0 + (k % 4) as f32 * 3.0, 5.0, kinds[k as usize % 7 / 3])
+                };
+                Plant::new(&tree, DVec3::ZERO)
+            })
+            .collect();
+        let groves = groves(plants);
+        assert!(groves.len() <= 64, "{}", groves.len());
+        let mut count = 0;
+        let mut vertices = 0;
+        for (grove, cards) in &groves {
+            count += grove.plants.len();
+            vertices += cards.count_vertices();
+            for plant in &grove.plants {
+                let off = (plant.base - grove.middle).abs();
+                assert!(off.x <= CELL / 2.0 && off.z <= CELL / 2.0);
+            }
+        }
+        assert_eq!(count, 500);
+        assert!(vertices < 500 * 100, "{vertices} vertices");
+    }
+
+    #[test]
+    fn trees_are_drawn_in_full_well_before_their_cards_fade() {
+        let levels = [Quality::Low, Quality::Medium, Quality::High];
+        for q in levels {
+            // The furthest tree of a square drawn in full, against where
+            // the cards of a square start to fade, measured to its middle.
+            let furthest = near(q) + LEAVE + CELL * std::f32::consts::SQRT_2;
+            assert!(furthest < far_range(q).end_margin.start, "{q:?}");
+        }
+        let ends = levels.map(|q| (near(q), far_range(q).end_margin.end));
+        assert!(ends.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
     }
 }
