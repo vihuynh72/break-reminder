@@ -287,6 +287,7 @@ pub const TREES: &[Plant] = &[
     Plant(Broadleaf, [606.4, 5.4], 9.0, 8.2),
     Plant(Broadleaf, [606.8, 161.2], 12.4, 3.6),
     Plant(Broadleaf, [606.9, -155.9], 4.6, 6.0),
+    Plant(Broadleaf, [607.2, -50.4], 5.3, 5.5),
     Plant(Broadleaf, [607.6, -165.0], 8.6, 7.1),
     Plant(Cypress, [608.8, -4.7], 13.5, 3.0),
     Plant(Broadleaf, [609.0, 58.1], 23.0, 8.3),

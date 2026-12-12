@@ -561,9 +561,11 @@ def main():
         if placed is None or not osm.inside(placed, ring) or osm.near(placed, ring, 0.5):
             dropped += 1
             continue
-        # Moved out from a wall it stands in or against, as off a path.
+        # Moved out from a wall it stands in or against, as off a path; one
+        # squeezed between a wall and a walk may stand 0.3 m from the walk.
         cleared = walls.place(placed, t["crown"] / 2 if k in ("Broadleaf", "Conifer", "Pepper") else 1.0)
-        if (cleared is None or paths.clear(cleared)[0] > 0 or not osm.inside(cleared, ring)
+        squeezed = paths.MARGIN - 0.3 if cleared != placed else 0.0
+        if (cleared is None or paths.clear(cleared)[0] > squeezed or not osm.inside(cleared, ring)
                 or osm.near(cleared, ring, 0.5)):
             print(f"by a wall: {k} at ({placed[0]:.1f}, {placed[1]:.1f}), {t['height']:.1f} m", file=sys.stderr)
             walled += 1
