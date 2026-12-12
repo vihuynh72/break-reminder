@@ -29,7 +29,10 @@ use bevy::{
     },
     prelude::*,
     render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        render_resource::{
+            Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+            TextureViewDimension,
+        },
         view::{Msaa, Tonemapping},
     },
 };
@@ -135,6 +138,46 @@ pub fn setup(
         ),
         ..default()
     }));
+    commands.insert_resource(SkyLight(sky_light_maps(&mut images)));
+}
+
+/// The light from the sky, shared by every camera that shows the sky from
+/// its first frame. The main camera's sky fills its maps while it forms.
+/// A camera that drew a frame without it would have its meshes' pipelines
+/// made again for that frame alone, which on a first start costs seconds.
+#[derive(Resource)]
+pub struct SkyLight(EnvironmentMapLight);
+
+/// Empty maps for the sky's light, made as the engine makes them for a
+/// light worked out from a sky of [`SKY_MAP`] pixels a side.
+fn sky_light_maps(images: &mut Assets<Image>) -> EnvironmentMapLight {
+    let mut cube = |side: u32, mips: u32| {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 6,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::all(),
+        );
+        image.texture_descriptor.usage =
+            TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
+        image.texture_descriptor.mip_level_count = mips;
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
+            mip_level_count: Some(mips),
+            ..default()
+        });
+        images.add(image)
+    };
+    EnvironmentMapLight {
+        diffuse_map: cube(32, 1),
+        specular_map: cube(SKY_MAP, SKY_MAP.ilog2() + 1),
+        intensity: SKY_LIGHT,
+        ..default()
+    }
 }
 
 /// A column weighting the rows of the view the exposure is metered on: the
@@ -193,10 +236,9 @@ pub fn view() -> impl Bundle {
     )
 }
 
-/// The light from the sky once it has formed, for every camera that shows
-/// the sky.
+/// The sky's light has formed and is kept.
 #[derive(Resource)]
-pub struct KeptSky(EnvironmentMapLight);
+pub struct KeptSky;
 
 /// Frames the main camera has worked the sky's light out for since the
 /// world loaded.
@@ -210,44 +252,38 @@ const FORMING: u32 = 30;
 /// paint takes most of its color in the shade from this, so stronger turns
 /// red cars pink.
 const SKY_LIGHT: f32 = 0.45;
+/// Pixels a side of the sky the main camera works its light out from.
+const SKY_MAP: u32 = 128;
 
-/// Keeps the main camera's light from the sky once it has formed, and lends
-/// it to the other cameras that show the sky, such as the mirrors'. The sky
+/// Keeps the main camera's light from the sky once it has formed. The sky
 /// does not change while the sun stands still, and working its light out
-/// each frame costs more than any other effect. Removing the generator takes
-/// the light with it, so the kept light goes back on the frame after.
-#[allow(clippy::type_complexity)]
-pub fn keep_sky_light(
-    mut commands: Commands,
-    kept: Option<Res<KeptSky>>,
-    mut forming: Query<(Entity, &mut Forming, Option<&EnvironmentMapLight>)>,
-    bare: Query<
-        Entity,
-        (
-            With<AtmosphereSettings>,
-            Without<EnvironmentMapLight>,
-            Without<AtmosphereEnvironmentMapLight>,
-        ),
-    >,
-) {
-    let loaded = crate::ipc::DRAWN.load(std::sync::atomic::Ordering::Relaxed);
-    for (camera, mut frames, light) in &mut forming {
-        let Some(light) = light.filter(|_| loaded) else {
-            continue;
-        };
+/// each frame costs more than any other effect.
+pub fn keep_sky_light(mut commands: Commands, mut forming: Query<(Entity, &mut Forming)>) {
+    if !crate::ipc::DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    for (camera, mut frames) in &mut forming {
         frames.0 += 1;
         if frames.0 >= FORMING {
-            commands.insert_resource(KeptSky(light.clone()));
+            commands.insert_resource(KeptSky);
             commands
                 .entity(camera)
                 .remove::<(AtmosphereEnvironmentMapLight, Forming)>()
                 .insert(kept_sky_tables());
         }
     }
-    if let Some(kept) = kept {
-        for camera in &bare {
-            commands.entity(camera).insert(kept.0.clone());
-        }
+}
+
+/// Gives the sky's light to every camera that shows the sky and lacks it:
+/// each new one, and the main one again in the frame its sky's generator
+/// goes, which takes the light with it.
+pub fn lend_sky_light(
+    mut commands: Commands,
+    light: Res<SkyLight>,
+    bare: Query<Entity, (With<AtmosphereSettings>, Without<EnvironmentMapLight>)>,
+) {
+    for camera in &bare {
+        commands.entity(camera).insert(light.0.clone());
     }
 }
 
@@ -309,13 +345,14 @@ pub fn settings(mut received: MessageReader<Received>, mut graphics: ResMut<Grap
 
 /// Sets the shadows, the mirrors and the main camera's effects for the
 /// quality level, when it changes or a camera arrives. Every camera that
-/// shows the sky follows the scene's brightness; the main one works out the
-/// sky's light.
+/// shows the sky follows the scene's brightness and is lit by the sky's
+/// light; the main one works the light out.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     mut commands: Commands,
     graphics: Res<Graphics>,
     metering: Res<Metering>,
+    light: Res<SkyLight>,
     main: Query<Entity, (With<AtmosphereSettings>, With<OriginFocus>)>,
     added: Query<(Entity, Has<OriginFocus>), Added<AtmosphereSettings>>,
     sun: Single<Entity, With<Sun>>,
@@ -345,11 +382,13 @@ pub fn apply(
     });
     for (camera, is_main) in &added {
         let mut camera = commands.entity(camera);
-        camera.insert(metering.0.clone());
+        camera.insert((metering.0.clone(), light.0.clone()));
         if is_main {
+            // Its sky fills the shared maps the camera already has.
             camera.insert((
                 AtmosphereEnvironmentMapLight {
                     intensity: SKY_LIGHT,
+                    size: UVec2::splat(SKY_MAP),
                     ..default()
                 },
                 Forming(0),
