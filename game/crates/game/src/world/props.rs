@@ -13,7 +13,8 @@ use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::sky::Graphics;
-use super::trees::{self, paint_mesh, Grove};
+pub(crate) use super::trees::Grove;
+use super::trees::{self, paint_mesh};
 use super::{Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,

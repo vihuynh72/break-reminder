@@ -335,6 +335,10 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
 }
 
+/// The entity a tile's meshes and props hang from.
+#[derive(Component)]
+pub struct TileRoot;
+
 /// Spawns a built tile under one root entity placed at its corner.
 fn spawn(
     commands: &mut Commands,
@@ -345,6 +349,7 @@ fn spawn(
 ) -> Entity {
     let root = commands
         .spawn((
+            TileRoot,
             WorldPos(corner(id)),
             Transform::default(),
             Visibility::default(),
