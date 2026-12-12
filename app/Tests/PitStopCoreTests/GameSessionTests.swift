@@ -174,6 +174,83 @@ final class GameSessionTests: XCTestCase {
         wait(for: [failed], timeout: 1)
     }
 
+    func testWarmUpRunsOutOfSightAndReportsItsExit() throws {
+        let received = folder.appendingPathComponent("received")
+        let session = GameSession(executable: try stub("""
+            echo "$@" > '\(received.path)'
+            echo '{"type":"loading","done":0.5}'
+            echo '{"type":"ready"}'
+            exit 3
+            """))
+        session.onEvent = { XCTFail("\($0) from the warm-up") }
+        session.onProgress = { XCTFail("progress \($0) from the warm-up") }
+        let ended = expectation(description: "ended")
+        session.warm(quality: .low) {
+            XCTAssertEqual($0, 3)
+            ended.fulfill()
+        }
+        wait(for: [ended], timeout: 5)
+        XCTAssertEqual(try String(contentsOf: received, encoding: .utf8), "--warm --quality low\n")
+    }
+
+    /// The stand-in warms until its standard input closes, as the game does.
+    func testABreakEndsTheWarmUpBeforeStartingTheGame() throws {
+        let log = folder.appendingPathComponent("log")
+        let session = GameSession(executable: try stub("""
+            if [ "$1" = --warm ]; then
+                echo '{"type":"loading","done":0.1}'
+                cat > /dev/null
+                echo warm-up ended >> '\(log.path)'
+                exit 0
+            fi
+            echo game started >> '\(log.path)'
+            echo '{"type":"ready"}'
+            read line
+            echo '{"type":"parked","reason":"player"}'
+            """), readyTimeout: 10, warmUpLimit: 10)
+        let warmed = expectation(description: "warm-up ended")
+        session.warm(quality: .low) {
+            XCTAssertEqual($0, 0)
+            warmed.fulfill()
+        }
+        let parked = expectation(description: "parked")
+        session.onEvent = { if $0 == .parked(reason: .player) { parked.fulfill() } }
+        session.onFailure = { XCTFail("failure reported") }
+        session.preload()
+        session.show(mode: .break, breakSeconds: 300, graceSeconds: 300)
+        wait(for: [warmed, parked], timeout: 10)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "warm-up ended\ngame started\n")
+    }
+
+    func testAWarmUpThatDoesNotEndIsStopped() throws {
+        let session = GameSession(executable: try stub("""
+            [ "$1" = --warm ] && exec sleep 30
+            echo '{"type":"ready"}'
+            read line
+            echo '{"type":"parked","reason":"player"}'
+            """), readyTimeout: 5, warmUpLimit: 0.2)
+        let stopped = expectation(description: "warm-up stopped")
+        session.warm(quality: .low) {
+            XCTAssertEqual($0, SIGKILL)
+            stopped.fulfill()
+        }
+        let parked = expectation(description: "parked")
+        session.onEvent = { if $0 == .parked(reason: .player) { parked.fulfill() } }
+        session.show(mode: .break, breakSeconds: 300, graceSeconds: 300)
+        wait(for: [stopped, parked], timeout: 5)
+    }
+
+    func testQuitEndsTheWarmUp() throws {
+        let session = GameSession(executable: try stub("cat > /dev/null"))
+        let ended = expectation(description: "ended")
+        session.warm(quality: .low) {
+            XCTAssertEqual($0, 0)
+            ended.fulfill()
+        }
+        session.quit()
+        wait(for: [ended], timeout: 5)
+    }
+
     func testLocatesExecutable() throws {
         let app = folder.appendingPathComponent("Pit Stop.app")
         let helper = app.appendingPathComponent("Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game")

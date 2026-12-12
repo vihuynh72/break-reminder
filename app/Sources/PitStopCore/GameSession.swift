@@ -13,8 +13,9 @@ public final class GameSession {
     /// Called just before the game is told to show, so the app can let it become the active app.
     public var willShow: () -> Void = {}
 
-    private let executable: URL
+    public let executable: URL
     private let readyTimeout: TimeInterval
+    private let warmUpLimit: TimeInterval
     private var process: Process?
     private var input: FileHandle?
     private var output = Data()
@@ -26,10 +27,15 @@ public final class GameSession {
     /// The game said it parked or is exiting, so its exit is expected.
     private var finished = false
     private var timeout: DispatchWorkItem?
+    /// The game runs only to fill the shader cache (`warm`).
+    private var warming = false
+    /// What was asked of the game while it warmed, done once the warm-up has gone.
+    private var afterWarmUp: (() -> Void)?
 
-    public init(executable: URL, readyTimeout: TimeInterval = 20) {
+    public init(executable: URL, readyTimeout: TimeInterval = 20, warmUpLimit: TimeInterval = 2) {
         self.executable = executable
         self.readyTimeout = readyTimeout
+        self.warmUpLimit = warmUpLimit
         // Writing to a game that has just died must not kill the app.
         signal(SIGPIPE, SIG_IGN)
     }
@@ -52,10 +58,44 @@ public final class GameSession {
     /// `settings` go to the game first, so it loads what it will draw: a quality level
     /// changed at the show compiles shaders the load did not.
     public func preload(settings: GameSettings? = nil) {
+        if warming { return endWarmUp { [weak self] in self?.preload(settings: settings) } }
+        guard process == nil else { return }
+        onProgress(0)
+        start(Process(), arguments: ["--hidden"])
+        if let settings { send(.settings(settings)) }
+    }
+
+    /// Runs the game with no window, sound or save until it is ready, at background priority, so
+    /// the system compiles and keeps its shaders: a new build's first start spends about a minute
+    /// on them. `ended` gets its exit status, 0 at ready. Does nothing if the game runs.
+    public func warm(quality: Quality, ended: @escaping (Int32) -> Void) {
         guard process == nil else { return }
         let process = Process()
+        process.qualityOfService = .background
+        process.terminationHandler = { done in
+            let status = done.terminationStatus
+            DispatchQueue.main.async { ended(status) }
+        }
+        warming = true
+        start(process, arguments: ["--warm", "--quality", quality.rawValue])
+    }
+
+    /// The warm-up exits when its standard input closes. One still running `warmUpLimit` seconds
+    /// later is killed: it keeps nothing, and a signal it could hold off would hold up the break.
+    /// `next` runs once it has gone, so two games never run at once.
+    private func endWarmUp(then next: (() -> Void)?) {
+        afterWarmUp = next
+        guard let process, let input else { return }
+        self.input = nil
+        try? input.close()
+        DispatchQueue.main.asyncAfter(deadline: .now() + warmUpLimit) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+
+    private func start(_ process: Process, arguments: [String]) {
         process.executableURL = executable
-        process.arguments = ["--hidden"]
+        process.arguments = arguments
         let stdin = Pipe()
         let stdout = Pipe()
         process.standardInput = stdin
@@ -71,20 +111,24 @@ public final class GameSession {
         output = Data()
         ready = false
         finished = false
-        onProgress(0)
         do {
             try process.run()
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
-            return ended()
+            ended()
         }
-        if let settings { send(.settings(settings)) }
     }
 
     /// With `settings`, the game gets them just before the show message.
     public func show(
         mode: GameMode, breakSeconds: Int, graceSeconds: Int, place: GamePlace? = nil, settings: GameSettings? = nil
     ) {
+        if warming {
+            return endWarmUp { [weak self] in
+                self?.show(
+                    mode: mode, breakSeconds: breakSeconds, graceSeconds: graceSeconds, place: place, settings: settings)
+            }
+        }
         onBreak = true
         // A game started here gets the settings as it starts.
         pendingSettings = process == nil ? nil : settings.map { .settings($0) }
@@ -107,8 +151,9 @@ public final class GameSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + readyTimeout, execute: work)
     }
 
-    /// Asks the game to save and close, and stops it if it has not within 5 seconds.
+    /// Asks the game to save and close, and stops it if it has not within 5 seconds. Ends a warm-up.
     public func quit() {
+        if warming { return endWarmUp(then: nil) }
         guard let process, !finished else { return }
         onBreak = false
         pendingShow = nil
@@ -126,7 +171,7 @@ public final class GameSession {
         while let newline = output.firstIndex(of: UInt8(ascii: "\n")) {
             let line = String(decoding: output[..<newline], as: UTF8.self)
             output.removeSubrange(...newline)
-            guard let event = FromGame(line: line) else { continue }
+            guard !warming, let event = FromGame(line: line) else { continue }
             switch event {
             case let .loading(done):
                 if onBreak, !ready { waitForWord() }
@@ -152,7 +197,11 @@ public final class GameSession {
         onBreak = false
         pendingShow = nil
         timeout?.cancel()
+        warming = false
         if failed { onFailure() }
+        let next = afterWarmUp
+        afterWarmUp = nil
+        next?()
     }
 
     private func notReady() {

@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlay = DimOverlay()
     private let prompt = PromptPanel()
     private let game = GameSession.locate().map { GameSession(executable: $0) }
+    private let warmUp = WarmUp()
     private let blackouts = BlackoutWindows()
     private let fallback = FallbackBreak()
     private var breakEnd = Date()
@@ -61,10 +62,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        // Loaded once out of sight now, the game is quick to load for the first break.
-        game?.preload(settings: scheduler.settings.forGame())
         tick()
         if Self.startsBreakNow(CommandLine.arguments) { act(.startNow) }
+        warmUpIfDue()
+    }
+
+    /// A new build of the game spends about a minute compiling shaders on its first start, so it
+    /// is run once out of sight to fill the system's cache before its first break.
+    private func warmUpIfDue() {
+        guard let game, let phase, let build = WarmUp.build(of: game.executable),
+              warmUp.due(build: build, phase: phase, untilDimming: scheduler.remaining - scheduler.settings.dimLead)
+        else { return }
+        log.info("warming the game's shaders")
+        game.warm(quality: scheduler.settings.quality.resolved()) { [warmUp] status in
+            log.log(level: status == 0 ? .info : .error, "the game's warm-up ended with status \(status)")
+            warmUp.ended(build: build, status: status)
+        }
     }
 
     /// `--start-break-now` starts a break as soon as the app has launched, so a script can start one.
@@ -165,8 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .dimming, .waiting, .prompting: game?.preload(settings: scheduler.settings.forGame())
         case .onBreak: if phase != .onBreak { startBreak() }
         case let .working(remaining) where remaining <= Settings.snoozeLength: break
-        // A load is left to finish: the first one after an install compiles the game's shaders,
-        // which takes over half a minute. Also covers the Mac sleeping through a break.
+        // A load, or the warm-up, is left to finish: the first one after an install compiles the
+        // game's shaders, which takes over half a minute. Also covers the Mac sleeping through a break.
         default: if game?.loading != true { game?.quit() }
         }
         let breakOver = phase == .onBreak && new != .onBreak
