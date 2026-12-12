@@ -1,0 +1,251 @@
+//! The smaller buildings of San José State University's north-east, near
+//! South 10th Street: the Student Health Center on Paseo de San Carlos, the
+//! brick cogeneration plant, the corporation yard at San Fernando Street,
+//! the Associated Students House, the service building, the cash machines'
+//! kiosk and the sheds among them. Plain blocks of their real heights and
+//! materials, with bands of windows where they have them.
+//!
+//! Sources: the outlines are OpenStreetMap's (ways 25774724, 25774697,
+//! 25790948, 25790942, 372288906, 411543435 and 411542756; © OpenStreetMap
+//! contributors, ODbL) or, for the unnamed sheds, the county's as the map
+//! has them, simplified to half a meter; the heights are OpenStreetMap's,
+//! the house's and the sheds' the county's. The cogeneration plant's and
+//! yard's brick is OpenStreetMap's; the rest is by eye from an aerial
+//! photograph on the university's pages.
+
+use super::kit::{dir, Finish, Kit};
+use super::trim::bands;
+use super::{Landmark, Replace};
+
+pub const HEALTH_CENTER: Landmark = Landmark {
+    name: "Student Health Center",
+    at: (37.335698, -121.879210),
+    replaces: &[Replace::Named("Student Health Center")],
+    bounds: [[-16.0, -1.5, -27.0], [26.0, 21.0, 23.0]],
+    build: health_center,
+};
+
+pub const COGENERATION: Landmark = Landmark {
+    name: "San Jose Cogeneration",
+    at: (37.336154, -121.878276),
+    replaces: &[Replace::Named("San Jose Cogeneration")],
+    bounds: [[-46.0, -1.5, -32.0], [29.0, 13.0, 38.0]],
+    build: cogeneration,
+};
+
+pub const CORPORATION_YARD: Landmark = Landmark {
+    name: "Corporation Yard",
+    // Corporation Yard B.
+    at: (37.338090, -121.879726),
+    replaces: &[
+        Replace::Named("Corporation Yard A"),
+        Replace::Named("Corporation Yard B"),
+        // Two sheds by San Fernando Street.
+        Replace::Containing(37.338585, -121.879664),
+        Replace::Containing(37.338536, -121.879828),
+    ],
+    bounds: [[-68.0, -1.5, -68.0], [35.0, 10.0, 38.0]],
+    build: corporation_yard,
+};
+
+pub const STUDENTS_HOUSE: Landmark = Landmark {
+    name: "Associated Students House",
+    at: (37.337456, -121.879137),
+    replaces: &[Replace::Named("Associated Students House")],
+    bounds: [[-15.0, -1.5, -17.0], [14.0, 12.0, 16.0]],
+    build: students_house,
+};
+
+pub const SERVICE_BUILDING: Landmark = Landmark {
+    name: "Service Building",
+    at: (37.337130, -121.879491),
+    replaces: &[
+        Replace::Named("Service Building"),
+        Replace::Named("Campus ATM Center"),
+        // The sheds beside them.
+        Replace::Containing(37.337403, -121.879441),
+        Replace::Containing(37.337322, -121.879612),
+    ],
+    bounds: [[-28.0, -1.5, -45.0], [17.0, 7.0, 15.0]],
+    build: service_building,
+};
+
+pub const PLANT_SHED: Landmark = Landmark {
+    name: "Shed by the cogeneration plant",
+    at: (37.335996, -121.878009),
+    replaces: &[Replace::Containing(37.335996, -121.878009)],
+    bounds: [[-17.0, -1.5, -13.0], [17.0, 7.0, 13.0]],
+    build: plant_shed,
+};
+
+const BUFF: Finish = Finish::Stucco(0xD6CDB8);
+const BRICK: Finish = Finish::Paint(0x9C5440, 0.9, 0.0);
+const TAN_BRICK: Finish = Finish::Paint(0xB89A78, 0.9, 0.0);
+const WHITE: Finish = Finish::Stucco(0xE6E4DE);
+const GLASS: Finish = Finish::Paint(0x2E363A, 0.15, 0.6);
+const METAL: Finish = Finish::Paint(0xA8ACAE, 0.5, 0.4);
+const SHINGLE: Finish = Finish::Roof(2);
+const ROOF: Finish = Finish::Deck(7);
+
+/// The bearing of the campus grid, along San Fernando Street.
+const GRID: f64 = 59.1;
+
+/// A point `u` m along the grid (east-north-east) and `v` m across it
+/// (south-south-east) from the landmark's point.
+fn g([u, v]: [f64; 2]) -> [f64; 2] {
+    (dir(GRID) * u + dir(GRID + 90.0) * v).to_array()
+}
+
+fn map(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    points.iter().map(|&p| g(p)).collect()
+}
+
+/// A block over `outline` to `top` with `walls`, a base course and bands
+/// of windows from each of `rows`' sill to head.
+fn block(kit: &mut Kit, outline: &[[f64; 2]], top: f64, walls: Finish, rows: &[[f64; 2]]) {
+    kit.body.extrude(outline, 0.0, top, walls, ROOF);
+    kit.solid(outline);
+    bands(
+        &mut kit.body,
+        outline,
+        [top - 0.4, top + 0.1],
+        0.25,
+        -0.12,
+        walls,
+    );
+    for &row in rows {
+        bands(&mut kit.body, outline, row, 0.16, 1.0, GLASS);
+    }
+}
+
+/// Four floors of buff stucco with a band of windows on each.
+fn health_center(kit: &mut Kit) {
+    let outline = map(&[[-5.3, 21.9], [-5.2, -20.7], [16.0, -20.7], [15.9, 22.0]]);
+    let rows = [[1.2, 3.4], [6.0, 8.2], [10.8, 13.0], [15.6, 17.8]];
+    block(kit, &outline, 19.4, BUFF, &rows);
+}
+
+/// Brick walls with high windows and louvred plant on the roof.
+fn cogeneration(kit: &mut Kit) {
+    let outline = map(&[[-37.9, 20.8], [-37.8, -23.6], [20.7, -23.5], [20.0, 20.4]]);
+    block(kit, &outline, 9.9, BRICK, &[[6.4, 8.4]]);
+    let unit = map(&[[-20.0, -8.0], [0.0, -8.0], [0.0, 6.0], [-20.0, 6.0]]);
+    kit.body.extrude(&unit, 9.9, 12.4, METAL, METAL);
+}
+
+/// The yard's two buildings of tan brick and its sheds.
+fn corporation_yard(kit: &mut Kit) {
+    let b = map(&[
+        [-12.9, 1.5],
+        [-7.8, 1.5],
+        [-7.8, -12.2],
+        [25.2, -12.2],
+        [25.2, -20.5],
+        [31.1, -20.5],
+        [30.8, 15.5],
+        [-1.1, 15.5],
+        [-1.1, 18.2],
+        [-21.5, 18.2],
+        [-21.5, 15.4],
+        [-46.4, 15.4],
+        [-46.4, 1.5],
+    ]);
+    block(kit, &b, 7.0, TAN_BRICK, &[[1.2, 3.2], [4.4, 6.0]]);
+    // Yard A, 44 m west, measured from its own middle.
+    let a: Vec<[f64; 2]> = [
+        [0.3, 17.8],
+        [-13.5, 17.8],
+        [-13.5, -23.2],
+        [3.4, -23.2],
+        [3.5, -2.7],
+        [9.9, -2.7],
+        [9.9, 16.1],
+    ]
+    .iter()
+    .map(|&[u, v]| g([u - 32.9, v - 29.2]))
+    .collect();
+    block(kit, &a, 6.9, TAN_BRICK, &[[1.2, 3.2], [4.4, 6.0]]);
+    for shed in [
+        [[7.9, 9.5], [4.4, 11.5], [-7.9, -9.6], [-4.5, -11.5]].map(|[x, z]| [x + 5.5, z - 55.1]),
+        [[2.4, -4.2], [4.8, 0.1], [-2.4, 4.1], [-4.8, -0.2]].map(|[x, z]| [x - 9.1, z - 49.7]),
+    ] {
+        block(kit, &shed, 3.3, METAL, &[]);
+    }
+}
+
+/// A two-storey house under a shingled hipped roof.
+fn students_house(kit: &mut Kit) {
+    let walls = map(&[[-7.6, -13.4], [7.2, -13.4], [7.2, 11.9], [-7.6, 11.9]]);
+    kit.body.extrude(&walls, 0.0, 6.6, WHITE, ROOF);
+    kit.solid(&walls);
+    bands(&mut kit.body, &walls, [1.0, 2.6], 0.16, 2.0, GLASS);
+    bands(&mut kit.body, &walls, [4.0, 5.6], 0.16, 2.0, GLASS);
+    let middle = g([-0.2, -0.75]);
+    kit.body.roof(
+        middle,
+        [26.3, 15.8],
+        GRID + 90.0,
+        [6.6, 11.0],
+        true,
+        [SHINGLE, WHITE],
+    );
+}
+
+/// One storey of buff stucco, the kiosk beside it and the sheds.
+fn service_building(kit: &mut Kit) {
+    let outline = map(&[
+        [-12.7, 9.0],
+        [-12.7, -9.0],
+        [5.5, -8.9],
+        [5.5, -2.0],
+        [1.8, -2.0],
+        [1.8, 1.9],
+        [5.5, 1.9],
+        [5.4, 9.1],
+    ]);
+    block(kit, &outline, 4.3, BUFF, &[[1.2, 3.0]]);
+    // The kiosk, 31 m south-west, measured from its own middle.
+    let kiosk: Vec<[f64; 2]> = [
+        [0.3, 6.7],
+        [-6.4, 0.1],
+        [0.3, -6.8],
+        [2.9, -4.2],
+        [2.9, 4.2],
+    ]
+    .iter()
+    .map(|&[u, v]| g([u - 7.3, v - 30.2]))
+    .collect();
+    block(kit, &kiosk, 3.1, WHITE, &[]);
+    // The sheds, from the landmark's point in meters east and south.
+    for (shed, top) in [
+        (
+            [
+                [-3.0, 13.8],
+                [-11.7, -2.9],
+                [-3.9, -7.0],
+                [-5.2, -9.5],
+                [3.1, -13.9],
+                [11.7, 2.8],
+                [3.8, 6.9],
+                [5.2, 9.5],
+            ]
+            .map(|[x, z]| [x + 4.4, z - 30.3])
+            .to_vec(),
+            4.1,
+        ),
+        (
+            [[-1.6, 3.6], [-3.9, -0.9], [1.5, -3.6], [3.8, 0.8]]
+                .map(|[x, z]| [x - 10.6, z - 21.4])
+                .to_vec(),
+            2.8,
+        ),
+    ] {
+        block(kit, &shed, top, METAL, &[]);
+    }
+}
+
+/// A metal shed.
+fn plant_shed(kit: &mut Kit) {
+    let outline = [[-11.0, 12.6], [-16.2, 3.9], [11.0, -12.6], [16.2, -3.9]];
+    block(kit, &outline, 5.8, METAL, &[]);
+}
