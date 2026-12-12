@@ -14,7 +14,7 @@
 //! and colors by eye from photographs and the university's renderings of
 //! the athletics center. See `stadium.rs` for the rest.
 
-use super::kit::{band, inset, rect, stations, Finish, Kit};
+use super::kit::{band, bearing, inset, rect, stations, Finish, Kit};
 use super::stadium::{
     at, block, path, rows, AXIS, BENCH, BLUE, CONCRETE, FIELD, GRANDSTAND, STEEL, WHITE,
 };
@@ -38,6 +38,10 @@ pub const NORTH_END: Landmark = Landmark {
 
 /// Black steel.
 const IRON: Finish = Finish::Paint(0x24272A, 0.5, 0.5);
+/// The perimeter fence's galvanized posts and rail, and the bright blue
+/// windscreen hung on its chain link.
+const POST: Finish = Finish::Paint(0x6E7477, 0.5, 0.6);
+const WINDSCREEN: Finish = Finish::Paint(0x006BB3, 0.9, 0.0);
 /// A screen's black, and the grey metal panels the boards are clad in
 /// round its back.
 const SCREEN: Finish = Finish::Paint(0x111418, 0.35, 0.1);
@@ -131,24 +135,29 @@ fn south_stand(kit: &mut Kit) {
         .letters([x, 18.3, z], AXIS + 180.0, "SPARTANS", 2.4, GOLD);
 }
 
-/// A black steel fence 2.4 m tall along `points` across and down the
-/// field: posts about 2.8 m apart and three rails, solid to the car.
+/// Chain link 2.4 m tall along `points` across and down the field, hung
+/// with blue windscreen: galvanized posts about 3 m apart standing proud
+/// of it under a top rail, solid to the car.
 fn fence(kit: &mut Kit, points: &[[f64; 2]]) {
     let line = path(points);
-    for [x, z] in stations(&line, 2.8) {
+    for [x, z] in stations(&line, 3.0) {
         kit.fine.extrude(
-            &rect([x, z], [0.09, 0.09], AXIS),
+            &rect([x, z], [0.12, 0.12], AXIS),
             0.0,
-            STREET + 2.4,
-            IRON,
-            IRON,
+            STREET + 2.45,
+            POST,
+            POST,
         );
     }
     for w in line.windows(2) {
-        for y in [0.2, 1.9, 2.3].map(|y| STREET + y) {
-            kit.fine
-                .bar([w[0][0], y, w[0][1]], [w[1][0], y, w[1][1]], 0.05, IRON);
-        }
+        let ([xa, za], [xb, zb]) = (w[0], w[1]);
+        let y = STREET + 2.4;
+        kit.fine.bar([xa, y, za], [xb, y, zb], 0.07, POST);
+        let length = (xb - xa).hypot(zb - za);
+        let middle = [(xa + xb) / 2.0, STREET + 0.1, (za + zb) / 2.0];
+        let screen = rect([0.0, 1.05], [length, 2.1], 90.0);
+        let facing = bearing(w[0], w[1]) + 90.0;
+        kit.fine.upright(&screen, middle, facing, 0.06, WINDSCREEN);
     }
     kit.solid(&band(&line, 0.3));
 }
