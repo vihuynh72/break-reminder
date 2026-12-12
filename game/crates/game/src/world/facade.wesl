@@ -1687,6 +1687,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Derivatives only in uniform control flow, so here.
     let du = fwidth(in.uv.x);
     let dv = fwidth(in.uv.y);
+    // The true change of v a pixel, which fwidth overstates on a slant.
+    let dv_true = length(vec2(dpdx(in.uv.y), dpdy(in.uv.y)));
     var id = u32(round(in.color.r));
     let surface = i32(round(-min(in.color.g, 0.0)));
     // The facade's frame: along the wall as uv.x runs, up, and out.
@@ -1729,14 +1731,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = solar(in.uv, max(du, dv));
     } else if surface == INK {
         // A stroke, uv.y running from -1 to 1 across it, so its change a
-        // pixel gives its width in pixels: under two and a half it fades
-        // into the color under it, gone at one, rather than breaking into
-        // dashes that crawl.
+        // pixel gives its width in pixels: under two it fades into the
+        // color under it, gone at one, rather than breaking into dashes
+        // that crawl.
         let rm = u32(round(in.color.a));
         let ink = paint(in.color.r, f32(rm & 1023u) / 100.0, f32(rm >> 10u) / 100.0);
         let under = paint(in.color.b, 0.6, 0.0);
-        let px = 2.0 / max(dv, 1e-6);
-        look = blend(under, ink, smoothstep(1.0, 2.5, px));
+        let px = 2.0 / max(dv_true, 1e-6);
+        look = blend(under, ink, smoothstep(1.0, 2.0, px));
     } else if surface == PANELS {
         // Sizes in twentieths of a meter, the joint in millimeters and its
         // tone in hundredths, ten bits apiece (facade.rs).

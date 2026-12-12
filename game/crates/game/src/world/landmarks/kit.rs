@@ -67,7 +67,7 @@ pub enum Finish {
     /// Ink for [`Shapes::strokes`] and [`Shapes::letters`] only: a color,
     /// sRGB `0xRRGGBB`, with a roughness and a metalness, that fades into
     /// `under`, the color of the surface the strokes lie on, as they
-    /// narrow on screen, from full under 2.5 pixels wide to gone at one,
+    /// narrow on screen, from full at 2 pixels wide to gone at one,
     /// instead of breaking into dashes that crawl as the car moves.
     Ink {
         rgb: u32,
