@@ -8,7 +8,7 @@ mod glass;
 pub mod lights;
 pub mod mirrors;
 mod model;
-mod paint;
+pub(crate) mod paint;
 
 pub use cockpit::CockpitView;
 
