@@ -4,7 +4,7 @@
 //! cockpit, lamps and mirrors.
 
 mod cockpit;
-mod lights;
+pub mod lights;
 pub mod mirrors;
 mod model;
 mod paint;

@@ -38,6 +38,8 @@ pub struct Knock {
     pub inside: bool,
     /// When it has died away, s; 0 when silent.
     end: f32,
+    /// How long it takes to sound fully, s.
+    attack: f32,
 }
 
 impl Knock {
@@ -49,6 +51,7 @@ impl Knock {
             at,
             inside,
             end: 6.0 * thump[2].max(crack[1]),
+            attack: 0.002,
             ..Default::default()
         }
     }
@@ -70,6 +73,117 @@ impl Knock {
             at,
             true,
         )
+    }
+
+    /// The gear lever leaving its gate: lighter than going in.
+    pub fn unlatch(s: f32, at: [f32; 2]) -> Self {
+        Self::new(
+            [260.0, 180.0, 0.012, 0.04 * s],
+            [0.12 * s, 0.005],
+            (2400.0, 1.2),
+            at,
+            true,
+        )
+        .ring(
+            [[1300.0, 0.012, 0.02 * s], [0.0; 3], [0.0; 3], [0.0; 3]],
+            [0.0; 2],
+        )
+    }
+
+    /// The turn signal relay behind the dash: a bright tick as it closes
+    /// and the lamps light, a duller tock as it opens.
+    pub fn relay(closing: bool, at: [f32; 2]) -> Self {
+        let (hz, level) = if closing { (1.0, 1.0) } else { (0.78, 0.8) };
+        Self::new(
+            [700.0 * hz, 450.0 * hz, 0.004, 0.015 * level],
+            [0.09 * level, 0.003],
+            (3200.0 * hz, 1.6),
+            at,
+            true,
+        )
+        .ring(
+            [
+                [2350.0 * hz, 0.010, 0.030 * level],
+                [5100.0 * hz, 0.005, 0.012 * level],
+                [950.0 * hz, 0.014, 0.018 * level],
+                [0.0; 3],
+            ],
+            [0.0; 2],
+        )
+    }
+
+    /// A switch flipped: the hazard button on the dash, or the signal
+    /// stalk on the column clicking into its detent.
+    pub fn switch(stalk: bool, at: [f32; 2]) -> Self {
+        let hz = if stalk { 0.7 } else { 1.0 };
+        Self::new(
+            [300.0 * hz, 200.0 * hz, 0.010, 0.05],
+            [0.16, 0.006],
+            (2600.0 * hz, 1.0),
+            at,
+            true,
+        )
+        .ring(
+            [
+                [1350.0 * hz, 0.018, 0.035],
+                [3100.0 * hz, 0.008, 0.015],
+                [0.0; 3],
+                [0.0; 3],
+            ],
+            [0.0; 2],
+        )
+    }
+
+    /// One tooth of the handbrake's ratchet as the lever is pulled up,
+    /// `s` rising as it tightens.
+    pub fn pawl(s: f32, at: [f32; 2]) -> Self {
+        Self::new(
+            [420.0, 300.0, 0.006, 0.03 * s],
+            [0.12 * s, 0.0025],
+            (3400.0, 2.0),
+            at,
+            true,
+        )
+        .ring(
+            [
+                [1900.0, 0.009, 0.04 * s],
+                [4300.0, 0.005, 0.015 * s],
+                [0.0; 3],
+                [0.0; 3],
+            ],
+            [0.0; 2],
+        )
+    }
+
+    /// The handbrake let off: the button clicks and the lever drops.
+    pub fn lever_down(at: [f32; 2]) -> Self {
+        Self::new(
+            [130.0, 85.0, 0.05, 0.12],
+            [0.14, 0.006],
+            (2200.0, 1.2),
+            at,
+            true,
+        )
+        .ring(
+            [[700.0, 0.03, 0.03], [0.0; 3], [0.0; 3], [0.0; 3]],
+            [0.0; 2],
+        )
+    }
+
+    /// One soft note of the dashboard's chime at `hz`, `s` from 0 to 1:
+    /// mostly its fundamental, rung like a small bar, with a gentle start.
+    pub fn bell(hz: f32, s: f32, at: [f32; 2]) -> Self {
+        let mut bell = Self::new([0.0; 4], [0.0; 2], (hz, 1.0), at, true).ring(
+            [
+                [hz, 0.45, 0.07 * s],
+                [2.0 * hz, 0.2, 0.012 * s],
+                [3.0 * hz, 0.12, 0.005 * s],
+                [4.16 * hz, 0.06, 0.003 * s],
+            ],
+            [0.0; 2],
+        );
+        bell.attack = 0.008;
+        bell
     }
 
     /// The clutch taking up the drive after a shift.
@@ -172,7 +286,7 @@ impl Knock {
         if self.end == 0.0 {
             return 0.0;
         }
-        self.thump[3] * exp(-self.t / self.thump[2])
+        self.thump[3] * exp(-self.t / self.thump[2].max(1e-3))
             + self.modes[0][2] * exp(-self.t / self.modes[0][1].max(1e-3))
     }
 
@@ -189,15 +303,15 @@ impl Knock {
         let [from, to, decay, level] = self.thump;
         let hz = to + (from - to) * exp(-t / 0.04);
         self.phase = (self.phase + hz * DT).fract();
-        let attack = (t / 0.002).min(1.0);
-        let mut out = (TAU * self.phase).sin() * level * exp(-t / decay) * attack;
+        let attack = (t / self.attack).min(1.0);
+        let mut out = (TAU * self.phase).sin() * level * exp(-t / decay.max(1e-3)) * attack;
         let n = noise.next();
         let rattle = self.rattle[0]
             * exp(-t / self.rattle[1].max(1e-3))
             * (0.5 + 0.5 * (TAU * 18.0 * t).sin());
         out += self
             .band
-            .band(n * (self.crack[0] * exp(-t / self.crack[1]) + rattle));
+            .band(n * (self.crack[0] * exp(-t / self.crack[1].max(1e-3)) + rattle));
         for (mode, phase) in self.modes.iter().zip(&mut self.phases) {
             if mode[2] > 0.0 {
                 *phase = (*phase + mode[0] * DT).fract();

@@ -7,13 +7,27 @@ use super::engine::{Drive, Engine};
 use super::knock::{Knock, Struck};
 use super::playhead::Playhead;
 use super::traffic::{Passer, Wash, VOICES};
+use crate::car::lights::FLASHES;
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
 
-const KNOCKS: usize = 8;
+const KNOCKS: usize = 12;
 /// One-off sounds waiting for their time.
 const WAITING: usize = 32;
 /// How far toward one ear a sound at the side is put: 1 would be all of it.
 const WIDTH: f32 = 0.8;
+/// Where things in the cabin are heard from the driver's seat on the left:
+/// the signal relay under the dash, the stalk on the column, the hazard
+/// button and the screen in the middle of the dash, and the handbrake
+/// between the seats.
+const RELAY: f32 = 0.1;
+const STALK: f32 = -0.05;
+const DASH: f32 = 0.3;
+const HANDBRAKE: f32 = 0.35;
+/// Seconds after each pull on the handbrake that its ratchet clicks.
+const PAWLS: [f32; 6] = [0.0, 0.045, 0.085, 0.12, 0.15, 0.175];
+/// The chime's two notes, Hz, and the gap between them, s.
+const CHIME: [f32; 2] = [880.0, 659.3];
+const CHIME_GAP: f32 = 0.22;
 
 /// The car after a step, as the engine and tires sound it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -58,17 +72,39 @@ pub struct Frame {
     pub traffic: [Passer; VOICES],
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
+    /// Seconds since the turn signals or hazards came on, by the lamps' own
+    /// clock; none while they are off.
+    pub flasher: Option<f32>,
 }
 
 /// One-off sounds, each from -1 at the left ear to 1 at the right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cue {
-    /// The gear lever clicking into a gate, 0 to 1.
+    /// The gear lever leaving its gate, 0 to 1.
     Shift(f32),
-    /// The clutch taking up the drive after a shift, 0 to 1.
+    /// The lever clicking into the new gate and the clutch taking up the
+    /// drive, 0 to 1.
     Clunk(f32),
+    /// The signal stalk clicking into a detent, or the hazard button.
+    Switch {
+        stalk: bool,
+    },
+    /// The handbrake pulled up, or let off.
+    Handbrake(bool),
+    /// The dashboard's soft two-note chime, 0 to 1.
+    Chime(f32),
+    /// One tooth of the handbrake's ratchet, and one note of the chime:
+    /// parts the synthesizer times itself.
+    Pawl(f32),
+    Note {
+        hz: f32,
+        strength: f32,
+    },
     /// A tire striking a curb, 0 for a gentle roll to 1 for a hard strike.
-    Curb { strength: f32, pan: f32 },
+    Curb {
+        strength: f32,
+        pan: f32,
+    },
     /// A hit on `what`, 0 to 1.
     Hit {
         what: Struck,
@@ -76,7 +112,11 @@ pub enum Cue {
         pan: f32,
     },
     /// Another car's horn for `seconds` at `gain`.
-    Horn { seconds: f32, gain: f32, pan: f32 },
+    Horn {
+        seconds: f32,
+        gain: f32,
+        pan: f32,
+    },
 }
 
 /// Left and right gains for a sound at `pan`, 1 each in the middle.
@@ -99,6 +139,10 @@ pub struct Synth {
     car: Car,
     /// One-off sounds and the time on the fixed clock each is heard.
     waiting: Vec<(f64, Cue)>,
+    /// The turn signal relay: seconds since it started, and whether its
+    /// lamps are lit.
+    relay: Option<f32>,
+    lit: bool,
     count: u32,
     limiting: bool,
     rpm: f32,
@@ -140,6 +184,8 @@ impl Synth {
             playhead: Playhead::new(),
             car: Car::default(),
             waiting: Vec::with_capacity(WAITING),
+            relay: None,
+            lit: false,
             count: 0,
             limiting: false,
             rpm: 0.0,
@@ -182,6 +228,12 @@ impl Synth {
 
     pub fn set(&mut self, frame: Frame) {
         self.frame = frame;
+        // The relay keeps its own time between frames, so its ticks stay
+        // even, and follows the lamps' when the two drift apart.
+        self.relay = match (frame.flasher, self.relay) {
+            (Some(lamps), Some(own)) if (lamps - own).abs() < 0.05 => Some(own),
+            (lamps, _) => lamps,
+        };
     }
 
     /// The car after the step that ended at `t` on the fixed clock, s.
@@ -197,9 +249,30 @@ impl Synth {
     }
 
     fn start(&mut self, cue: Cue) {
+        let clock = self.playhead.clock();
+        let later = |after: f32| clock + f64::from(after);
         let new = match cue {
-            Cue::Shift(s) => Knock::lever(s, [1.0; 2]),
-            Cue::Clunk(s) => Knock::clunk(s, [1.0; 2]),
+            Cue::Shift(s) => Knock::unlatch(s, [1.0; 2]),
+            Cue::Clunk(s) => {
+                self.knock(Knock::lever(1.0, [1.0; 2]));
+                Knock::clunk(s, [1.0; 2])
+            }
+            Cue::Switch { stalk } => Knock::switch(stalk, place(if stalk { STALK } else { DASH })),
+            Cue::Handbrake(true) => {
+                for (k, after) in PAWLS.iter().enumerate() {
+                    let tighter = 0.5 + 0.5 * k as f32 / (PAWLS.len() - 1) as f32;
+                    self.cue(later(*after), Cue::Pawl(tighter));
+                }
+                return;
+            }
+            Cue::Handbrake(false) => Knock::lever_down(place(HANDBRAKE)),
+            Cue::Pawl(s) => Knock::pawl(s, place(HANDBRAKE)),
+            Cue::Chime(strength) => {
+                let hz = CHIME[1];
+                self.cue(later(CHIME_GAP), Cue::Note { hz, strength });
+                Knock::bell(CHIME[0], strength, place(DASH))
+            }
+            Cue::Note { hz, strength } => Knock::bell(hz, strength, place(DASH)),
             Cue::Curb { strength, pan } => Knock::curb(strength, place(pan)),
             Cue::Hit {
                 what,
@@ -211,6 +284,10 @@ impl Synth {
                 return;
             }
         };
+        self.knock(new);
+    }
+
+    fn knock(&mut self, new: Knock) {
         // The quietest voice makes way.
         let slot = (0..KNOCKS)
             .min_by(|&a, &b| self.knocks[a].level().total_cmp(&self.knocks[b].level()))
@@ -232,6 +309,17 @@ impl Synth {
             while let Some(i) = self.waiting.iter().position(|w| w.0 <= now) {
                 let (_, cue) = self.waiting.swap_remove(i);
                 self.start(cue);
+            }
+            if let Some(own) = &mut self.relay {
+                *own += BLOCK_DT;
+            }
+            // Ticks as the lamps light and tocks as they go out.
+            let lit = self
+                .relay
+                .is_some_and(|own| (own * FLASHES / 60.0).fract() < 0.5);
+            if lit != self.lit {
+                self.lit = lit;
+                self.knock(Knock::relay(lit, place(RELAY)));
             }
         }
         let c = self.playhead.next();
@@ -510,6 +598,7 @@ mod tests {
             distance: 0.0,
         }; VOICES],
         gain: 1.0,
+        flasher: None,
     };
 
     fn cruising() -> Car {
@@ -621,5 +710,39 @@ mod tests {
         assert!(rms(&r[24_000..]) > 2.0 * rms(&l[24_000..]));
         let [l, r] = place(-1.0);
         assert!(l > 4.0 * r && (place(0.0)[0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn signal_relay_ticks_as_the_lamps_change() {
+        // Engine off and standing, the signal on from the start, its frames
+        // coming late and unevenly.
+        let mut synth = Synth::new(6800.0);
+        synth.step(0.0, Car::default());
+        let mut sound = Vec::new();
+        let mut high = Svf::new(2000.0, 0.7);
+        let gaps = [16, 17, 33, 16, 50, 17];
+        let (mut sample, mut k) = (0, 0);
+        while sample < 2 * RATE as usize {
+            let flasher = Some(sample as f32 / RATE);
+            synth.set(Frame { flasher, ..SHOWN });
+            for _ in 0..gaps[k % gaps.len()] * RATE as usize / 1000 {
+                sound.push(high.high(synth.next()[0]).abs());
+                sample += 1;
+            }
+            k += 1;
+        }
+        // A click wherever the sound jumps out of silence.
+        let mut clicks = Vec::new();
+        for (i, x) in sound.iter().enumerate() {
+            if *x > 1e-3 && clicks.last().is_none_or(|&c| i - c > RATE as usize / 10) {
+                clicks.push(i);
+            }
+        }
+        let half = 30.0 / FLASHES;
+        assert_eq!(clicks.len(), (2.0 / half).ceil() as usize, "{clicks:?}");
+        for (n, c) in clicks.iter().enumerate() {
+            let off = *c as f32 / RATE - n as f32 * half;
+            assert!(off.abs() < 0.003, "click {n} {off} s off");
+        }
     }
 }
