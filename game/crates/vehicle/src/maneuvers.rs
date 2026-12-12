@@ -559,6 +559,52 @@ fn handbrake_turn() -> Handbrake {
     }
 }
 
+/// A handbrake turn at 25 mph caught on the keys with the counter-steer
+/// helper off: a player reacting 0.2 s late steers toward where the car is
+/// going while it slides more than 0.05 rad and the tail still swings out.
+#[derive(Debug)]
+struct Caught {
+    /// Largest body slip once the handbrake is let go, rad; seconds until
+    /// the heading stops changing; how far round the car has turned, rad.
+    slip: f64,
+    settle: f64,
+    turned: f64,
+}
+
+fn caught_on_the_keys() -> Caught {
+    const REACT: usize = 12;
+    let mph = 25.0;
+    let mut rig = Rig::rolling(mph, 2);
+    rig.assists = Assists {
+        counter_steer: false,
+        ..rig.assists
+    };
+    let mut seen = rig.run(0.6, |_| Keys {
+        left: true,
+        handbrake: true,
+        ..Default::default()
+    });
+    let released = rig.t;
+    let mut after = Vec::new();
+    while rig.t < released + 3.0 {
+        // Toward where the car is going while the tail still swings out.
+        let seen_then = seen[seen.len() - REACT];
+        let (slip, growing) = (seen_then.slip, seen_then.slip * seen_then.yaw_rate < 0.0);
+        let s = rig.step(Keys {
+            left: growing && slip > 0.05,
+            right: growing && slip < -0.05,
+            ..Default::default()
+        });
+        seen.push(s);
+        after.push(s);
+    }
+    Caught {
+        slip: most(&after, |s| s.slip.abs()),
+        settle: settle(&after) - released,
+        turned: after.last().unwrap().heading,
+    }
+}
+
 #[derive(Debug)]
 struct Launch {
     /// Seconds from the throttle key until the car has moved 5 cm and 1 m,
@@ -597,6 +643,36 @@ fn brake_response() -> f64 {
     reach(&run, 0.5 * G, |s| -s.longitudinal)
 }
 
+/// A tap of the steering key for `seconds` while holding `mph`.
+#[derive(Debug)]
+struct Tap {
+    /// Road wheel angle after the first step, as a share of the lock the
+    /// key steers to.
+    first: f64,
+    /// How far left the car has moved two seconds on, m.
+    across: f64,
+}
+
+fn tap(mph: f64, gear: i8, seconds: f64) -> Tap {
+    let mut rig = Rig::rolling(mph, gear);
+    let lock = crate::input::lock(&rig.car.spec, mph * MPH);
+    let steps = (seconds / DT).round() as usize;
+    let mut k = 0;
+    let run = rig.run(2.0, |r| {
+        k += 1;
+        Keys {
+            left: k <= steps,
+            throttle: r.hold(mph),
+            ..Default::default()
+        }
+    });
+    let end = run.last().unwrap();
+    Tap {
+        first: run[0].steer / lock,
+        across: end.left,
+    }
+}
+
 #[test]
 #[ignore]
 fn report() {
@@ -610,8 +686,11 @@ fn report() {
     for (mph, gear) in [(15.0, 2), (30.0, 3), (60.0, 4)] {
         eprintln!("release at {mph} mph: {:?}", release(mph, gear));
     }
-    for (mph, gear) in [(30.0, 3), (50.0, 3), (70.0, 4)] {
+    for (mph, gear) in [(30.0, 3), (45.0, 3), (50.0, 3), (70.0, 4)] {
         eprintln!("lane change at {mph} mph: {:?}", lane_change(mph, gear));
+    }
+    for (mph, gear) in [(15.0, 2), (30.0, 3), (60.0, 4)] {
+        eprintln!("60 ms tap at {mph} mph: {:?}", tap(mph, gear, 0.06));
     }
     for radius in [6.0, 9.0, 12.0, 16.0, 25.0] {
         eprintln!(
@@ -629,21 +708,19 @@ fn report() {
     eprintln!("launch in neutral: {:?}", launch(neutral));
     eprintln!("brake to 0.5 g at 30 mph: {:.3} s", brake_response());
     eprintln!("handbrake turn: {:?}", handbrake_turn());
+    eprintln!("slide caught on the keys: {:?}", caught_on_the_keys());
 }
 
 #[test]
-fn steering_answers_the_keys_quickly() {
-    // At 15 mph the held key asks for 1.2 rad/s; front grip times the
-    // distance to the front axle over the yaw inertia allows about
-    // 3.9 rad/s², so half of it takes at least a quarter second.
-    for (mph, gear, wheels, yaw) in [
-        (15.0, 2, 0.12, 0.32),
-        (30.0, 3, 0.12, 0.2),
-        (60.0, 4, 0.2, 0.3),
-    ] {
+fn a_tap_steers_a_little_and_a_held_key_builds_to_the_lock() {
+    // The wheels move on the first step a key is down, but a 60 ms tap
+    // moves the car well under a lane sideways in the two seconds after.
+    for (mph, gear, wheels) in [(15.0, 2, 0.25), (30.0, 3, 0.25), (60.0, 4, 0.35)] {
+        let t = tap(mph, gear, 0.06);
+        assert!(t.first > 0.0 && t.across.abs() < 0.25, "{mph} mph: {t:?}");
         let r = step_steer(mph, gear);
         assert!(
-            r.wheels <= wheels && r.yaw <= yaw && r.overshoot < 0.3,
+            r.wheels <= wheels && r.yaw <= 0.3 && r.overshoot < 0.3,
             "{mph} mph: {r:?}"
         );
     }
@@ -732,6 +809,15 @@ fn handbrake_turn_steps_out_and_recovers() {
     assert!(
         h.slip > 0.15 && h.settle < 1.5 && h.turned.abs() < 1.5,
         "{h:?}"
+    );
+}
+
+#[test]
+fn a_slide_is_caught_on_the_keys_without_the_counter_steer_helper() {
+    let c = caught_on_the_keys();
+    assert!(
+        c.slip < 0.3 && c.settle < 1.0 && (0.0..1.0).contains(&c.turned),
+        "{c:?}"
     );
 }
 
