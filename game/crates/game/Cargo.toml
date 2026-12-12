@@ -16,6 +16,6 @@ serde_json.workspace = true
 
 # What winit already builds on, to place the window and activate the game.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.2.2", features = ["NSGeometry", "NSString"] }
 raw-window-handle = "0.6"

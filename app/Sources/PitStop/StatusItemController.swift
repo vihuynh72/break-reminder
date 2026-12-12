@@ -6,14 +6,19 @@ import PitStopCore
 final class StatusItemController {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let startNow: NSMenuItem
+    private let back: NSMenuItem
     private let pause: NSMenuItem
     private let resume: NSMenuItem
     private let skip: NSMenuItem
 
-    init(onAction: @escaping (UserAction) -> Void, onSettings: @escaping () -> Void) {
+    /// `onBack` brings the break's drive to the front again.
+    init(
+        onAction: @escaping (UserAction) -> Void, onBack: @escaping () -> Void, onSettings: @escaping () -> Void
+    ) {
         item.button?.image = NSImage(systemSymbolName: "car.fill", accessibilityDescription: "Pit Stop")
         item.button?.imagePosition = .imageLeading
         startNow = ActionItem("Start break now") { onAction(.startNow) }
+        back = ActionItem("Back to the drive", onBack)
         pause = NSMenuItem(title: "Pause", action: nil, keyEquivalent: "")
         pause.submenu = NSMenu()
         pause.submenu?.items = [
@@ -30,7 +35,7 @@ final class StatusItemController {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.items = [
-            startNow, pause, resume, skip, .separator(),
+            startNow, back, pause, resume, skip, .separator(),
             ActionItem("Settings…", onSettings),
             ActionItem("Quit Pit Stop") { NSApp.terminate(nil) },
         ]
@@ -41,10 +46,13 @@ final class StatusItemController {
         item.button?.title = Self.title(phase, remaining: remaining)
         var paused = false
         if case .paused = phase { paused = true }
-        startNow.isEnabled = phase != .onBreak
-        pause.isHidden = paused
+        // During a break the menu offers the way back to it, and nothing that waits for the next.
+        let onBreak = phase == .onBreak
+        startNow.isHidden = onBreak
+        back.isHidden = !onBreak
+        pause.isHidden = paused || onBreak
         resume.isHidden = !paused
-        skip.isHidden = strict
+        skip.isHidden = strict || onBreak
     }
 
     /// Minutes left while working, a countdown while dimming, then "due".
