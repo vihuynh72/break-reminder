@@ -19,7 +19,7 @@
 //! University) - DSC03940.JPG" on Wikimedia Commons, taken from the path
 //! south of the hall, for shape and color only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const DWIGHT_BENTEL: Landmark = Landmark {
@@ -36,7 +36,13 @@ pub const DWIGHT_BENTEL: Landmark = Landmark {
 const STUCCO: Finish = Finish::Stucco(0xA9A598);
 const TILE: Finish = Finish::Tile(0xAC5A44);
 const BRICK: Finish = Finish::Paint(0x8A4434, 0.9, 0.0);
-const GLASS: Finish = Finish::Paint(0x262B2F, 0.2, 0.6);
+/// The windows' glass, onto classrooms and the door lights'.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x262B2F,
+    floor: 3.6,
+    ground: 4.0,
+};
 const SASH: Finish = Finish::Paint(0xE8E6DE, 0.6, 0.0);
 /// The sunk panels, and the raised letters: in the stucco's shade in the
 /// photograph, where they read by their shadow; darker here, which has

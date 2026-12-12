@@ -15,7 +15,7 @@
 //! is by eye from the photograph "Washington Square Hall 1 2016-08-30" on
 //! Wikimedia Commons, for shape and color only.
 
-use super::kit::{arch, bearing, dir, inset, rect, Finish, Kit, Shapes};
+use super::kit::{arch, bearing, dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -37,7 +37,13 @@ pub const WASHINGTON_SQUARE_HALL: Landmark = Landmark {
 const STUCCO: Finish = Finish::Paint(0xE4E0D6, 0.9, 0.0);
 const BRICK: Finish = Finish::Paint(0x8A4636, 0.85, 0.0);
 const TILE: Finish = Finish::Tile(0xA8604E);
-const GLASS: Finish = Finish::Paint(0x2A3134, 0.2, 0.5);
+/// The sashes' glass, onto classrooms.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x2A3134,
+    floor: 4.0,
+    ground: 5.8,
+};
 /// The grey-green steel of the window sashes.
 const SASH: Finish = Finish::Paint(0x5E6B63, 0.5, 0.3);
 /// The blue tile round the door.

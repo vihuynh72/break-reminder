@@ -12,7 +12,7 @@
 //! shape and color only; which end it shows is from its parking lot in
 //! USGS aerial imagery (public domain).
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const ADMINISTRATION: Landmark = Landmark {
@@ -27,7 +27,13 @@ pub const ADMINISTRATION: Landmark = Landmark {
 /// Beige stucco, cooler than it is because the sun warms it.
 const STUCCO: Finish = Finish::Stucco(0xDCCFB4);
 const LOUVRES: Finish = Finish::Slats(0x4C5156, 0.6, 0.3);
-const GLASS: Finish = Finish::Paint(0x262B2F, 0.2, 0.6);
+/// The doorway's glass, onto the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x262B2F,
+    floor: 3.6,
+    ground: 3.6,
+};
 /// Dark metal letters, as photographed.
 const LETTERS: Finish = Finish::Paint(0x3A342C, 0.6, 0.3);
 const COPING: Finish = Finish::Paint(0xB9BCBF, 0.5, 0.5);
@@ -99,12 +105,10 @@ fn west_end(kit: &mut Kit) {
         )
     };
     let f = &mut kit.fine;
-    // The doorway's shadow, the glass door in it and its frame.
+    // The doorway's shadow and the glass doors in it.
     f.extrude(&panel([17.1, 18.9], 0.06), 0.0, 2.3, SHADE, SHADE);
-    f.extrude(&panel([17.35, 18.65], 0.1), 0.0, 2.15, GLASS, GLASS);
-    f.extrude(&panel([17.97, 18.03], 0.13), 0.0, 2.15, COPING, COPING);
-    f.extrude(&panel([17.0, 17.15], 0.09), 0.0, 2.3, COPING, COPING);
-    f.extrude(&panel([18.85, 19.0], 0.09), 0.0, 2.3, COPING, COPING);
+    let [x, z] = out(18.0, 0.0);
+    f.doors([x, 0.0, z], WEST, [1.3, 2.15], [COPING, GLASS]);
     f.extrude(&panel([17.4, 17.6], 0.22), 3.2, 3.5, LAMP, LAMP);
     f.extrude(&panel([22.0, 23.0], 0.08), 0.0, 2.1, DOOR, DOOR);
     f.extrude(&panel([22.2, 22.9], 0.08), 5.6, 6.5, VENT, VENT);

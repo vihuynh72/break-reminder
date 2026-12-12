@@ -14,7 +14,7 @@
 //! color only. Heights by eye from the renderings, set on the ground of
 //! USGS 3DEP elevations (public domain).
 
-use super::kit::{inset, Finish, Kit};
+use super::kit::{inset, Finish, Kit, Room};
 use super::stadium::{
     at, block, light_tower, path, AXIS, BLUE, CONCRETE, FIELD, GRANDSTAND, STEEL, WHITE,
 };
@@ -38,7 +38,13 @@ const GLASS: Finish = Finish::Windows {
 const ROOF: Finish = Finish::Deck(0);
 const GRASS: Finish = Finish::Paint(0x5B8B3C, 0.95, 0.0);
 const GOLD: Finish = Finish::Paint(0xF0B62A, 0.6, 0.0);
-const DARK_GLASS: Finish = Finish::Paint(0x26323C, 0.15, 0.6);
+/// The suites' glass, onto the suites' lounges.
+const DARK_GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x26323C,
+    floor: 4.75,
+    ground: FLOOR as f32,
+};
 
 /// The front of the terraces, at the edge of the field, and their back.
 const FRONT: f64 = 33.5;

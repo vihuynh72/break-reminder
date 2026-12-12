@@ -13,7 +13,7 @@
 //! January 2020), for shape and color only. No photograph of the garage's
 //! name sign was found, so it carries none.
 
-use super::kit::{bearing, inset, rect, Finish, Kit};
+use super::kit::{bearing, inset, Finish, Kit, Room};
 use super::west_garage::{entrance, stair_door};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -41,10 +41,15 @@ const DECKS: Finish = Finish::Windows {
     ground: 3.4,
 };
 const CONCRETE: Finish = Finish::Paint(0xCFCBC0, 0.85, 0.0);
-/// The offices: silver panels, their glass, the tan base and the maroon
-/// roof edge.
+/// The offices: silver panels, their glass, onto the offices, the tan base
+/// and the maroon roof edge.
 const SILVER: Finish = Finish::Paint(0xB4BAC0, 0.4, 0.6);
-const GLASS: Finish = Finish::Paint(0x3D4C58, 0.1, 0.6);
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x3D4C58,
+    floor: 3.8,
+    ground: 4.2,
+};
 const TAN: Finish = Finish::Paint(0xC7B29A, 0.85, 0.0);
 const MAROON: Finish = Finish::Paint(0x7A2E2E, 0.6, 0.2);
 const ROOF: Finish = Finish::Deck(1);
@@ -53,6 +58,13 @@ const ROOF: Finish = Finish::Deck(1);
 const TILE: Finish = Finish::Paint(0x8A8784, 0.7, 0.0);
 const BLOCKS: Finish = Finish::Paint(0xBCC8CC, 0.3, 0.1);
 const METAL: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
+/// The door's glass, onto the offices' lobby.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: 3.8,
+    ground: 4.2,
+};
 
 fn build(kit: &mut Kit) {
     let b = &mut kit.body;
@@ -115,29 +127,9 @@ fn seventh_street(kit: &mut Kit) {
             u += 6.0;
         }
     }
-    let door = |d: f64| (a + along * 4.5 + out * d).to_array();
-    let f = &mut kit.fine;
-    f.extrude(
-        &rect(door(0.05), [0.1, 2.3], facing),
-        0.0,
-        2.7,
-        METAL,
-        METAL,
-    );
-    f.extrude(
-        &rect(door(0.12), [0.06, 1.9], facing),
-        0.05,
-        2.5,
-        GLASS,
-        GLASS,
-    );
-    f.extrude(
-        &rect(door(0.16), [0.06, 0.08], facing),
-        0.05,
-        2.5,
-        METAL,
-        METAL,
-    );
+    let [x, z] = (a + along * 4.5 + out * 0.12).to_array();
+    kit.fine
+        .doors([x, 0.0, z], facing, [1.9, 2.45], [METAL, DOORS]);
 }
 
 /// Way 25774762, the garage, from its east corner, its stair towers left

@@ -15,7 +15,7 @@
 //! photographs on Wikimedia Commons ("SJSU garage in Spartan Keyes, San
 //! Jose", "SJSU Sports Complex Parking Garage"), for shape and color only.
 
-use super::kit::{dir, inset, rect, Finish, Kit, Shapes};
+use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 
 pub const SOUTH_CAMPUS_GARAGE: Landmark = Landmark {
@@ -48,7 +48,13 @@ const LOUVERS: Finish = Finish::Slats(0x50565B, 0.5, 0.4);
 const BLUE: Finish = Finish::Paint(0x1F5BA8, 0.5, 0.3);
 const WAVE: Finish = Finish::Paint(0x2A66BE, 0.65, 0.15);
 const GOLD: Finish = Finish::Paint(0xE3A82B, 0.6, 0.1);
-const GLASS: Finish = Finish::Paint(0x2C3943, 0.15, 0.6);
+/// The stair towers' glass, onto their flights, a deck's height apart.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x2C3943,
+    floor: 3.35,
+    ground: 3.35,
+};
 const STEEL: Finish = Finish::Paint(0x8A9095, 0.5, 0.5);
 const WHITE: Finish = Finish::Paint(0xECECE8, 0.6, 0.0);
 

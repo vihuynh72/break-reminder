@@ -9,7 +9,7 @@
 //! was found, so it is kept plain: the stucco and the windows follow its
 //! neighbours of the same years, and are to be checked.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const FACULTY_OFFICES: Landmark = Landmark {
@@ -22,7 +22,13 @@ pub const FACULTY_OFFICES: Landmark = Landmark {
 };
 
 const STUCCO: Finish = Finish::Stucco(0xD9D2C2);
-const GLASS: Finish = Finish::Paint(0x2A3136, 0.2, 0.6);
+/// The office windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2A3136,
+    floor: 4.0,
+    ground: 4.0,
+};
 const FRAME: Finish = Finish::Paint(0xE4E2DA, 0.5, 0.2);
 const ROOF: Finish = Finish::Deck(0);
 
