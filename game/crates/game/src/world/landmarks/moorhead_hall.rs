@@ -39,7 +39,7 @@ const GLASS: Finish = Finish::Glass {
     ground: 3.5,
 };
 /// The entrance's stair behind its slot of glass, the lobby behind its
-/// doors, and the slot's and doors' silver frames.
+/// doors, and the doors' silver frames.
 const STAIR_GLASS: Finish = Finish::Glass {
     room: Room::Stair,
     tint: 0x2E373C,
@@ -169,8 +169,8 @@ fn ribbons(kit: &mut Kit, start: [f64; 2], end: [f64; 2], facing: f64) {
 }
 
 /// The stair block on the walk to Hugh Gillis Hall: a slot of glass in
-/// silver frames over a pair of glass doors, from the doors to the top
-/// floor, and the hall's name in letters beside it.
+/// orange frames over a pair of glass doors in silver ones, from the doors
+/// to the top floor, and the hall's name in letters beside it.
 fn entrance(kit: &mut Kit) {
     // Seen from the walk, the slot is right of the middle and the name left.
     let ([a0, _], [b0, _]) = STAIRS[0];
@@ -189,7 +189,7 @@ fn entrance(kit: &mut Kit) {
             [x - side.x, y, z - side.y],
             [x + side.x, y, z + side.y],
             0.1,
-            METAL,
+            FRAME,
         );
     }
     for u in [-1.4, 1.4] {
@@ -198,11 +198,11 @@ fn entrance(kit: &mut Kit) {
             [x + d.x, 0.0, z + d.y],
             [x + d.x, 10.0, z + d.y],
             0.12,
-            METAL,
+            FRAME,
         );
     }
     // Over the doors the slot is split down its middle.
-    f.bar([x, 2.6, z], [x, 10.0, z], 0.08, METAL);
+    f.bar([x, 2.6, z], [x, 10.0, z], 0.08, FRAME);
     let name = on([a0, slot + 3.9], WEST, 0.02);
     f.letters(
         [name[0], 2.8, name[2]],
