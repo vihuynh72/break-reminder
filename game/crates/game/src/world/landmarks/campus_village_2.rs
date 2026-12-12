@@ -11,7 +11,7 @@
 //! the recreation centre's pool deck on the university's newsroom, for
 //! shape and color only.
 
-use super::kit::{dir, rect, Finish, Kit, Room};
+use super::kit::{dir, rect, Finish, Kit, Render, Room};
 use super::storefront::{Door, Storefront};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -27,18 +27,20 @@ pub const CAMPUS_VILLAGE_2: Landmark = Landmark {
 };
 
 /// Light grey panels with two windows to a bay.
-const PANELS: Finish = Finish::Windows {
+const PANELS: Finish = Finish::Rendered {
     kind: Kind::Apartment,
     look: 36,
     floor: FLOOR as f32,
     ground: GROUND as f32,
+    render: Render::Grey,
 };
-/// The red-brown panels at the bars' ends.
-const RED: Finish = Finish::Windows {
+/// The terracotta panels at the bars' ends.
+const RED: Finish = Finish::Rendered {
     kind: Kind::Apartment,
     look: 82,
     floor: FLOOR as f32,
     ground: GROUND as f32,
+    render: Render::Terracotta,
 };
 /// The glass ground floor between pale piers, onto the lobby.
 const LOBBY: Finish = Finish::Glass {
