@@ -1,15 +1,21 @@
 //! Where the picture goes. The world is drawn into an image with as many
 //! pixels as the quality level affords, then stretched over the window under
 //! the overlays, which are laid out in points and drawn at the window's full
-//! resolution, so they keep their size on any screen and stay sharp. With `--screenshot` or `--bench` the whole picture goes into an
-//! image the window's size instead, which macOS draws even while another
-//! app has focus.
+//! resolution, so they keep their size on any screen and stay sharp. The
+//! stretched world is an opaque sprite under the overlays rather than an
+//! overlay itself: an overlay's shading of rounded corners and borders, and
+//! its blending, at every pixel of the window cost several times as much.
+//! With `--screenshot` or `--bench` the whole picture goes into an image the
+//! window's size instead, which macOS draws even while another app has
+//! focus.
 
 use crate::{origin::OriginFocus, world::sky::Graphics, Args};
 use bevy::{
     camera::{visibility::RenderLayers, RenderTarget},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     prelude::*,
     render::render_resource::{Extent3d, TextureFormat},
+    sprite::SpriteAlphaMode,
     window::PrimaryWindow,
 };
 use pitstop_core::ipc::Quality;
@@ -21,6 +27,10 @@ pub struct Offscreen(pub Handle<Image>);
 /// The image the world is drawn into, and its size in pixels.
 #[derive(Resource)]
 pub struct Drawn(pub UVec2, Handle<Image>);
+
+/// The world's image stretched over the window.
+#[derive(Component)]
+pub struct Stretched;
 
 /// The overlay camera's layer, which nothing else is on.
 const OVERLAYS: usize = 31;
@@ -63,6 +73,10 @@ pub fn setup(
             ..default()
         },
         Msaa::Off,
+        // The world's image arrives finished: drawn as it is, with no tone
+        // mapping or dither of the overlay camera's own.
+        Tonemapping::None,
+        DebandDither::Disabled,
         IsDefaultUiCamera,
         // It draws only the overlays, which take no layer; on the world's
         // it would test every mesh against its view each frame.
@@ -79,16 +93,16 @@ pub fn setup(
         overlays.insert(RenderTarget::Image(image.clone().into()));
         commands.insert_resource(Offscreen(image));
     }
-    // Under every other overlay.
+    // Under the overlays, which are drawn after the overlay camera's
+    // sprites; sized by `fit`.
     commands.spawn((
-        ImageNode::new(world.clone()),
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
+        Sprite {
+            image: world.clone(),
+            alpha_mode: SpriteAlphaMode::Opaque,
             ..default()
         },
-        GlobalZIndex(i32::MIN),
+        RenderLayers::layer(OVERLAYS),
+        Stretched,
     ));
     commands.insert_resource(Drawn(UVec2::ONE, world));
 }
@@ -103,11 +117,17 @@ pub fn fit(
     mut drawn: ResMut<Drawn>,
     mut images: ResMut<Assets<Image>>,
     mut ui: ResMut<UiScale>,
+    mut stretched: Single<&mut Sprite, With<Stretched>>,
 ) {
     let full = match offscreen {
         Some(_) => UVec2::from(args.size),
         None => window.physical_size(),
     };
+    // The overlay camera counts a pixel of its target as a unit.
+    let cover = Some(full.as_vec2());
+    if stretched.custom_size != cover {
+        stretched.custom_size = cover;
+    }
     // The window counts in pixels, so the overlays scale by the screen's
     // pixels per point.
     let scale = args.scale.unwrap_or(window.resolution.base_scale_factor());
