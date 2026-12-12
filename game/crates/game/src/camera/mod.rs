@@ -241,7 +241,9 @@ fn follow(
     let look = (glance + yaw * free, pitch * free);
     let shot = if chase {
         let arm = BACK + PULL + MAX_SURGE + HIGH + LIFT;
-        let walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
+        // Walls the arm can meet, not a deck's barriers high over the street.
+        let mut walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
+        walls.retain(|w| w.base < m.pos.y + HIGH + LIFT + OVER && w.top > m.pos.y);
         let near = |v: &&Vehicle| v.pos.with_y(0.0).distance(m.pos.with_y(0.0)) < arm + 4.0;
         // Their cabins: the arm passes over hoods, trunks and beds.
         let cars: Vec<Solid> = traffic
@@ -720,10 +722,7 @@ mod tests {
     #[test]
     fn chase_stays_out_of_walls() {
         // A building's face 3 m behind the car, north-facing.
-        let wall = Wall {
-            a: DVec2::new(-20.0, 3.0),
-            b: DVec2::new(20.0, 3.0),
-        };
+        let wall = Wall::tall(DVec2::new(-20.0, 3.0), DVec2::new(20.0, 3.0));
         let (mut rig, ground) = (Rig::default(), FlatGround(0.0));
         let m = moving(DVec3::ZERO, 0.0, 0.0);
         let at = rig.chase(&m, (0.0, 0.0), &ground, &[wall], &[], DT).at;
@@ -737,10 +736,7 @@ mod tests {
         }
         assert!((last - BACK).abs() < 0.05, "{last}");
         // A wall beside the arm is not in the way.
-        let side = Wall {
-            a: DVec2::new(1.0, -5.0),
-            b: DVec2::new(1.0, 10.0),
-        };
+        let side = Wall::tall(DVec2::new(1.0, -5.0), DVec2::new(1.0, 10.0));
         assert_eq!(room(DVec2::ZERO, DVec2::new(0.0, 6.0), &[side]), 6.0);
     }
 
@@ -792,10 +788,7 @@ mod tests {
     #[test]
     fn looking_round_keeps_the_chase_camera_clear() {
         // A building's face 2.5 m to the car's right, on the hills.
-        let wall = Wall {
-            a: DVec2::new(2.5, -20.0),
-            b: DVec2::new(2.5, 20.0),
-        };
+        let wall = Wall::tall(DVec2::new(2.5, -20.0), DVec2::new(2.5, 20.0));
         let height = |p: DVec3| Hill.contact(p.x, p.z, p.y).unwrap().height;
         let (mut rig, reach) = (Rig::default(), look::ORBIT);
         let m = moving(DVec3::ZERO, 0.0, 0.0);
