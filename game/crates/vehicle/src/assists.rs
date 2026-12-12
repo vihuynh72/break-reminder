@@ -120,7 +120,14 @@ pub fn auto_clutch(
     let mut most = (since_shift / CLOSE_TIME).min(1.0);
     *pulling_away = gearbox_rpm < spec.idle_rpm || *pulling_away && rpm > gearbox_rpm + MEET;
     if !*pulling_away {
-        return (most, throttle);
+        // While the clutch closes after a shift the throttle waits for the
+        // engine to meet the gearbox, so it does not flare on the slip.
+        let held = if most < 1.0 {
+            throttle.min(rev_match(rpm, gearbox_rpm))
+        } else {
+            throttle
+        };
+        return (most, held);
     }
     let lo = spec.idle_rpm + BITE + LAUNCH_BITE * throttle * throttle;
     let span = 500.0 + 2000.0 * throttle;
