@@ -253,6 +253,53 @@ fn bay_meters(kind: u32) -> f32 {
     return m[min(kind, 8u)];
 }
 
+// The paint of a parked car: mostly white, silver, grey and black, some
+// dark red and blue, dimmed as in a garage's shade.
+fn car_paint(r: f32) -> vec3<f32> {
+    var c = array<vec3<f32>, 6>(
+        vec3(0.80, 0.80, 0.78), vec3(0.58, 0.59, 0.60), vec3(0.34, 0.35, 0.36),
+        vec3(0.06, 0.06, 0.07), vec3(0.42, 0.07, 0.06), vec3(0.10, 0.15, 0.30),
+    );
+    return srgb(c[min(u32(fract(r * 7.31) * 6.0), 5u)]) * 0.7;
+}
+
+// Parked cars nose-on against a garage's far wall at p, meters across and
+// up from its floor, one in most stalls 2.6 m wide, some taller: a body to
+// the belt, darker glass narrowing to the roof, lamps, a grille and dark
+// wheels; their color, and in .a how much of p a car covers.
+fn parked(p: vec2<f32>, seed: u32, w: f32) -> vec4<f32> {
+    let stall = floor(p.x / 2.6);
+    let r = cell(vec2(stall, 0.0), seed);
+    let x = abs(p.x - stall * 2.6 - 1.3);
+    let y = p.y / (1.0 + 0.3 * fract(r * 13.0));
+    let body = span(x, -1.0, 0.9, w) * span(y, 0.18, 0.8, w);
+    let cabin = span(x, -1.0, 0.86 - 0.3 * clamp((y - 0.8) / 0.5, 0.0, 1.0), w) * span(y, 0.8, 1.3, w);
+    let wheel = span(x, 0.52, 0.84, w) * span(y, -1.0, 0.34, w);
+    var c = car_paint(r) * mix(0.6, 1.0, smoothstep(0.2, 0.75, y));
+    c = mix(c, srgb(vec3(0.70, 0.69, 0.64)), span(x, 0.56, 0.82, w) * span(y, 0.58, 0.68, w));
+    c = mix(c, srgb(vec3(0.04)), span(x, -1.0, 0.34, w) * span(y, 0.34, 0.52, w));
+    // The glass catches the sky over the opening, darker low down; the
+    // roof's edge shows over it in the paint.
+    let shine = srgb(vec3(0.88, 0.93, 1.0) * mix(0.12, 0.45, smoothstep(0.85, 1.25, y)));
+    c = mix(c, mix(shine, car_paint(r), span(y, 1.21, 1.4, w)), cabin);
+    c = mix(c, srgb(vec3(0.025)), wheel);
+    return vec4(c, step(0.3, r) * max(max(body, cabin), wheel));
+}
+
+// The first row of a garage's cars, parked nose-in just behind its
+// opening, as the view from q drifting `drift` a meter meets them: their
+// color, in the daylight that reaches them from the opening, and how far
+// back, or past `limit` where it misses them.
+fn front_row(q: vec2<f32>, drift: vec2<f32>, floor: f32, seed: u32, limit: f32) -> vec4<f32> {
+    let d = 0.9;
+    let p = q + drift * d;
+    let car = parked(vec2(p.x + 1.3, p.y - floor), seed + 5u, max(room_mpp, 0.01));
+    if d < limit && car.a > 0.5 {
+        return vec4(car.rgb * 4.0, d);
+    }
+    return vec4(0.0, 0.0, 0.0, limit + 1.0);
+}
+
 // Brick in running bond; far away, its average. The tops of the bricks
 // catch the sky and their undersides shade, through the normal.
 fn brick(p: vec2<f32>, color: vec3<f32>, seed: u32, dv: f32) -> Shade {
@@ -585,9 +632,9 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             let shelf = floor((h.y - lo.y) / 0.45);
             let item = cell(vec2(h.x / 0.22, shelf), seed);
             c = mix(goods(item), srgb(vec3(0.9)), step(0.82, fract((h.y - lo.y) / 0.45)));
-        } else if kind == PARKING && h.y < lo.y + 1.4 {
-            let car = cell(vec2(h.x / 2.6, 0.0), seed);
-            c = mix(c, goods(car) * 0.8, step(0.35, car) * step(lo.y + 0.3, h.y));
+        } else if kind == PARKING && h.y < lo.y + 1.8 {
+            let car = parked(vec2(h.x, h.y - lo.y), seed, max(room_mpp, 0.01));
+            c = mix(c, car.rgb, car.a);
         }
     } else if tr.side == 1u || tr.side == 2u {
         c = walls * 0.8;
@@ -625,10 +672,20 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             if td < t && td > 1.2 && span(fract(td / 3.0 + r), 0.2, 0.65, 0.02) > 0.5 && span(fract(at.x / 2.4 + r), 0.1, 0.8, 0.02) > 0.5 {
                 c = srgb(vec3(0.24, 0.24, 0.25));
                 if kind == PARKING {
-                    c = goods(cell(vec2(at.x / 2.4 + r, td / 3.0), seed));
+                    // A roof, glass fore and aft of it.
+                    let along = fract(td / 3.0 + r);
+                    let screen = 1.0 - span(along, 0.29, 0.56, 0.02);
+                    c = mix(car_paint(cell(vec2(at.x / 2.4 + r, td / 3.0), seed)), srgb(vec3(0.05, 0.06, 0.07)), screen);
                 }
                 t = td;
             }
+        }
+    }
+    if kind == PARKING {
+        let row = front_row(q, drift, lo.y, seed, t);
+        if row.w < t {
+            c = row.rgb;
+            t = row.w;
         }
     }
     // Daylight from the window falls off toward the back.
@@ -721,9 +778,9 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
             let shelf = floor((h.y - lo.y) / 0.45);
             let item = cell(vec2(h.x / 0.22, shelf), seed);
             c = mix(goods(item), srgb(vec3(0.9)), step(0.82, fract((h.y - lo.y) / 0.45)));
-        } else if kind == PARKING && h.y < lo.y + 1.4 {
-            let car = cell(vec2(h.x / 2.6, 0.0), seed);
-            c = mix(c, goods(car) * 0.8, step(0.35, car) * step(lo.y + 0.3, h.y));
+        } else if kind == PARKING && h.y < lo.y + 1.8 {
+            let car = parked(vec2(h.x, h.y - lo.y), seed, max(room_mpp, 0.01));
+            c = mix(c, car.rgb, car.a);
         } else if kind == CLASSROOM {
             // A whiteboard in a grey frame, the clock over it.
             let board = vec2(0.15 * width, 0.9);
@@ -935,7 +992,10 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
             if td < t && td > 1.2 && span(fract(td / 3.0 + r), 0.2, 0.65, 0.02) > 0.5 && span(fract(at.x / 2.4 + r), 0.1, 0.8, 0.02) > 0.5 {
                 c = srgb(vec3(0.24, 0.24, 0.25));
                 if kind == PARKING {
-                    c = goods(cell(vec2(at.x / 2.4 + r, td / 3.0), seed));
+                    // A roof, glass fore and aft of it.
+                    let along = fract(td / 3.0 + r);
+                    let screen = 1.0 - span(along, 0.29, 0.56, 0.02);
+                    c = mix(car_paint(cell(vec2(at.x / 2.4 + r, td / 3.0), seed)), srgb(vec3(0.05, 0.06, 0.07)), screen);
                 }
                 t = td;
             }
@@ -944,6 +1004,13 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
     // Books drawn once, wherever the view met them.
     if shelf.z > 0.0 {
         c = books(shelf.xy, seed) * shelf.z;
+    }
+    if kind == PARKING {
+        let row = front_row(q, drift, lo.y, seed, t);
+        if row.w < t {
+            c = row.rgb;
+            t = row.w;
+        }
     }
     // Daylight from the window falls off toward the back.
     let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
