@@ -49,6 +49,9 @@ const TILE: i32 = 7;
 const STUCCO: i32 = 8;
 const CANVAS: i32 = 9;
 const STRIPES: i32 = 10;
+const TRIM: i32 = 11;
+const BRICK: i32 = 12;
+const SOLAR: i32 = 13;
 
 // Rooms behind glass.
 const HOME: u32 = 0u;
@@ -483,6 +486,21 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
     return c * light * fall * INDOOR;
 }
 
+// How much of the room behind a window to work out, from 0 for windows a
+// few pixels across, whose rooms would only shimmer, to 1 up close.
+var<private> room_detail: f32 = 1.0;
+
+// A room's light as room() gives it, or, for windows too small to show
+// one, the average a room of the kind gives.
+fn room_lit(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
+    var light = array<f32, 5>(0.9, 1.2, 1.3, 1.6, 1.0);
+    let average = srgb(vec3(0.6)) * light[min(kind, 4u)] * 0.6 * INDOOR;
+    if room_detail < 0.01 {
+        return average;
+    }
+    return mix(average, room(q, lo, hi, deep, drift, kind, seed), room_detail);
+}
+
 // Glass at q in a pane from lo to hi with a room behind it: dark, smooth
 // and reflective, with blinds or curtains drawn in some.
 fn glazing(
@@ -496,7 +514,7 @@ fn glazing(
         let color = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.62, 0.60, 0.55), fract(r * 7.0))) * slat;
         return Shade(matte(color, 0.7), vec3(0.0, 0.0, 1.0), vec3(0.0));
     }
-    let glow = room(q, room_lo, room_hi, deep, drift, kind, pane ^ (id * 7919u));
+    let glow = room_lit(q, room_lo, room_hi, deep, drift, kind, pane ^ (id * 7919u));
     return Shade(Look(srgb(vec3(0.02, 0.025, 0.03)), 0.04, 0.0, 0.6), vec3(0.0, 0.0, 1.0), glow);
 }
 
@@ -652,7 +670,20 @@ fn openings(
             near = mixs(near, solid(matte(sign_paint(rnd(id * 23u)), 0.7)), stripe);
         }
         let dock = rnd(id * 53u + 1u) < 0.5;
-        if rnd2(id, bay) < 0.3 {
+        let office = bay % FACADE == 0u && rnd2(id, (bay / FACADE) * 11u + 3u) < 0.6;
+        if office {
+            // A small office at the end of a facade: shop-front glazing
+            // with a door in it.
+            let lo = vec2(0.12 * bay_m, 0.0);
+            let hi = vec2(0.88 * bay_m, min(2.7, h - 1.0));
+            if inbox(c, lo, hi, w) > 0.5 {
+                let o = Opening(
+                    lo, hi, 0.12, 0.06, vec2(1.25, 2.2), srgb(vec3(0.66, 0.67, 0.68)),
+                    vec2(-1.0, 0.0), vec2(bay_m + 1.0, 3.2), 6.0, WORK, true,
+                );
+                near = look_in(id, pane, o, base, c, drift, w);
+            }
+        } else if rnd2(id, bay) < 0.3 {
             var sill = -1.0;
             if dock {
                 sill = 1.2;
@@ -713,7 +744,7 @@ fn openings(
             if tr.side != 0u {
                 near = reveal(base, tr, 0.3);
             } else {
-                let glow = room(tr.q, vec2(-20.0, 0.0), vec2(bay_m + 20.0, h - 0.4), 12.0, drift, PARKING, id + bay * 7u);
+                let glow = room_lit(tr.q, vec2(-20.0, 0.0), vec2(bay_m + 20.0, h - 0.4), 12.0, drift, PARKING, id + bay * 7u);
                 near = Shade(Look(srgb(vec3(0.03)), 0.9, 0.0, 0.3), vec3(0.0, 0.0, 1.0), glow * 1.6);
             }
         }
@@ -836,7 +867,7 @@ fn openings(
             if tr.side != 0u {
                 near = Shade(mullion, side_normal(tr.side), vec3(0.0));
             } else if tr.q.y > lo.y && tr.q.y < hi.y {
-                let glow = room(tr.q, vec2(-6.0, 0.0), vec2(bay_m + 6.0, h - 0.6), 10.0, drift, WORK, pane ^ id);
+                let glow = room_lit(tr.q, vec2(-6.0, 0.0), vec2(bay_m + 6.0, h - 0.6), 10.0, drift, WORK, pane ^ id);
                 near = Shade(Look(tint * 0.5, 0.03, 0.55, 1.0), normalize(vec3(wobble.xy, 1.0)), glow * 0.35);
             } else {
                 near = Shade(spandrel, normalize(vec3(wobble.xy * 0.5, 1.0)), vec3(0.0));
@@ -857,13 +888,28 @@ fn openings(
                 near = reveal(base, tr, 0.12);
             } else {
                 let bar = 1.0 - span(fract(tr.q.x / bay_m * 2.0), 0.02, 0.98, w.x * 2.0 / bay_m);
-                let glow = room(tr.q, vec2(-4.0, -0.9), vec2(bay_m + 4.0, h - 1.4), 9.0, drift, WORK, pane ^ id);
+                let glow = room_lit(tr.q, vec2(-4.0, -0.9), vec2(bay_m + 4.0, h - 1.4), 9.0, drift, WORK, pane ^ id);
                 let g = Shade(Look(tint * 0.3, 0.04, 0.3, 0.9), vec3(0.0, 0.0, 1.0), glow);
                 near = mixs(g, solid(matte(srgb(vec3(0.3, 0.31, 0.32)), 0.4)), bar);
             }
         }
         avg_glass = Look(glass_tint(rnd(id * 29u + 1u)) * 0.45, 0.04, 0.6, 1.0);
         glass_share = (h - 1.4) / h;
+    } else if kind == APARTMENT && fl == 0u && rnd2(id, bay * 3u + 9u) < 0.15 {
+        // An entrance: glazed double doors set back in a surround, under
+        // the canopy fronts.rs puts over it.
+        let lo = vec2(0.5 * bay_m - 0.95, 0.0);
+        let hi = vec2(0.5 * bay_m + 0.95, min(2.7, h - 0.3));
+        if inbox(c, lo, hi, w) > 0.5 {
+            let o = Opening(
+                lo, hi, 0.35, 0.06, vec2(0.95, 2.2), frame_c,
+                vec2(-2.0, 0.0), vec2(bay_m + 2.0, h), 6.0, LOBBY, false,
+            );
+            near = look_in(id, pane, o, base, c, drift, w);
+        } else {
+            near = mixs(near, solid(trim), inbox(c, lo - vec2(0.15, 0.0), hi + vec2(0.15, 0.15), w));
+        }
+        glass_share = 0.3 * 2.7 / h;
     } else {
         // Punched windows, one or two to a bay, set into the wall with a
         // sill under each.
@@ -960,6 +1006,7 @@ fn wall(
     }
     // Pixels per window, across and up: below a few, show the average.
     let px = min(1.0 / max(du, 1e-6), h / max(dv, 1e-6));
+    room_detail = smoothstep(10.0, 24.0, px);
     let w = vec2(max(0.5 * du * bay_m, 1e-4), max(0.5 * dv, 1e-4));
     // Seen edge on, recesses would smear across the wall.
     let drift = -view.xy / max(view.z, 0.25);
@@ -1086,6 +1133,15 @@ fn canvas(color: vec3<f32>, uv: vec2<f32>, dv: f32) -> Look {
     return matte(color * weave * (0.92 + 0.08 * noise(uv * 2.0, 3u)), 0.95);
 }
 
+// Solar panels: dark blue cells in a silver grid. uv in meters.
+fn solar(uv: vec2<f32>, du: f32) -> Look {
+    let fade = 1.0 - smoothstep(0.02, 0.06, du);
+    let grid = 1.0 - span(fract(uv.x / 0.17), 0.06, 0.94, 0.02) * span(fract(uv.y / 0.17), 0.06, 0.94, 0.02);
+    let frame = 1.0 - span(fract(uv.y / 1.65), 0.01, 0.99, 0.005);
+    let c = mix(srgb(vec3(0.06, 0.08, 0.16)), srgb(vec3(0.6, 0.62, 0.65)), max(grid * 0.5, frame) * fade);
+    return Look(c, 0.15, 0.3, 0.9);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -1122,6 +1178,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let c = paint(in.color.r, 0.0, 0.0).color;
         let stripe = span(fract(in.uv.x / 0.6), 0.5, 1.0, max(du / 0.6, 1e-3));
         look = canvas(mix(c, srgb(vec3(0.92, 0.91, 0.87)), stripe), in.uv, dv);
+    } else if surface == BRICK {
+        let b = brick(in.uv, paint(in.color.r, 0.0, 0.0).color, 7u, dv);
+        look = b.look;
+        shade_n = b.n;
+    } else if surface == SOLAR {
+        look = solar(in.uv, max(du, dv));
+    } else if surface == TRIM {
+        let kind = id / 256u;
+        look = matte(trim_color(id, kind), 0.7);
     } else if surface == PLAIN {
         let kind = id / 256u;
         let s = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
@@ -1145,7 +1210,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
     pbr.material.emissive = vec4(glow, 0.0);
-    if surface == 0 || surface == PLAIN {
+    if surface == 0 || surface == PLAIN || surface == BRICK {
         pbr.N = normalize(along * shade_n.x + up * shade_n.y + n * shade_n.z);
     }
     // Bevy works the ambient occlusion out from the base color times the

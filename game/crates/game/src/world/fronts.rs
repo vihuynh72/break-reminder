@@ -1,13 +1,16 @@
-//! What a building shows the street besides its walls: shop signs, awnings
-//! and blade signs. Lettering, read only up close, goes on `fine`, which
-//! shows only near the camera; the rest goes with the walls.
+//! What a building shows the street besides its walls: shop signs and
+//! awnings, entrance canopies, porch hoods, cornices, chimneys and solar
+//! panels. Lettering, read only up close, goes on `fine`, which shows only
+//! near the camera; the rest goes with the walls.
 //!
-//! What stands out from a wall at the street starts [`HEADROOM`] up, out of
-//! reach of the car and the chase camera.
+//! What stands out from a wall at the street either stays under a step's
+//! height or starts [`HEADROOM`] up, out of reach of the car and the chase
+//! camera; porch hoods over house doors, set back behind lawns, are the one
+//! exception.
 
 use super::buildings::{Kind, Run, FACADES};
 use super::facade::{tag, Pattern, Surface};
-use super::roofs;
+use super::roofs::{self, Pitched};
 use super::Geometry;
 use crate::street_names::signs;
 use bevy::{
@@ -31,8 +34,10 @@ pub(super) struct Front<'a> {
     pub hash: u32,
     /// Height of the ground floor's floor.
     pub base: f64,
-    /// How tall the ground floor is, and the walls above `base`.
+    /// How tall the ground floor and the floors over it are, and the walls
+    /// above `base`.
     pub ground: f64,
+    pub floor: f64,
     pub top: f64,
 }
 
@@ -40,6 +45,10 @@ impl Front<'_> {
     /// The number the facade shader picks this building's looks by.
     fn id(&self) -> u32 {
         self.kind as u32 * 256 + (self.hash & 255)
+    }
+
+    fn tag(&self, surface: Surface) -> Color {
+        tag(self.kind as u32, self.hash, surface)
     }
 }
 
@@ -75,6 +84,10 @@ struct Bay {
 impl Bay {
     fn out(&self) -> DVec2 {
         DVec2::new(-self.dir.y, self.dir.x)
+    }
+
+    fn local(&self) -> u32 {
+        self.index % FACADE
     }
 
     /// Whether `next` carries on along the same wall.
@@ -115,10 +128,44 @@ fn bays(outline: &[DVec2], runs: &[Run]) -> Vec<Bay> {
 }
 
 /// Adds what the building shows the street.
-pub(super) fn build(body: &mut Geometry, fine: &mut Geometry, f: &Front) {
+pub(super) fn build(body: &mut Geometry, fine: &mut Geometry, f: &Front, roof: Option<&Pitched>) {
     let bays = bays(f.outline, f.runs);
-    if matches!(f.kind, Kind::Shop | Kind::Mixed) {
-        shopfronts(body, fine, f, &bays);
+    match f.kind {
+        Kind::Shop | Kind::Mixed => {
+            shopfronts(body, fine, f, &bays);
+            if f.kind == Kind::Mixed && rnd2(f.id(), 811) < 0.35 {
+                balconies(body, f, &bays);
+            }
+        }
+        Kind::Office | Kind::Tower => canopies(body, fine, f, &bays, 0.3, 2.2),
+        Kind::Apartment => {
+            canopies(body, fine, f, &bays, 0.15, 1.2);
+            if rnd2(f.id(), 811) < 0.55 {
+                balconies(body, f, &bays);
+            }
+        }
+        Kind::Garage => parking_sign(body, fine, f, &bays),
+        Kind::House => porches(body, f, &bays),
+        _ => {}
+    }
+    match roof {
+        Some(roof) if matches!(f.kind, Kind::House | Kind::Apartment) => {
+            chimney(body, f, roof);
+            solar(body, f, roof);
+        }
+        None if matches!(
+            f.kind,
+            Kind::Apartment | Kind::Mixed | Kind::Shop | Kind::Office
+        ) =>
+        {
+            if rnd2(f.id(), 801) < 0.6 {
+                ledge(body, f, f.top - 0.4, f.top, 0.35);
+            }
+            if matches!(f.kind, Kind::Mixed | Kind::Shop) && f.top > f.ground + 1.0 {
+                ledge(body, f, f.ground - 0.12, f.ground + 0.08, 0.12);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -363,10 +410,295 @@ fn blade(body: &mut Geometry, fine: &mut Geometry, f: &Front, b: &Bay, name: &st
     }
 }
 
+/// Balconies in front of the same bays on every floor high enough to be
+/// out of reach from the street: a slab with a railing, solid or of bars.
+fn balconies(body: &mut Geometry, f: &Front, bays: &[Bay]) {
+    let id = f.id();
+    let rail = if rnd2(id, 812) < 0.5 {
+        f.tag(Surface::Trim)
+    } else {
+        paint(0x2B2D2F, 0.5, 0.6, Pattern::Slats)
+    };
+    let slab = f.tag(Surface::Trim);
+    let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+    for b in bays.iter().filter(|b| rnd2(id, b.local() * 13 + 7) < 0.4) {
+        let out = b.out();
+        let (a0, a1) = (
+            b.start + b.dir * 0.15 * b.width,
+            b.start + b.dir * 0.85 * b.width,
+        );
+        let (e0, e1) = (a0 + out * 1.2, a1 + out * 1.2);
+        let mut y = f.ground;
+        while y + 2.2 < f.top {
+            if y - 0.2 >= HEADROOM {
+                let level = f.base + y;
+                let corners = [a0, a1, e1, e0];
+                roofs::block(body, &corners, level - 0.2, level, slab);
+                underside(body, &corners, level - 0.2, slab);
+                let out3 = DVec3::new(out.x, 0.0, out.y);
+                let dir3 = DVec3::new(b.dir.x, 0.0, b.dir.y);
+                for (p, q, facing) in [(e0, e1, out3), (a0, e0, -dir3), (e1, a1, dir3)] {
+                    let length = p.distance(q) as f32;
+                    let railing = [
+                        (at(p, level), Vec2::new(0.0, 0.0)),
+                        (at(q, level), Vec2::new(length, 0.0)),
+                        (at(q, level + 1.05), Vec2::new(length, 1.05)),
+                        (at(p, level + 1.05), Vec2::new(0.0, 1.05)),
+                    ];
+                    panel(body, &railing, facing, rail);
+                    panel(body, &railing, -facing, rail);
+                }
+            }
+            y += f.floor;
+        }
+    }
+}
+
+/// Canopies over entrances: over the door the shader draws in a bay
+/// nearest the middle of each facade, a slab `depth` m deep with the
+/// building's number on its edge. `doors` is the share of bays with doors.
+fn canopies(
+    body: &mut Geometry,
+    fine: &mut Geometry,
+    f: &Front,
+    bays: &[Bay],
+    doors: f64,
+    depth: f64,
+) {
+    let id = f.id();
+    let low = f.base + HEADROOM.max(f.ground - 1.2).min(f.ground + 0.4);
+    let finish = if pcg(id) % 2 == 0 {
+        paint(0x2E3134, 0.4, 0.6, Pattern::Flat)
+    } else {
+        paint(0xDCDAD2, 0.5, 0.1, Pattern::Flat)
+    };
+    let ink = if pcg(id) % 2 == 0 { 0xE8E6DE } else { 0x26282A };
+    let number = format!("{}", 10 + 10 * (pcg(f.hash) % 90));
+    // One canopy to a facade of two bays or more, over the door nearest
+    // its middle.
+    let mut k = 0;
+    while k < bays.len() {
+        let facade = bays[k].facade;
+        let row = bays[k..].iter().take_while(|b| b.facade == facade).count();
+        let middle = k as f64 + (row as f64 - 1.0) / 2.0;
+        let door = (k..k + row)
+            .filter(|&j| rnd2(id, bays[j].index * 3 + 9) < doors)
+            .min_by(|&a, &b| {
+                (a as f64 - middle)
+                    .abs()
+                    .total_cmp(&(b as f64 - middle).abs())
+            });
+        k += row;
+        let Some(j) = door.filter(|_| row >= 2) else {
+            continue;
+        };
+        let b = bays[j];
+        let out = b.out();
+        let (a0, a1) = (
+            b.start + b.dir * 0.12 * b.width,
+            b.start + b.dir * 0.88 * b.width,
+        );
+        let corners = [a0, a1, a1 + out * depth, a0 + out * depth];
+        roofs::block(body, &corners, low, low + 0.3, finish);
+        underside(body, &corners, low, finish);
+        let along = DVec3::new(b.dir.x, 0.0, b.dir.y);
+        let mid = (a0 + a1) / 2.0 + out * (depth + 0.01);
+        let foot = DVec3::new(mid.x, low + 0.05, mid.y);
+        letters(
+            fine,
+            foot,
+            along,
+            DVec3::Y,
+            &number,
+            0.2,
+            paint(ink, 0.4, 0.5, Pattern::Flat),
+        );
+    }
+}
+
 /// The underside of a box's lid, facing down, so a canopy shows from below.
 fn underside(geometry: &mut Geometry, corners: &[DVec2; 4], y: f64, color: Color) {
     let face = corners.map(|p| (DVec3::new(p.x, y, p.y), Vec2::ZERO));
     panel(geometry, &face, DVec3::NEG_Y, color);
+}
+
+/// A parking garage's sign on its longest facade, over the first floor.
+fn parking_sign(body: &mut Geometry, fine: &mut Geometry, f: &Front, bays: &[Bay]) {
+    let Some(longest) =
+        (0..bays.len()).max_by_key(|&k| bays.iter().filter(|b| b.facade == bays[k].facade).count())
+    else {
+        return;
+    };
+    let facade = bays[longest].facade;
+    let row: Vec<&Bay> = bays.iter().filter(|b| b.facade == facade).collect();
+    let Some(b) = row.get(row.len() / 2) else {
+        return;
+    };
+    let y0 = f.base + f.ground + 0.12;
+    let (a0, a1) = (b.start, b.start + b.dir * b.width.min(7.0));
+    sign(body, fine, (a0, a1), b.out(), [y0, y0 + 0.8], "PARKING", 3);
+}
+
+/// A hood over each front door the shader draws, and a landing under it.
+fn porches(body: &mut Geometry, f: &Front, bays: &[Bay]) {
+    let id = f.id();
+    let roof = f.tag(Surface::Roof);
+    let trim = f.tag(Surface::Trim);
+    let concrete = paint(0xB8B5AE, 0.9, 0.0, Pattern::Flat);
+    for b in bays {
+        let facade = b.facade;
+        let door = 1 + pcg(id ^ facade) % 2;
+        if b.local() != door || rnd2(id, facade * 5 + 2) >= 0.6 {
+            continue;
+        }
+        let out = b.out();
+        let mid = b.start + b.dir * 0.5 * b.width;
+        let half = b.dir * 0.8;
+        let (w0, w1) = (mid - half + out * 0.02, mid + half + out * 0.02);
+        let (e0, e1) = (mid - half + out * 0.9, mid + half + out * 0.9);
+        let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+        // Under the eaves of a low house.
+        let high = f.base + 2.45f64.min(f.top - 0.05);
+        let low = high - 0.2;
+        if high < f.base + 2.25 {
+            continue;
+        }
+        let slope = [
+            (at(w0, high), Vec2::new(0.0, 0.9)),
+            (at(w1, high), Vec2::new(1.6, 0.9)),
+            (at(e1, low), Vec2::new(1.6, 0.0)),
+            (at(e0, low), Vec2::new(0.0, 0.0)),
+        ];
+        panel(body, &slope, DVec3::Y, roof);
+        let under = slope.map(|(p, uv)| (p - DVec3::Y * 0.08, uv));
+        panel(body, &under, DVec3::NEG_Y, trim);
+        let outward = DVec3::new(out.x, 0.0, out.y);
+        let along = DVec3::new(b.dir.x, 0.0, b.dir.y);
+        let fascia = [
+            (at(e0, low - 0.08), Vec2::ZERO),
+            (at(e1, low - 0.08), Vec2::ZERO),
+            (at(e1, low), Vec2::ZERO),
+            (at(e0, low), Vec2::ZERO),
+        ];
+        panel(body, &fascia, outward, trim);
+        for (w, e, facing) in [(w0, e0, -along), (w1, e1, along)] {
+            let side = [
+                (at(w, high - 0.08), Vec2::ZERO),
+                (at(e, low - 0.08), Vec2::ZERO),
+                (at(e, low), Vec2::ZERO),
+                (at(w, high), Vec2::ZERO),
+            ];
+            panel(body, &side, facing, trim);
+        }
+        let step = mid + out * 0.45;
+        let corners = [
+            step - b.dir * 0.75 - out * 0.45,
+            step + b.dir * 0.75 - out * 0.45,
+            step + b.dir * 0.75 + out * 0.45,
+            step - b.dir * 0.75 + out * 0.45,
+        ];
+        roofs::block(body, &corners, f.base - 0.4, f.base + 0.15, concrete);
+    }
+}
+
+/// A band standing `out` m proud of the walls between heights `y0` and
+/// `y1` above the floor: a cornice, or a ledge over the shopfronts.
+fn ledge(body: &mut Geometry, f: &Front, y0: f64, y1: f64, out: f64) {
+    if f.outline.len() > 48 || y0 < HEADROOM {
+        return;
+    }
+    let (y0, y1) = (f.base + y0, f.base + y1);
+    let outer = roofs::inset(f.outline, -out);
+    let trim = f.tag(Surface::Trim);
+    let n = f.outline.len();
+    let at = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
+    for k in 0..n {
+        let j = (k + 1) % n;
+        let (p0, p1, q0, q1) = (f.outline[k], f.outline[j], outer[k], outer[j]);
+        let d = (p1 - p0).normalize_or_zero();
+        let outward = DVec3::new(-d.y, 0.0, d.x);
+        let length = q0.distance(q1) as f32;
+        let front = [
+            (at(q0, y0), Vec2::new(0.0, 0.0)),
+            (at(q1, y0), Vec2::new(length, 0.0)),
+            (at(q1, y1), Vec2::new(length, (y1 - y0) as f32)),
+            (at(q0, y1), Vec2::new(0.0, (y1 - y0) as f32)),
+        ];
+        panel(body, &front, outward, trim);
+        let flat = |y: f64| [p0, p1, q1, q0].map(|p| (at(p, y), Vec2::ZERO));
+        panel(body, &flat(y0), DVec3::NEG_Y, trim);
+        panel(body, &flat(y1), DVec3::Y, trim);
+    }
+}
+
+/// A chimney near one end of the ridge, on some roofs.
+fn chimney(body: &mut Geometry, f: &Front, roof: &Pitched) {
+    let r = |bits: u32| f64::from((f.hash.rotate_left(bits) >> 24) & 255) / 255.0;
+    let frame = &roof.frame;
+    if r(3) > 0.45 || frame.half_length < 2.5 {
+        return;
+    }
+    let end = if r(9) < 0.5 { -1.0 } else { 1.0 };
+    let side = if r(14) < 0.5 { -1.0 } else { 1.0 };
+    let center = DVec2::new(
+        end * (frame.half_length - 1.1),
+        side * frame.half_width * 0.3,
+    );
+    let half = DVec2::new(0.38, 0.28);
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| {
+        let l = center + DVec2::new(a * half.x, b * half.y);
+        frame.center + frame.along * l.x + frame.along.perp() * l.y
+    });
+    let ridge = roof.eave + roof.slope * frame.half_width;
+    let low = corners
+        .iter()
+        .map(|&p| roof.height(p))
+        .fold(f64::MAX, f64::min);
+    let color = if r(20) < 0.6 {
+        paint(0x8A4A36, 0.85, 0.0, Pattern::Brick)
+    } else {
+        paint(0xB8B2A8, 0.9, 0.0, Pattern::Stucco)
+    };
+    roofs::block(body, &corners, low - 0.3, ridge + 0.6, color);
+}
+
+/// Solar panels on the slope that faces the sun most, on some roofs.
+fn solar(body: &mut Geometry, f: &Front, roof: &Pitched) {
+    let r = |bits: u32| f64::from((f.hash.rotate_left(bits) >> 24) & 255) / 255.0;
+    let frame = &roof.frame;
+    if r(26) > 0.18 || frame.half_width < 2.5 {
+        return;
+    }
+    // The slope whose downhill side faces south (+z) more.
+    let across = frame.along.perp();
+    let side = if across.y > 0.0 { 1.0 } else { -1.0 };
+    let reach = if roof.hipped {
+        (frame.half_length - frame.half_width * 0.8).min(frame.half_length * 0.6)
+    } else {
+        frame.half_length * 0.6
+    } - 0.3;
+    if reach < 1.0 {
+        return;
+    }
+    let (inner, outer) = (frame.half_width * 0.2, frame.half_width * 0.8);
+    let rise = (1.0 + roof.slope * roof.slope).sqrt();
+    let corners = [
+        (-reach, inner),
+        (reach, inner),
+        (reach, outer),
+        (-reach, outer),
+    ]
+    .map(|(x, y)| {
+        let p = frame.center + frame.along * x + across * (side * y);
+        let uv = Vec2::new((x + reach) as f32, ((outer - y) * rise) as f32);
+        (DVec3::new(p.x, roof.height(p) + 0.12, p.y), uv)
+    });
+    panel(
+        body,
+        &corners,
+        DVec3::Y,
+        paint(0x101828, 0.2, 0.3, Pattern::Solar),
+    );
 }
 
 /// A flat polygon facing `facing`, its corners with their uv.

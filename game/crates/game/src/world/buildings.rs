@@ -268,9 +268,10 @@ pub fn build(
                     hash,
                     base,
                     ground,
+                    floor,
                     top: roof.eave - base,
                 };
-                fronts::build(geometry, &mut fine, &front);
+                fronts::build(geometry, &mut fine, &front, Some(&roof));
             }
             None => {
                 let parapet = style.parapet.min(height * 0.2);
@@ -295,6 +296,15 @@ pub fn build(
                     _ => 1 + (hash >> 20) as usize % 3,
                 };
                 let penthouse = matches!(kind, Kind::Tower | Kind::Office) && height > 20.0;
+                // A stair to the roof of some lower buildings.
+                let stair = !penthouse
+                    && area > 250.0
+                    && height > 8.0
+                    && matches!(
+                        kind,
+                        Kind::Apartment | Kind::Mixed | Kind::Shop | Kind::Office
+                    )
+                    && hash >> 29 < 5;
                 roofs::flat(
                     geometry,
                     &Flat { deck, top },
@@ -302,7 +312,7 @@ pub fn build(
                     &frame,
                     (id, hash),
                     units,
-                    penthouse,
+                    [penthouse, stair],
                 );
                 let front = Front {
                     outline,
@@ -311,9 +321,10 @@ pub fn build(
                     hash,
                     base,
                     ground,
+                    floor,
                     top: height,
                 };
-                fronts::build(geometry, &mut fine, &front);
+                fronts::build(geometry, &mut fine, &front, None);
             }
         }
     }

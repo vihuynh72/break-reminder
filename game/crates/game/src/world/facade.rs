@@ -84,6 +84,9 @@ pub enum Surface {
     Plain,
     /// A rooftop unit.
     Unit,
+    /// The trim of a wall, such as a cornice: lighter than brick, a shade
+    /// off stucco and concrete.
+    Trim,
     /// One color as it looks, sRGB `0xRRGGBB`, with a roughness and a
     /// metalness from 0 to 1, for shapes made by hand, laid on in a
     /// `pattern`. The kind and hash are not used.
@@ -111,6 +114,10 @@ pub enum Pattern {
     Canvas = 9,
     /// Canvas striped with white every 0.3 m along it.
     Stripes = 10,
+    /// Brick in running bond; uv in meters across and up.
+    Brick = 12,
+    /// Solar panels' cells; uv in meters.
+    Solar = 13,
 }
 
 /// The vertex color that tells the shader about a surface of a building of
@@ -123,6 +130,7 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
         Surface::Deck => (id, -2.0, 0.0, 0.0),
         Surface::Plain => (id, -3.0, 0.0, 0.0),
         Surface::Unit => (id, -4.0, 0.0, 0.0),
+        Surface::Trim => (id, -11.0, 0.0, 0.0),
         Surface::Paint {
             rgb,
             rough,
