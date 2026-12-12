@@ -31,6 +31,9 @@ const LOBBY: Finish = Finish::Paint(0x4A5E68, 0.08, 0.5);
 /// Aluminium: the fins, the floor edges and the screen round the plant.
 const ALUMINIUM: Finish = Finish::Paint(0xC4CACE, 0.35, 0.7);
 const SCREEN: Finish = Finish::Slats(0xBFC5C8, 0.4, 0.6);
+/// The doors' darker glass and the plinth's concrete.
+const DOORS: Finish = Finish::Paint(0x26323A, 0.1, 0.5);
+const CONCRETE: Finish = Finish::Paint(0xB8B6B0, 0.85, 0.0);
 const ROOF: Finish = Finish::Deck(1);
 
 /// The ground floor's top, the floors above it and the roof.
@@ -54,26 +57,78 @@ fn build(kit: &mut Kit) {
         let y = GROUND + FLOOR * f64::from(k);
         kit.body.extrude(&edges, y - 0.25, y, ALUMINIUM, ALUMINIUM);
     }
-    // The fins, every 1.5 m round the building, from the ground floor's
-    // head to the roof.
+    // A concrete plinth under the glass.
+    kit.body
+        .extrude(&inset(&OUTLINE, -0.15), 0.0, 0.3, CONCRETE, CONCRETE);
+    // The doors, under canopies: toward the paseo by the curve, toward
+    // the lawn on the north-west and toward 4th Street.
+    let doors: Vec<(usize, DVec2)> = ENTRANCES
+        .iter()
+        .map(|&(k, t)| {
+            let (a, b, _) = faces()[k];
+            (k, a.lerp(b, t))
+        })
+        .collect();
+    // The fins, every 1.5 m round the building from the plinth to the
+    // roof, but where the doors are.
     let f = &mut kit.fine;
-    for (a, b, out) in faces() {
+    for (k, (a, b, out)) in faces().into_iter().enumerate() {
         let facing = bearing([0.0, 0.0], out.to_array());
         for p in stations(&[a.to_array(), b.to_array()], 1.5)
             .into_iter()
             .skip(1)
         {
-            let q = (DVec2::from(p) + out * 0.2).to_array();
+            let p = DVec2::from(p);
+            let from = if doors.iter().any(|&(d, at)| d == k && at.distance(p) < 2.2) {
+                3.9
+            } else {
+                0.3
+            };
+            let q = (p + out * 0.2).to_array();
             f.extrude(
                 &rect(q, [0.4, 0.12], facing),
-                GROUND - 0.6,
+                from,
                 TOP,
                 ALUMINIUM,
                 ALUMINIUM,
             );
         }
     }
+    for (k, at) in doors {
+        let (_, _, out) = faces()[k];
+        let facing = bearing([0.0, 0.0], out.to_array());
+        let f = &mut kit.fine;
+        let frame = (at + out * 0.1).to_array();
+        f.extrude(
+            &rect(frame, [0.12, 3.4], facing),
+            0.0,
+            3.0,
+            ALUMINIUM,
+            ALUMINIUM,
+        );
+        let leaves = (at + out * 0.18).to_array();
+        f.extrude(&rect(leaves, [0.06, 3.0], facing), 0.05, 2.75, DOORS, DOORS);
+        let middle = (at + out * 0.23).to_array();
+        f.extrude(
+            &rect(middle, [0.06, 0.1], facing),
+            0.05,
+            2.75,
+            ALUMINIUM,
+            ALUMINIUM,
+        );
+        let canopy = (at + out * 1.1).to_array();
+        f.extrude(
+            &rect(canopy, [2.2, 4.6], facing),
+            3.6,
+            3.85,
+            ALUMINIUM,
+            ALUMINIUM,
+        );
+    }
 }
+
+/// The entrances: a face of the outline and how far along it.
+const ENTRANCES: [(usize, f64); 3] = [(8, 0.6), (14, 0.5), (19, 0.5)];
 
 /// Each face of the outline, from its first corner to its second, with
 /// the way out of it.
