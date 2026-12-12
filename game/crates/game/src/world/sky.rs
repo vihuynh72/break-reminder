@@ -11,12 +11,12 @@ use crate::origin::{OriginFocus, WorldPos};
 use bevy::{
     anti_alias::smaa::{Smaa, SmaaPreset},
     asset::RenderAssetUsages,
-    camera::Exposure,
+    camera::{visibility::RenderLayers, Exposure},
     core_pipeline::prepass::{DepthPrepass, NormalPrepass},
     curve::cubic_splines::LinearSpline,
     light::{
         atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, AtmosphereEnvironmentMapLight,
-        CascadeShadowConfigBuilder, DirectionalLightShadowMap, EnvironmentMapLight,
+        CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap, EnvironmentMapLight,
         NotShadowCaster,
     },
     math::{vec2, DVec3},
@@ -249,6 +249,24 @@ pub fn kept_sky_tables() -> AtmosphereSettings {
     }
 }
 
+/// Keeps each sun's shadow cascades only for the 3D cameras on its layers,
+/// the only ones that draw its shadows. The engine builds a sun's cascades
+/// for every active camera, the 2D overlays' too, and tests every mesh
+/// against each of them on the main thread.
+pub fn keep_own_cascades(
+    mut suns: Query<(&mut Cascades, Option<&RenderLayers>), With<DirectionalLight>>,
+    cameras: Query<Option<&RenderLayers>, With<Camera3d>>,
+) {
+    for (mut cascades, layers) in &mut suns {
+        let layers = layers.cloned().unwrap_or_default();
+        cascades.cascades.retain(|view, _| {
+            cameras
+                .get(*view)
+                .is_ok_and(|seen| seen.cloned().unwrap_or_default().intersects(&layers))
+        });
+    }
+}
+
 /// Takes the quality from the app's settings.
 pub fn settings(mut received: MessageReader<Received>, mut graphics: ResMut<Graphics>) {
     for Received(message) in received.read() {
@@ -358,5 +376,39 @@ pub fn apply(
                 length: 0.5,
             },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suns_keep_cascades_only_for_the_cameras_they_light() {
+        let mut app = App::new();
+        app.add_systems(Update, keep_own_cascades);
+        let world = app.world_mut();
+        let main = world.spawn(Camera3d::default()).id();
+        let mirrors = world
+            .spawn((Camera3d::default(), RenderLayers::layer(2)))
+            .id();
+        let overlay = world.spawn(Camera2d).id();
+        let every = || Cascades {
+            cascades: [main, mirrors, overlay]
+                .into_iter()
+                .map(|view| (view, Vec::new()))
+                .collect(),
+        };
+        let sun = world.spawn((DirectionalLight::default(), every())).id();
+        let mirror_sun = world
+            .spawn((DirectionalLight::default(), every(), RenderLayers::layer(2)))
+            .id();
+        app.update();
+        let kept = |light| {
+            let cascades = &app.world().get::<Cascades>(light).unwrap().cascades;
+            cascades.keys().copied().collect::<Vec<_>>()
+        };
+        assert_eq!(kept(sun), [main]);
+        assert_eq!(kept(mirror_sun), [mirrors]);
     }
 }

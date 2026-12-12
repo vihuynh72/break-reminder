@@ -28,7 +28,7 @@ use crate::origin::WorldPos;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::VisibilityRange,
-    light::NotShadowCaster,
+    light::{NotShadowCaster, SimulationLightSystems},
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -122,6 +122,12 @@ impl Plugin for WorldPlugin {
             .add_systems(
                 Update,
                 (sky::settings, sky::apply, sky::keep_sky_light).chain(),
+            )
+            .add_systems(
+                PostUpdate,
+                sky::keep_own_cascades
+                    .after(SimulationLightSystems::UpdateDirectionalLightCascades)
+                    .before(SimulationLightSystems::UpdateLightFrusta),
             );
     }
 }
