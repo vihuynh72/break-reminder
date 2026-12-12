@@ -17,7 +17,7 @@
 //! Wikimedia Commons (category "San Jose Diridon station"), for shape and
 //! color only.
 
-use super::kit::{arch, arch_curve, band, dir, inset, rect, stations, Finish, Kit, Shapes};
+use super::kit::{arch, arch_curve, band, dir, inset, rect, stations, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -65,8 +65,15 @@ const BASE: Finish = Finish::Paint(0xDDD8CA, 0.85, 0.0);
 const PANES: Finish = Finish::Slats(0xC8A45C, 0.25, 0.2);
 /// The dark green transom across the side arches.
 const TRANSOM: Finish = Finish::Paint(0x2E4A4C, 0.5, 0.3);
-/// The entrance doors in the middle arch.
+/// The entrance doors' frame in the middle arch, and their glass, onto the
+/// waiting room.
 const DOORS: Finish = Finish::Paint(0x2B2925, 0.4, 0.3);
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E4A4C,
+    floor: 3.45,
+    ground: FRIEZE as f32,
+};
 /// The glazed tile panels in the frieze.
 const PANEL: Finish = Finish::Paint(0x86A0AA, 0.4, 0.0);
 const INK: Finish = Finish::Paint(0x3A3028, 0.7, 0.0);
@@ -193,13 +200,9 @@ fn waiting_room(kit: &mut Kit) {
             );
         }
     }
-    kit.body.extrude(
-        &block([middle - 1.65, middle + 1.65], [v1, v1 + 0.14]),
-        0.0,
-        3.0,
-        DOORS,
-        DOORS,
-    );
+    let [x, z] = at(middle, v1 + 0.16);
+    kit.fine
+        .doors([x, 0.0, z], AXIS - 90.0, [3.3, 3.0], [DOORS, LOBBY]);
 
     // The canopy over the doors, its name on its front and posts on top.
     let (canopy_u, canopy_v) = ([-4.1, 4.5], [v1, 10.2]);
