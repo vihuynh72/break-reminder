@@ -160,8 +160,18 @@ const LIBRARY_PLAZA: &[&[[f64; 2]]] = &[
         [394.7, -74.5],
     ],
 ];
-/// The tables stand in rows this far apart and this far in from the edge.
-const TABLE_ROWS: (f64, f64) = (4.6, 1.8);
+/// The tables stand in rows this far apart under umbrellas, this far apart
+/// without, where nothing says how many there are, and this far in from
+/// the edge.
+const TABLE_ROWS: (f64, f64, f64) = (4.6, 6.5, 1.8);
+
+fn table_spacing(shade: bool) -> f64 {
+    if shade {
+        TABLE_ROWS.0
+    } else {
+        TABLE_ROWS.1
+    }
+}
 
 /// The outlines the café tables stand in, each with whether they have
 /// umbrellas.
@@ -373,11 +383,10 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
         // Seats and racks face the walk; posts any way.
         f(model, at, facing + 180.0);
     }
-    let (spacing, inset) = TABLE_ROWS;
     for (outline, shade) in seating() {
         let model = if shade { Model::Patio } else { Model::Cafe };
         let along = bearing(outline[0].into(), outline[1].into());
-        for p in fill(&outline, spacing, inset) {
+        for p in fill(&outline, table_spacing(shade), TABLE_ROWS.2) {
             f(model, p, along);
         }
     }
@@ -955,8 +964,8 @@ mod tests {
     fn every_seating_place_holds_rows_of_tables_clear_of_its_edges() {
         let places: Vec<_> = seating().collect();
         assert_eq!(places.len(), SEATING.len() + LIBRARY_PLAZA.len());
-        for (outline, _) in places {
-            let tables = fill(&outline, TABLE_ROWS.0, TABLE_ROWS.1);
+        for (outline, shade) in places {
+            let tables = fill(&outline, table_spacing(shade), TABLE_ROWS.2);
             assert!((1..80).contains(&tables.len()), "{}", tables.len());
             for w in tables.windows(2) {
                 assert!(w[0].distance(w[1]) >= 3.5);
