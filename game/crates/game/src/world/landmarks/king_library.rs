@@ -16,7 +16,8 @@
 //! Martin Luther King, Jr. Library, San Jose, California"), for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit, Room};
+use super::kit::{bearing, dir, rect, Finish, Kit, Room, Shapes};
+use super::trim::curtain;
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -46,13 +47,35 @@ const CORNER: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: LOBBY_TOP as f32,
 };
-/// Blue glass in a grid of mullions: the atrium, its blade and the lobby.
-const GLASS: Finish = Finish::Windows {
-    kind: Kind::Tower,
-    look: 5,
+/// The blue glass of the atrium, the glass bay and the curtain walls, onto
+/// the stacks and reading rooms round the atrium's well; at the ground
+/// onto the lobbies, the corner's two floors tall.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Stacks,
+    tint: BLUE,
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
+const LOBBY_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: BLUE,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const CORNER_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: BLUE,
+    floor: FLOOR as f32,
+    ground: LOBBY_TOP as f32,
+};
+/// The blade over the roof, glass round the top of the atrium's void.
+const BLADE_GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: BLUE,
+    floor: FLOOR as f32,
+    ground: 52.0,
+};
+const BLUE: u32 = 0x6A8EB0;
 /// The glass of the ribbon windows, onto the stacks.
 const RIBBON: Finish = Finish::Glass {
     room: Room::Stacks,
@@ -60,8 +83,13 @@ const RIBBON: Finish = Finish::Glass {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// Sunshades and the campus canopy.
-const BRONZE: Finish = Finish::Paint(0x4E463F, 0.5, 0.3);
+/// The curtain walls' silver mullions.
+const MULLION: Finish = Finish::Paint(0xAEB4B8, 0.35, 0.6);
+/// Sunshades, the canopy's bronze panels and its shadowed fascia.
+const BRONZE: Finish = Finish::Paint(0x7A6450, 0.5, 0.3);
+const SHADE: Finish = Finish::Paint(0x3E3A36, 0.7, 0.2);
+/// The white frames of the doors and the storefront under the canopy.
+const WHITE: Finish = Finish::Paint(0xE6E7E4, 0.4, 0.3);
 /// Precast without windows: the pier and the wall over the corner block.
 const PANEL: Finish = Finish::Paint(0xDBD9CF, 0.85, 0.0);
 /// Glass roofs over the atrium and the light well.
@@ -72,7 +100,7 @@ const ROOF: Finish = Finish::Deck(2);
 const INK: Finish = Finish::Paint(0x2E3236, 0.3, 0.2);
 const LETTERS: Finish = Finish::Paint(0xF2F2EE, 0.5, 0.0);
 
-const NAME: &str = "DR. MARTIN LUTHER KING JR. LIBRARY";
+const NAME: &str = "DR. MARTIN LUTHER KING, JR. LIBRARY";
 /// The ground floor, the floors above it and the roof, in meters.
 const GROUND: f64 = 6.0;
 const FLOOR: f64 = 4.5;
@@ -99,6 +127,9 @@ fn main_block(kit: &mut Kit) {
     b.extrude(&MAIN, 0.0, TOP, PRECAST, ROOF);
     b.extrude(&GLASS_BAY, 0.0, 20.0, PRECAST, ROOF);
     b.extrude(&GLASS_BAY, 20.0, 42.5, GLASS, ROOF);
+    for face in [[GLASS_BAY[0], GLASS_BAY[1]], [GLASS_BAY[1], GLASS_BAY[2]]] {
+        frame(&mut kit.fine, face, [20.0, 42.5, 42.5]);
+    }
     // The wall over the corner block, between the glass bay and the blade,
     // has no windows.
     let blank = skin([[-33.1, -23.1], [-31.9, -40.8]], [-0.1, 0.05], 0.0);
@@ -110,7 +141,8 @@ fn main_block(kit: &mut Kit) {
     b.extrude(&WELL, TOP, TOP + 0.2, SKYLIGHT, SKYLIGHT);
     b.extrude(&NORTH_EAST, 0.0, 20.0, PRECAST, ROOF);
     b.extrude(&SOUTH_WEST, 0.0, 19.9, PRECAST, ROOF);
-    b.extrude(&SOUTH_GLASS, 0.0, 19.5, GLASS, ROOF);
+    b.extrude(&SOUTH_GLASS, 0.0, GROUND, LOBBY_GLASS, ROOF);
+    b.extrude(&SOUTH_GLASS, GROUND, 19.5, GLASS, ROOF);
     for outline in [
         &MAIN[..],
         &GLASS_BAY,
@@ -130,6 +162,7 @@ fn main_block(kit: &mut Kit) {
         [[4.7, -26.2], [11.3, -15.6]],
         [[20.8, -9.9], [51.8, 11.5]],
         [[51.8, 11.5], [31.7, 23.2]],
+        [[39.8, 38.7], [19.9, 50.5]],
         [[19.9, 50.5], [2.9, 38.5]],
     ] {
         ribbons(kit, face, 1..=7);
@@ -146,9 +179,25 @@ fn corner_block(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&CORNER_BLOCK, LOBBY_TOP, 19.6, CORNER, ROOF);
     let lobby = LOBBY.map(street);
-    b.extrude(&lobby, 0.0, LOBBY_TOP, GLASS, ROOF);
+    b.extrude(&lobby, 0.0, LOBBY_TOP, CORNER_GLASS, ROOF);
     let pier = rect(street([-29.9, -50.0]), [2.4, 2.4], SAN_FERNANDO);
     b.extrude(&pier, 0.0, LOBBY_TOP, PANEL, PANEL);
+    // Its glass framed on the two streets, and doors near the corner.
+    for [a, b] in [[-27.3, -31.05], [-27.3, -47.35], [-9.5, -47.35]]
+        .map(street)
+        .windows(2)
+        .map(|w| [w[0], w[1]])
+    {
+        frame(&mut kit.fine, [a, b], [0.0, LOBBY_TOP, LOBBY_TOP]);
+    }
+    for (at, facing) in [
+        ([-27.3, -43.0], FOURTH + 90.0),
+        ([-23.0, -47.35], SAN_FERNANDO - 90.0),
+    ] {
+        let p = DVec2::from(street(at)) + dir(facing) * 0.13;
+        kit.fine
+            .doors([p.x, 0.0, p.y], facing, [2.4, 2.6], [WHITE, CORNER_GLASS]);
+    }
     // The car drives in under the block to the lobby's glass.
     kit.solid(&lobby);
     kit.solid(&pier);
@@ -167,28 +216,125 @@ fn corner_block(kit: &mut Kit) {
 /// to a point as a blade, its top sloping at 45 degrees.
 fn atrium(kit: &mut Kit) {
     let b = &mut kit.body;
-    b.extrude(&ATRIUM, 0.0, TOP, GLASS, SKYLIGHT);
-    b.sloped(&BLADE, TOP, [39.6, 50.0], FOURTH + 180.0, GLASS, SKYLIGHT);
+    b.extrude(&ATRIUM, 0.0, GROUND, LOBBY_GLASS, ROOF);
+    b.extrude(&ATRIUM, GROUND, TOP, GLASS, SKYLIGHT);
+    b.sloped(
+        &BLADE,
+        TOP,
+        [BLADE_LOW, BLADE_HIGH],
+        FOURTH + 180.0,
+        BLADE_GLASS,
+        SKYLIGHT,
+    );
     kit.solid(&ATRIUM);
+    // The atrium's glass over the corner block, and the blade's.
+    for face in [[ATRIUM[3], ATRIUM[4]], [ATRIUM[4], ATRIUM[0]]] {
+        frame(&mut kit.fine, face, [19.6, TOP, TOP]);
+    }
+    let up = dir(FOURTH + 180.0);
+    let along = |p: [f64; 2]| DVec2::from(p).dot(up);
+    let (lo, hi) = BLADE
+        .iter()
+        .map(|&p| along(p))
+        .fold((f64::MAX, f64::MIN), |(lo, hi), s| (lo.min(s), hi.max(s)));
+    let top = |p: [f64; 2]| BLADE_LOW + (BLADE_HIGH - BLADE_LOW) * (along(p) - lo) / (hi - lo);
+    for k in 0..4 {
+        let (a, b) = (BLADE[k], BLADE[(k + 1) % 4]);
+        frame(&mut kit.fine, [a, b], [TOP, top(a), top(b)]);
+    }
 }
 
-/// The bronze canopy round the campus entrance, the library's name over
-/// the doors, and the curtain wall above them.
+/// The campus entrance in the notch between the east wing and the south
+/// block: curtain walls up the notch to the roof over the four floors of
+/// glass at its back, a glass pyramid on the bronze canopy across its
+/// mouth, the library's name in white on the canopy's shaded fascia, and
+/// the sliding doors in white frames under it.
 fn campus_entrance(kit: &mut Kit) {
-    kit.body.extrude(&CANOPY, 4.8, 6.4, BRONZE, BRONZE);
-    // The curtain wall, just proud of the face.
-    let face = [[39.8, 38.7], [19.9, 50.5]];
-    kit.body
-        .extrude(&skin(face, [-0.1, 0.15], 0.0), 6.4, 38.5, GLASS, GLASS);
-    // On the canopy's edge, 1.64 m out from the middle of the face.
-    kit.fine.sign(
-        [30.7, 4.85, 46.0],
-        FOURTH,
-        [20.0, 1.5, 0.4],
-        NAME,
-        0.6,
-        [BRONZE, LETTERS],
+    kit.body.extrude(&CANOPY, 5.0, 6.4, BRONZE, BRONZE);
+    // The notch's walls, glass just proud of them from over the glass at
+    // its back, or from the canopy in front of it, to under the coping.
+    let back = 19.5;
+    for (face, from) in [
+        ([[31.7, 23.2], [26.2, 19.4]], back),
+        ([[26.2, 19.4], [21.5, 26.3]], back),
+        ([[21.5, 26.3], SOUTH_GLASS[1]], back),
+        ([SOUTH_GLASS[1], [39.8, 38.7]], 6.4),
+        ([SOUTH_GLASS[0], SOUTH_GLASS[1]], 6.4),
+    ] {
+        let to = if from == back { TOP - 0.3 } else { back };
+        kit.body
+            .extrude(&skin(face, [-0.1, 0.12], 0.0), from, to, GLASS, GLASS);
+        let [a, b, _, _] = skin(face, [0.12, 0.12], 0.0);
+        frame(&mut kit.fine, [a, b], [from, to, to]);
+    }
+    // The glass under the canopy either side of the notch, in white frames.
+    for face in [[[43.3, 16.5], [31.7, 23.2]], [SOUTH_GLASS[1], [39.8, 38.7]]] {
+        kit.body.extrude(
+            &skin(face, [-0.1, 0.12], 0.0),
+            0.0,
+            5.0,
+            LOBBY_GLASS,
+            LOBBY_GLASS,
+        );
+        let [a, b, _, _] = skin(face, [0.12, 0.12], 0.0);
+        let facing = bearing(a, b) - 90.0;
+        curtain(
+            &mut kit.fine,
+            [a, b],
+            facing,
+            [0.0, 5.0, 5.0],
+            [1.5, 2.4, 0.1],
+            WHITE,
+        );
+    }
+    // The pyramid of glass on the canopy, square to the glass behind it,
+    // ribbed down its hips and across its faces.
+    let along = bearing(SOUTH_GLASS[0], SOUTH_GLASS[1]);
+    let apex = [35.0, 10.6, 25.7];
+    kit.body.roof(
+        [apex[0], apex[2]],
+        [7.0, 7.0],
+        along,
+        [6.4, apex[1]],
+        true,
+        [LOBBY_GLASS, MULLION],
     );
+    let corners = rect([apex[0], apex[2]], [7.05, 7.05], along);
+    for k in 0..4 {
+        let [x, z] = corners[k];
+        let [nx, nz] = corners[(k + 1) % 4];
+        kit.fine.bar([x, 6.4, z], apex, 0.08, MULLION);
+        kit.fine.bar([x, 6.4, z], [nx, 6.4, nz], 0.08, MULLION);
+        let mid = [(x + nx) / 2.0, 6.4, (z + nz) / 2.0];
+        kit.fine.bar(mid, apex, 0.05, MULLION);
+    }
+    // The fascia across the canopy's mouth, its name, and the doors under
+    // it in the glass at the notch's back.
+    let [a, b] = [[43.3, 16.5], [38.9, 33.8]];
+    let fascia = skin([a, b], [-0.1, 0.1], 0.3);
+    kit.fine.extrude(&fascia, 4.1, 5.0, SHADE, SHADE);
+    let out = bearing(a, b) - 90.0;
+    let middle = DVec2::from(a).lerp(DVec2::from(b), 0.5);
+    let [x, z] = (middle + dir(out) * 0.11).to_array();
+    kit.fine.letters([x, 4.32, z], out, NAME, 0.42, LETTERS);
+    // The canopy's bronze in panels, a joint every 2.4 m.
+    let [x, z] = (middle + dir(out) * 0.02).to_array();
+    let half = DVec2::from(a).distance(DVec2::from(b)) / 2.0;
+    let joints: Vec<[[f64; 2]; 2]> = (-3..=3)
+        .map(|k| {
+            let u = 2.4 * f64::from(k);
+            [[u, 5.0], [u, 6.2]]
+        })
+        .filter(|l| l[0][0].abs() < half)
+        .collect();
+    kit.fine.strokes([x, 0.0, z], out, &joints, 0.03, SHADE);
+    let facing = bearing(SOUTH_GLASS[0], SOUTH_GLASS[1]) - 90.0;
+    for t in [0.3, 0.7] {
+        let p =
+            DVec2::from(SOUTH_GLASS[0]).lerp(DVec2::from(SOUTH_GLASS[1]), t) + dir(facing) * 0.13;
+        kit.fine
+            .doors([p.x, 0.0, p.y], facing, [2.4, 2.4], [WHITE, LOBBY_GLASS]);
+    }
 }
 
 /// Ribbon windows under bronze sunshades on `floors` (1 is the first above
@@ -226,6 +372,23 @@ fn skin([a, b]: [[f64; 2]; 2], [inner, outer]: [f64; 2], inset: f64) -> [[f64; 2
         a + out * outer,
     ]
     .map(|p| p.to_array())
+}
+
+/// The frame of the glass on the wall from `a` to `b`, clockwise as for
+/// [`ribbons`], from `from` m up to `tops` [at a, at b]: a mullion every
+/// 1.5 m and a transom every half floor.
+fn frame(f: &mut Shapes, [a, b]: [[f64; 2]; 2], [from, top_a, top_b]: [f64; 3]) {
+    let facing = bearing(a, b) - 90.0;
+    // Wider high up, where the frame is seen from afar.
+    let width = if from > GROUND { 0.16 } else { 0.1 };
+    curtain(
+        f,
+        [a, b],
+        facing,
+        [from, top_a, top_b],
+        [1.5, FLOOR / 2.0, width],
+        MULLION,
+    );
 }
 
 /// A point `u` m along San Fernando Street (east-north-east) and `v` m
@@ -325,6 +488,9 @@ const ATRIUM: [[f64; 2]; 5] = [
     [-38.7, -13.7],
     [-37.8, -26.3],
 ];
+/// The blade's top, low at its south end and high at its point.
+const BLADE_LOW: f64 = 39.6;
+const BLADE_HIGH: f64 = 50.0;
 /// The atrium's north end, cut square to 4th Street where its top, falling
 /// a meter for every meter from its tip, comes down to the roof.
 const BLADE: [[f64; 2]; 4] = [
