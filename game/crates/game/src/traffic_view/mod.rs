@@ -183,8 +183,9 @@ impl Looks {
                 ..default()
             })
         };
-        let m = &mut *materials;
-        let paints = body::PAINTS.map(|(_, rgb, metal, rough)| mat(m, rgb, metal, rough));
+        let paints = (0..body::PAINTS.len())
+            .map(|k| materials.add(body::paint_material(k)))
+            .collect();
         let glass = materials.add(StandardMaterial {
             base_color: Color::srgb(0.04, 0.05, 0.06),
             perceptual_roughness: 0.08,
@@ -230,7 +231,7 @@ impl Looks {
                     ([side(-1.0), side(1.0)], wheels, base)
                 })
                 .collect(),
-            paints: paints.into_iter().collect(),
+            paints,
             glass,
             trim: mat(&mut materials, [0.03, 0.03, 0.03], 0.0, 0.6),
             wheel: mat(&mut materials, [1.0, 1.0, 1.0], 0.3, 0.5),

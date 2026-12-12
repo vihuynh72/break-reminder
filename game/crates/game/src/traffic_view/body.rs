@@ -92,31 +92,36 @@ pub fn mix(id: u32) -> u32 {
     x ^ (x >> 15)
 }
 
-/// Paints as how often each is seen on the road, sRGB, metalness and
-/// roughness.
-pub const PAINTS: [(u32, [f32; 3], f32, f32); 12] = [
-    (22, [0.82, 0.83, 0.83], 0.0, 0.3),
-    (18, [0.015, 0.015, 0.018], 0.0, 0.2),
-    (14, [0.55, 0.56, 0.58], 0.8, 0.3),
-    (15, [0.22, 0.23, 0.24], 0.6, 0.35),
-    (7, [0.03, 0.06, 0.16], 0.4, 0.3),
-    (4, [0.12, 0.25, 0.5], 0.3, 0.3),
-    (9, [0.5, 0.03, 0.03], 0.0, 0.3),
-    (3, [0.22, 0.02, 0.03], 0.4, 0.3),
-    (3, [0.55, 0.5, 0.4], 0.0, 0.4),
-    (2, [0.25, 0.17, 0.11], 0.4, 0.35),
-    (2, [0.08, 0.18, 0.12], 0.4, 0.3),
-    (1, [0.7, 0.55, 0.08], 0.0, 0.3),
+/// Paints by how many in a hundred cars on a street wear each, sRGB: white,
+/// black, the greys and silver are most of them, then blues and reds, a few
+/// browns and greens, and a rare bright one.
+pub const PAINTS: [(u32, [f32; 3]); 16] = [
+    (17, [0.86, 0.86, 0.85]),
+    (6, [0.76, 0.75, 0.71]),
+    (19, [0.022, 0.022, 0.026]),
+    (10, [0.15, 0.16, 0.17]),
+    (8, [0.33, 0.34, 0.36]),
+    (10, [0.58, 0.59, 0.61]),
+    (6, [0.035, 0.06, 0.16]),
+    (3, [0.11, 0.24, 0.47]),
+    (2, [0.27, 0.47, 0.57]),
+    (7, [0.5, 0.035, 0.04]),
+    (3, [0.24, 0.025, 0.04]),
+    (3, [0.55, 0.49, 0.39]),
+    (2, [0.23, 0.15, 0.09]),
+    (2, [0.06, 0.15, 0.1]),
+    (1, [0.86, 0.64, 0.06]),
+    (1, [0.78, 0.28, 0.05]),
 ];
 
 /// The paint for a roll below 100, by how common each is; most vans are
-/// white, the first paint.
+/// white, the first paint, and the rest wear what cars do.
 pub fn paint(style: Style, roll: u32) -> usize {
-    if style == Style::Van && roll < 60 {
-        return 0;
-    }
-    let total: u32 = PAINTS.iter().map(|p| p.0).sum();
-    let mut pick = roll * total / 100;
+    let mut pick = match style {
+        Style::Van if roll < 60 => return 0,
+        Style::Van => (roll - 60) * 100 / 40,
+        _ => roll,
+    };
     for (k, p) in PAINTS.iter().enumerate() {
         if pick < p.0 {
             return k;
@@ -124,6 +129,18 @@ pub fn paint(style: Style, roll: u32) -> usize {
         pick -= p.0;
     }
     0
+}
+
+/// Paint `k` under the finish every car's paint takes: a low base coat and
+/// a thin clear one that catches the sky.
+pub fn paint_material(k: usize) -> StandardMaterial {
+    let [r, g, b] = PAINTS[k].1;
+    let mut paint = StandardMaterial {
+        base_color: Color::srgb(r, g, b),
+        ..default()
+    };
+    crate::car::paint::finish(&mut paint);
+    paint
 }
 
 /// A body's outline. Distances run back from the front of the box, in meters.
@@ -666,6 +683,27 @@ mod tests {
                 "{style:?} {lo} {hi}"
             );
         }
+    }
+
+    #[test]
+    fn paints_spread_as_on_a_street() {
+        assert_eq!(PAINTS.iter().map(|p| p.0).sum::<u32>(), 100);
+        // White, black, the greys and silver are most cars.
+        let plain: u32 = PAINTS
+            .iter()
+            .filter(|p| {
+                let [r, g, b] = p.1;
+                r.max(g).max(b) - r.min(g).min(b) < 0.06
+            })
+            .map(|p| p.0)
+            .sum();
+        assert!((65..=80).contains(&plain), "{plain}");
+        // Every paint is worn, and most vans are white.
+        let worn: std::collections::HashSet<usize> =
+            (0..100).map(|r| paint(Style::Sedan, r)).collect();
+        assert_eq!(worn.len(), PAINTS.len());
+        let white = (0..100).filter(|&r| paint(Style::Van, r) == 0).count();
+        assert!(white > 60, "{white}");
     }
 
     #[test]

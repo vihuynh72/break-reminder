@@ -419,16 +419,8 @@ impl CarKit {
             })
             .collect();
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let paints = body::PAINTS
-            .iter()
-            .map(|&(_, rgb, metal, rough)| {
-                materials.add(StandardMaterial {
-                    base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
-                    metallic: metal,
-                    perceptual_roughness: rough,
-                    ..default()
-                })
-            })
+        let paints = (0..body::PAINTS.len())
+            .map(|k| materials.add(body::paint_material(k)))
             .collect();
         let rest = materials.add(StandardMaterial {
             base_color: Color::WHITE,
