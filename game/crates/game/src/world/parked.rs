@@ -344,9 +344,9 @@ impl CarKit {
         kit
     }
 
-    /// A parked car at `transform` under `root`: its paint and the rest
-    /// near the camera, crossfading to its boxes further out.
-    pub fn parts(&self, car: &Parked, transform: Transform, root: Entity, parts: &mut Vec<Part>) {
+    /// A parked car at `transform`: its paint and the rest near the camera,
+    /// crossfading to its boxes further out.
+    pub fn parts(&self, car: &Parked, transform: Transform, parts: &mut Vec<Part>) {
         let [paint, rest, far] = &self.bodies[car.style as usize];
         let color = &self.paints[car.paint];
         for (mesh, material, band) in [
@@ -359,7 +359,6 @@ impl CarKit {
                 MeshMaterial3d(material.clone()),
                 transform,
                 band,
-                ChildOf(root),
             ));
         }
     }

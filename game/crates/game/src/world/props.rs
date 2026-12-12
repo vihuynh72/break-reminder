@@ -5,9 +5,16 @@
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
 //! ones an acorn lantern, both on a footing. Everything but the trees
 //! shares a few meshes and materials, so Bevy draws each kind as one
-//! instanced batch, and is placed a few hundred a frame so a tile never
-//! stalls the game. How far each kind is drawn, and in how much detail,
+//! instanced batch. How far each kind is drawn, and in how much detail,
 //! follows the quality level (see [`Band`]), also when it changes.
+//!
+//! A tile holds thousands of these, but each kind is drawn only within a
+//! few hundred meters, and every entity costs each view's culling every
+//! frame however far it is. So a tile keeps its props by the square and
+//! kind (see [`Shelf`]), and a square's are spawned, a few hundred a frame,
+//! as the camera comes within their draw distance, and dropped once it is
+//! well past. Whether the car can hit them is the ground's business, which
+//! has their posts from the start.
 
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
@@ -16,6 +23,7 @@ use super::sky::Graphics;
 pub(crate) use super::trees::Grove;
 use super::trees::{self, paint_mesh};
 use super::{Palette, Roads};
+use crate::origin::{OriginFocus, WorldPos};
 use bevy::{
     camera::visibility::VisibilityRange,
     math::{DVec2, DVec3},
@@ -24,22 +32,17 @@ use bevy::{
 use pitstop_core::ipc::Quality;
 use pitstop_map::graph::{NodeId, RoadGraph, SegId};
 use pitstop_map::tile::Tile;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 
-/// One drawn piece of a pole or other prop, waiting to be placed.
-pub type Part = (
-    Mesh3d,
-    MeshMaterial3d<StandardMaterial>,
-    Transform,
-    Band,
-    ChildOf,
-);
+/// One drawn piece of a pole or other prop, placed relative to its tile's
+/// corner.
+pub type Part = (Mesh3d, MeshMaterial3d<StandardMaterial>, Transform, Band);
 
 /// What a prop's part is, for how far from the camera it is drawn at each
 /// quality level. Low draws parked cars as boxes from 25 m and none past
 /// 90 m, and furniture only near the car; Medium sits between.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Band {
     /// A parked car's body and its glass, lamps and wheels.
     CarNear,
@@ -83,35 +86,128 @@ impl Band {
     }
 }
 
-/// Parts placed a frame once the game is shown: a tile brings a thousand or
-/// more, which in one frame stall it for tens of milliseconds. Tiles load
-/// 1,000 m out and props show within 320 m, so none is seen arriving.
+/// Parts placed a frame once the game is shown: a square can bring a few
+/// hundred, which in one frame would stall it.
 const PER_FRAME: usize = 200;
+/// The side of the squares props are kept by, m.
+const SQUARE: f32 = 64.0;
+/// A square's props are placed when the camera comes this much nearer than
+/// their draw distance, so they are there before they show, and dropped
+/// when it is this much further again, so they do not come and go.
+const AHEAD: f32 = 20.0;
+const LEAVE: f32 = 20.0;
 
-/// Parked cars, furniture and poles waiting to be placed.
+/// One square's props of one band, placed while the camera is within their
+/// draw distance of the square.
+pub struct Shelf {
+    band: Band,
+    /// The square's corners on the ground, relative to the tile's corner.
+    min: Vec2,
+    max: Vec2,
+    parts: Vec<(Mesh3d, MeshMaterial3d<StandardMaterial>, Transform)>,
+    /// The parts placed now, or waiting to be: those of an earlier visit
+    /// are left waiting.
+    placed: Vec<Entity>,
+    visit: u32,
+    wanted: bool,
+}
+
+/// A tile's props, by the square and band, on the tile's root.
+#[derive(Component, Default)]
+pub struct Shelves(Vec<Shelf>);
+
+impl Shelves {
+    /// Sorts `parts`, relative to the tile's corner, onto shelves.
+    fn new(parts: Vec<Part>) -> Self {
+        let mut shelves: HashMap<(Band, i32, i32), Shelf> = HashMap::new();
+        for (mesh, material, transform, band) in parts {
+            let at = (transform.translation.xz() / SQUARE).floor();
+            let shelf = shelves
+                .entry((band, at.x as i32, at.y as i32))
+                .or_insert_with(|| Shelf {
+                    band,
+                    min: at * SQUARE,
+                    max: (at + 1.0) * SQUARE,
+                    parts: Vec::new(),
+                    placed: Vec::new(),
+                    visit: 0,
+                    wanted: false,
+                });
+            shelf.parts.push((mesh, material, transform));
+        }
+        Shelves(shelves.into_values().collect())
+    }
+}
+
+/// Parts waiting to be placed: their tile's root, shelf, the shelf's visit
+/// they were asked for in, and which part.
 #[derive(Resource, Default)]
-pub struct Unplaced(VecDeque<Part>);
+pub struct Unplaced(VecDeque<(Entity, usize, u32, usize)>);
 
-/// Places the next waiting parts whose tile is still there, drawn as the
-/// quality level is now.
+/// Asks for the parts of the shelves the camera has come near, nearest
+/// first, and drops those of the shelves it has left.
+pub fn shelve(
+    mut commands: Commands,
+    camera: Option<Single<&WorldPos, With<OriginFocus>>>,
+    graphics: Res<Graphics>,
+    mut tiles: Query<(Entity, &WorldPos, &mut Shelves)>,
+    mut unplaced: ResMut<Unplaced>,
+) {
+    let Some(camera) = camera else {
+        return;
+    };
+    let mut asked = Vec::new();
+    for (root, corner, mut shelves) in &mut tiles {
+        let p = (camera.0 - corner.0).as_vec3().xz();
+        for (k, shelf) in shelves.0.iter_mut().enumerate() {
+            let gap = (shelf.min - p).max(p - shelf.max).max(Vec2::ZERO).length();
+            let reach = shelf.band.range(graphics.0).end_margin.end + AHEAD;
+            if !shelf.wanted && gap < reach {
+                shelf.wanted = true;
+                shelf.visit += 1;
+                asked.push((gap, root, k, shelf.visit, shelf.parts.len()));
+            } else if shelf.wanted && gap > reach + LEAVE {
+                shelf.wanted = false;
+                shelf.visit += 1;
+                for part in shelf.placed.drain(..) {
+                    commands.entity(part).despawn();
+                }
+            }
+        }
+    }
+    asked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, root, k, visit, n) in asked {
+        unplaced.0.extend((0..n).map(|i| (root, k, visit, i)));
+    }
+}
+
+/// Places the next waiting parts whose tile is still there and whose shelf
+/// still wants them, drawn as the quality level is now.
 pub fn place_some(
     mut commands: Commands,
     mut unplaced: ResMut<Unplaced>,
-    tiles: Query<Entity>,
+    mut tiles: Query<&mut Shelves>,
     graphics: Res<Graphics>,
 ) {
     let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
-    let take = if shown { PER_FRAME } else { usize::MAX }.min(unplaced.0.len());
-    let parts: Vec<_> = unplaced
-        .0
-        .drain(..take)
-        .filter(|part| tiles.contains(part.4.parent()))
-        .map(|part| {
-            let range = part.3.range(graphics.0);
-            (part, range)
-        })
-        .collect();
-    commands.spawn_batch(parts);
+    let mut budget = if shown { PER_FRAME } else { usize::MAX };
+    while budget > 0 {
+        let Some((root, k, visit, i)) = unplaced.0.pop_front() else {
+            return;
+        };
+        let Ok(mut shelves) = tiles.get_mut(root) else {
+            continue;
+        };
+        let shelf = &mut shelves.0[k];
+        if shelf.visit != visit {
+            continue;
+        }
+        let (mesh, material, transform) = shelf.parts[i].clone();
+        let range = shelf.band.range(graphics.0);
+        let part = (mesh, material, transform, shelf.band, range, ChildOf(root));
+        shelf.placed.push(commands.spawn(part).id());
+        budget -= 1;
+    }
 }
 
 /// Draws the placed parts as far as the quality level says when it changes.
@@ -203,13 +299,13 @@ impl Props {
         for car in &self.cars {
             let at = Transform::from_translation((car.pos - self.corner).as_vec3())
                 .with_rotation(Quat::from_rotation_y(car.yaw as f32));
-            cars.parts(car, at, root, &mut parts);
+            cars.parts(car, at, &mut parts);
         }
         let furniture = FurnitureKit::get(world);
         parts.extend(
             self.furniture
                 .iter()
-                .map(|p| furniture.part(p, self.corner, root)),
+                .map(|p| furniture.part(p, self.corner)),
         );
         for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
             // Short poles light the walk with a lantern on top; tall ones
@@ -236,11 +332,12 @@ impl Props {
                     MeshMaterial3d(material.clone()),
                     transform,
                     Band::Pole,
-                    ChildOf(root),
                 ));
             }
         }
-        world.resource_mut::<Unplaced>().0.extend(parts);
+        if let Ok(mut tile) = world.get_entity_mut(root) {
+            tile.insert(Shelves::new(parts));
+        }
     }
 }
 
@@ -544,5 +641,38 @@ mod tests {
                 Band::CarFar.range(q).start_margin
             );
         }
+    }
+
+    #[test]
+    fn props_are_placed_only_while_the_camera_is_near_their_square() {
+        let mut app = App::new();
+        app.insert_resource(Graphics(Quality::Medium))
+            .init_resource::<Unplaced>()
+            .add_systems(Update, (shelve, place_some).chain());
+        let part = |x: f32, band| {
+            let at = Transform::from_xyz(x, 0.0, 10.0);
+            (Mesh3d::default(), MeshMaterial3d::default(), at, band)
+        };
+        // Two meters in the first square, and a pole 256 m out, past the
+        // 220 m poles are drawn to at Medium.
+        let parts = vec![
+            part(10.0, Band::Small),
+            part(12.0, Band::Small),
+            part(300.0, Band::Pole),
+        ];
+        let world = app.world_mut();
+        world.spawn((WorldPos(DVec3::ZERO), Shelves::new(parts)));
+        let camera = world.spawn((OriginFocus, WorldPos(DVec3::Y))).id();
+        let mut placed = |app: &mut App, x: f64| {
+            app.world_mut().get_mut::<WorldPos>(camera).unwrap().0.x = x;
+            app.update();
+            let mut bands = app.world_mut().query::<&Band>();
+            bands.iter(app.world()).copied().collect::<Vec<_>>()
+        };
+        assert_eq!(placed(&mut app, 0.0), [Band::Small; 2]);
+        assert_eq!(placed(&mut app, 2_000.0), []);
+        // Back again, they are placed once; nearer the pole, it is too.
+        assert_eq!(placed(&mut app, 0.0).len(), 2);
+        assert_eq!(placed(&mut app, 60.0).len(), 3);
     }
 }

@@ -373,8 +373,8 @@ impl FurnitureKit {
         kit
     }
 
-    /// The piece, its position relative to `corner`, under `root`.
-    pub fn part(&self, p: &Placed, corner: DVec3, root: Entity) -> Part {
+    /// The piece, its position relative to `corner`.
+    pub fn part(&self, p: &Placed, corner: DVec3) -> Part {
         let stretch = if matches!(p.item, Item::Hedge | Item::Wires) {
             p.length as f32
         } else {
@@ -391,7 +391,6 @@ impl FurnitureKit {
                 .with_rotation(Quat::from_rotation_y(p.yaw as f32))
                 .with_scale(Vec3::new(stretch, 1.0, 1.0)),
             p.item.band(),
-            ChildOf(root),
         )
     }
 }

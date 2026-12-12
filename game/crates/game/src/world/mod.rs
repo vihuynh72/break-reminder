@@ -113,7 +113,7 @@ impl Plugin for WorldPlugin {
             .add_systems(
                 Update,
                 (
-                    (streaming::stream, props::place_some).chain(),
+                    (streaming::stream, props::shelve, props::place_some).chain(),
                     props::follow_quality.after(sky::settings),
                     trees::follow_camera.after(sky::settings),
                     signals::light,
