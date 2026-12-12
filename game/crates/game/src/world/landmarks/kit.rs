@@ -925,8 +925,9 @@ impl Shapes {
     ) {
         let [x, y, z] = at;
         let (half, f) = (width / 2.0, 0.1);
+        // Thicker than the 5 cm cleaning merges, inside the frame's 12.
         self.extrude(
-            &rect([x, z], [0.04, width], facing),
+            &rect([x, z], [0.07, width], facing),
             y,
             y + height,
             glass,
@@ -1782,6 +1783,10 @@ pub(super) mod tests {
         assert_eq!(s.dropped.len(), 1, "{:?}", s.dropped);
         let note = "extrude 2.00 m long, 0.040 m thin, at [1.0, 2.0]";
         assert_eq!(s.dropped[0], note);
+        // A pair of doors keeps its glass.
+        let mut s = shapes();
+        s.doors([0.0, 0.0, 0.0], 30.0, [2.4, 2.6], [PAINT, PAINT]);
+        assert!(s.dropped.is_empty(), "{:?}", s.dropped);
     }
 
     #[test]
