@@ -5,6 +5,7 @@ mod buildings;
 pub mod campus;
 pub mod demo;
 mod facade;
+mod foliage;
 mod fronts;
 mod ground;
 mod landcover;
@@ -180,7 +181,6 @@ pub struct Palette {
     cylinder: Handle<Mesh>,
     sphere: Handle<Mesh>,
     cube: Handle<Mesh>,
-    bark: Handle<StandardMaterial>,
     leaves: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
     globe: Handle<StandardMaterial>,
@@ -233,7 +233,6 @@ impl Palette {
             cylinder: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(10)),
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-            bark: matte(Color::srgb(0.3, 0.22, 0.15)),
             leaves: matte(Color::srgb(0.18, 0.29, 0.13)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
             globe: matte(Color::srgb(0.95, 0.93, 0.85)),

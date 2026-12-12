@@ -89,7 +89,6 @@ impl Props {
     /// earlier commands.
     pub fn spawn(self, commands: &mut Commands, root: Entity, palette: &Palette) {
         let shared = Shared {
-            bark: palette.bark.clone(),
             leaves: palette.leaves.clone(),
             metal: palette.metal.clone(),
             sphere: palette.sphere.clone(),
@@ -108,7 +107,7 @@ impl Props {
             .collect();
         let mut parts = Vec::new();
         for tree in &self.trees {
-            tree.parts(&trees, &palette.bark, &palette.leaves, root, &mut parts);
+            tree.parts(&trees, &palette.leaves, root, &mut parts);
         }
         for (&(base, height), &yaw) in self.poles.iter().zip(&arms) {
             parts.push((
@@ -199,7 +198,6 @@ fn point_at(path: &[DVec3], s: f64) -> DVec3 {
 
 /// The palette's handles that trees and poles use.
 struct Shared {
-    bark: Handle<StandardMaterial>,
     leaves: Handle<StandardMaterial>,
     metal: Handle<StandardMaterial>,
     sphere: Handle<Mesh>,
