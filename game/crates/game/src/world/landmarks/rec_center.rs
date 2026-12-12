@@ -16,9 +16,8 @@
 //! by eye from photographs on the university's Student Union page ("SRAC
 //! Building front entrance") and newsroom, for shape and color only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 
 pub const REC_CENTER: Landmark = Landmark {
     name: "Spartan Recreation and Aquatic Center",
@@ -30,12 +29,13 @@ pub const REC_CENTER: Landmark = Landmark {
 };
 
 const WHITE: Finish = Finish::Paint(0xE8E8E3, 0.6, 0.0);
-/// The band of glass on the first floor, and the entrance.
-const GLASS: Finish = Finish::Windows {
-    kind: Kind::Tower,
-    look: 5,
+/// The band of glass on the first floor, onto the courts, and the
+/// entrance's.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Gym,
+    tint: 0x4A5A66,
     floor: 4.8,
-    ground: 4.8,
+    ground: GROUND as f32,
 };
 /// The gym's silver ribbed metal panels.
 const SILVER: Finish = Finish::Slats(0xBCC2C8, 0.35, 0.6);
@@ -48,8 +48,13 @@ const DARK: Finish = Finish::Paint(0x45474F, 0.55, 0.3);
 const METAL: Finish = Finish::Paint(0x6D7075, 0.4, 0.6);
 /// The name's cast letters.
 const BRONZE: Finish = Finish::Paint(0x3B342C, 0.5, 0.4);
-/// Doors and shopfront glass in the white ground floor.
-const DOORS: Finish = Finish::Paint(0x2F3840, 0.1, 0.6);
+/// Doors and shopfront glass in the white ground floor, onto the lobby.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2F3840,
+    floor: 4.8,
+    ground: GROUND as f32,
+};
 const INK: Finish = Finish::Paint(0x3C4656, 0.5, 0.2);
 const ROOF: Finish = Finish::Deck(5);
 
@@ -184,11 +189,18 @@ fn pool_side(kit: &mut Kit) {
         .letters([x, 12.9, z], ACROSS, "SPARTANS", 2.4, INK);
 }
 
-/// Glass doors `width` m wide in the wall at `[u, v]` facing `facing`, a
-/// little proud of it.
+/// Two pairs of glass doors `width` m wide in all in the wall at `[u, v]`
+/// facing `facing`, a little proud of it.
 fn door(kit: &mut Kit, [u, v]: [f64; 2], facing: f64, width: f64) {
-    let panel = rect(at(u, v), [0.2, width], facing);
-    kit.fine.extrude(&panel, 0.0, 3.0, DOORS, DOORS);
+    for side in [-1.0, 1.0] {
+        let [x, z] = at(u + 0.1, v + side * width / 4.0);
+        kit.fine.doors(
+            [x, 0.0, z],
+            facing,
+            [width / 2.0 - 0.2, 2.8],
+            [METAL, DOORS],
+        );
+    }
 }
 
 // Outlines in meters toward the pool deck and along Paseo de César Chávez

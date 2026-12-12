@@ -15,7 +15,7 @@
 //! from photographs on Wikimedia Commons (category "Campus Village Building
 //! B"), for shape and color only.
 
-use super::kit::{arch, dir, inset, rect, Finish, Kit};
+use super::kit::{arch, dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -57,6 +57,13 @@ const ENTRY: f64 = 20.0;
 const GLASS: Finish = Finish::Windows {
     kind: Kind::Tower,
     look: 5,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The brick wings' windows' glass, onto the residents' rooms.
+const PANE: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0x2A2C2E,
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
@@ -249,7 +256,7 @@ fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
             }
             for (sill, head) in [(0.8, 3.4), (GROUND + 0.8, GROUND + 2.4)] {
                 let pane = rect(at(0.05), [0.2, 1.5], facing);
-                kit.fine.extrude(&pane, sill, head, DARK, DARK);
+                kit.fine.extrude(&pane, sill, head, PANE, PANE);
             }
         }
     }

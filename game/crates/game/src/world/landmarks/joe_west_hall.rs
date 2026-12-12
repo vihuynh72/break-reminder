@@ -12,9 +12,8 @@
 //! is by eye from a photograph on Wikimedia Commons ("Joe West Hall, SJSU,
 //! SE corner 2024-02-28.jpg"), for shape and color only.
 
-use super::kit::{dir, inset, rect, Finish, Kit};
+use super::kit::{dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 
 pub const JOE_WEST_HALL: Landmark = Landmark {
     name: "Joe West Hall",
@@ -31,11 +30,17 @@ pub const JOE_WEST_HALL: Landmark = Landmark {
 const PALE: Finish = Finish::Stucco(0xE8D9CB);
 /// The balconies' salmon render on the end to San Salvador.
 const SALMON: Finish = Finish::Stucco(0xD3A493);
-const GLASS: Finish = Finish::Paint(0x2B3238, 0.1, 0.6);
-/// The ground floor's dark glass.
-const LOBBY: Finish = Finish::Windows {
-    kind: Kind::Office,
-    look: 3,
+/// The box windows' glass, onto the residents' rooms.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0x2B3238,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The ground floor's dark glass, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2B3238,
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };

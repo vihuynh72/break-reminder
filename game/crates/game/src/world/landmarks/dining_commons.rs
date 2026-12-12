@@ -6,9 +6,8 @@
 //! OpenStreetMap contributors, ODbL). No photograph of it was found: its
 //! look is a plain guess.
 
-use super::kit::{dir, inset, Finish, Kit};
+use super::kit::{dir, inset, Finish, Kit, Room};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 
 pub const DINING_COMMONS: Landmark = Landmark {
     name: "Dining Commons",
@@ -21,9 +20,10 @@ pub const DINING_COMMONS: Landmark = Landmark {
     build,
 };
 
-const GLASS: Finish = Finish::Windows {
-    kind: Kind::Office,
-    look: 3,
+/// The glass between the piers, onto the tables and the counter.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Dining,
+    tint: 0x3A4650,
     floor: GLASS_TOP as f32,
     ground: GLASS_TOP as f32,
 };
