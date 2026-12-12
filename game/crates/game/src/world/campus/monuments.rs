@@ -17,6 +17,14 @@
 //!   with one fist raised on a three-step podium whose second step stands
 //!   empty, with no faces or likeness.
 //! - The flagpoles where OpenStreetMap maps them, flying the flag it names.
+//! - The California State Normal School's bell of 1881, rung at Tower Hall
+//!   until the 1960s: a bronze bell in a black iron yoke on two legs, on a
+//!   concrete slab in a square wooden deck edged in brick, north-east of
+//!   Tower Hall. It stands where the photograph "The California State
+//!   Normal School Bell ... (3124843887).jpg" was taken from, a few meters
+//!   toward Tower Hall's arched windows behind it, so within ten meters or
+//!   so; its look is from that photograph and "Tower Bell (San José State
+//!   University) - DSC03913.JPG".
 //!
 //! The water stands still in the bowls; falling water and jets are left
 //! out until water can be drawn clear and moving, as thin solid streams
@@ -66,6 +74,12 @@ const SILVA_FOUNTAIN: [f32; 2] = [760.6, -88.0];
 /// The arch's middle, and the bearing its face looks toward the fountain.
 const ARCH: ([f32; 2], f64) = ([768.3, -92.7], 224.0);
 const STATUE: ([f32; 2], f64) = ([658.6, -55.1], 345.0);
+/// The bell, and the bearing its frame's front faces, toward the walk.
+const BELL: ([f32; 2], f64) = ([620.0, -71.0], 30.0);
+const PATINA: Finish = Finish::Paint(0x8E978A, 0.45, 0.6);
+const IRON: Finish = Finish::Paint(0x1B1B1B, 0.5, 0.4);
+const DECK: Finish = Finish::Paint(0x6E4C34, 0.8, 0.0);
+const BRICK: Finish = Finish::Paint(0x8C3E2E, 0.9, 0.0);
 
 /// Flagpoles, and the flag each flies.
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +113,7 @@ pub fn build(lot: &mut Lot) {
     make(SILVA_FOUNTAIN, &silva_fountain);
     make(ARCH.0, &|kit| arch(kit, ARCH.1));
     make(STATUE.0, &|kit| statue(kit, STATUE.1));
+    make(BELL.0, &|kit| bell(kit, BELL.1));
     for &(at, flag) in FLAGPOLES {
         make(at, &|kit| flagpole(kit, flag));
     }
@@ -319,6 +334,55 @@ fn figure(s: &mut Shapes, c: [f64; 2], base: f64, facing: f64, [hand, crook]: [f
     // The head bowed: forward of the neck and low on it.
     let head = at(0.0, 1.53, 0.05);
     ball(s, [head[0], head[2]], 0.115 * k, head[1], NAVY);
+}
+
+/// The bell on its deck, its yoke's legs either side as seen from
+/// `facing`.
+fn bell(kit: &mut Kit, facing: f64) {
+    let c = [0.0, 0.0];
+    let s = &mut kit.body;
+    s.extrude(&rect(c, [4.6, 4.6], facing), 0.0, 0.2, BRICK, BRICK);
+    s.extrude(&rect(c, [4.2, 4.2], facing), 0.2, 0.26, DECK, DECK);
+    s.extrude(&rect(c, [2.3, 2.3], facing), 0.26, 0.4, CONCRETE, CONCRETE);
+    // The bell, its lip 0.35 m over the slab, flaring to it.
+    for ([lower, upper], [from, to]) in [
+        ([0.64, 0.6], [0.75, 0.88]),
+        ([0.6, 0.47], [0.88, 1.25]),
+        ([0.47, 0.42], [1.25, 1.7]),
+    ] {
+        s.frustum(c, [lower, upper], [from, to], 16, [PATINA, PATINA]);
+    }
+    let crown = Dome {
+        center: c,
+        radius: 0.42,
+        base: 1.7,
+        rise: 0.12,
+    };
+    s.dome(&crown, PATINA);
+    // The yoke: a leg of two struts each side meeting at its pivot, a tie
+    // under the bell, and an arch over it to the block it hangs from.
+    let f = &mut kit.fine;
+    let at = |side: f64, up: f64, out: f64| {
+        let p = dir(facing + 90.0) * side + dir(facing) * out;
+        [p.x, up, p.y]
+    };
+    for side in [-1.0, 1.0] {
+        let pivot = at(0.78 * side, 1.45, 0.0);
+        for out in [-0.6, 0.6] {
+            f.bar(at(0.92 * side, 0.4, out), pivot, 0.08, IRON);
+        }
+        f.bar(
+            at(0.92 * side, 0.6, -0.5),
+            at(0.92 * side, 0.6, 0.5),
+            0.06,
+            IRON,
+        );
+        f.bar(pivot, at(0.6 * side, 1.95, 0.0), 0.12, IRON);
+        f.bar(at(0.6 * side, 1.95, 0.0), at(0.0, 2.02, 0.0), 0.12, IRON);
+    }
+    f.bar(at(-0.9, 0.62, 0.0), at(0.9, 0.62, 0.0), 0.05, IRON);
+    f.extrude(&rect(c, [0.3, 0.22], facing), 1.8, 2.1, IRON, IRON);
+    kit.solid(&rect(c, [2.3, 2.3], facing));
 }
 
 /// A flagpole 9 m tall with a gilt ball, flying `flag`.
