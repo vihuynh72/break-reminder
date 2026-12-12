@@ -19,7 +19,7 @@ use std::collections::HashMap;
 /// The arrow's box and the arrow in it, and a lane's arrow, points.
 const BOX: f32 = 84.0;
 const ARROW: u32 = 64;
-const LANE: u32 = 28;
+pub(super) const LANE: u32 = 28;
 /// Arrows are drawn with this many pixels to a point, a Retina screen's.
 const DENSITY: u32 = 2;
 /// Seconds the arrival shows.
@@ -46,7 +46,7 @@ pub(super) struct Footer;
 /// The arrows, large for the panel and small for the lanes.
 #[derive(Resource)]
 pub(super) struct Arrows {
-    large: HashMap<Move, Handle<Image>>,
+    pub large: HashMap<Move, Handle<Image>>,
     small: HashMap<Move, Handle<Image>>,
 }
 
@@ -291,32 +291,49 @@ pub(super) fn show(
         } else {
             Display::Flex
         };
-        commands
-            .entity(entity)
-            .despawn_children()
-            .with_children(|row| {
-                for &(act, makes) in &shown.lanes {
-                    let (tint, back) = if makes {
-                        (Color::WHITE, ROUTE.with_alpha(0.55))
-                    } else {
-                        (Color::srgba(1.0, 1.0, 1.0, 0.3), Color::NONE)
-                    };
-                    row.spawn((
-                        Node {
-                            width: Val::Px(LANE as f32 + 6.0),
-                            height: Val::Px(LANE as f32 + 6.0),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BackgroundColor(back),
-                    ))
-                    .with_child(ImageNode::new(arrows.small[&act].clone()).with_color(tint));
-                }
-            });
+        lane_row(&mut commands, entity, &shown.lanes, &arrows);
     }
     *last = shown;
+}
+
+/// Fills `row` with an arrow for each lane, those that make the move lit.
+pub(super) fn lane_row(
+    commands: &mut Commands,
+    row: Entity,
+    lanes: &[(Move, bool)],
+    arrows: &Arrows,
+) {
+    commands
+        .entity(row)
+        .despawn_children()
+        .with_children(|row| {
+            for &(act, makes) in lanes {
+                let (tint, back) = if makes {
+                    (Color::WHITE, ROUTE.with_alpha(0.55))
+                } else {
+                    (Color::srgba(1.0, 1.0, 1.0, 0.3), Color::NONE)
+                };
+                row.spawn((
+                    Node {
+                        width: Val::Px(LANE as f32 + 6.0),
+                        height: Val::Px(LANE as f32 + 6.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(Val::Px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(back),
+                ))
+                .with_child((
+                    ImageNode::new(arrows.small[&act].clone()).with_color(tint),
+                    Node {
+                        width: Val::Px(LANE as f32),
+                        height: Val::Px(LANE as f32),
+                        ..default()
+                    },
+                ));
+            }
+        });
 }
 
 /// An arrow for a move, white on clear, `size` pixels square: a stem from
