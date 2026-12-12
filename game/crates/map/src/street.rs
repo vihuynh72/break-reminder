@@ -314,7 +314,7 @@ const LEVEL: f64 = 3.0;
 /// Cars driving through a turn need this much room either side of its
 /// path, m.
 const ROOM: f64 = 1.2;
-/// Marks the corridors of turns, which are nobody's own.
+/// Marks the corridors of turns and of driveways, which are nobody's own.
 const TURN: u32 = u32::MAX;
 /// Side of the squares roads are filed by, m.
 const CELL: f64 = 8.0;
@@ -347,6 +347,16 @@ impl<'a> Surfaces<'a> {
                     boxes.push((pieces.len() as u32, a, b));
                     pieces.push((w[0], w[1], half - INSET, id as SegId));
                 }
+            }
+        }
+        // A driveway keeps the walks off its whole width, as a turn does
+        // off the room its cars need.
+        for d in &graph.driveways {
+            let half = d.width / 2.0;
+            let (a, b) = (flat(d.from.min(d.to)) - half, flat(d.from.max(d.to)) + half);
+            if meets(a, b) {
+                boxes.push((pieces.len() as u32, a, b));
+                pieces.push((d.from, d.to, half, TURN));
             }
         }
         for (path, owner) in graph.connections.iter().map(|c| (&c.path, TURN)) {
@@ -577,9 +587,11 @@ impl Paving {
             .iter()
             .enumerate()
             .map(|(i, p)| {
+                // The apron too: where the walk is cut away it is all there is.
                 let (lo, hi) = p
                     .corners
                     .iter()
+                    .chain(&p.apron)
                     .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &c| {
                         (lo.min(c), hi.max(c))
                     });
@@ -862,6 +874,35 @@ mod tests {
         // Off the walk's back the wheel rolls down its edge again.
         let behind = at(out + WHEEL / 2.0).height;
         assert!(behind < WALK && behind > at(out + WHEEL + 0.01).height);
+    }
+
+    #[test]
+    fn a_driveway_leaves_a_gap_in_the_walk_with_no_curb() {
+        // A drive 4 m wide south off the first street, at x = 20.
+        let mut graph = grid_city(1);
+        graph.driveways.push(crate::graph::Driveway {
+            from: DVec3::new(20.0, 0.0, -60.0),
+            to: DVec3::new(20.0, 0.0, -50.0),
+            width: 4.0,
+        });
+        let ground = paved(graph);
+        let at = |x: f64, dz: f64| ground.contact(x, -60.0 + dz, 0.1).unwrap();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+        // Across the drive, the wheel stays at the road's height from the
+        // road's middle to the back of the walk, 6 m out.
+        for k in 0..=80 {
+            let dz = 5.9 * f64::from(k) / 80.0;
+            assert!(
+                near(at(20.0, dz).height, LIFT),
+                "at {dz}: {}",
+                at(20.0, dz).height
+            );
+        }
+        // Beside it the walk stands behind its curb as before.
+        assert!(near(at(14.0, 5.0).height, WALK));
+        assert!(near(at(26.0, 5.0).height, WALK));
+        // The walk on the street's far side is untouched.
+        assert!(near(at(20.0, -5.0).height, WALK));
     }
 
     #[test]

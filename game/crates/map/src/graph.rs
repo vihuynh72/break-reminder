@@ -16,6 +16,21 @@ pub struct RoadGraph {
     pub lanes: Vec<Lane>,
     pub connections: Vec<Connection>,
     pub signals: Vec<Signal>,
+    /// Not in a map pack: added by the game to the graph it drives on.
+    #[serde(skip)]
+    pub driveways: Vec<Driveway>,
+}
+
+/// Where a drive or a pedestrian mall leaves a street across its walk: the
+/// walk leaves a gap there, paved at the road's height, so a car rolls
+/// through without a curb.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Driveway {
+    /// From the road's middle to past the back of its walk, at the road's
+    /// height.
+    pub from: DVec3,
+    pub to: DVec3,
+    pub width: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

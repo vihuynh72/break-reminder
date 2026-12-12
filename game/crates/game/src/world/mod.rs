@@ -83,7 +83,7 @@ pub fn source(dir: Option<&Path>) -> Result<Arc<dyn WorldSource>, String> {
         .map_err(|err| format!("cannot open the map pack at {}: {err}", dir.display()))?;
     // Logging starts with the app, after this.
     eprintln!("pitstop-game: drawing the map pack at {}", dir.display());
-    Ok(Arc::new(campus::Grounds(pack)))
+    Ok(Arc::new(campus::Grounds::new(pack)))
 }
 
 pub type TileId = (i32, i32);
@@ -331,7 +331,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     add(Part::Building, walls);
     add(Part::Detail, fine);
     landmarks::build(tile, middle, &mut add);
-    campus::build(tile, graph, middle, &mut add);
+    campus::build(tile, middle, &mut add);
     BuiltTile {
         meshes,
         props: props::Props::new(tile, corner),
