@@ -403,10 +403,10 @@ pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
 }
 
 /// The doors the landmarks standing in `tile` draw at ground level: each
-/// pair's sill middle in world meters, the bearing it faces out toward and
-/// its width, m.
+/// pair's sill middle in world meters, the bearing it faces out toward, its
+/// width, m, and what kind of door it is.
 #[cfg(test)]
-pub fn doors(tile: &Tile) -> Vec<(DVec2, f64, f64)> {
+pub fn doors(tile: &Tile) -> Vec<(DVec2, f64, f64, kit::Door)> {
     LANDMARKS
         .iter()
         .filter(|landmark| stands_in(landmark, tile))
@@ -420,7 +420,9 @@ pub fn doors(tile: &Tile) -> Vec<(DVec2, f64, f64)> {
                 // Not those up steps, a balcony or a raised terrace: a
                 // raised door's steps record their foot.
                 .filter(|&([_, y, _], _, _, _)| y < 0.3)
-                .map(move |([x, _, z], facing, width, _)| (p + DVec2::new(x, z), facing, width))
+                .map(move |([x, _, z], facing, width, kind)| {
+                    (p + DVec2::new(x, z), facing, width, kind)
+                })
         })
         .collect()
 }

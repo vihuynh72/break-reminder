@@ -41,8 +41,8 @@ const HOLLOWS: &[([f64; 4], f64)] = &[
     ([958.0, -250.0, 986.0, -210.0], 26.48),
     // On the plaza east of 9th Street north of the Student Union, 1.6 m.
     ([950.0, -202.0, 1002.0, -138.0], 26.32),
-    // On the paving west of 10th Street, 2.4 m and 2.5 m.
-    ([1022.0, -138.0, 1062.0, -118.0], 26.53),
+    // On the 9th Street plaza along the cogeneration plant's west face,
+    // 2.5 m.
     ([1002.0, -110.0, 1042.0, -86.0], 26.81),
     // South of the Event Center, 1.2 m.
     ([1010.0, 118.0, 1046.0, 142.0], 26.98),
@@ -51,7 +51,6 @@ const HOLLOWS: &[([f64; 4], f64)] = &[
     ([630.0, 246.0, 654.0, 258.0], 27.51),
     // Their rims, low beside the ground raised, found by filling again.
     ([970.0, -210.0, 986.0, -202.0], 26.32),
-    ([1022.0, -118.0, 1058.0, -106.0], 26.53),
     ([1122.0, -18.0, 1134.0, -2.0], 26.72),
     ([1058.0, 102.0, 1082.0, 114.0], 26.95),
     ([598.0, 206.0, 610.0, 222.0], 26.93),

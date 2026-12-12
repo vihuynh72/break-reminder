@@ -122,8 +122,8 @@ pub struct Precinct {
     /// them out to paving (`planted.py`): each one's middle, its length and
     /// width, and the bearing of its length.
     pub landings: &'static [([f32; 2], [f32; 2], f32)],
-    /// Plain concrete laid as the landings are: walks out from doors that
-    /// face ground the map does not pave.
+    /// Plain concrete laid as the landings are: aprons before service doors,
+    /// and walks out from doors that face ground the map does not pave.
     pub aprons: &'static [([f32; 2], [f32; 2], f32)],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
@@ -141,7 +141,7 @@ const PRECINCTS: &[Precinct] = &[
         trees: plants::data::TREES,
         seen: planted::LAYERS,
         landings: planted::LANDINGS,
-        aprons: &[],
+        aprons: planted::APRONS,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -929,7 +929,8 @@ mod tests {
 
     /// Writes, for `planted.py --doors`, the doors the landmarks of every
     /// precinct draw at ground level: a JSON list of `[x, z, facing,
-    /// width]`, world meters and degrees. `PITSTOP_PACK=<pack>
+    /// width, service]`, world meters and degrees, `service` 1 for a
+    /// loading, roll-up or plant door and 0 for an entrance. `PITSTOP_PACK=<pack>
     /// PITSTOP_DOORS=<file> cargo test -p pitstop-game write_the_doors --
     /// --ignored`.
     #[test]
@@ -945,11 +946,15 @@ mod tests {
                 (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z)))
             })
             .collect();
-        let doors: Vec<[f64; 4]> = tiles
+        use crate::world::landmarks::kit::Door;
+        let doors: Vec<[f64; 5]> = tiles
             .into_iter()
             .filter_map(|(tx, tz)| grounds.tile(tx, tz))
             .flat_map(|tile| crate::world::landmarks::doors(&tile))
-            .map(|(p, facing, width)| [p.x, p.y, facing, width])
+            .map(|(p, facing, width, kind)| {
+                let service = f64::from(u8::from(kind == Door::Service));
+                [p.x, p.y, facing, width, service]
+            })
             .collect();
         println!("{} doors", doors.len());
         let text = serde_json::to_string(&doors).unwrap();
