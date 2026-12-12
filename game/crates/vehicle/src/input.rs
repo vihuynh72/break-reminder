@@ -4,12 +4,14 @@
 //!
 //! Handling note: what arcade racing games and open-source driving games do
 //! with digital keys, and what this layer takes from them.
-//! - Steering eases in over a set time rather than jumping, about 0.15 s to
-//!   the lock in town, as an open-source kart racer's "time to full steer"
-//!   of 0.2 s; slower at highway speed, as an open-source truck simulator
-//!   couples its keyboard steering rate to speed.
-//! - Letting go brings the wheels back faster than they went out, as a
-//!   soft-body simulator's keyboard filter returns at 2.2 against 1.6 out.
+//! - Steering moves the moment a key goes down but builds to the lock over
+//!   0.3 s in town, so a tap makes a small correction and a held key turns
+//!   fully, as open-world driving games ramp their keyboard steering;
+//!   slower at highway speed, as an open-source truck simulator couples its
+//!   keyboard steering rate to speed.
+//! - Letting go brings the wheels back four times faster than they went out,
+//!   as soft-body simulators' keyboard filters bring the wheels back faster
+//!   than they send them out.
 //! - The lock narrows with speed. In town it turns the car about as tightly
 //!   as traffic takes junction turns at that speed, so a key held through a
 //!   turn follows it instead of spinning the car round in half the room;
@@ -42,10 +44,10 @@ use crate::Controls;
 
 /// Time for a held key to take the steering to its lock in town and on the
 /// highway, s, and the speeds between which it goes from one to the other, m/s.
-const STEER_TIME: [f64; 2] = [0.14, 0.25];
+const STEER_TIME: [f64; 2] = [0.3, 0.4];
 const STEER_SPEED: [f64; 2] = [15.0, 30.0];
 /// Letting go brings the steering back this much faster than it went out.
-const CENTERING: f64 = 1.6;
+const CENTERING: f64 = 4.0;
 /// Time for the throttle key to take its pedal down and back up, and for the
 /// brake key both ways, s.
 const THROTTLE_TIME: [f64; 2] = [0.08, 0.15];
@@ -134,12 +136,18 @@ mod tests {
 
     #[test]
     fn eases_in_slower_at_speed() {
+        // Seconds until the steering is at the lock.
+        let full = |s: &[f64]| {
+            s.iter()
+                .position(|v| v.abs() == 1.0)
+                .map_or(1.0, |k| (k + 1) as f64 / 60.0)
+        };
         let s = hold(1.0, 2.0, 1.0);
-        assert!(s[0] > 0.0 && s[0] < 0.15, "{}", s[0]);
+        assert!(s[0] > 0.0 && s[0] < 0.07, "{}", s[0]);
         assert!(s.windows(2).all(|w| w[1] >= w[0]));
-        assert!((s[9] - 1.0).abs() < 1e-9, "{}", s[9]);
+        assert!((0.28..0.35).contains(&full(&s)), "{s:?}");
         let fast = hold(-1.0, 40.0, 1.0);
-        assert!(fast[9] > -0.8 && (fast[20] + 1.0).abs() < 1e-9, "{fast:?}");
+        assert!((0.38..0.45).contains(&full(&fast)), "{fast:?}");
     }
 
     #[test]
