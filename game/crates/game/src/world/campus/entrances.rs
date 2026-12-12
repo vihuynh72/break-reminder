@@ -1,33 +1,26 @@
 //! Where the malls and drives meet the streets: a sparse row of bollards
-//! in front of each mall's mouth, its middle left open for a car, and over
-//! the street's walk a driveway apron, its edge sloping down to the road
-//! as a curb ramp. The gates themselves are `gates.rs`'s; a gated mouth
-//! stands on its gate's point, so the opening lines up with the passage
-//! between the towers.
-//!
-//! shortcut: the apron is drawn only; the wheels still feel the walk's
-//! curb, a thump at walking pace, until the street's walks leave gaps for
-//! driveways.
+//! in front of each mall's mouth, its middle left open for a car, and a
+//! driveway on the road graph, so the street's walk leaves a gap there at
+//! the road's height and a car rolls in without a curb. The gates
+//! themselves are `gates.rs`'s; a gated mouth stands on its gate's point,
+//! so the opening lines up with the passage between the towers.
 
 use super::Lot;
 use crate::world::landmarks::kit::{dir, Finish};
-use bevy::{
-    math::{DVec2, DVec3},
-    prelude::*,
-};
-use pitstop_map::graph::RoadGraph;
-use pitstop_map::street::{Walks, LIFT, WALK};
+use bevy::math::{DVec2, DVec3};
+use pitstop_map::graph::{Driveway, RoadGraph};
 
 /// Black, as the campus's bollards are in photographs.
 const BLACK: Finish = Finish::Paint(0x1c1c1c, 0.5, 0.3);
-const APRON: Color = Color::srgb(0.6, 0.6, 0.58);
 /// A bollard's radius and height, m.
 const BOLLARD: [f64; 2] = [0.1, 0.95];
 /// How far in front of a mouth's line, toward the street, its bollards
 /// stand, m.
 const FRONT: f64 = 2.0;
-/// How far into the road a curb ramp reaches, m.
-const RAMP: f64 = 0.9;
+/// How far past a mouth's point its driveway reaches, m.
+const PAST: f64 = 2.0;
+/// The farthest a mouth's point lies from the middle of its street, m.
+const STREET: f64 = 40.0;
 
 struct Mouth {
     /// Where a mall or drive leaves the street, at the edge of the grounds.
@@ -131,9 +124,6 @@ pub fn build(lot: &mut Lot) {
         if !mouth.bollards.is_empty() {
             bollards(lot, mouth);
         }
-        if let Some(graph) = lot.graph() {
-            apron(lot, graph, mouth);
-        }
     }
 }
 
@@ -160,52 +150,36 @@ fn row(mouth: &Mouth) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// A driveway apron over the walk of the street the mouth leaves.
-fn apron(lot: &mut Lot, graph: &RoadGraph, mouth: &Mouth) {
-    let at = super::point(mouth.at);
-    // The nearest piece of road, and where the mouth meets it.
-    let Some((segment, foot, base)) = graph
-        .segments
+/// The driveways where the mouths cross the walks of `graph`'s streets:
+/// from the middle of the street each leaves to past the mouth's point,
+/// as wide as the mouth.
+pub fn driveways(graph: &RoadGraph) -> Vec<Driveway> {
+    MOUTHS
         .iter()
-        .filter(|s| !s.bridge)
-        .flat_map(|s| s.centerline.windows(2).map(move |w| (s, w)))
-        .map(|(s, w)| {
-            let (a, b) = (DVec2::new(w[0].x, w[0].z), DVec2::new(w[1].x, w[1].z));
-            let d = b - a;
-            let t = ((at - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-            (s, a + d * t, w[0].y + (w[1].y - w[0].y) * t)
+        .filter_map(|mouth| {
+            let at = super::point(mouth.at);
+            // The nearest piece of road, and where the mouth meets it.
+            let (foot, base) = graph
+                .segments
+                .iter()
+                .filter(|s| !s.bridge)
+                .flat_map(|s| s.centerline.windows(2))
+                .map(|w| {
+                    let (a, b) = (DVec2::new(w[0].x, w[0].z), DVec2::new(w[1].x, w[1].z));
+                    let d = b - a;
+                    let t = ((at - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    (a + d * t, w[0].y + (w[1].y - w[0].y) * t)
+                })
+                .min_by(|x, y| x.0.distance(at).total_cmp(&y.0.distance(at)))
+                .filter(|(foot, _)| foot.distance(at) < STREET)?;
+            let end = at + (at - foot).normalize_or_zero() * PAST;
+            Some(Driveway {
+                from: DVec3::new(foot.x, base, foot.y),
+                to: DVec3::new(end.x, base, end.y),
+                width: f64::from(mouth.width),
+            })
         })
-        .min_by(|x, y| x.1.distance(at).total_cmp(&y.1.distance(at)))
-    else {
-        return;
-    };
-    let Some((strip, paved)) = Walks::new(graph).of(segment) else {
-        return;
-    };
-    let out = (at - foot).normalize_or_zero();
-    let side = out.perp() * f64::from(mouth.width) / 2.0;
-    let curb = foot + out * f64::from(segment.width) / 2.0;
-    let back = curb + out * (strip + paved);
-    // Just over the walk; down to the road over a ramp at its toe, and to
-    // the grounds behind it.
-    let top = base + WALK + 0.01;
-    let at_y = |p: DVec2, y: f64| DVec3::new(p.x, y, p.y);
-    let toe = curb - out * RAMP;
-    let behind = back + out * RAMP;
-    let rise = |p: DVec2| at_y(p, top);
-    let road = |p: DVec2| at_y(p, base + LIFT + 0.005);
-    let ground = |p: DVec2, lot: &Lot| at_y(p, lot.ground_at(p) + 0.05);
-    let rows = [
-        [road(toe - side), road(toe + side)],
-        [rise(curb - side), rise(curb + side)],
-        [rise(back - side), rise(back + side)],
-        [ground(behind - side, lot), ground(behind + side, lot)],
-    ];
-    for pair in rows.windows(2) {
-        let [a, b] = pair[0];
-        let [c, d] = pair[1];
-        lot.lay_at(&[a, c, d, b], APRON);
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -225,6 +199,87 @@ mod tests {
                 let out = DVec2::from(p).dot(dir(f64::from(mouth.along) + 90.0));
                 assert!((out - FRONT).abs() < 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn a_mall_mouth_crosses_its_street_as_wide_as_its_passage() {
+        // 4th Street beside Boccardo Gate, and nothing near the other mouths.
+        let mut graph = RoadGraph::default();
+        graph.segments.push(pitstop_map::graph::Segment {
+            from: 0,
+            to: 1,
+            name: "South 4th Street".into(),
+            class: pitstop_map::graph::RoadClass::Arterial,
+            speed_limit: 11.0,
+            oneway: false,
+            centerline: vec![
+                DVec3::new(525.0, 27.0, 170.0),
+                DVec3::new(565.0, 27.0, 250.0),
+            ],
+            width: 12.0,
+            lanes_fwd: Vec::new(),
+            lanes_back: Vec::new(),
+            bridge: false,
+            way_id: 0,
+        });
+        let drives = driveways(&graph);
+        assert_eq!(drives.len(), 1);
+        let d = &drives[0];
+        assert_eq!(d.width, f64::from(MOUTHS[0].width));
+        assert_eq!((d.from.y, d.to.y), (27.0, 27.0));
+        // From the street's middle to past the gate, into the grounds.
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        let gate = point(MOUTHS[0].at);
+        assert!((flat(d.to).distance(gate) - PAST).abs() < 1e-6);
+        assert!((flat(d.to) - flat(d.from)).dot(gate - flat(d.from)) > 0.0);
+    }
+
+    /// On the map pack at `PITSTOP_PACK`, how much the ground under a wheel
+    /// rises at most between samples 10 cm apart along each driveway, from
+    /// the street's middle onto the grounds. Run with `PITSTOP_PACK=<pack>
+    /// cargo test -p pitstop-game driveways_on_the_map -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn driveways_on_the_map_have_no_curb() {
+        use crate::world::WorldSource;
+        use pitstop_core::ground::Ground;
+        use pitstop_map::{ground::MapGround, tile::tile_of};
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = super::super::Grounds::new(pack);
+        let graph = grounds.graph();
+        let mut ground = MapGround::paved(graph.clone());
+        let mut loaded = std::collections::HashSet::new();
+        for d in &graph.driveways {
+            let (tx, tz) = tile_of(d.to.x, d.to.z);
+            for id in (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z))) {
+                if loaded.insert(id) {
+                    if let Some(tile) = grounds.tile(id.0, id.1) {
+                        ground.add_tile(&tile);
+                    }
+                }
+            }
+        }
+        for d in &graph.driveways {
+            let steps = (d.from.distance(d.to) / 0.1) as usize;
+            let mut last = None;
+            let (mut rise, mut drop): (f64, f64) = (0.0, 0.0);
+            for k in 0..=steps {
+                let p = d.from.lerp(d.to, k as f64 / steps as f64);
+                let h = ground.contact(p.x, p.z, p.y + 0.1).map(|c| c.height);
+                if let (Some(a), Some(b)) = (last, h) {
+                    (rise, drop) = (rise.max(b - a), drop.max(a - b));
+                }
+                last = h.or(last);
+            }
+            println!(
+                "driveway at {:.0},{:.0}: rises {rise:.3} m, drops {drop:.3} m at most",
+                d.to.x, d.to.z
+            );
+            // A curb is 0.15 m; a corner's walk stands at its intersection's
+            // height, which can be a few centimeters off the road beside it.
+            assert!(rise < 0.12, "a curb at {}", d.to);
         }
     }
 

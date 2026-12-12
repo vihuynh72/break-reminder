@@ -434,6 +434,7 @@ mod tests {
             ],
             connections: Vec::new(),
             signals: Vec::new(),
+            driveways: Vec::new(),
         }
     }
 

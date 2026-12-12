@@ -79,7 +79,7 @@ use pitstop_map::{
     tile::{inside, tile_of, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Every layer, in the order they draw.
 const LAYERS: &[fn(&mut Lot)] = &[
@@ -92,17 +92,37 @@ const LAYERS: &[fn(&mut Lot)] = &[
     monuments::build,
 ];
 
-/// A map with the campus on it.
-pub struct Grounds<S>(pub S);
+/// A map with the campus on it: its tiles with the campus's trees and
+/// lamps, and its streets with the campus's driveways, so their walks
+/// leave gaps where the malls and drives meet them.
+pub struct Grounds<S> {
+    map: S,
+    graph: OnceLock<Arc<RoadGraph>>,
+}
+
+impl<S: WorldSource> Grounds<S> {
+    pub fn new(map: S) -> Self {
+        Self {
+            map,
+            graph: OnceLock::new(),
+        }
+    }
+}
 
 impl<S: WorldSource> WorldSource for Grounds<S> {
     fn graph(&self) -> Arc<RoadGraph> {
-        self.0.graph()
+        self.graph
+            .get_or_init(|| {
+                let mut graph = (*self.map.graph()).clone();
+                graph.driveways = entrances::driveways(&graph);
+                Arc::new(graph)
+            })
+            .clone()
     }
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-        let mut tile = self.0.tile(tx, tz)?;
-        let added = Lot::run(&tile, Want::Data, None).map(|lot| (lot.trees, lot.lights));
+        let mut tile = self.map.tile(tx, tz)?;
+        let added = Lot::run(&tile, Want::Data).map(|lot| (lot.trees, lot.lights));
         if let Some((trees, lights)) = added {
             tile.trees.extend(trees);
             tile.lights.extend(lights);
@@ -111,14 +131,13 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
     }
 
     fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
-        self.0.neighborhoods()
+        self.map.neighborhoods()
     }
 }
 
-/// Adds the campus meshes of `tile`, on the streets of `graph`, relative
-/// to its `middle`.
-pub fn build(tile: &Tile, graph: &RoadGraph, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
-    if let Some(lot) = Lot::run(tile, Want::Meshes(middle), Some(graph)) {
+/// Adds the campus meshes of `tile`, relative to its `middle`.
+pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
+    if let Some(lot) = Lot::run(tile, Want::Meshes(middle)) {
         add(Part::Campus, lot.ground);
         add(Part::Detail, lot.detail);
     }
@@ -127,7 +146,7 @@ pub fn build(tile: &Tile, graph: &RoadGraph, middle: DVec3, add: &mut impl FnMut
 /// What stops the car on the campus in `tile`, in world meters: closed
 /// outlines, and posts with their radius.
 pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
-    Lot::run(tile, Want::Solids, None)
+    Lot::run(tile, Want::Solids)
         .map(|lot| (lot.outlines, lot.posts))
         .unwrap_or_default()
 }
@@ -161,8 +180,6 @@ enum Want {
 /// The part of the campus in one map tile, as the layers make it.
 pub struct Lot<'a> {
     tile: &'a Tile,
-    /// The streets, while meshes are built.
-    graph: Option<&'a RoadGraph>,
     corner: DVec3,
     want: Want,
     ground: Geometry,
@@ -175,7 +192,7 @@ pub struct Lot<'a> {
 
 impl<'a> Lot<'a> {
     /// Runs every layer on `tile`, if the campus reaches it.
-    fn run(tile: &'a Tile, want: Want, graph: Option<&'a RoadGraph>) -> Option<Lot<'a>> {
+    fn run(tile: &'a Tile, want: Want) -> Option<Lot<'a>> {
         let corner = corner((tile.tx, tile.tz));
         let (lo, hi) = bounds(osm::PRECINCT.iter().map(|&p| point(p)));
         let far = DVec2::new(corner.x, corner.z) + TILE_SIZE;
@@ -188,7 +205,6 @@ impl<'a> Lot<'a> {
         };
         let mut lot = Lot {
             tile,
-            graph,
             corner,
             want,
             ground: Geometry::new(middle),
@@ -208,29 +224,6 @@ impl<'a> Lot<'a> {
     pub fn owns(&self, p: [f32; 2]) -> bool {
         let p = point(p);
         tile_of(p.x, p.y) == (self.tile.tx, self.tile.tz)
-    }
-
-    /// The streets, while meshes are built.
-    pub fn graph(&self) -> Option<&'a RoadGraph> {
-        self.graph
-    }
-
-    /// Lays a surface over the polygon `outline` (world points, either
-    /// winding) at the points' own heights, as over the street's walks.
-    pub fn lay_at(&mut self, outline: &[DVec3], color: Color) {
-        if !matches!(self.want, Want::Meshes(_)) {
-            return;
-        }
-        let plan: Vec<DVec2> = outline.iter().map(|p| DVec2::new(p.x, p.z)).collect();
-        let first = self.ground.vertex_count();
-        for &p in outline {
-            self.ground
-                .vertex(p, Vec3::Y, DVec2::new(p.x, p.z).as_vec2(), color);
-        }
-        for [a, b, c] in triangulate(&plan) {
-            self.ground
-                .triangle(first + a as u32, first + b as u32, first + c as u32);
-        }
     }
 
     /// Whether `p` lies within `reach` m of one of the tile's buildings.
@@ -666,7 +659,6 @@ mod tests {
     fn lot(tile: &Tile) -> Lot<'_> {
         Lot {
             tile,
-            graph: None,
             corner: corner((tile.tx, tile.tz)),
             want: Want::Meshes(DVec3::ZERO),
             ground: Geometry::new(DVec3::ZERO),
@@ -794,14 +786,9 @@ mod tests {
     fn the_campus_ground_keeps_to_its_budget() {
         let mut triangles = [0; 2];
         for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
-            build(
-                &sloping(tx, tz),
-                &RoadGraph::default(),
-                DVec3::ZERO,
-                &mut |part, g: Geometry| {
-                    triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
-                },
-            );
+            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
+                triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
+            });
         }
         println!("campus: {triangles:?} ground and solid triangles");
         assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
@@ -826,7 +813,7 @@ mod tests {
                 Some(sloping(tx, tz))
             }
         }
-        let grounds = Grounds(Flat);
+        let grounds = Grounds::new(Flat);
         // The campus spans tiles 0 to 2 east and -1 to 0 south.
         let campus: Vec<Tile> = [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)]
             .iter()
@@ -839,12 +826,9 @@ mod tests {
         let (tx, tz) = tile_of(606.0, -33.0);
         let tower_hall = grounds.tile(tx, tz).unwrap();
         let mut meshes = Vec::new();
-        build(
-            &tower_hall,
-            &RoadGraph::default(),
-            DVec3::ZERO,
-            &mut |part, g: Geometry| meshes.push((part, g.indices.len())),
-        );
+        build(&tower_hall, DVec3::ZERO, &mut |part, g: Geometry| {
+            meshes.push((part, g.indices.len()))
+        });
         assert!(meshes.iter().any(|&(p, n)| p == Part::Campus && n > 0));
     }
 }
