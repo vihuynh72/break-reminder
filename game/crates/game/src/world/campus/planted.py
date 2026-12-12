@@ -5,13 +5,18 @@ does not map, read from USGS NAIP four-band aerial imagery (public domain).
         --doors doors.json > planted.rs
 
 <osm.json> is osm.py's saved Overpass answer for the main campus; the two
-pictures are NAIP's red and near-infrared bands over the same box
-(37.3315,-121.8875 to 37.3410,-121.8750), raw, from The National Map's
-USGSNAIPImagery ImageServer: exportImage with bbox=-121.8875,37.3315,
--121.8750,37.3410, bboxSR=imageSR=4326, size=1840,1760, format=png,
-pixelType=U8, bandIds=0 (red) or 3 (near infrared) and the raster function
-"None". walls.json is the walls the game draws, a map building's outline or
-a landmark's own walls where it stands in for one, written from the map by
+pictures are NAIP's red and near-infrared bands over the same box, raw,
+from The National Map's USGSNAIPImagery ImageServer: exportImage with
+bbox=-121.8875,37.3315,-121.8750,37.3410, bboxSR=imageSR=4326,
+size=1840,1760, format=png, pixelType=U8, bandIds=0 (red) or 3 (near
+infrared), the raster function "None" and f=json. The server keeps its
+pixels square in degrees, so it widens the box's shorter side: its answer
+gives the picture's address and the extent it was drawn over. Save that
+answer beside each picture as <picture>.json; the pictures are read over
+its extent, and the script stops if the green it reads does not fall on
+the grass the map has. walls.json is the walls the game draws, a map
+building's outline or a landmark's own walls where it stands in for one,
+written from the map by
 `PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
 write_the_walls -- --ignored`; doors.json the doors the buildings draw, by
 `PITSTOP_PACK=<pack> PITSTOP_DOORS=doors.json cargo test -p pitstop-game
@@ -22,8 +27,7 @@ answer for it and the two bands over its box (bbox=-121.8745,37.3140,
 -121.8600,37.3260, size=2140,2220):
 
     python3 planted.py <south.json> <red.png> <nir.png> --walls walls.json \
-        --doors doors.json --precinct 301341390 \
-        --box 37.3140,-121.8745,37.3260,-121.8600 --plants plants/south.rs \
+        --doors doors.json --precinct 301341390 --plants plants/south.rs \
         --landings-only > planted_south.rs
 
 Ground green in the near infrared is planted: lawn where it is open, a bed
@@ -44,13 +48,17 @@ from scipy import ndimage
 sys.dont_write_bytecode = True
 import osm
 
-W, S, E, N = -121.8875, 37.3315, -121.8750, 37.3410
 X0, Z0, X1, Z1, R = 330.0, -440.0, 1230.0, 410.0, 0.25
 NX, NZ = int((X1 - X0) / R), int((Z1 - Z0) / R)
 # The planting's trees and shrubs.
 PLANTS = "plants/data.rs"
 # Near-infrared greenness above which ground is planted.
 GREEN = 0.18
+# The least correlation of greenness with the grass each precinct's plan
+# maps for its pictures to count as placed right. Over the box returned
+# they read 0.33 and 0.55; over the box asked for, 0.12 and 0.40.
+GRASS = ("Lawn", "Field", "Turf", "Soccer", "Football", "Baseball", "Softball")
+PLACED = {osm.PRECINCT: 0.25, 301341390: 0.47}
 # Planting is kept this far from paths and steps, gates and entrances, m.
 CLEAR, GATE, DOOR = 0.3, 3.0, 2.5
 # Beds lie along walls this deep, m; the ring round a crown read for its
@@ -262,16 +270,25 @@ def corners(middle, size, bearing):
             for sa, sc in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
+def extent(picture):
+    """The box the server drew a picture over, from its answer saved beside
+    it: west, south, east and north."""
+    e = json.load(open(picture + ".json"))["extent"]
+    return e["xmin"], e["ymin"], e["xmax"], e["ymax"]
+
+
 def greenness(red, nir):
     r = np.asarray(Image.open(red), dtype=float)
     n = np.asarray(Image.open(nir), dtype=float)
+    assert extent(red) == extent(nir), "the bands cover different boxes"
+    w_, s_, e_, n_ = extent(red)
     h, w = r.shape
     xs = X0 + (np.arange(NX) + 0.5) * R
     zs = Z0 + (np.arange(NZ) + 0.5) * R
     lon = xs / (osm.PER_DEGREE * osm.COS) + osm.ORIGIN[1]
     lat = osm.ORIGIN[0] - zs / osm.PER_DEGREE
-    col = np.clip(((lon - W) / (E - W) * w).astype(int), 0, w - 1)
-    row = np.clip(((N - lat) / (N - S) * h).astype(int), 0, h - 1)
+    col = np.clip(((lon - w_) / (e_ - w_) * w).astype(int), 0, w - 1)
+    row = np.clip(((n_ - lat) / (n_ - s_) * h).astype(int), 0, h - 1)
     r, n = r[np.ix_(row, col)], n[np.ix_(row, col)]
     return (n - r) / np.maximum(n + r, 1.0)
 
@@ -457,17 +474,16 @@ def area(r):
 
 
 def main():
-    global W, S, E, N, X0, Z0, X1, Z1, NX, NZ, PLANTS
+    global X0, Z0, X1, Z1, NX, NZ, PLANTS
     args = argparse.ArgumentParser()
     args.add_argument("osm")
     args.add_argument("red")
     args.add_argument("nir")
     args.add_argument("--walls", required=True)
     args.add_argument("--doors", required=True)
-    # Another precinct: its outline's way, the pictures' box (as osm.py's
-    # --box), its planting, and only its landings written.
+    # Another precinct: its outline's way, its planting, and only its
+    # landings written.
     args.add_argument("--precinct", type=int, default=osm.PRECINCT)
-    args.add_argument("--box")
     args.add_argument("--plants", default=PLANTS)
     args.add_argument("--landings-only", action="store_true")
     args = args.parse_args()
@@ -476,13 +492,13 @@ def main():
     ways = [e for e in els if e["type"] == "way"]
     precinct = [nodes[n] for n in next(w for w in ways if w["id"] == args.precinct)["nodes"]]
     PLANTS = args.plants
-    if args.box:
-        S, W, N, E = map(float, args.box.split(","))
+    if args.precinct != osm.PRECINCT:
         # The raster round the precinct, 20 m beyond it.
         X0, Z0 = (math.floor(min(p[k] for p in precinct) / 10) * 10 - 20 for k in (0, 1))
         X1, Z1 = (math.ceil(max(p[k] for p in precinct) / 10) * 10 + 20 for k in (0, 1))
         NX, NZ = int((X1 - X0) / R), int((Z1 - Z0) / R)
-    green = greenness(args.red, args.nir) > GREEN
+    index = greenness(args.red, args.nir)
+    green = index > GREEN
 
     grounds, mapped, buildings, crowns, lawns, plazas, ways_through, hard = (canvas() for _ in range(8))
     g, m, b, c, ln, pz, cw, hd = (ImageDraw.Draw(i) for i in
@@ -520,6 +536,7 @@ def main():
     # The paving the ground draws: the paths and paved areas of the plan
     # osm.py wrote for this precinct, beside this file.
     drawn = open("osm.rs" if args.precinct == osm.PRECINCT else "south.rs").read()
+    grass = canvas()
     for row in drawn.splitlines():
         m_ = re.search(r"(Line|Area) \{ (?:stroke: Stroke::(\w+), )?cover: Cover::(\w+)(?:, width: ([\d.]+))?", row)
         if not m_:
@@ -529,6 +546,14 @@ def main():
             stroke(hd, shape, float(m_.group(4)))
         elif m_.group(1) == "Area" and m_.group(3) in PAVED:
             fill(hd, shape)
+        elif m_.group(1) == "Area" and m_.group(3) in GRASS:
+            fill(ImageDraw.Draw(grass), shape)
+    # The pictures are placed right if their green falls on the mapped grass.
+    placed = np.corrcoef(index.ravel(), mask(grass).ravel())[0, 1]
+    print(f"greenness against the mapped grass: {placed:.3f}, at least {PLACED[args.precinct]:.2f}",
+          file=sys.stderr)
+    if placed < PLACED[args.precinct]:
+        sys.exit("the pictures do not lie where the map does: check their saved extents")
     # Through each mouth onto the grounds, from 2 m out in the street.
     for at, along, width in mouths():
         inward = (math.sin(math.radians(along - 90)), -math.cos(math.radians(along - 90)))
