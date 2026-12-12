@@ -59,7 +59,7 @@ const FAR_GROUND_HEIGHT: f64 = 8.0;
 /// | Ambient occlusion | off | lower preset | 6 slices |
 /// | Bloom | off | off | on |
 /// | Edge smoothing (SMAA) | low | medium | high |
-/// | Mirrors: pixels a degree; reach, m; shadows; drawn (`mirrors`) | 6; 100; none; every other frame | 12; 150; yes; every other frame | 24; 300; yes; every frame |
+/// | Mirrors: pixels a degree; reach, m; shadows; drawn (`mirrors`) | 6; 100; none; every other frame | 12; 150; yes; every frame | 24; 300; yes; every frame |
 /// | Parked cars in detail, then as boxes, to m (`props::Band`) | 25, 90 | 40, 140 | 55, 170 |
 /// | Meters, hydrants, bins, benches, campus objects, m | 60 | 100 | 140 |
 /// | Shelters, utility poles and wires, hedges, fences, phones, pylons, umbrellas, m | 150 | 220 | 320 |
