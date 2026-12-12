@@ -182,7 +182,7 @@ pub fn now(time: &Time<Real>) -> f64 {
 /// With Command held the keys do not drive: Command-Q ends the drive, and
 /// any other Command key, such as -H or -M, does nothing. The game has no
 /// menu to take them (see `place`).
-fn command_keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut session: ResMut<Session>) {
+pub fn command_keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut session: ResMut<Session>) {
     const COMMAND: [KeyCode; 2] = [KeyCode::SuperLeft, KeyCode::SuperRight];
     if !keys.any_pressed(COMMAND) {
         return;
