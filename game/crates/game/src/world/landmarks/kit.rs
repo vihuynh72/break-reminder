@@ -1010,6 +1010,22 @@ impl Shapes {
     /// [x, y, z], the middle of their foot, facing `facing`. From behind they
     /// read backwards; [`Shapes::letters_both`] reads from both sides.
     pub fn letters(&mut self, at: [f64; 3], facing: f64, text: &str, height: f64, ink: Finish) {
+        self.weighted_letters(at, facing, text, height, STROKE, ink);
+    }
+
+    /// Letters as [`Shapes::letters`] with strokes `weight` of their height
+    /// wide: about a seventh for a building's name, as heavy as sign
+    /// lettering, so that in ink it still reads where finer strokes have
+    /// faded. The kit's own letters are a little finer.
+    pub fn weighted_letters(
+        &mut self,
+        at: [f64; 3],
+        facing: f64,
+        text: &str,
+        height: f64,
+        weight: f64,
+        ink: Finish,
+    ) {
         let right = dir(facing - 90.0);
         let out = dir(facing);
         let normal = Vec3::new(out.x as f32, 0.0, out.y as f32);
@@ -1018,7 +1034,7 @@ impl Shapes {
         let total: f64 = text.chars().map(|c| glyph(c).0).sum::<f64>() * height;
         let mut u = -total / 2.0;
         let color = ink.tag(0.0);
-        let half = STROKE * height / 2.0;
+        let half = weight * height / 2.0;
         for c in text.chars() {
             let (advance, width, lines) = glyph(c);
             let left = u + (advance - width) / 2.0 * height;
@@ -1026,7 +1042,7 @@ impl Shapes {
                 let points: Vec<DVec2> = line
                     .iter()
                     .map(|&[x, y]| {
-                        let v = STROKE / 2.0 + y * (1.0 - STROKE);
+                        let v = weight / 2.0 + y * (1.0 - weight);
                         DVec2::new(left + x * height, v * height)
                     })
                     .collect();
@@ -1859,6 +1875,30 @@ pub(super) mod tests {
         let mut s = shapes();
         s.letters([0.0, 0.0, 0.0], 0.0, "I", 1.0, ink);
         assert!(s.geometry.uvs.iter().all(|uv| uv[1].abs() == 1.0));
+    }
+
+    #[test]
+    fn weighted_letters_are_as_heavy_as_asked() {
+        // An I facing south is one upright stroke: its width across x is
+        // its weight, its foot and top stay where the kit's I's are.
+        let span = |weight: Option<f64>| {
+            let mut s = shapes();
+            match weight {
+                Some(w) => s.weighted_letters([0.0, 0.0, 0.0], 180.0, "I", 2.0, w, PAINT),
+                None => s.letters([0.0, 0.0, 0.0], 180.0, "I", 2.0, PAINT),
+            }
+            let p = local(&s);
+            let x = p.iter().map(|q| q.x).fold(f64::MIN, f64::max)
+                - p.iter().map(|q| q.x).fold(f64::MAX, f64::min);
+            let y = p.iter().map(|q| q.y).fold(f64::MIN, f64::max)
+                - p.iter().map(|q| q.y).fold(f64::MAX, f64::min);
+            (x, y)
+        };
+        let (fine, tall) = span(None);
+        assert!((fine - 2.0 * STROKE).abs() < 1e-3, "{fine}");
+        let (heavy, tall_heavy) = span(Some(1.0 / 7.0));
+        assert!((heavy - 2.0 / 7.0).abs() < 1e-3, "{heavy}");
+        assert!((tall - 2.0).abs() < 1e-3 && (tall_heavy - 2.0).abs() < 1e-3);
     }
 
     #[test]
