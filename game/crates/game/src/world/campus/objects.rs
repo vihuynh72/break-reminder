@@ -202,7 +202,8 @@ impl Model {
     fn band(self) -> Band {
         match self {
             Model::Lantern | Model::BlueLantern | Model::Globe => Band::Pole,
-            Model::Phone => Band::Large,
+            // Tall and bright enough to be missed from across a lawn.
+            Model::Phone | Model::Pylon | Model::Patio => Band::Large,
             _ => Band::Small,
         }
     }
