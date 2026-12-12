@@ -10,10 +10,11 @@
 //! the outline's bumps, and the entrances are where its driveways (ways
 //! 836189644 and 764633059) meet the faces. The offices are by eye from
 //! street photographs on Wikimedia Commons (Mapillary, South 7th Street,
-//! January 2020), for shape and color only.
+//! January 2020), for shape and color only. No photograph of the garage's
+//! name sign was found, so it carries none.
 
-use super::kit::{inset, Finish, Kit};
-use super::west_garage::entrance;
+use super::kit::{bearing, inset, rect, Finish, Kit};
+use super::west_garage::{entrance, stair_door};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -47,6 +48,11 @@ const GLASS: Finish = Finish::Paint(0x3D4C58, 0.1, 0.6);
 const TAN: Finish = Finish::Paint(0xC7B29A, 0.85, 0.0);
 const MAROON: Finish = Finish::Paint(0x7A2E2E, 0.6, 0.2);
 const ROOF: Finish = Finish::Deck(1);
+/// Along 7th Street, the grey tile under the windows, the glass block, and
+/// the doors' dark metal.
+const TILE: Finish = Finish::Paint(0x8A8784, 0.7, 0.0);
+const BLOCKS: Finish = Finish::Paint(0xBCC8CC, 0.3, 0.1);
+const METAL: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
 
 fn build(kit: &mut Kit) {
     let b = &mut kit.body;
@@ -67,11 +73,71 @@ fn build(kit: &mut Kit) {
     // from San Salvador Street, where their driveways meet the faces.
     entrance(kit, DVec2::new(58.0, -35.0), DVec2::new(0.867, -0.498), 7.0);
     entrance(kit, DVec2::new(42.1, 24.8), DVec2::new(0.519, 0.855), 7.0);
+    // A door out of each stair: onto San Salvador Street from the two on
+    // its face, and toward Sweeney Hall and the paths from the other two.
+    for (tower, facing) in STAIRS.iter().zip([149.0, 149.0, 329.0, 329.0]) {
+        stair_door(kit, tower, facing);
+    }
+    seventh_street(kit);
     kit.solid(&OUTLINE);
     kit.solid(&OFFICES);
     for tower in &STAIRS {
         kit.solid(tower);
     }
+}
+
+/// The offices' ground floor along 7th Street: a wainscot of grey tile,
+/// windows of glass block over it, and the offices' doors by the north
+/// corner, where the university's access map marks one; the drive through
+/// to the garage breaks them.
+fn seventh_street(kit: &mut Kit) {
+    let [a, b] = [OFFICES[1], OFFICES[2]].map(DVec2::from);
+    let along = (b - a).normalize();
+    // The outline runs clockwise on the map: out is the perpendicular turned back.
+    let out = -along.perp();
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let strip = |u0: f64, u1: f64| -> Vec<[f64; 2]> {
+        [
+            a + along * u0,
+            a + along * u1,
+            a + along * u1 + out * 0.06,
+            a + along * u0 + out * 0.06,
+        ]
+        .map(|p| p.to_array())
+        .to_vec()
+    };
+    for [u0, u1] in [[7.5, 35.0], [45.0, 81.0]] {
+        kit.fine.extrude(&strip(u0, u1), 0.0, 1.6, TILE, TILE);
+        let mut u = u0 + 1.0;
+        while u + 4.5 <= u1 - 0.5 {
+            kit.fine
+                .extrude(&strip(u, u + 4.5), 1.6, 2.5, BLOCKS, BLOCKS);
+            u += 6.0;
+        }
+    }
+    let door = |d: f64| (a + along * 4.5 + out * d).to_array();
+    let f = &mut kit.fine;
+    f.extrude(
+        &rect(door(0.05), [0.1, 2.3], facing),
+        0.0,
+        2.7,
+        METAL,
+        METAL,
+    );
+    f.extrude(
+        &rect(door(0.12), [0.06, 1.9], facing),
+        0.05,
+        2.5,
+        GLASS,
+        GLASS,
+    );
+    f.extrude(
+        &rect(door(0.16), [0.06, 0.08], facing),
+        0.05,
+        2.5,
+        METAL,
+        METAL,
+    );
 }
 
 /// Way 25774762, the garage, from its east corner, its stair towers left
