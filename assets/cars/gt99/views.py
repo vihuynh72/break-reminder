@@ -24,7 +24,7 @@ def sail(ref, M):
     outline = [(1.0, 0.915), (0.76, 0.935), (0.76, 1.035)]
     cut = lambda: prism(outline, (0.9, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0), 0.25)
     out = patch(ref, cut(), "sail", M["satin"], 0.002)
-    inner = patch(ref, cut(), "sail_in", M["plastic"], -0.022)
+    inner = patch(ref, cut(), "sail_in", M["trim"], -0.022)
     inner.data.flip_normals()
     return [out, inner]
 

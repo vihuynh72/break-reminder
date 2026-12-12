@@ -25,7 +25,7 @@ Y_NOSE0, Y_TAIL0 = 2.04, -2.12         # where the ends start curling in
 Y_COWL, Y_HEADER = 1.00, 0.27          # windshield bottom and top
 Y_ROOF_REAR, Y_DECK = -0.88, -1.36     # rear glass top and bottom
 Y_B = (-0.42, -0.49)                   # B-pillar strip
-ARCH_R = 0.375
+ARCH_R = 0.364
 
 # Lower body: widest half width, floor z, widest z, character line z, shoulder z,
 # shoulder inset. The arches flare out past the doors.

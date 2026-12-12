@@ -198,14 +198,14 @@ def belts_and_visors(M):
         parts.append(arm((sx * 0.735, -0.48, 1.16), (sx * 0.60, -0.40, 0.30), 0.046, 0.004, M["trim"], "belt"))
         parts.append(prism(rounded_rect(0.06, 0.03, 0.01, 2), (sx * 0.74, -0.475, 1.165), (0, 1, 0), (0, 0, 1),
                            (sx, 0, 0), 0.01, "belt_anchor", [M["plastic"]]))
-        visor = prism(rounded_rect(0.36, 0.15, 0.03, 3), (sx * 0.37, 0.15, 1.288), (1, 0, 0), (0, 1, 0.12),
-                      (0, -0.12, 1), 0.009, "visor", [M["headliner"]])
+        visor = prism(rounded_rect(0.34, 0.14, 0.03, 3), (sx * 0.37, 0.13, 1.300), (1, 0, 0), (0, 1, 0.10),
+                      (0, -0.10, 1), 0.007, "visor", [M["headliner"]])
         parts.append(visor)
     return parts
 
 
 def build(ref, M):
-    M["headliner"] = mat("headliner", "#444446", rough=0.95)
+    M["headliner"] = mat("headliner", "#76767a", rough=0.95)
     side = side_trim(M) + [a_pillar(M), quarter_edge(ref, M)]
     side += [mirror_x(o, o.name + "_l") for o in side]
     seats = seat(EYE.x, M) + seat(-EYE.x, M) + rear_bench(M)

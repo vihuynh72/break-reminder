@@ -96,7 +96,7 @@ def splitter(ref, M):
 def diffuser(ref, M):
     under = patch(ref, prism(rounded_rect(2.0, 0.6, 0.05), (0, -2.4, 0.30), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.065),
                   "diffuser", M["trim"], 0.0012)
-    fins = [prism(rounded_rect(0.006, 0.12, 0.002, 1), (x, -2.20, 0.25), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.11,
+    fins = [prism(rounded_rect(0.006, 0.07, 0.002, 1), (x, -2.21, 0.255), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.08,
                   "fin", [M["trim"]]) for x in (-0.24, -0.08, 0.08, 0.24)]
     return [under] + fins
 

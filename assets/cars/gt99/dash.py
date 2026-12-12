@@ -18,7 +18,7 @@ from common import join, lathe, loft, mat, prism, rounded_rect
 from layout import EYE
 from mirrors import arm
 
-WHEEL_C = Vector((EYE.x, 0.02, 0.77))
+WHEEL_C = Vector((EYE.x, 0.03, 0.832))
 COLUMN = math.radians(24)                      # the column rises this much towards the driver
 LEVER = Vector((0.0, -0.02, 0.43))
 STACK_YAW = math.radians(-8)                   # the centre stack turns a little to the driver
@@ -31,7 +31,7 @@ PASSENGER = [(1.03, 0.912), (0.80, 0.922), (0.62, 0.930), (0.48, 0.930), (0.42, 
              (0.37, 0.85), (0.365, 0.72), (0.375, 0.64), (0.40, 0.60), (0.44, 0.57), (0.54, 0.52), (0.70, 0.49)]
 
 # Dials: the tach in the middle, speed to the right, boost to the left.
-TACH = Vector((EYE.x, 0.39, 0.88))
+TACH = Vector((EYE.x, 0.39, 0.805))
 TILT = math.radians(21)                         # faces lean back to the eye
 FRAME = Matrix.Rotation(-TILT, 4, "X")
 U, V = FRAME.col[0].xyz, FRAME.col[2].xyz

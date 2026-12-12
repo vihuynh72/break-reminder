@@ -23,7 +23,7 @@ def rear_patch(ref, outline, name, material, offset):
 
 
 # The right headlamp seen from ahead: a wide slanted wedge, its outer end round the corner.
-HEADLAMP = [(0.345, 0.688), (0.770, 0.668), (0.812, 0.690), (0.818, 0.750), (0.790, 0.771), (0.350, 0.779),
+HEADLAMP = [(0.345, 0.688), (0.760, 0.668), (0.792, 0.688), (0.796, 0.748), (0.775, 0.771), (0.350, 0.779),
             (0.322, 0.760)]
 
 

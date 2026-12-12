@@ -29,7 +29,7 @@ def blade(M):
     plates = []
     for sx in (-1, 1):
         x = sx * (span + 0.004)
-        outline = [(-1.93, 1.20), (-2.25, 1.21), (-2.25, 1.29), (-2.19, 1.30), (-1.95, 1.255)]
+        outline = [(-1.935, 1.222), (-2.20, 1.228), (-2.215, 1.27), (-2.17, 1.285), (-1.95, 1.252)]
         verts = [Vector((x - sx * 0.004 * k, y, z)) for k in (0, 1) for y, z in outline]
         plates.append(loft("endplate", [verts[:5], verts[5:]], [M["paint"]], closed=True, caps=True,
                            sharp_angle=30))

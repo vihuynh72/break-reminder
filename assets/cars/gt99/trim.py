@@ -9,6 +9,7 @@ from mathutils import Vector
 
 import shell
 from common import mesh_object, mirror_x, patch, prism, rounded_rect, surface_frame
+from layout import AXLE_F, AXLE_R, TIRE
 
 
 def rounded_poly(pts, r, n=4):
@@ -124,5 +125,16 @@ def handles(ref, M):
     return [h, mirror_x(h, "handle_l"), f]
 
 
+def arch_lips(ref, M):
+    """A rolled lip standing proud round each arch, so the flares read from the side."""
+    out = []
+    for y in (AXLE_F, AXLE_R):
+        ring = [(1.5, y + (shell.ARCH_R + 0.016) * math.cos(a), TIRE["radius"] + (shell.ARCH_R + 0.016) * math.sin(a))
+                for a in (math.radians(-8 + 196 * i / 48) for i in range(49))]
+        lip = ribbon(ref, ring, (-1, 0, 0), 0.026, M["paint"], "arch_lip", offset=0.005)
+        out += [lip, mirror_x(lip, "arch_lip_l")]
+    return out
+
+
 def build(ref, M):
-    return shut_lines(ref, M) + window_trim(ref, M) + handles(ref, M)
+    return shut_lines(ref, M) + window_trim(ref, M) + handles(ref, M) + arch_lips(ref, M)
