@@ -163,12 +163,15 @@ def quarter_glass_rear(z):
     return -0.98 + (z - 0.965) / (1.24 - 0.965) * 0.24
 
 
-def face_kind(u, k, c):
-    """Which surface a face is: 'paint', 'glass' or 'trim', from its station, section interval and centre."""
+def face_kind(u, k, c, n):
+    """Which surface a face is: 'paint', 'glass' or 'trim', from its station, section interval,
+    centre and normal. Where the side glass runs out at the cowl its faces lie flat, and glass
+    there would face the driver's eye, so they are trim."""
     if k in (0, 1):
         return "trim"
     if k in (7, 8) and quarter_glass_rear(c.z) < u < Y_COWL:
-        return "trim" if Y_B[1] < u < Y_B[0] else "glass"
+        flat = abs(n.z) > 0.8 * n.length
+        return "trim" if Y_B[1] < u < Y_B[0] or flat else "glass"
     if k in (10, 11) and (Y_HEADER < u < Y_COWL or Y_DECK < u < Y_ROOF_REAR):
         return "glass"
     return "paint"
@@ -195,7 +198,8 @@ def build_shell(M):
             faces.append(f)
             k = kidx[i] if i < R - 1 else kidx[ring_len - i - 1]
             c = sum((verts[v] for v in f), Vector()) / 4
-            fm.append(kinds[face_kind(u, k, c)])
+            n = (verts[f[2]] - verts[f[0]]).cross(verts[f[3]] - verts[f[1]])
+            fm.append(kinds[face_kind(u, k, c, n)])
     ob = mesh_object("body", verts, faces, [M["paint"], M["glass"], M["trim"]], fm, smooth=False)
     bm = bmesh.new()
     bm.from_mesh(ob.data)
