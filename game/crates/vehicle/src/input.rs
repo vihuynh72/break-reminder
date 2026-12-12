@@ -9,11 +9,13 @@
 //!   fully, as open-world driving games ramp their keyboard steering;
 //!   slower at highway speed, as an open-source truck simulator couples its
 //!   keyboard steering rate to speed.
-//! - Letting go brings the wheels back four times faster than they went out,
-//!   as soft-body simulators' keyboard filters bring the wheels back faster
-//!   than they send them out.
-//! - The lock narrows with speed. In town it turns the car about as tightly
-//!   as traffic takes junction turns at that speed, so a key held through a
+//! - Letting go brings the wheels back as a car's self-centering does: over
+//!   0.3 s at junction speed, so a brief release mid-turn opens the line a
+//!   little instead of straightening the car, and four times faster than
+//!   they went out from about 27 mph, as soft-body simulators' keyboard
+//!   filters bring the wheels back faster than they send them out.
+//! - The lock narrows with speed. In town it turns the car as tightly as
+//!   traffic takes junction turns at that speed, so a key held through a
 //!   turn follows it instead of spinning the car round in half the room;
 //!   full lock stays for walking pace. Faster, it is the angle that turns
 //!   the car at the front tires' grip plus a share of their peak slip angle,
@@ -46,18 +48,22 @@ use crate::Controls;
 /// highway, s, and the speeds between which it goes from one to the other, m/s.
 const STEER_TIME: [f64; 2] = [0.3, 0.4];
 const STEER_SPEED: [f64; 2] = [15.0, 30.0];
-/// Letting go brings the steering back this much faster than it went out.
+/// Letting go brings the steering back from the lock over `SLOW_RETURN` s
+/// at junction speed, and `CENTERING` times faster than it went out at road
+/// speed, blending between these speeds, m/s.
+const SLOW_RETURN: f64 = 0.3;
 const CENTERING: f64 = 4.0;
+const RETURN_SPEED: [f64; 2] = [4.5, 12.0];
 /// Time for the throttle key to take its pedal down and back up, and for the
 /// brake key both ways, s.
 const THROTTLE_TIME: [f64; 2] = [0.08, 0.15];
 const BRAKE_TIME: f64 = 0.06;
 /// Cornering the lock aims for, as a share of the front tires' grip.
 const AIM: f64 = 0.9;
-/// Sideways acceleration the lock aims for in town, m/s²: about what
-/// traffic takes junction turns at, so a key held through a turn follows
-/// it. It rises to `AIM` of the grip between these speeds, m/s.
-const TOWN: f64 = 3.5;
+/// Sideways acceleration the lock aims for in town, m/s²: what traffic
+/// takes junction turns at, so a key held through a turn follows it. It
+/// rises to `AIM` of the grip between these speeds, m/s.
+const TOWN: f64 = 3.0;
 const TOWN_SPEED: [f64; 2] = [6.5, 11.0];
 /// Front slip the lock allows beyond the turning angle, as a share of the
 /// tires' peak slip angle: the rear tires slip too, so this is about the
@@ -74,15 +80,17 @@ pub fn smooth(raw: Controls, last: &Controls, speed: f64, dt: f64) -> Controls {
 /// As [`smooth`], bringing the steering back faster when `centering`.
 pub fn ease(raw: Controls, last: &Controls, speed: f64, dt: f64, centering: bool) -> Controls {
     let fast = ((speed.abs() - STEER_SPEED[0]) / (STEER_SPEED[1] - STEER_SPEED[0])).clamp(0.0, 1.0);
-    let mut rate = 1.0 / (STEER_TIME[0] + fast * (STEER_TIME[1] - STEER_TIME[0]));
+    let mut time = STEER_TIME[0] + fast * (STEER_TIME[1] - STEER_TIME[0]);
     let steer = raw.steer.clamp(-1.0, 1.0);
     if centering && (steer.abs() < last.steer.abs() || steer * last.steer < 0.0) {
-        rate *= CENTERING;
+        let road =
+            ((speed.abs() - RETURN_SPEED[0]) / (RETURN_SPEED[1] - RETURN_SPEED[0])).clamp(0.0, 1.0);
+        time = SLOW_RETURN + road * (time / CENTERING - SLOW_RETURN);
     }
     let throttle = raw.throttle.clamp(0.0, 1.0);
     let lift = THROTTLE_TIME[usize::from(throttle < last.throttle)];
     Controls {
-        steer: toward(last.steer, steer, rate * dt),
+        steer: toward(last.steer, steer, dt / time),
         throttle: toward(last.throttle, throttle, dt / lift),
         brake: toward(last.brake, raw.brake.clamp(0.0, 1.0), dt / BRAKE_TIME),
         ..raw
@@ -148,6 +156,25 @@ mod tests {
         assert!((0.28..0.35).contains(&full(&s)), "{s:?}");
         let fast = hold(-1.0, 40.0, 1.0);
         assert!((0.38..0.45).contains(&full(&fast)), "{fast:?}");
+    }
+
+    #[test]
+    fn returns_slowly_at_junction_speed_and_fast_on_the_road() {
+        // Seconds for a released key to bring the steering back from the lock.
+        let back = |speed: f64| {
+            let mut last = Controls {
+                steer: 1.0,
+                ..Default::default()
+            };
+            (1..60)
+                .find(|_| {
+                    last = smooth(Controls::default(), &last, speed, 1.0 / 60.0);
+                    last.steer == 0.0
+                })
+                .map_or(1.0, |k| f64::from(k) / 60.0)
+        };
+        assert!((0.28..0.32).contains(&back(3.0)), "{}", back(3.0));
+        assert!(back(20.0) < 0.1, "{}", back(20.0));
     }
 
     #[test]
