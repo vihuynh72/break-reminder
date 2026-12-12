@@ -158,11 +158,10 @@ struct Looks {
     wheels: Vec<([Handle<Mesh>; 2], [Wheel; 4], f32)>,
     /// One per entry of `body::PAINTS`.
     paints: Vec<Handle<StandardMaterial>>,
-    glass: Handle<StandardMaterial>,
-    trim: Handle<StandardMaterial>,
-    /// Rubber and metal, colored by vertex.
-    wheel: Handle<StandardMaterial>,
-    plate: Handle<StandardMaterial>,
+    /// Glass and bright trim, colored by vertex.
+    gloss: Handle<StandardMaterial>,
+    /// Black trim, plates and the wheels, colored by vertex.
+    matte: Handle<StandardMaterial>,
     /// Head, tail and signal lamps, unlit and lit.
     head: [Handle<StandardMaterial>; 2],
     tail: [Handle<StandardMaterial>; 2],
@@ -175,29 +174,13 @@ impl Looks {
         mut meshes: ResMut<Assets<Mesh>>,
         mut materials: ResMut<Assets<StandardMaterial>>,
     ) {
-        let mat = |materials: &mut Assets<StandardMaterial>, rgb: [f32; 3], metal, rough| {
-            materials.add(StandardMaterial {
-                base_color: Color::srgb(rgb[0], rgb[1], rgb[2]),
-                metallic: metal,
-                perceptual_roughness: rough,
-                ..default()
-            })
-        };
         let paints = (0..body::PAINTS.len())
             .map(|k| materials.add(body::paint_material(k)))
             .collect();
-        let glass = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.04, 0.05, 0.06),
-            perceptual_roughness: 0.08,
-            reflectance: 0.7,
-            ..default()
-        });
-        let mut lamp = |lens: [f32; 3], glow: [f32; 3]| {
-            let unlit = materials.add(StandardMaterial {
-                base_color: Color::srgb(lens[0], lens[1], lens[2]),
-                perceptual_roughness: 0.15,
-                ..default()
-            });
+        // An unlit lens takes its color from the mesh, matte, so the sky's
+        // reflection does not pale it.
+        let matte = materials.add(body::matte_material());
+        let mut lamp = |glow: [f32; 3]| {
             // Emissive ignores exposure: near 1.5 keeps its color on screen,
             // and a pure red needs less to stay red rather than salmon.
             // A matte black base keeps the sky's reflection from paling it.
@@ -207,11 +190,11 @@ impl Looks {
                 perceptual_roughness: 1.0,
                 ..default()
             });
-            [unlit, lit]
+            [matte.clone(), lit]
         };
-        let head = lamp([0.7, 0.7, 0.68], [1.5, 1.45, 1.3]);
-        let tail = lamp([0.28, 0.02, 0.02], [0.8, 0.0, 0.0]);
-        let signal = lamp([0.45, 0.2, 0.02], [1.5, 0.6, 0.0]);
+        let head = lamp([1.5, 1.45, 1.3]);
+        let tail = lamp([0.8, 0.0, 0.0]);
+        let signal = lamp([1.5, 0.6, 0.0]);
         let looks = Looks {
             meshes: STYLES
                 .iter()
@@ -232,10 +215,8 @@ impl Looks {
                 })
                 .collect(),
             paints,
-            glass,
-            trim: mat(&mut materials, [0.03, 0.03, 0.03], 0.0, 0.6),
-            wheel: mat(&mut materials, [1.0, 1.0, 1.0], 0.3, 0.5),
-            plate: mat(&mut materials, [0.85, 0.85, 0.8], 0.0, 0.5),
+            gloss: materials.add(body::gloss_material()),
+            matte,
             head,
             tail,
             signal,
@@ -261,9 +242,8 @@ impl Looks {
         for (part, mesh) in &self.meshes[style as usize] {
             let material = match part {
                 Part::Paint => self.paint(style, v.id),
-                Part::Glass => self.glass.clone(),
-                Part::Trim => self.trim.clone(),
-                Part::Plate => self.plate.clone(),
+                Part::Gloss => self.gloss.clone(),
+                Part::Matte => self.matte.clone(),
                 Part::Head => self.head[0].clone(),
                 Part::Tail => self.tail[0].clone(),
                 Part::Left | Part::Right => self.signal[0].clone(),
@@ -274,7 +254,7 @@ impl Looks {
                 ChildOf(root),
             ));
             // Only the body's volume casts a shadow worth drawing.
-            if !matches!(part, Part::Paint | Part::Glass | Part::Trim) {
+            if !matches!(part, Part::Paint | Part::Gloss | Part::Matte) {
                 entity.insert(NotShadowCaster);
             }
             let lamp = [Part::Head, Part::Tail, Part::Left, Part::Right]
@@ -290,7 +270,7 @@ impl Looks {
             commands
                 .spawn((
                     Mesh3d(mesh),
-                    MeshMaterial3d(self.wheel.clone()),
+                    MeshMaterial3d(self.matte.clone()),
                     Transform::from_translation(w.at),
                     NotShadowCaster,
                     ChildOf(root),

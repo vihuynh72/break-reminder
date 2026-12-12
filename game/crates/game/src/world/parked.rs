@@ -7,7 +7,6 @@
 
 use super::props::{Band, Part};
 use super::roads::hash;
-use super::trees::paint_mesh;
 use crate::traffic_view::body::{self, Part as Piece, Style};
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
@@ -391,14 +390,15 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     }
 }
 
-/// Each body's meshes for parked cars: the paint, the rest (glass, trim,
-/// lamps and wheels) in one mesh colored by vertex, and the boxes that
-/// stand in for both further out.
+/// Each body's meshes for parked cars: the paint; the glass and bright
+/// trim; the black trim, plates, lamps and wheels; and the boxes that stand
+/// in for them all further out.
 #[derive(Resource, Clone)]
 pub struct CarKit {
-    bodies: Vec<[Handle<Mesh>; 3]>,
+    bodies: Vec<[Handle<Mesh>; 4]>,
     paints: Vec<Handle<StandardMaterial>>,
-    rest: Handle<StandardMaterial>,
+    gloss: Handle<StandardMaterial>,
+    matte: Handle<StandardMaterial>,
 }
 
 impl CarKit {
@@ -410,41 +410,33 @@ impl CarKit {
         let bodies = body::STYLES
             .iter()
             .map(|&style| {
-                let [paint, rest] = style_meshes(style);
-                [
-                    meshes.add(paint),
-                    meshes.add(rest),
-                    meshes.add(far_model(style)),
-                ]
+                let [paint, gloss, matte] = style_meshes(style);
+                [paint, gloss, matte, far_model(style)].map(|mesh| meshes.add(mesh))
             })
             .collect();
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let paints = (0..body::PAINTS.len())
             .map(|k| materials.add(body::paint_material(k)))
             .collect();
-        let rest = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.25,
-            reflectance: 0.6,
-            ..default()
-        });
         let kit = CarKit {
             bodies,
             paints,
-            rest,
+            gloss: materials.add(body::gloss_material()),
+            matte: materials.add(body::matte_material()),
         };
         world.insert_resource(kit.clone());
         kit
     }
 
-    /// A parked car at `transform`: its paint and the rest near the camera,
-    /// crossfading to its boxes further out.
+    /// A parked car at `transform`: its paint, glass and trim near the
+    /// camera, crossfading to its boxes further out.
     pub fn parts(&self, car: &Parked, transform: Transform, parts: &mut Vec<Part>) {
-        let [paint, rest, far] = &self.bodies[car.style as usize];
+        let [paint, gloss, matte, far] = &self.bodies[car.style as usize];
         let color = &self.paints[car.paint];
         for (mesh, material, band) in [
             (paint, color, Band::CarNear),
-            (rest, &self.rest, Band::CarNear),
+            (gloss, &self.gloss, Band::CarNear),
+            (matte, &self.matte, Band::CarNear),
             (far, color, Band::CarFar),
         ] {
             parts.push((
@@ -458,37 +450,27 @@ impl CarKit {
 }
 
 /// A body's paint, and its other parts and wheels in one mesh, each part
-/// colored as the traffic's materials color it, lamps unlit.
-fn style_meshes(style: Style) -> [Mesh; 2] {
-    let mut paint = None;
-    let mut rest: Option<Mesh> = None;
-    let mut add = |mesh: Mesh| match &mut rest {
-        Some(r) => r.merge(&mesh).expect("parts share attributes"),
-        None => rest = Some(mesh),
+/// A body's paint; its glass and bright trim; and its black trim, plates,
+/// unlit lamps and wheels: each a mesh, the last two colored by vertex.
+fn style_meshes(style: Style) -> [Mesh; 3] {
+    let mut sets: [Option<Mesh>; 3] = [None, None, None];
+    let mut add = |k: usize, mesh: Mesh| match &mut sets[k] {
+        Some(set) => set.merge(&mesh).expect("parts share attributes"),
+        set => *set = Some(mesh),
     };
     for (piece, mesh) in body::meshes(style) {
-        let rgb = match piece {
-            Piece::Paint => {
-                paint = Some(mesh);
-                continue;
-            }
-            Piece::Glass => [0.04, 0.05, 0.06],
-            Piece::Trim => [0.03, 0.03, 0.03],
-            Piece::Plate => [0.85, 0.85, 0.8],
-            Piece::Head => [0.7, 0.7, 0.68],
-            Piece::Tail => [0.28, 0.02, 0.02],
-            Piece::Left | Piece::Right => [0.45, 0.2, 0.02],
+        let k = match piece {
+            Piece::Paint => 0,
+            Piece::Gloss => 1,
+            _ => 2,
         };
-        add(paint_mesh(mesh, |_| Color::srgb(rgb[0], rgb[1], rgb[2])));
+        add(k, mesh);
     }
     let (wheels, _) = body::wheels(style);
     for w in wheels {
-        add(body::wheel_mesh(w.radius, w.side).translated_by(w.at));
+        add(2, body::wheel_mesh(w.radius, w.side).translated_by(w.at));
     }
-    [
-        paint.expect("a body has paint"),
-        rest.expect("a body has glass and wheels"),
-    ]
+    sets.map(|set| set.expect("a body has every part"))
 }
 
 /// A body seen from further than its details tell: a box for the body
@@ -754,8 +736,8 @@ mod tests {
     fn far_cars_are_a_few_boxes_the_length_of_the_body() {
         for style in body::STYLES {
             let far = far_model(style);
-            let [paint, rest] = style_meshes(style);
-            assert!(10 * far.count_vertices() < paint.count_vertices() + rest.count_vertices());
+            let near: usize = style_meshes(style).iter().map(Mesh::count_vertices).sum();
+            assert!(10 * far.count_vertices() < near);
             let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
                 far.attribute(Mesh::ATTRIBUTE_POSITION)
             else {
