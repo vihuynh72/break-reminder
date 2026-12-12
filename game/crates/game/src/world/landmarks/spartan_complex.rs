@@ -283,21 +283,33 @@ fn porch(kit: &mut Kit) {
         0.1,
         STUCCO,
     );
-    f.disc(on(PORCH, 5.25, PORCH_FRONT + 0.06), FRONT, 0.45, 0.06, RED);
-    for k in [-1.0, 1.0] {
-        let bar = [[-0.42, -0.04], [0.42, -0.04], [0.42, 0.04], [-0.42, 0.04]];
-        let (cos, sin) = (45_f64.to_radians().cos(), (45_f64 * k).to_radians().sin());
-        let turned: Vec<[f64; 2]> = bar
-            .iter()
-            .map(|&[x, y]| [x * cos - y * sin, x * sin + y * cos])
-            .collect();
-        f.upright(
-            &turned,
-            on(PORCH, 5.25, PORCH_FRONT + 0.1),
-            FRONT,
-            0.03,
-            STUCCO,
-        );
+    // The vent's opening, dark, crossed by a red diamond lattice: bars
+    // both ways at 45 degrees, each cut to the circle.
+    let radius = 0.45;
+    f.disc(
+        on(PORCH, 5.25, PORCH_FRONT + 0.06),
+        FRONT,
+        radius,
+        0.06,
+        GLASS,
+    );
+    for turn in [45_f64, -45.0] {
+        let (cos, sin) = (turn.to_radians().cos(), turn.to_radians().sin());
+        for d in [-0.3, -0.15, 0.0, 0.15, 0.3] {
+            let half = (radius * radius - d * d).sqrt() - 0.02;
+            let bar = [
+                [-half, d - 0.03],
+                [half, d - 0.03],
+                [half, d + 0.03],
+                [-half, d + 0.03],
+            ];
+            let turned: Vec<[f64; 2]> = bar
+                .iter()
+                .map(|&[x, y]| [x * cos - y * sin, x * sin + y * cos])
+                .collect();
+            let at = on(PORCH, 5.25, PORCH_FRONT + 0.1);
+            f.upright(&turned, at, FRONT, 0.03, RED);
+        }
     }
     // The doors behind the arches: two leaves each, under a grilled
     // fanlight.
