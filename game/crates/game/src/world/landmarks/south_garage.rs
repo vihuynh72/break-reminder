@@ -14,7 +14,7 @@
 //! January 2020), for shape and color only. No photograph of the garage's
 //! name sign or its stair towers was found: it carries no sign.
 
-use super::kit::{bearing, inset, Finish, Kit, Room};
+use super::kit::{bearing, inset, rect, Finish, Kit, Room};
 use super::west_garage::{decks, entrance, stair_tower};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -58,6 +58,13 @@ const ROOF: Finish = Finish::Deck(1);
 const TILE: Finish = Finish::Paint(0x8A8784, 0.7, 0.0);
 const BLOCKS: Finish = Finish::Paint(0xBCC8CC, 0.3, 0.1);
 const METAL: Finish = Finish::Paint(0x3A3D40, 0.4, 0.6);
+/// The glass block's light mortar joints, over the blocks.
+const JOINTS: Finish = Finish::Ink {
+    rgb: 0xE4E4DE,
+    under: 0xBCC8CC,
+    rough: 0.8,
+    metal: 0.0,
+};
 /// The door's glass, onto the offices' lobby.
 const DOORS: Finish = Finish::Glass {
     room: Room::Lobby,
@@ -95,9 +102,9 @@ fn build(kit: &mut Kit) {
 }
 
 /// The offices' ground floor along 7th Street: a wainscot of grey tile,
-/// windows of glass block over it, and the offices' doors by the north
-/// corner, where the university's access map marks one; the drive through
-/// to the garage breaks them.
+/// framed windows of glass block over it, and the offices' doors by the
+/// north corner, where the university's access map marks one, under a
+/// canopy between lanterns; the drive through to the garage breaks them.
 fn seventh_street(kit: &mut Kit) {
     let [a, b] = [OFFICES[1], OFFICES[2]].map(DVec2::from);
     let along = (b - a).normalize();
@@ -114,18 +121,48 @@ fn seventh_street(kit: &mut Kit) {
         .map(|p| p.to_array())
         .to_vec()
     };
+    // The glass block's joints, a block every 0.2 m, and its dark frame,
+    // drawn flat on its face about its middle.
+    let mut grid: Vec<[[f64; 2]; 2]> = (0..=22)
+        .map(|k| {
+            let u = -2.2 + 0.2 * f64::from(k);
+            [[u, 1.6], [u, 2.5]]
+        })
+        .collect();
+    grid.extend([1.8, 2.0, 2.2, 2.4].map(|v| [[-2.25, v], [2.25, v]]));
+    let frame = [
+        [[-2.25, 1.6], [2.25, 1.6]],
+        [[2.25, 1.6], [2.25, 2.5]],
+        [[2.25, 2.5], [-2.25, 2.5]],
+        [[-2.25, 2.5], [-2.25, 1.6]],
+    ];
     for [u0, u1] in [[7.5, 35.0], [45.0, 81.0]] {
         kit.fine.extrude(&strip(u0, u1), 0.0, 1.6, TILE, TILE);
         let mut u = u0 + 1.0;
         while u + 4.5 <= u1 - 0.5 {
             kit.fine
                 .extrude(&strip(u, u + 4.5), 1.6, 2.5, BLOCKS, BLOCKS);
+            let [x, z] = (a + along * (u + 2.25) + out * 0.065).to_array();
+            kit.fine.strokes([x, 0.0, z], facing, &grid, 0.025, JOINTS);
+            kit.fine.strokes([x, 0.0, z], facing, &frame, 0.08, METAL);
             u += 6.0;
         }
     }
-    let [x, z] = (a + along * 4.5 + out * 0.12).to_array();
+    // The offices' door under a flat metal canopy on tie rods, a lantern
+    // either side.
+    let on = |s: f64, ahead: f64| (a + along * s + out * ahead).to_array();
+    let [x, z] = on(4.5, 0.12);
     kit.fine
         .doors([x, 0.0, z], facing, [1.9, 2.45], [METAL, DOORS]);
+    let canopy = rect(on(4.5, 0.7), [1.3, 3.0], facing);
+    kit.fine.extrude(&canopy, 2.95, 3.1, METAL, METAL);
+    for side in [-1.2, 1.2] {
+        let [x, z] = on(4.5 + side, 0.05);
+        let [ex, ez] = on(4.5 + side, 1.3);
+        kit.fine.bar([x, 3.9, z], [ex, 3.08, ez], 0.04, METAL);
+        let lantern = rect(on(4.5 + side * 1.3, 0.12), [0.2, 0.2], facing);
+        kit.fine.extrude(&lantern, 2.15, 2.6, METAL, METAL);
+    }
 }
 
 /// Way 25774762, the garage, from its east corner, its stair towers left
