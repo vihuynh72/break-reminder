@@ -57,14 +57,34 @@ pub enum MirrorQuality {
     High,
 }
 
-/// The mirrors' camera at a quality level: pixels per degree of its view,
-/// where the main view at 1080 lines has about 25, and how far it sees, m.
-fn settings(quality: MirrorQuality) -> Option<(f32, f32)> {
+/// The mirrors' camera at a quality level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mirror {
+    /// Pixels per degree of its view, where the main view at 1080 lines has
+    /// about 25.
+    density: f32,
+    /// How far it sees, m.
+    far: f32,
+    /// Whether its sun casts shadows.
+    shadows: bool,
+    /// Whether it draws only every other frame, keeping its picture between.
+    halved: bool,
+}
+
+fn settings(quality: MirrorQuality) -> Option<Mirror> {
+    let mirror = |density, far, shadows, halved| {
+        Some(Mirror {
+            density,
+            far,
+            shadows,
+            halved,
+        })
+    };
     match quality {
         MirrorQuality::Off => None,
-        MirrorQuality::Low => Some((6.0, 100.0)),
-        MirrorQuality::Medium => Some((12.0, 150.0)),
-        MirrorQuality::High => Some((24.0, 300.0)),
+        MirrorQuality::Low => mirror(6.0, 100.0, false, true),
+        MirrorQuality::Medium => mirror(12.0, 150.0, true, false),
+        MirrorQuality::High => mirror(24.0, 300.0, true, false),
     }
 }
 
@@ -106,28 +126,41 @@ fn shadows(far: f32) -> CascadeShadowConfig {
     .build()
 }
 
-/// Keeps the mirrors' sharpness and reach with the quality level, which the
-/// app's settings change after the car is built.
+/// Keeps the mirrors' sharpness, reach and shadows with the quality level,
+/// which the app's settings change after the car is built, and at a level
+/// that halves them, draws them every other frame.
 pub fn follow_quality(
     quality: Res<MirrorQuality>,
-    mut views: Query<(&RenderTarget, &mut Projection), With<MirrorView>>,
-    mut suns: Query<&mut CascadeShadowConfig, With<MirrorSun>>,
+    mut views: Query<(&RenderTarget, &mut Projection, &mut Camera), With<MirrorView>>,
+    mut suns: Query<(&mut CascadeShadowConfig, &mut DirectionalLight), With<MirrorSun>>,
     mut images: ResMut<Assets<Image>>,
+    mut odd: Local<bool>,
 ) {
-    let Some((density, far)) = settings(*quality).filter(|_| quality.is_changed()) else {
+    let Some(mirror) = settings(*quality) else {
         return;
     };
-    for (target, mut projection) in &mut views {
+    *odd = !*odd;
+    let active = !mirror.halved || *odd;
+    for (_, _, mut camera) in &mut views {
+        if camera.is_active != active {
+            camera.is_active = active;
+        }
+    }
+    if !quality.is_changed() {
+        return;
+    }
+    for (target, mut projection, _) in &mut views {
         if let (RenderTarget::Image(image), Projection::Perspective(p)) = (target, &mut *projection)
         {
-            p.far = far;
+            p.far = mirror.far;
             if let Some(mut image) = images.get_mut(&image.handle) {
-                image.resize(image_size(density));
+                image.resize(image_size(mirror.density));
             }
         }
     }
-    for mut config in &mut suns {
-        *config = shadows(far);
+    for (mut config, mut light) in &mut suns {
+        *config = shadows(mirror.far);
+        light.shadow_maps_enabled = mirror.shadows;
     }
 }
 
@@ -178,7 +211,13 @@ pub fn fit(
     old_suns: Query<Entity, With<MirrorSun>>,
     mut commands: Commands,
 ) {
-    let Some((density, far)) = settings(*quality) else {
+    let Some(Mirror {
+        density,
+        far,
+        shadows: shadowed,
+        ..
+    }) = settings(*quality)
+    else {
         return;
     };
     // The last car's, whose camera went with its model.
@@ -246,7 +285,7 @@ pub fn fit(
     commands.spawn((
         MirrorSun,
         DirectionalLight {
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: shadowed,
             ..light.clone()
         },
         shadows(far),
@@ -334,7 +373,7 @@ mod tests {
         app.insert_resource(MirrorQuality::High)
             .init_resource::<Assets<Image>>()
             .add_systems(Update, follow_quality);
-        let size = image_size(settings(MirrorQuality::High).unwrap().0);
+        let size = image_size(settings(MirrorQuality::High).unwrap().density);
         let image = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
@@ -350,22 +389,52 @@ mod tests {
                 MirrorView,
                 RenderTarget::Image(image.clone().into()),
                 Projection::from(PerspectiveProjection::default()),
+                Camera::default(),
             ))
             .id();
-        let sun = app.world_mut().spawn((MirrorSun, shadows(300.0))).id();
+        let sun = app
+            .world_mut()
+            .spawn((MirrorSun, shadows(300.0), DirectionalLight::default()))
+            .id();
         app.update();
         *app.world_mut().resource_mut::<MirrorQuality>() = MirrorQuality::Low;
-        app.update();
-        let (density, far) = settings(MirrorQuality::Low).unwrap();
+        let mut drawn_frames = 0;
+        for _ in 0..4 {
+            app.update();
+            drawn_frames += usize::from(app.world().get::<Camera>(view).unwrap().is_active);
+        }
+        let low = settings(MirrorQuality::Low).unwrap();
         let world = app.world();
         let drawn = world.resource::<Assets<Image>>().get(&image).unwrap();
-        assert_eq!(drawn.texture_descriptor.size, image_size(density));
+        assert_eq!(drawn.texture_descriptor.size, image_size(low.density));
         let Projection::Perspective(p) = world.get::<Projection>(view).unwrap() else {
             panic!("not perspective");
         };
-        assert_eq!(p.far, far);
+        assert_eq!(p.far, low.far);
         let reach = world.get::<CascadeShadowConfig>(sun).unwrap().bounds[0];
-        assert!(reach <= far, "{reach}");
+        assert!(reach <= low.far, "{reach}");
+        // At Low, drawn every other frame and without its sun's shadows.
+        assert_eq!(drawn_frames, 2);
+        assert!(
+            !world
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+    }
+
+    #[test]
+    fn mirrors_cost_less_at_each_lower_level() {
+        let levels = [
+            MirrorQuality::Low,
+            MirrorQuality::Medium,
+            MirrorQuality::High,
+        ];
+        let [low, medium, high] = levels.map(|q| settings(q).unwrap());
+        for (lower, higher) in [(low, medium), (medium, high)] {
+            assert!(lower.density <= higher.density && lower.far <= higher.far);
+            assert!(lower.shadows <= higher.shadows && lower.halved >= higher.halved);
+        }
     }
 
     #[test]
