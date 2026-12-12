@@ -325,15 +325,15 @@ def gap(polygon, other, closed=True):
     return min(segment_gap(a, b, c, d) for c, d in lines for a, b in ring)
 
 
-def raised_planters(planted, allowed, plazas, solids, ways, landings, walks):
+def raised_planters(planted, allowed, plazas, hard, solids, ways, landings, walks):
     """Raised planters round the clusters of shrubs standing on open paving
-    or a mapped plaza, squared to the campus's grid: none on the car's way
+    or a mapped plaza or path (`hard`), squared to the campus's grid: none on the car's way
     along a walk, through a gate or a mouth or to a door, and none leaving
     a gap against a wall, low wall, flight of steps or another planter that
     a car could wedge in: either they read as one or the car passes. Also
     the clusters left without one, each with its planter's footprint, and
     the car's way and the landings and walks, kept clear."""
-    paving = (allowed & ~planted) | plazas
+    paving = (allowed & ~planted) | plazas | hard
     clear = canvas()
     for middle, (length, width), bearing, *_ in landings + walks:
         fill(ImageDraw.Draw(clear), corners(middle, (length + 2 * CLEAR, width + 2 * CLEAR), bearing))
@@ -505,14 +505,10 @@ def main():
                 fill(ln, pts)
             elif osm.area_kind(tags) in ("Concrete", "Pavers", "Brick"):
                 fill(pz, pts)
-            if osm.area_kind(tags) in PAVED:
-                fill(hd, pts)
         kind = osm.line_kind(tags)
         if kind in ("Path", "Steps"):
             width = osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0))
             stroke(m, pts, width + 2 * CLEAR)
-            if kind == "Path":
-                stroke(hd, pts, width)
             # The car's way along a walk; a flight of steps is solid.
             if kind == "Path":
                 stroke(cw, pts, max(width, CAR_WAY) + 0.5)
@@ -521,6 +517,18 @@ def main():
         elif kind == "Wall":
             stroke(m, pts, 0.3 + 2 * CLEAR)
             solids.append((pts, False, 0.15))
+    # The paving the ground draws: the paths and paved areas of the plan
+    # osm.py wrote for this precinct, beside this file.
+    drawn = open("osm.rs" if args.precinct == osm.PRECINCT else "south.rs").read()
+    for row in drawn.splitlines():
+        m_ = re.search(r"(Line|Area) \{ (?:stroke: Stroke::(\w+), )?cover: Cover::(\w+)(?:, width: ([\d.]+))?", row)
+        if not m_:
+            continue
+        shape = [(float(a), float(b)) for a, b in re.findall(r"\[(-?[\d.]+), (-?[\d.]+)\]", row.split("//")[0])]
+        if m_.group(1) == "Line" and m_.group(2) == "Path":
+            stroke(hd, shape, float(m_.group(4)))
+        elif m_.group(1) == "Area" and m_.group(3) in PAVED:
+            fill(hd, shape)
     # Through each mouth onto the grounds, from 2 m out in the street.
     for at, along, width in mouths():
         inward = (math.sin(math.radians(along - 90)), -math.cos(math.radians(along - 90)))
@@ -667,20 +675,51 @@ def main():
         # paving is planting, as the imagery may read dry grass as bare.
         paved, farthest = hard & ~buildings, MAPPED_WALK
     walks, far, treed, trunks = [], [], [], trees()
-    for middle, (length, depth), bearing, out in landings:
+    # A service door's apron is walked straight out, in concrete as wide as
+    # itself, to the first mapped paving or drive within MAPPED_WALK m,
+    # wherever planted ground lies between.
+    service_walks, unreached, corridors = [], [], []
+    for (middle, (length, depth), bearing, out), service in \
+            [(d, False) for d in landings] + [(d, True) for d in aprons]:
         along = (math.sin(math.radians(bearing)), -math.cos(math.radians(bearing)))
-        width = length - 1.0
+        width = length if service else length - 1.0
         edge = (middle[0] + out[0] * depth / 2, middle[1] + out[1] * depth / 2)
 
         def at(p, way, s):
             return (p[0] + way[0] * s, p[1] + way[1] * s)
 
-        def across(p, way):
+        def across(p, way, of=None):
             """How much of the doors' width at `p`, square to `way`, is
-            paving, and whether a wall stands there."""
+            paving (or `of`), and whether a wall stands there."""
+            of = paved if of is None else of
             cells = [cell((p[0] - way[1] * t, p[1] + way[0] * t)) for t in np.linspace(-width / 2, width / 2, 5)]
             cells = [(int(cz), int(cx)) for cx, cz in cells if 0 <= cx < NX and 0 <= cz < NZ]
-            return (np.mean([paved[i] for i in cells]) if cells else 0.0), any(buildings[i] for i in cells)
+            return (np.mean([of[i] for i in cells]) if cells else 0.0), any(buildings[i] for i in cells)
+
+        if service:
+            crossed, reach = False, None
+            for s in np.arange(0.25, MAPPED_WALK, 0.25):
+                share, wall = across(at(edge, out, s), out)
+                if wall:
+                    break
+                crossed |= share < 0.99
+                if across(at(edge, out, s), out, hard)[0] >= 0.99:
+                    reach = s
+                    break
+            if reach is not None:
+                # Kept clear of the planters and beds laid round shrubs.
+                corridors.append((at(edge, out, reach / 2), (reach, width),
+                                  math.degrees(math.atan2(out[0], -out[1])) % 360))
+            if crossed and reach is None:
+                unreached.append(middle)
+            elif crossed:
+                walk = (at(edge, out, reach / 2), (reach, width), math.degrees(math.atan2(out[0], -out[1])) % 360)
+                service_walks.append(walk)
+                cleared = canvas()
+                fill(ImageDraw.Draw(cleared), corners(walk[0], (reach, width + 2 * CLEAR), walk[2]))
+                planted &= ~mask(cleared)
+                beds &= ~mask(cleared)
+            continue
 
         def run(p, way, past):
             """How far from `p` along `way`, beyond `past`, paving lies
@@ -741,13 +780,15 @@ def main():
             fill(ImageDraw.Draw(cleared), corners(walk[0], (walk[1][0], width + 2 * CLEAR), walk[2]))
             planted &= ~mask(cleared)
             beds &= ~mask(cleared)
-    planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings + aprons,
-                                              walks)
+    planters, others, clear = raised_planters(planted, allowed, plazas, hard & ~lawns, solids, ways_through, landings + aprons,
+                                              walks + service_walks + corridors)
     shrubbery, bare = shrub_beds(others, green, allowed, clear)
     beds |= shrubbery
     print(f"{len(walks)} pieces of walk laid out to landings; no way to paving within {farthest:.0f} m of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
+    print(f"{len(service_walks)} service doors walked out through planting; none to paving within "
+          f"{MAPPED_WALK:.0f} m of " + ", ".join(f"{x:.0f},{z:.0f}" for x, z in unreached), file=sys.stderr)
 
     layers = {"PLANTED": [], "PAVED": [], "BEDS": [], "CLEARINGS": []}
     for r, depth in rings(planted):
@@ -768,9 +809,13 @@ def main():
                                      for (x, z), (l, d), b in pieces)
     pieces = [d[:3] for d in landings]
     concrete = ("/// The aprons of plain concrete before the service doors, as the\n"
-                "/// landings" + (", and the walks of it out to the paving.\n" if args.landings_only else ".\n")
-                + "pub const APRONS: &[([f32; 2], [f32; 2], f32)] = &["
-                + rects([d[:3] for d in aprons] + (walks if args.landings_only else [])) + "];\n")
+                "/// landings, each its length along its wall.\n"
+                f"pub const APRONS: &[([f32; 2], [f32; 2], f32)] = &[{rects([d[:3] for d in aprons])}];\n\n"
+                "/// The walks of plain concrete straight out from service doors'\n"
+                "/// aprons" + (", and from doors,\n/// " if args.landings_only else "\n/// ")
+                + "to the paving, as the landings, each its length along the walk.\n"
+                f"pub const WALKS: &[([f32; 2], [f32; 2], f32)] = &["
+                f"{rects(service_walks + (walks if args.landings_only else []))}];\n")
     if args.landings_only:
         out.write(
             f"//! The landings before the doors of the buildings on the grounds within\n"

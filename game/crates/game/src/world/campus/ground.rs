@@ -190,10 +190,14 @@ pub fn build(lot: &mut Lot) {
         .landings
         .iter()
         .map(|&(middle, size, along)| (Cover::Pavers, middle, size, along, 0.01, None));
-    let aprons = plan.aprons.iter().map(|&(middle, size, along)| {
-        let across = Some(f64::from(size[1]));
-        (Cover::Concrete, middle, size, along, 0.008, across)
-    });
+    let aprons = plan
+        .aprons
+        .iter()
+        .chain(plan.walks)
+        .map(|&(middle, size, along)| {
+            let across = Some(f64::from(size[1]));
+            (Cover::Concrete, middle, size, along, 0.008, across)
+        });
     for (cover, middle, [length, width], along, lift, across) in hand.chain(landings).chain(aprons)
     {
         if !ours(point(middle)) {
@@ -243,7 +247,7 @@ fn wells() -> &'static [(DVec2, f64, Paving, f64)] {
     static WELLS: OnceLock<Vec<(DVec2, f64, Paving, f64)>> = OnceLock::new();
     // Not on the pavers of a landing or a walk to one, or plain concrete.
     let landed = |plan: &Precinct, p: DVec2| {
-        let laid = plan.landings.iter().chain(plan.aprons);
+        let laid = plan.landings.iter().chain(plan.aprons).chain(plan.walks);
         laid.into_iter().any(|&(middle, [l, w], along)| {
             let r = rectangle(point(middle), [l, w].map(f64::from), f64::from(along));
             inside(&[r.to_vec()], p)
@@ -621,6 +625,7 @@ mod tests {
                 .landings
                 .iter()
                 .chain(plan.aprons)
+                .chain(plan.walks)
                 .flat_map(|&(middle, [l, w], along)| {
                     let m = point(middle);
                     let inner = rectangle(
@@ -658,6 +663,99 @@ mod tests {
             bad.len(),
             &bad[..bad.len().min(5)]
         );
+    }
+
+    /// On the map at `PITSTOP_PACK`, from every service door's apron the
+    /// ground straight out across its width, to the first mapped paving or
+    /// drive within 15 m and before any wall drawn, is paving: no planted
+    /// ground lies there that a walk of concrete does not cover.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn a_service_door_is_paved_out_to_the_nearest_paving() {
+        use crate::world::WorldSource;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = super::super::Grounds::new(pack);
+        let tiles: std::collections::BTreeSet<_> = PRECINCTS
+            .iter()
+            .flat_map(|plan| plan.aprons)
+            .map(|&(m, ..)| pitstop_map::tile::tile_of(f64::from(m[0]), f64::from(m[1])))
+            .flat_map(|(x, z)| {
+                (x - 1..=x + 1).flat_map(move |x| (z - 1..=z + 1).map(move |z| (x, z)))
+            })
+            .collect();
+        let walls: Vec<Vec<DVec2>> = tiles
+            .into_iter()
+            .filter_map(|(x, z)| grounds.tile(x, z))
+            .flat_map(|tile| crate::world::landmarks::solids(&tile).0)
+            .collect();
+        let walled = |p: DVec2| walls.iter().any(|w| inside(std::slice::from_ref(w), p));
+        let mut bad = Vec::new();
+        for plan in PRECINCTS {
+            let covered = |p: DVec2| {
+                plan.walks.iter().chain(plan.aprons).any(|&(m, [l, w], b)| {
+                    let size = [f64::from(l) + 0.2, f64::from(w) + 0.2];
+                    inside(&[rectangle(point(m), size, f64::from(b)).to_vec()], p)
+                })
+            };
+            let mapped_paving = |p: DVec2| {
+                let on_path = plan
+                    .lines
+                    .iter()
+                    .filter(|l| l.stroke == Stroke::Path)
+                    .any(|l| {
+                        l.path.windows(2).any(|w| {
+                            let (a, d) = (point(w[0]), point(w[1]) - point(w[0]));
+                            let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                            p.distance(a + d * t) < f64::from(l.width) / 2.0
+                        })
+                    });
+                on_path
+                    || plan.areas.iter().any(|a| {
+                        let paving = matches!(
+                            a.cover,
+                            Cover::Concrete
+                                | Cover::Pavers
+                                | Cover::Brick
+                                | Cover::Asphalt
+                                | Cover::Lot
+                        );
+                        paving && holds(a.outline, p)
+                    })
+            };
+            let planted = |p: DVec2| {
+                matches!(
+                    on(plan, p),
+                    Some(Cover::Lawn | Cover::Bed | Cover::Field | Cover::Turf)
+                )
+            };
+            for &(m, [length, depth], b) in plan.aprons {
+                let (m, facing) = (point(m), f64::from(b) - 90.0);
+                let out = DVec2::new(facing.to_radians().sin(), -facing.to_radians().cos());
+                let across: Vec<DVec2> = [-0.4, 0.0, 0.4]
+                    .iter()
+                    .map(|&t| out.perp() * t * f64::from(length))
+                    .collect();
+                let mut crossed = false;
+                for k in 1..=60 {
+                    let s = f64::from(depth) / 2.0 + 0.25 * f64::from(k);
+                    let row: Vec<DVec2> = across.iter().map(|&t| m + out * s + t).collect();
+                    if row.iter().any(|&p| walled(p)) {
+                        break;
+                    }
+                    // Up to the first mapped paving, which may cross at a
+                    // slant; with none within reach, the door opens onto
+                    // whatever the grounds are.
+                    if row.iter().any(|&p| mapped_paving(p)) {
+                        if crossed {
+                            bad.push(m);
+                        }
+                        break;
+                    }
+                    crossed |= row.iter().any(|&p| planted(p) && !covered(p));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]

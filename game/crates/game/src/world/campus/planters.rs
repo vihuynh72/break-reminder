@@ -159,7 +159,7 @@ mod tests {
                     bad.push((middle, "gate"));
                 }
             }
-            for &(m, [l, w], b) in plan.landings.iter().chain(plan.aprons) {
+            for &(m, [l, w], b) in plan.landings.iter().chain(plan.aprons).chain(plan.walks) {
                 let landing = outline(point(m), [l, w].map(f64::from), f64::from(b));
                 if apart(&p, &landing) == 0.0 {
                     bad.push((middle, "landing"));
@@ -188,7 +188,7 @@ mod tests {
                 .filter(|l| matches!(l.stroke, Stroke::Fence | Stroke::Wall | Stroke::Hedge));
             for line in solid {
                 let path: Vec<DVec2> = line.path.iter().map(|&q| point(q)).collect();
-                for &(m, [l, w], b) in plan.landings.iter().chain(plan.aprons) {
+                for &(m, [l, w], b) in plan.landings.iter().chain(plan.aprons).chain(plan.walks) {
                     let landing = outline(point(m), [l, w].map(f64::from), f64::from(b));
                     if from_path(&landing, &path) == 0.0 {
                         bad.push(m);
