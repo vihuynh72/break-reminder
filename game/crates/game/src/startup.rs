@@ -14,16 +14,20 @@ use bevy::{
         tracing_subscriber::{filter::FilterFn, fmt, layer::Context, Layer},
         LogPlugin, DEFAULT_FILTER,
     },
+    pbr::{
+        SpecializedMaterialPipelineCache, SpecializedPrepassMaterialPipelineCache,
+        SpecializedShadowMaterialPipelineCache,
+    },
     prelude::*,
     render::{
-        render_resource::{PipelineCache, PipelineDescriptor},
+        render_resource::{CachedRenderPipelineId, PipelineCache, PipelineDescriptor},
         view::screenshot::ScreenshotToScreenPipeline,
         Render, RenderApp, RenderSystems,
     },
 };
 use pitstop_core::ipc::{FromGame, Quality};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -142,7 +146,8 @@ pub struct StartupPlugin;
 
 impl Plugin for StartupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(First, (first_frame, warmed));
+        app.add_systems(First, (first_frame, warmed))
+            .add_systems(Last, name_first_users);
         app.sub_app_mut(RenderApp)
             .add_systems(Render, pipelines.in_set(RenderSystems::Cleanup));
     }
@@ -169,6 +174,9 @@ fn warmed(args: Res<crate::Args>) {
 /// Pipelines made after `ready`: each one froze the frame that made it,
 /// as the engine makes them in the frame on macOS.
 pub static LATE_PIPELINES: AtomicU32 = AtomicU32::new(0);
+/// Each late pipeline's label, and a few of the mesh entities it was made
+/// for, for the main world to name (see [`name_first_users`]).
+static FIRST_USERS: Mutex<Vec<(String, Vec<Entity>)>> = Mutex::new(Vec::new());
 
 /// Logs each render frame that made pipelines; after `ready`, warns of each
 /// with its name and shader definitions, as such a frame is a hitch. A
@@ -177,6 +185,11 @@ pub static LATE_PIPELINES: AtomicU32 = AtomicU32::new(0);
 fn pipelines(
     cache: Res<PipelineCache>,
     screenshot: Option<Res<ScreenshotToScreenPipeline>>,
+    users: (
+        Res<SpecializedMaterialPipelineCache>,
+        Option<Res<SpecializedPrepassMaterialPipelineCache>>,
+        Res<SpecializedShadowMaterialPipelineCache>,
+    ),
     mut last: Local<(usize, Option<Instant>)>,
 ) {
     let (made, at) = &mut *last;
@@ -185,8 +198,9 @@ fn pipelines(
     if at.replace(now).is_none() {
         mark("first render frame");
     }
-    // New pipelines join the end of the list.
-    let new: Vec<_> = cache.pipelines().skip(*made).collect();
+    // New pipelines join the end of the list, their index their id.
+    let first = *made;
+    let new: Vec<_> = cache.pipelines().skip(first).collect();
     if new.is_empty() {
         return;
     }
@@ -203,13 +217,60 @@ fn pipelines(
             }
             _ => false,
         };
-        for pipeline in new.iter().filter(|p| !picture(&p.descriptor)) {
+        let (material, prepass, shadow) = users;
+        for (k, pipeline) in new.iter().enumerate() {
+            if picture(&pipeline.descriptor) {
+                continue;
+            }
             LATE_PIPELINES.fetch_add(1, Relaxed);
-            warn!(
-                "a pipeline was made after ready: {}",
-                name(&pipeline.descriptor)
-            );
+            let label = name(&pipeline.descriptor);
+            warn!("a pipeline was made after ready: {label}");
+            let id = CachedRenderPipelineId::new(first + k);
+            let drawn = material
+                .values()
+                .flat_map(|v| v.iter().filter(|u| *u.1 == id));
+            let drawn = drawn.map(|(e, _)| e.id());
+            let prepared = prepass.iter().flat_map(|c| c.values());
+            let prepared = prepared.flat_map(|v| v.iter().filter(|u| u.1 .1 == id));
+            let cast = shadow
+                .values()
+                .flat_map(|v| v.iter().filter(|u| u.1 .0 == id));
+            let entities = drawn
+                .chain(prepared.map(|(e, _)| e.id()))
+                .chain(cast.map(|(e, _)| e.id()))
+                .take(4)
+                .collect();
+            let label = label.split(' ').next().unwrap_or_default().to_owned();
+            FIRST_USERS.lock().unwrap().push((label, entities));
         }
+    }
+}
+
+/// Names what each late pipeline was first made for: its mesh entities'
+/// kind, as the bench's census counts them, and the names up their parents.
+fn name_first_users(world: &mut World) {
+    let late = std::mem::take(&mut *FIRST_USERS.lock().unwrap());
+    if late.is_empty() {
+        return;
+    }
+    let kinds = crate::bench::kinds(world);
+    for (label, entities) in late {
+        let users: Vec<String> = entities
+            .iter()
+            .map(|&e| {
+                let kind = kinds.get(&e).map_or("unknown", |(k, _)| k.name());
+                let mut names = Vec::new();
+                let mut at = Some(e);
+                while let Some(entity) = at.and_then(|e| world.get_entity(e).ok()) {
+                    if let Some(name) = entity.get::<Name>() {
+                        names.push(name.as_str().to_owned());
+                    }
+                    at = entity.get::<ChildOf>().map(ChildOf::parent);
+                }
+                format!("{kind} {}", names.join(" in "))
+            })
+            .collect();
+        warn!("{label} was first made for: {}", users.join("; "));
     }
 }
 

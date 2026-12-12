@@ -380,7 +380,7 @@ fn start_frame() {
 
 /// What each mesh entity is, for counting them by kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Kind {
+pub(crate) enum Kind {
     /// A tile's own meshes: ground, roads, paint, buildings, landmarks.
     Tile,
     /// Trees as cards by the square, and drawn in full near the camera.
@@ -415,7 +415,7 @@ impl Kind {
         Kind::Cars,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Tile => "tiles",
             Kind::TreeCards => "tree-cards",
@@ -434,7 +434,7 @@ impl Kind {
 }
 
 /// Every mesh entity's kind, and the tile it stands in if any.
-fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
+pub(crate) fn kinds(world: &mut World) -> HashMap<Entity, (Kind, Option<Entity>)> {
     let roots: std::collections::HashSet<Entity> = world
         .query_filtered::<Entity, With<TileRoot>>()
         .iter(world)

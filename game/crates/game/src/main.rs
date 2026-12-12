@@ -20,7 +20,8 @@
 //! display's size would, off screen and silent, and exits at `ready`
 //! without saving, so the pipelines the next break needs are in the
 //! system's shader cache (see `startup`). It exits 0 at `ready` and 4 if
-//! it is told to quit, or its input closes, before then.
+//! it is told to quit, or its input closes, before then. With `--strict` a
+//! run that made any pipeline after `ready` exits 9 when it ends.
 
 mod autodrive;
 mod bench;
@@ -82,6 +83,9 @@ pub struct Args {
     /// `--car <id>`: drive that car from the catalogue.
     pub car: Option<String>,
     pub warm: bool,
+    /// `--strict`: the run ends in failure if it made any pipeline after
+    /// `ready`, a frame frozen the first time something is drawn.
+    pub strict: bool,
 }
 
 impl Args {
@@ -101,6 +105,7 @@ impl Args {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
                 "--warm" => parsed.warm = true,
+                "--strict" => parsed.strict = true,
                 "--fly" => parsed.fly = true,
                 "--chase" => parsed.chase = true,
                 "--driver" => parsed.driver = true,
@@ -378,7 +383,8 @@ mod tests {
         assert_eq!((parsed.size, parsed.scale), ([1512, 982], Some(2.0)));
         assert_eq!(timed("--screenshot /tmp/a.png").unwrap().size, [1920, 1080]);
         let parsed = timed("--warm --quality low").unwrap();
-        assert!(parsed.warm && parsed.offscreen());
+        assert!(parsed.warm && parsed.offscreen() && !parsed.strict);
+        assert!(timed("--shots /tmp/s --strict").unwrap().strict);
         assert_eq!((parsed.size, parsed.scale), ([3024, 1964], Some(2.0)));
         let parsed = args("--goto japantown --search park --size 3024x1964").unwrap();
         assert_eq!(parsed.goto.as_deref(), Some("japantown"));
