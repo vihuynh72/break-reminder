@@ -1,8 +1,9 @@
 //! Campus Village 2 (2016), San José State University's ten-floor
 //! residence hall on Paseo de San Carlos west of Building B: two bars
-//! across the block joined by a stepped spine, in light grey panels with a
-//! close grid of dark windows over a glass ground floor, the bars' ends in
-//! red-brown panels standing a little higher, and a plant room on the roof.
+//! across the block joined by a stepped spine, in light grey panels with its
+//! windows in bands of darker grey running up every face, over a glass
+//! ground floor; the bars' ends in terracotta panels standing a little
+//! higher, and a plant room on the roof.
 //!
 //! Sources: the outline is OpenStreetMap's (way 594034896; ©
 //! OpenStreetMap contributors, ODbL), simplified to half a meter; the
@@ -11,11 +12,12 @@
 //! the recreation centre's pool deck on the university's newsroom, for
 //! shape and color only.
 
-use super::kit::{dir, rect, Finish, Kit, Render, Room};
+use super::kit::{bearing, dir, rect, Finish, Kit, Render, Room};
 use super::storefront::{Door, Storefront};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
+use pitstop_map::tile::inside;
 
 pub const CAMPUS_VILLAGE_2: Landmark = Landmark {
     name: "Campus Village 2",
@@ -26,14 +28,19 @@ pub const CAMPUS_VILLAGE_2: Landmark = Landmark {
     build,
 };
 
-/// Light grey panels with two windows to a bay.
-const PANELS: Finish = Finish::Rendered {
-    kind: Kind::Apartment,
-    look: 36,
+/// Light grey panels, cooler than they look because the sun here warms
+/// them; their windows are drawn.
+const PANELS: Finish = Finish::Stucco(0x99A3B3);
+/// The darker grey bands the windows stand in, and the rooms behind them.
+const BAND: Finish = Finish::Paint(0x7A828C, 0.8, 0.1);
+const WINDOW: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0x2B3238,
     floor: FLOOR as f32,
     ground: GROUND as f32,
-    render: Render::Grey,
 };
+/// How far apart the bands of windows stand, at most.
+const COLUMN: f64 = 3.6;
 /// The terracotta panels at the bars' ends.
 const RED: Finish = Finish::Rendered {
     kind: Kind::Apartment,
@@ -81,7 +88,52 @@ fn build(kit: &mut Kit) {
         b.extrude(&plan(end), GROUND + 0.5, TOP + 2.4, RED, ROOF);
     }
     b.extrude(&plan(&PLANT_ROOM), TOP + 1.2, 39.0, PLANT, ROOF);
+    windows(kit, &outline);
     ground_floor(kit, &outline);
+}
+
+/// Up every face of the panels, but where the ends stand in front of them,
+/// bands of darker grey about [`COLUMN`] m apart with a window on each
+/// floor in each.
+fn windows(kit: &mut Kit, outline: &[[f64; 2]]) {
+    let ring: Vec<DVec2> = outline.iter().map(|&p| DVec2::from(p)).collect();
+    let ends: Vec<Vec<DVec2>> = [&NORTH_END[..], &SOUTH_END[..]]
+        .iter()
+        .map(|end| plan(end).into_iter().map(DVec2::from).collect())
+        .collect();
+    let height = TOP - GROUND - 0.5;
+    let band = rect([0.0, GROUND + 0.5 + height / 2.0], [1.7, height], 90.0);
+    let n = ring.len();
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + 1) % n]);
+        let length = a.distance(b);
+        if length < 2.5 {
+            continue;
+        }
+        let count = (length / COLUMN).ceil();
+        let along = (b - a) / length;
+        let mut out = along.perp();
+        if inside(std::slice::from_ref(&ring), (a + b) / 2.0 + out * 0.5) {
+            out = -out;
+        }
+        let facing = bearing([0.0, 0.0], out.to_array());
+        for i in 0..count as usize {
+            let p = a + along * (length * (i as f64 + 0.5) / count);
+            if inside(&ends, p + out * 0.1) {
+                continue;
+            }
+            let on = |d: f64| {
+                let q = p + out * d;
+                [q.x, 0.0, q.y]
+            };
+            kit.signature.pane(&band, on(0.02), facing, BAND);
+            for floor in 0..9 {
+                let sill = GROUND + 0.5 + FLOOR * f64::from(floor) + 0.9;
+                let glass = rect([0.0, sill + 0.8], [1.1, 1.6], 90.0);
+                kit.signature.pane(&glass, on(0.04), facing, WINDOW);
+            }
+        }
+    }
 }
 
 /// The doors: the lobby's toward the paseo under a canopy and a residents'

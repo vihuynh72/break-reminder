@@ -212,10 +212,8 @@ pub enum Render {
     Cream = 1,
     /// Dusty rose, as Campus Village's walls between them.
     Rose = 2,
-    /// Cool light grey, as Campus Village 2's panels.
-    Grey = 3,
     /// Terracotta red, as Campus Village 2's ends.
-    Terracotta = 4,
+    Terracotta = 3,
 }
 
 /// The bit a wall's render starts at in its number, over the bay's.

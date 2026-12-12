@@ -349,11 +349,11 @@ fn is_brick(id: u32, kind: u32) -> bool {
 var<private> wall_render: u32 = 0u;
 
 fn render_paint(k: u32) -> vec3<f32> {
-    var c = array<vec3<f32>, 5>(
+    var c = array<vec3<f32>, 4>(
         vec3(0.0), vec3(0.90, 0.85, 0.75), vec3(0.88, 0.78, 0.76),
-        vec3(0.60, 0.64, 0.70), vec3(0.557, 0.369, 0.341),
+        vec3(0.557, 0.369, 0.341),
     );
-    return srgb(c[min(k, 4u)]);
+    return srgb(c[min(k, 3u)]);
 }
 
 // The wall itself before any opening: siding, stucco, brick, concrete or
