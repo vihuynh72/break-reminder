@@ -770,7 +770,11 @@ def main():
                     return None
             return mid, (long, width), math.degrees(math.atan2(way[0], -way[1])) % 360
 
-        # Planting within a few meters straight out, before any wall.
+        # A landing whose edge meets paving, past the margin cleared round
+        # it, is reached by it; else planting within a few meters straight
+        # out, before any wall.
+        if across(at(edge, out, CLEAR + 0.25), out)[0] >= 0.75:
+            continue
         start = next((s for s in np.arange(0.25, 3.0, 0.25)
                       if across(at(edge, out, s), out)[1] or across(at(edge, out, s), out)[0] < 0.25), None)
         if start is None or across(at(edge, out, start), out)[1]:
