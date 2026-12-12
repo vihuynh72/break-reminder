@@ -112,6 +112,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
 mod macquarrie_hall;
+mod moorhead_hall;
 mod museum_of_art;
 mod old_courthouse;
 mod park_avenue_towers;
@@ -126,6 +127,7 @@ mod sweeney_hall;
 mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
+mod uchida_hall;
 mod washburn_hall;
 mod wellness_center;
 mod west_garage;
@@ -190,6 +192,8 @@ const LANDMARKS: &[Landmark] = &[
     wellness_center::WELLNESS_CENTER,
     dwight_bentel::DWIGHT_BENTEL,
     administration::ADMINISTRATION,
+    uchida_hall::UCHIDA_HALL,
+    moorhead_hall::MOORHEAD_HALL,
 ];
 
 pub struct Landmark {
