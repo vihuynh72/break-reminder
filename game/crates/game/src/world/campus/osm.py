@@ -156,10 +156,25 @@ def area_kind(tags):
         return "Pool"
     if tags.get("amenity") == "fountain":
         return "Fountain"
+    # The grounds of a sports complex, under its courts and pitches.
+    if tags.get("leisure") == "golf_course":
+        return "Turf"
+    if tags.get("leisure") == "sports_centre":
+        grounds = {"tennis": "Surround", "beachvolleyball": "Beach", "american_football": "Turf"}
+        return grounds.get(tags.get("sport"))
+    if tags.get("golf") == "bunker" or tags.get("natural") == "sand":
+        return "Sand"
     if tags.get("leisure") == "pitch":
         if tags.get("surface") == "sand":
             return "Sand"
-        marked = {"tennis": "Tennis", "basketball": "Basketball", "soccer": "Soccer", "american_football": "Football"}
+        marked = {
+            "tennis": "Tennis",
+            "basketball": "Basketball",
+            "soccer": "Soccer",
+            "american_football": "Football",
+            "baseball": "Baseball",
+            "softball": "Softball",
+        }
         if tags.get("sport") in marked:
             return marked[tags["sport"]]
         hard = tags.get("surface") in ("asphalt", "concrete", "acrylic", "paved")
