@@ -82,6 +82,14 @@ pub enum TreeKind {
     Broadleaf,
     Conifer,
     Palm,
+    // Added after the first three, so packs baked before them read the same.
+    /// An Italian cypress: a narrow column of foliage to the ground.
+    Cypress,
+    /// A broadleaf tree whose outer twigs hang, such as a California pepper.
+    Weeping,
+    /// A palm of several short trunks from one root, such as a Mediterranean
+    /// fan palm.
+    ClumpPalm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

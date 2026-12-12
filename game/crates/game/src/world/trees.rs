@@ -42,10 +42,29 @@ pub enum Shape {
     Round,
     Upright,
     Spreading,
+    /// A broad crown whose outer twigs hang in curtains, such as a
+    /// California pepper's.
+    Weeping,
+    /// A cone of needles widest near its foot.
     Conifer,
+    /// An Italian cypress: a narrow column of foliage to the ground.
+    Column,
     FanPalm,
     FeatherPalm,
+    /// Several short fan palms from one root.
+    Clump,
 }
+
+/// The shapes whose crowns are leaf cards in a unit box, in the order of
+/// [`Shape`].
+const CARD_SHAPES: [Shape; 6] = [
+    Shape::Round,
+    Shape::Upright,
+    Shape::Spreading,
+    Shape::Weeping,
+    Shape::Conifer,
+    Shape::Column,
+];
 
 impl Shape {
     /// Crown height for each meter of crown width.
@@ -54,23 +73,28 @@ impl Shape {
             Shape::Round => 0.85,
             Shape::Upright => 1.35,
             Shape::Spreading => 0.6,
+            Shape::Weeping => 0.75,
             Shape::Conifer => 2.0,
-            Shape::FanPalm | Shape::FeatherPalm => 1.0,
+            Shape::Column => 5.0,
+            Shape::FanPalm | Shape::FeatherPalm | Shape::Clump => 1.0,
         }
     }
 
     fn is_palm(self) -> bool {
-        matches!(self, Shape::FanPalm | Shape::FeatherPalm)
+        matches!(self, Shape::FanPalm | Shape::FeatherPalm | Shape::Clump)
     }
 }
 
-/// The shape of a tree: conifers as the city records them; palms with a
-/// crown wide for their height (date and queen palms) as feather palms and
-/// the rest as fan palms; broadleaf trees one of three crowns by a hash of
-/// where they stand.
+/// The shape of a tree: conifers, cypresses, weeping trees and clumping
+/// palms as the records name them; palms with a crown wide for their height
+/// (date and queen palms) as feather palms and the rest as fan palms;
+/// broadleaf trees one of three crowns by a hash of where they stand.
 fn shape(tree: &Tree, seed: u64) -> Shape {
     match tree.kind {
         TreeKind::Conifer => Shape::Conifer,
+        TreeKind::Cypress => Shape::Column,
+        TreeKind::Weeping => Shape::Weeping,
+        TreeKind::ClumpPalm => Shape::Clump,
         TreeKind::Palm if tree.crown >= 0.45 * tree.height || tree.crown >= 7.0 => {
             Shape::FeatherPalm
         }
@@ -170,6 +194,8 @@ impl Plant {
             Shape::FanPalm => 0.22,
             Shape::FeatherPalm if self.crown >= 7.0 => 0.45,
             Shape::FeatherPalm => 0.26,
+            // Its trunks stand round a root about a meter across.
+            Shape::Clump => 0.5,
             _ => 0.1 + 0.012 * self.height,
         }
     }
@@ -177,25 +203,33 @@ impl Plant {
     /// Where the tree's trunk and crown or head stand, and its shade.
     fn pose(&self) -> Pose {
         let h = |salt: u64| hash(self.seed ^ salt) as f32;
+        // Palms are planted and kept straight; other trees lean a little.
         let lean = Quat::from_axis_angle(
             Vec3::new((h(1) * TAU).cos(), 0.0, (h(1) * TAU).sin()),
-            h(2) * if self.shape.is_palm() { 0.1 } else { 0.05 },
+            h(2) * if self.shape.is_palm() { 0.0 } else { 0.05 },
         );
         let spin = Quat::from_rotation_y(h(3) * TAU);
         // Street trees are pruned clear of the walk and the road, and grow
         // their crowns down to there: a tall tree recorded with a narrow
-        // crown is a tall crown, not a crown on a long pole.
+        // crown is a tall crown, not a crown on a long pole. A cypress keeps
+        // its foliage to the ground.
         let clear = 2.8 + 2.0 * h(6);
-        let crown_h = (self.crown * self.shape.depth())
-            .max((self.height - clear) * 0.8)
-            .min(self.height * 0.8);
-        let trunk_h = self.height
-            - if self.shape.is_palm() {
-                0.0
-            } else {
-                crown_h * 0.5
-            };
-        let r = self.trunk();
+        let crown_h = match self.shape {
+            Shape::Column => self.height * 0.95,
+            _ => (self.crown * self.shape.depth())
+                .max((self.height - clear) * 0.8)
+                .min(self.height * 0.8),
+        };
+        let trunk_h = match self.shape {
+            Shape::FanPalm | Shape::FeatherPalm => self.height,
+            // The middle trunk of a clump, under its heads.
+            Shape::Clump => self.height * 0.4,
+            _ => self.height - crown_h * 0.5,
+        };
+        let r = match self.shape {
+            Shape::Clump => 0.12,
+            _ => self.trunk(),
+        };
         let turn = lean * spin;
         let head = |scale: f32| {
             Transform::from_translation(self.base + lean * Vec3::Y * self.height)
@@ -209,13 +243,25 @@ impl Plant {
             top: match self.shape {
                 Shape::FanPalm => head((self.crown / 4.0).clamp(0.75, 1.35)),
                 Shape::FeatherPalm => head((self.crown / 9.0).clamp(0.6, 1.3)),
+                // Its trunks and heads fill a box from the ground.
+                // About as wide as it is tall, as such clumps grow.
+                Shape::Clump => {
+                    let wide = self.crown.max(0.8 * self.height);
+                    Transform::from_translation(self.base)
+                        .with_rotation(spin)
+                        .with_scale(Vec3::new(wide, self.height, wide))
+                }
                 _ => Transform::from_translation(
                     self.base + lean * Vec3::Y * (self.height - crown_h),
                 )
                 .with_rotation(turn)
                 .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
             },
-            tint: (h(4) * TINTS.len() as f32) as usize % TINTS.len(),
+            // A weeping pepper's fine leaves are a light yellow green.
+            tint: match self.shape {
+                Shape::Weeping => 2,
+                _ => (h(4) * TINTS.len() as f32) as usize % TINTS.len(),
+            },
             skirt: h(5) < 0.35,
         }
     }
@@ -228,7 +274,7 @@ impl Plant {
     ) -> [(Handle<Mesh>, Handle<StandardMaterial>, Transform); 2] {
         let pose = self.pose();
         let (trunk, bark) = match self.shape {
-            Shape::FanPalm => (&kit.fan_trunk, &kit.palm_bark),
+            Shape::FanPalm | Shape::Clump => (&kit.fan_trunk, &kit.palm_bark),
             Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
             _ => (&kit.trunk, &kit.bark),
         };
@@ -236,7 +282,8 @@ impl Plant {
         let (top, leaves) = match self.shape {
             Shape::FanPalm => (kit.fan[usize::from(pose.skirt)].clone(), palm),
             Shape::FeatherPalm => (kit.feather.clone(), palm),
-            Shape::Conifer => (kit.cones.clone(), &kit.conifer),
+            Shape::Clump => (kit.clump.clone(), palm),
+            Shape::Conifer | Shape::Column => (kit.crown(self.shape, q), &kit.needles),
             shape => (kit.crown(shape, q), &kit.leaves[pose.tint]),
         };
         [
@@ -254,7 +301,8 @@ impl Plant {
         let (stem, top, tint) = match self.shape {
             Shape::FanPalm => (PALM_STEM, &forms.fan[usize::from(pose.skirt)], palm),
             Shape::FeatherPalm => (PALM_STEM, &forms.feather, palm),
-            Shape::Conifer => ((1.0, 1.0, 1.0), &forms.cone, linear(CONIFER)),
+            Shape::Clump => (PALM_STEM, &forms.crown, palm),
+            Shape::Conifer | Shape::Column => ((1.0, 1.0, 1.0), &forms.cone, linear(CONIFER)),
             _ => ((1.0, 1.0, 1.0), &forms.crown, linear(TINTS[pose.tint])),
         };
         b.add(&forms.stem, pose.trunk, linear(stem));
@@ -420,18 +468,19 @@ pub struct TreeKit {
     trunk: Handle<Mesh>,
     fan_trunk: Handle<Mesh>,
     feather_trunk: Handle<Mesh>,
-    /// Leaf-card crowns, full and with fewer cards, by broadleaf shape.
-    cards: [[Handle<Mesh>; 3]; 2],
-    cones: Handle<Mesh>,
+    /// Leaf-card crowns, full and with fewer cards, by [`CARD_SHAPES`].
+    cards: [[Handle<Mesh>; 6]; 2],
     /// A fan palm's head with and without its skirt of dead fronds.
     fan: [Handle<Mesh>; 2],
     feather: Handle<Mesh>,
+    clump: Handle<Mesh>,
     bark: Handle<StandardMaterial>,
     palm_bark: Handle<StandardMaterial>,
     /// Leaves in a few greens.
     leaves: [Handle<StandardMaterial>; 4],
     palm_leaves: [Handle<StandardMaterial>; 2],
-    conifer: Handle<StandardMaterial>,
+    /// A conifer's or cypress's darker, bluer needles.
+    needles: Handle<StandardMaterial>,
 }
 
 /// Greens a crown's leaves are tinted, as sRGB multipliers.
@@ -446,6 +495,8 @@ const PALM_TINTS: [(f32, f32, f32); 2] = [(1.0, 1.0, 1.0), (0.92, 0.98, 0.86)];
 /// off, as multipliers of the leaf and limb pictures.
 const CONIFER: (f32, f32, f32) = (0.8, 0.85, 1.3);
 const PALM_STEM: (f32, f32, f32) = (0.95, 0.92, 0.88);
+/// A conifer's or cypress's needles near, as a tint of the leaf picture.
+const NEEDLES: (f32, f32, f32) = (0.55, 0.68, 0.62);
 
 /// An sRGB multiplier as a vertex color multiplier.
 fn linear((r, g, b): (f32, f32, f32)) -> Vec3 {
@@ -464,9 +515,8 @@ impl TreeKit {
         let bark_image = images.add(textures.bark);
         let palm_image = images.add(textures.palm_bark);
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let broadleaf = [Shape::Round, Shape::Upright, Shape::Spreading];
-        let cards = [FULL, LIGHT].map(|cards| broadleaf.map(|s| meshes.add(card_crown(s, cards))));
-        let cones = meshes.add(conifer());
+        let cards =
+            [FULL, LIGHT].map(|cards| CARD_SHAPES.map(|s| meshes.add(card_crown(s, cards))));
         let bole = meshes.add(trunk(
             &[
                 (0.0, 1.6),
@@ -494,6 +544,7 @@ impl TreeKit {
         ));
         let fan = [false, true].map(|skirt| meshes.add(fan_palm(skirt)));
         let feather = meshes.add(feather_palm());
+        let clump = meshes.add(clump_palm());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let mut leaves = |tint: (f32, f32, f32)| {
             materials.add(StandardMaterial {
@@ -510,6 +561,7 @@ impl TreeKit {
         };
         let greens = TINTS.map(&mut leaves);
         let palm_leaves = PALM_TINTS.map(&mut leaves);
+        let needles = leaves(NEEDLES);
         let mut matte = |color: Color, texture: Option<Handle<Image>>| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -524,20 +576,20 @@ impl TreeKit {
             fan_trunk,
             feather_trunk,
             cards,
-            cones,
             fan,
             feather,
+            clump,
             bark: matte(Color::WHITE, Some(bark_image)),
             palm_bark: matte(Color::WHITE, Some(palm_image)),
             leaves: greens,
             palm_leaves,
-            conifer: matte(Color::srgb(0.16, 0.25, 0.16), None),
+            needles,
         };
         world.insert_resource(kit.clone());
         kit
     }
 
-    /// The leaf-card crown of a broadleaf `shape` drawn at quality `q`.
+    /// The leaf-card crown of a card `shape` drawn at quality `q`.
     fn crown(&self, shape: Shape, q: Quality) -> Handle<Mesh> {
         let light = usize::from(q == Quality::Low);
         self.cards[light][shape as usize].clone()
@@ -687,12 +739,16 @@ fn trunk(rings: &[(f32, f32)], repeat: f32) -> Mesh {
     b.mesh()
 }
 
-/// The widest a broadleaf crown is, across, at each height of its unit box.
+/// The widest a crown is, across, at each height of its unit box.
 fn profile(shape: Shape, y: f32) -> f32 {
     let y = y.clamp(0.0, 1.0);
     match shape {
         Shape::Upright => 0.47 * (PI * y).sin().powf(0.7) * (0.55 + 0.45 * y),
-        Shape::Spreading => 0.5 * (PI * (0.15 + 0.85 * y)).sin().powf(0.45),
+        Shape::Spreading | Shape::Weeping => 0.5 * (PI * (0.15 + 0.85 * y)).sin().powf(0.45),
+        // Widest a fifth of the way up, closing to a point.
+        Shape::Conifer => 0.5 * (1.0 - y).powf(0.9) * (y / 0.2).min(1.0).sqrt(),
+        // Swelling a little a third of the way up, closing to a blunt tip.
+        Shape::Column => 0.5 * (PI * y).sin().powf(0.3) * (1.0 - 0.4 * y),
         _ => 0.48 * (PI * y).sin().powf(0.6),
     }
 }
@@ -701,6 +757,10 @@ fn profile(shape: Shape, y: f32) -> f32 {
 /// foot, standing on the origin in a unit box. Normals point out from the
 /// crown's middle, so it is lit as one mass, and leaves deep inside are
 /// darker. With fewer cards each is larger, so the crown stays as full.
+/// A conifer's or a cypress's box is drawn taller than wide, by its
+/// [`Shape::depth`], so its cards are squat in the box to be square when
+/// drawn, there are more of them, and they reach to its foot and its tip.
+/// A weeping crown's outer clusters hang curtains of leaves.
 fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     let seed = shape as u64 * 977 + 13;
     let r = |k: u64| hash(seed ^ k.wrapping_mul(0x9e37)) as f32;
@@ -713,11 +773,18 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
         let reach = profile(shape, p.y).max(0.05);
         (p.with_y(0.0).length() / reach).min(1.0)
     };
+    let needles = matches!(shape, Shape::Conifer | Shape::Column);
+    let (tall, low, high) = if needles {
+        (shape.depth(), 0.03, 0.96)
+    } else {
+        (1.0, 0.18, 0.9)
+    };
+    let outer = (cards.outer as f32 * tall.sqrt()) as u64;
     let mut b = Build::default();
     let mut clusters = Vec::new();
     let grow = (FULL.outer as f32 / cards.outer as f32).powf(0.3);
-    for k in 0..cards.outer {
-        let y = 0.18 + 0.72 * r(4 * k);
+    for k in 0..outer {
+        let y = low + (high - low) * r(4 * k);
         let a = (k as f32 * 2.4) + r(4 * k + 1);
         let out = profile(shape, y) * (0.55 + 0.4 * r(4 * k + 2).sqrt());
         clusters.push(Vec3::new(a.cos() * out, y, a.sin() * out));
@@ -746,12 +813,35 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
             let facing = (out * 0.5 + wild * 1.2).normalize_or(out);
             let u = facing.any_orthonormal_vector();
             let turn = Quat::from_axis_angle(facing, j as f32 * PI / 3.0 + r(600 + k) * TAU);
-            let (u, v) = (turn * u * size, turn * facing.cross(u) * size);
+            let squat = Vec3::new(1.0, 1.0 / tall, 1.0);
+            let (u, v) = (
+                turn * u * size * squat,
+                turn * facing.cross(u) * size * squat,
+            );
             let corners = [c - u - v, c + u - v, c + u + v, c - u + v];
             let region = CLUSTERS[((k + j) % 2) as usize];
             b.quad(corners, region, normal, |p| {
                 0.45 + 0.55 * depth(p) * (0.75 + 0.25 * p.y)
             });
+        }
+        // Curtains of twigs hanging from the outer clusters, two from each,
+        // down to near the foot of the crown's box.
+        if shape == Shape::Weeping && depth(c) >= 0.5 && c.y < 0.85 {
+            for j in 0..2 {
+                let flat = c.with_y(0.0).normalize_or(Vec3::X);
+                let along = Vec3::new(-flat.z, 0.0, flat.x);
+                let side = along * (0.1 + 0.06 * r(700 + 2 * k + j));
+                let top = c + flat * 0.03 + along * (j as f32 - 0.5) * 0.1;
+                let fall = (0.4 + 0.3 * r(800 + 2 * k + j)).min(c.y + 0.05);
+                let bottom = top + flat * 0.05 - Vec3::Y * fall;
+                let region = CLUSTERS[((k + j) % 2) as usize];
+                b.quad(
+                    [bottom - side, bottom + side, top + side, top - side],
+                    region,
+                    normal,
+                    |p| 0.5 + 0.4 * depth(p),
+                );
+            }
         }
     }
     b.mesh()
@@ -922,31 +1012,40 @@ fn far_crown() -> Build {
     b
 }
 
-/// Three stacked cones.
-fn conifer() -> Mesh {
-    let mut mesh = Cone {
-        radius: 0.5,
-        height: 0.55,
+/// A clump of Mediterranean fan palms in a unit box standing on the
+/// origin: five trunks of falling heights leaning out from one root, each
+/// under a small round head of stiff fans, as a fan palm's head is built.
+fn clump_palm() -> Mesh {
+    let mut b = Build::default();
+    let middle = Vec3::Y * 0.6;
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.4;
+    let shade = |p: Vec3| 0.7 + 0.3 * p.y.clamp(0.0, 1.0);
+    for k in 0..5 {
+        let a = k as f32 * 2.4;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let head = out * 0.2 + Vec3::Y * (0.78 - 0.1 * k as f32);
+        b.tube(&[(out * 0.03, 0.03), (head, 0.022)], 5, 0.75);
+        for j in 0..16 {
+            let t = j as f32 / 15.0;
+            let a = j as f32 * 2.4 + k as f32;
+            let rise = (70.0 - 110.0 * t).to_radians();
+            let dir = Vec3::new(a.cos() * rise.cos(), rise.sin(), a.sin() * rise.cos());
+            let start = head + dir * 0.04;
+            let tip = start + dir * 0.1;
+            b.tube(&[(start, 0.005), (tip, 0.004)], 3, 0.8);
+            // The fan opens past its stalk, tipping down a little.
+            let ahead = (dir - Vec3::Y * 0.25).normalize();
+            let side = ahead.cross(Vec3::Y).normalize_or(Vec3::X) * 0.12;
+            let far = tip + ahead * 0.2;
+            b.quad(
+                [tip - side * 0.4, tip + side * 0.4, far + side, far - side],
+                FAN,
+                normal,
+                shade,
+            );
+        }
     }
-    .mesh()
-    .resolution(8)
-    .build()
-    .translated_by(Vec3::Y * 0.3);
-    for (radius, height, y) in [(0.38, 0.45, 0.55), (0.24, 0.4, 0.8)] {
-        let cone = Cone { radius, height }
-            .mesh()
-            .resolution(8)
-            .build()
-            .translated_by(Vec3::Y * y);
-        mesh.merge(&cone).expect("cones share attributes");
-    }
-    paint_mesh(mesh, |p| sky_shade(p.y))
-}
-
-/// Darker low in a crown, as leaves shade each other from the sky.
-fn sky_shade(y: f32) -> Color {
-    let v = 0.55 + 0.45 * y.clamp(0.0, 1.0);
-    Color::linear_rgb(v, v, v)
+    b.mesh()
 }
 
 /// Sets each vertex's color from its position.
@@ -1157,6 +1256,17 @@ mod tests {
             (Shape::FanPalm, Shape::FeatherPalm)
         );
         assert!(date.trunk() > 2.0 * fan.trunk());
+        // Palms stand straight.
+        for palm in [fan, date] {
+            assert!((palm.pose().trunk.rotation * Vec3::Y).y > 0.9999);
+        }
+    }
+
+    #[test]
+    fn named_kinds_take_their_own_shapes() {
+        let shapes = [TreeKind::Cypress, TreeKind::Weeping, TreeKind::ClumpPalm]
+            .map(|kind| Plant::new(&tree(10.0, 3.0, kind), DVec3::ZERO).shape);
+        assert_eq!(shapes, [Shape::Column, Shape::Weeping, Shape::Clump]);
     }
 
     #[test]
@@ -1172,7 +1282,7 @@ mod tests {
             })
         };
         // The outer cards reach a little past the crown's box, as twigs do.
-        for (shape, cards) in [Shape::Round, Shape::Upright, Shape::Spreading]
+        for (shape, cards) in CARD_SHAPES
             .into_iter()
             .flat_map(|s| [(s, FULL), (s, LIGHT)])
         {
@@ -1192,6 +1302,12 @@ mod tests {
         );
         let (lo, hi) = span(&feather_palm());
         assert!((7.0..11.0).contains(&(hi.x - lo.x)), "{lo} {hi}");
+        // A clump fills its unit box from the ground.
+        let (lo, hi) = span(&clump_palm());
+        assert!(
+            lo.y > -0.05 && hi.y < 1.1 && (0.6..1.3).contains(&(hi.x - lo.x)),
+            "{lo} {hi}"
+        );
         // Each far form fills about the box its near model does.
         let forms = forms();
         let far = |form: &Build| {
