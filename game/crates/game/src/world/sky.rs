@@ -216,7 +216,7 @@ pub fn view() -> impl Bundle {
         // the sky's blue light comes from the environment map.
         AmbientLight {
             color: Color::srgb(1.0, 0.92, 0.82),
-            brightness: 11_500.0,
+            brightness: 26_500.0,
             ..default()
         },
         // Where the exposure starts; it then follows the scene.
@@ -251,7 +251,7 @@ const FORMING: u32 = 30;
 /// How strongly the sky lights the shade and shows in reflections. Glossy
 /// paint takes most of its color in the shade from this, so stronger turns
 /// red cars pink.
-const SKY_LIGHT: f32 = 0.45;
+const SKY_LIGHT: f32 = 0.50;
 /// Pixels a side of the sky the main camera works its light out from.
 const SKY_MAP: u32 = 128;
 
