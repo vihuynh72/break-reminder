@@ -7,7 +7,7 @@
 
 use crate::{origin::OriginFocus, world::sky::Graphics, Args};
 use bevy::{
-    camera::RenderTarget,
+    camera::{visibility::RenderLayers, RenderTarget},
     prelude::*,
     render::render_resource::{Extent3d, TextureFormat},
     window::PrimaryWindow,
@@ -21,6 +21,9 @@ pub struct Offscreen(pub Handle<Image>);
 /// The image the world is drawn into, and its size in pixels.
 #[derive(Resource)]
 pub struct Drawn(pub UVec2, Handle<Image>);
+
+/// The overlay camera's layer, which nothing else is on.
+const OVERLAYS: usize = 31;
 
 /// The overlays are laid out in points for a window this tall and shrink
 /// with shorter ones, which show the cockpit as large: on a 1512 by 982 point
@@ -61,6 +64,9 @@ pub fn setup(
         },
         Msaa::Off,
         IsDefaultUiCamera,
+        // It draws only the overlays, which take no layer; on the world's
+        // it would test every mesh against its view each frame.
+        RenderLayers::layer(OVERLAYS),
     ));
     if args.offscreen() {
         let [width, height] = args.size;
