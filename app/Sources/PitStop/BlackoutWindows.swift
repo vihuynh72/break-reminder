@@ -56,15 +56,28 @@ final class LoadProgress: ObservableObject {
 
 private struct Loading: View {
     @ObservedObject var progress: LoadProgress
+    @State private var shown = Date()
 
     var body: some View {
         VStack(spacing: 20) {
             Text("Getting your car…")
                 .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(.gray)
-            ProgressView(value: progress.done)
-                .tint(.gray)
-                .frame(width: 280)
+            // The system bar's track does not show on black.
+            Capsule()
+                .fill(.gray.opacity(0.25))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(.gray).frame(width: 280 * min(max(progress.done, 0), 1))
+                }
+                .frame(width: 280, height: 4)
+                .animation(.linear(duration: 0.3), value: progress.done)
+            // Only a slow start needs the reason.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("The first drive after an install or update prepares the graphics for this Mac.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.gray)
+                    .opacity(context.date.timeIntervalSince(shown) > 6 ? 1 : 0)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black)
