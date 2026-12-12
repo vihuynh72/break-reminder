@@ -76,6 +76,13 @@ const BLADE_GLASS: Finish = Finish::Glass {
     ground: 52.0,
 };
 const BLUE: u32 = 0x6A8EB0;
+/// The deeper blue of the notch's curtain walls.
+const NOTCH_GLASS: Finish = Finish::Glass {
+    room: Room::Stacks,
+    tint: 0x2F5A8E,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 /// The glass of the ribbon windows, onto the stacks.
 const RIBBON: Finish = Finish::Glass {
     room: Room::Stacks,
@@ -84,12 +91,32 @@ const RIBBON: Finish = Finish::Glass {
     ground: GROUND as f32,
 };
 /// The curtain walls' silver mullions.
-const MULLION: Finish = Finish::Paint(0xAEB4B8, 0.35, 0.6);
+const MULLION: Finish = Finish::Ink {
+    rgb: 0xAEB4B8,
+    under: 0x3E5878,
+    rough: 0.35,
+    metal: 0.6,
+};
+/// The pyramid's ribs, solid bars.
+const RIB: Finish = Finish::Paint(0xAEB4B8, 0.35, 0.6);
 /// Sunshades, the canopy's bronze panels and its shadowed fascia.
 const BRONZE: Finish = Finish::Paint(0x7A6450, 0.5, 0.3);
 const SHADE: Finish = Finish::Paint(0x3E3A36, 0.7, 0.2);
 /// The white frames of the doors and the storefront under the canopy.
 const WHITE: Finish = Finish::Paint(0xE6E7E4, 0.4, 0.3);
+const WHITE_INK: Finish = Finish::Ink {
+    rgb: 0xE6E7E4,
+    under: 0x7C92A6,
+    rough: 0.4,
+    metal: 0.3,
+};
+/// The joints between the canopy's bronze panels.
+const JOINT: Finish = Finish::Ink {
+    rgb: 0x3E3A36,
+    under: 0x7A6450,
+    rough: 0.7,
+    metal: 0.2,
+};
 /// Precast without windows: the pier and the wall over the corner block.
 const PANEL: Finish = Finish::Paint(0xDBD9CF, 0.85, 0.0);
 /// Glass roofs over the atrium and the light well.
@@ -98,7 +125,19 @@ const SKYLIGHT: Finish = Finish::Paint(0x6C7C88, 0.15, 0.6);
 const LANTERN: Finish = Finish::Slats(0xDCE0E0, 0.4, 0.3);
 const ROOF: Finish = Finish::Deck(2);
 const INK: Finish = Finish::Paint(0x2E3236, 0.3, 0.2);
-const LETTERS: Finish = Finish::Paint(0xF2F2EE, 0.5, 0.0);
+/// White letters on the corner's dark sign and on the canopy's fascia.
+const LETTERS: Finish = Finish::Ink {
+    rgb: 0xF2F2EE,
+    under: 0x2E3236,
+    rough: 0.5,
+    metal: 0.0,
+};
+const FASCIA_LETTERS: Finish = Finish::Ink {
+    rgb: 0xF2F2EE,
+    under: 0x3E3A36,
+    rough: 0.5,
+    metal: 0.0,
+};
 
 const NAME: &str = "DR. MARTIN LUTHER KING, JR. LIBRARY";
 /// The ground floor, the floors above it and the roof, in meters.
@@ -262,13 +301,32 @@ fn campus_entrance(kit: &mut Kit) {
         ([SOUTH_GLASS[0], SOUTH_GLASS[1]], 6.4),
     ] {
         let to = if from == back { TOP - 0.3 } else { back };
-        kit.body
-            .extrude(&skin(face, [-0.1, 0.12], 0.0), from, to, GLASS, GLASS);
+        kit.body.extrude(
+            &skin(face, [-0.1, 0.12], 0.0),
+            from,
+            to,
+            NOTCH_GLASS,
+            NOTCH_GLASS,
+        );
         let [a, b, _, _] = skin(face, [0.12, 0.12], 0.0);
         frame(&mut kit.fine, [a, b], [from, to, to]);
     }
-    // The glass under the canopy either side of the notch, in white frames.
-    for face in [[[43.3, 16.5], [31.7, 23.2]], [SOUTH_GLASS[1], [39.8, 38.7]]] {
+    // The canopy runs on along the east wing as it does along the south
+    // block, a fascia under its edge along both.
+    let east = [[51.8, 11.5], [31.7, 23.2]];
+    kit.body
+        .extrude(&skin(east, [0.0, 2.4], 0.0), 5.0, 6.4, BRONZE, BRONZE);
+    for wing in [east, [[39.8, 38.7], [19.9, 50.5]]] {
+        let fascia = skin(wing, [2.2, 2.4], 0.0);
+        kit.fine.extrude(&fascia, 4.1, 5.0, SHADE, SHADE);
+    }
+    // The glass under the canopy, the wings' and the notch's, in white
+    // frames.
+    for face in [
+        [[51.8, 11.5], [31.7, 23.2]],
+        [SOUTH_GLASS[1], [39.8, 38.7]],
+        [[39.8, 38.7], [19.9, 50.5]],
+    ] {
         kit.body.extrude(
             &skin(face, [-0.1, 0.12], 0.0),
             0.0,
@@ -283,8 +341,8 @@ fn campus_entrance(kit: &mut Kit) {
             [a, b],
             facing,
             [0.0, 5.0, 5.0],
-            [1.5, 2.4, 0.1],
-            WHITE,
+            [1.5, 2.4, 0.08],
+            WHITE_INK,
         );
     }
     // The pyramid of glass on the canopy, square to the glass behind it,
@@ -297,16 +355,16 @@ fn campus_entrance(kit: &mut Kit) {
         along,
         [6.4, apex[1]],
         true,
-        [LOBBY_GLASS, MULLION],
+        [LOBBY_GLASS, RIB],
     );
     let corners = rect([apex[0], apex[2]], [7.05, 7.05], along);
     for k in 0..4 {
         let [x, z] = corners[k];
         let [nx, nz] = corners[(k + 1) % 4];
-        kit.fine.bar([x, 6.4, z], apex, 0.08, MULLION);
-        kit.fine.bar([x, 6.4, z], [nx, 6.4, nz], 0.08, MULLION);
+        kit.fine.bar([x, 6.4, z], apex, 0.08, RIB);
+        kit.fine.bar([x, 6.4, z], [nx, 6.4, nz], 0.08, RIB);
         let mid = [(x + nx) / 2.0, 6.4, (z + nz) / 2.0];
-        kit.fine.bar(mid, apex, 0.05, MULLION);
+        kit.fine.bar(mid, apex, 0.05, RIB);
     }
     // The fascia across the canopy's mouth, its name, and the doors under
     // it in the glass at the notch's back.
@@ -316,7 +374,8 @@ fn campus_entrance(kit: &mut Kit) {
     let out = bearing(a, b) - 90.0;
     let middle = DVec2::from(a).lerp(DVec2::from(b), 0.5);
     let [x, z] = (middle + dir(out) * 0.11).to_array();
-    kit.fine.letters([x, 4.32, z], out, NAME, 0.42, LETTERS);
+    kit.fine
+        .letters([x, 4.32, z], out, NAME, 0.42, FASCIA_LETTERS);
     // The canopy's bronze in panels, a joint every 2.4 m.
     let [x, z] = (middle + dir(out) * 0.02).to_array();
     let half = DVec2::from(a).distance(DVec2::from(b)) / 2.0;
@@ -327,7 +386,7 @@ fn campus_entrance(kit: &mut Kit) {
         })
         .filter(|l| l[0][0].abs() < half)
         .collect();
-    kit.fine.strokes([x, 0.0, z], out, &joints, 0.03, SHADE);
+    kit.fine.strokes([x, 0.0, z], out, &joints, 0.03, JOINT);
     let facing = bearing(SOUTH_GLASS[0], SOUTH_GLASS[1]) - 90.0;
     for t in [0.3, 0.7] {
         let p =
@@ -379,14 +438,12 @@ fn skin([a, b]: [[f64; 2]; 2], [inner, outer]: [f64; 2], inset: f64) -> [[f64; 2
 /// 1.5 m and a transom every half floor.
 fn frame(f: &mut Shapes, [a, b]: [[f64; 2]; 2], [from, top_a, top_b]: [f64; 3]) {
     let facing = bearing(a, b) - 90.0;
-    // Wider high up, where the frame is seen from afar.
-    let width = if from > GROUND { 0.16 } else { 0.1 };
     curtain(
         f,
         [a, b],
         facing,
         [from, top_a, top_b],
-        [1.5, FLOOR / 2.0, width],
+        [1.5, FLOOR / 2.0, 0.08],
         MULLION,
     );
 }
