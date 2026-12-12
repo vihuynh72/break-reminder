@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var breakScreen: DisplayFrame?
     /// The app in front when the break started, to get the keys back after it.
     private var before: NSRunningApplication?
+    /// The player switched from the break's game to another app.
+    private var gameAway = false
     private var scheduler: BreakScheduler!
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
@@ -34,7 +36,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduler = BreakScheduler(settings: Self.withOverrides(store.load()), now: Date())
         overlay.depth = scheduler.settings.dimDepth
         status = StatusItemController(
-            onAction: { [unowned self] in act($0) }, onSettings: { [unowned self] in openSettings() })
+            onAction: { [unowned self] in act($0) },
+            // Only the active app can hand over to the game; once active it does so again
+            // (`applicationDidBecomeActive`).
+            onBack: { [unowned self] in
+                NSApp.activate()
+                yieldToGame()
+            },
+            onSettings: { [unowned self] in openSettings() })
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [unowned self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { switched(to: app) }
+        }
         game?.onEvent = { [unowned self] event in
             if event != .ready { act(.breakEnded) }
         }
@@ -79,11 +94,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// macOS lets the game make itself active only when the active app yields to it. The game
-    /// keeps asking for a few seconds after it shows.
+    /// keeps asking for a few seconds after it shows; back from another app, it is brought forward.
     private func yieldToGame() {
-        log.info("letting the game take over, app active \(NSApp.isActive)")
+        log.info("letting the game take over, app active \(NSApp.isActive), game away \(self.gameAway)")
         guard let pid = game?.processIdentifier, let app = NSRunningApplication(processIdentifier: pid) else { return }
         NSApp.yieldActivation(to: app)
+        if gameAway { app.activate(from: .current, options: []) }
+    }
+
+    /// During a break the player may switch to any app: the blackouts step aside while another
+    /// app is in front, and come back with the game. The game pauses the drive itself.
+    private func switched(to app: NSRunningApplication?) {
+        guard phase == .onBreak, let app, app.processIdentifier != getpid() else { return }
+        let away = app.processIdentifier != game?.processIdentifier
+        guard away != gameAway else { return }
+        gameAway = away
+        log.info("switched to \(app.localizedName ?? "-", privacy: .public) during the break")
+        blackouts.cover(!away)
     }
 
     /// The app is active only to hand the keys to the game, so after the break it hands them back.
@@ -156,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settings = scheduler.settings
         let end = Date() + settings.breakLength
         breakEnd = end
+        gameAway = false
         breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
         if settings.display != .window { blackouts.show(until: breakEnd, game: breakScreen?.id) }
         // The click on Start lets the app become active, and only the active app can let the

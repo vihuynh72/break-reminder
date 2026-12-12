@@ -36,6 +36,14 @@ final class BlackoutWindows {
     func hide() {
         screens.close()
     }
+
+    /// While the player is in another app the windows step aside; back in the game, the other
+    /// displays go dark again. The game's own display needs no cover once the game is up.
+    func cover(_ on: Bool) {
+        for (id, window) in screens.windows {
+            if on && id != gameDisplay { window.orderFrontRegardless() } else { window.orderOut(nil) }
+        }
+    }
 }
 
 private struct TimeLeft: View {

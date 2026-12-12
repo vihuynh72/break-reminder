@@ -111,8 +111,9 @@ fn receive(
         match message {
             ToGame::Show { place, .. } => {
                 for mut window in &mut windows {
-                    window.visible = true;
-                    window.focused = args.screenshot.is_none();
+                    // Picture runs draw off screen and never show a window.
+                    window.visible = !args.offscreen();
+                    window.focused = !args.offscreen();
                     if let Some(p) = place {
                         // What `place` sets on the window itself, so Bevy keeps it.
                         window.decorations = !p.cover;
