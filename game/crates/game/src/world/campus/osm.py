@@ -137,8 +137,13 @@ def width(tags, default):
         return default
 
 
+def indoors(tags):
+    """Inside a building, or on one of its floors."""
+    return bool(tags.get("indoor")) or tags.get("level", "0") not in ("0", "")
+
+
 def area_kind(tags):
-    if tags.get("indoor") or tags.get("building") or tags.get("building:part"):
+    if indoors(tags) or tags.get("building") or tags.get("building:part"):
         return None
     if tags.get("leisure") == "swimming_pool":
         return "Pool"
@@ -162,7 +167,7 @@ def area_kind(tags):
 
 
 def line_kind(tags):
-    if tags.get("indoor") or tags.get("tunnel") or tags.get("level", "0") not in ("0", ""):
+    if indoors(tags) or tags.get("tunnel"):
         return None
     if tags.get("layer", "0") != "0" or tags.get("covered") == "yes":
         return None
@@ -226,7 +231,7 @@ def main():
         tags = e["tags"]
         kind = next((k for (key, value), k in POINTS.items() if tags.get(key) == value), None)
         p = nodes[e["id"]]
-        if kind and on_grounds(p):
+        if kind and on_grounds(p) and not indoors(tags):
             points.append((kind, tags.get("name"), p, e["id"]))
     points.sort(key=lambda t: (t[0], t[3]))
 
