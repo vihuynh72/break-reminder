@@ -26,7 +26,7 @@ pub const HEALTH_CENTER: Landmark = Landmark {
 };
 
 pub const COGENERATION: Landmark = Landmark {
-    name: "San Jose Cogeneration",
+    name: "Cogeneration Plant",
     at: (37.336154, -121.878276),
     replaces: &[Replace::Named("San Jose Cogeneration")],
     bounds: [[-46.0, -1.5, -32.0], [29.0, 13.0, 38.0]],
@@ -71,7 +71,7 @@ pub const SERVICE_BUILDING: Landmark = Landmark {
 };
 
 pub const PLANT_SHED: Landmark = Landmark {
-    name: "Shed by the cogeneration plant",
+    name: "Cogeneration Plant, shed",
     at: (37.335996, -121.878009),
     replaces: &[Replace::Containing(37.335996, -121.878009)],
     bounds: [[-17.0, -1.5, -13.0], [17.0, 7.0, 13.0]],
