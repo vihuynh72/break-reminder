@@ -17,8 +17,11 @@
 //! Every frame slower than [`SLOW`] is logged as it happens, with where the
 //! car was, how long the main thread worked in all and in each of its
 //! stages, how long the render thread worked and its slowest frame since
-//! the last by stage, and what arrived in it and the two frames before:
-//! tiles, meshes, images and mesh entities.
+//! the last by stage and its `prepare` stage by part, the CPU time all the
+//! game's threads spent in the frame, with their page faults that waited
+//! on the disk and the times they were made to give way, and what arrived
+//! in it and the two frames before: tiles, meshes, images and mesh
+//! entities, these then by kind on a line of their own.
 //!
 //! Any run drawn off screen (`--bench`, `--screenshot`, `--shots`) ends with
 //! an error as soon as a shader fails to load or to be made into a
@@ -71,7 +74,7 @@ use std::time::Instant;
 /// the tiles around it to load.
 const SETTLE: f64 = 5.0;
 /// Frames slower than this, ms, are logged one by one.
-const SLOW: f64 = 25.0;
+const SLOW: f64 = 16.7;
 /// Mesh entities a tile may hold at each quality level; the census warns of
 /// any with more. The fullest tiles, downtown and on the campus, held about
 /// 770, 1,300 and 2,250 in December 2026.
@@ -127,8 +130,66 @@ static COMPILING: AtomicU64 = AtomicU64::new(0);
 /// The render thread's last whole frame, µs.
 static RENDER_US: AtomicU64 = AtomicU64::new(0);
 /// The render thread's slowest frame since the main thread last logged a
-/// frame, by stage, ms.
-static SLOWEST_RENDER: Mutex<[f32; 9]> = Mutex::new([0.0; 9]);
+/// frame, by stage, ms, and its `prepare` stage by part (see
+/// [`PREPARE_PARTS`]).
+static SLOWEST_RENDER: Mutex<([f32; 9], [f32; 6])> = Mutex::new(([0.0; 9], [0.0; 6]));
+/// Where the render thread's `prepare` stage is split: the end of its
+/// resources, batching, writing and collecting the phase buffers, flushing,
+/// and bind groups, after the start, which is `RENDER_AT[6]`.
+static PREPARE_AT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// The process's use at this frame's start and the last's.
+static USAGE: Mutex<[Usage; 2]> = Mutex::new([Usage::ZERO; 2]);
+/// The mesh entities that arrived with the last slow frame, for
+/// [`name_arrivals`] to sort by kind.
+static SLOW_ARRIVALS: Mutex<Option<(f64, Vec<Entity>)>> = Mutex::new(None);
+
+/// The process's CPU time over all its threads, µs; its page faults that
+/// waited on the disk; and the times its threads were made to give way. A
+/// frame long on the clock and short on CPU was waiting, not working.
+#[derive(Clone, Copy)]
+struct Usage {
+    cpu_us: i64,
+    faults: i64,
+    preempted: i64,
+}
+
+impl Usage {
+    const ZERO: Usage = Usage {
+        cpu_us: 0,
+        faults: 0,
+        preempted: 0,
+    };
+
+    fn now() -> Usage {
+        #[repr(C)]
+        struct Timeval {
+            sec: i64,
+            usec: i32,
+        }
+        /// macOS's `struct rusage`: two times, then fourteen counts.
+        #[repr(C)]
+        struct Rusage {
+            user: Timeval,
+            system: Timeval,
+            counts: [i64; 14],
+        }
+        unsafe extern "C" {
+            fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+        }
+        // SAFETY: all zeros is a valid `Rusage`, and `getrusage` only writes
+        // into the struct it is given, laid out as the C one.
+        let mut r: Rusage = unsafe { std::mem::zeroed() };
+        if unsafe { getrusage(0, &mut r) } != 0 {
+            return Usage::ZERO;
+        }
+        let us = |t: &Timeval| t.sec * 1_000_000 + i64::from(t.usec);
+        Usage {
+            cpu_us: us(&r.user) + us(&r.system),
+            faults: r.counts[5],
+            preempted: r.counts[13],
+        }
+    }
+}
 /// How long each timed frame that brought new mesh entities took, ms.
 static ARRIVALS: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
@@ -198,7 +259,7 @@ impl Plugin for BenchPlugin {
                 ),
             )
             .add_systems(Update, measure)
-            .add_systems(Last, watch);
+            .add_systems(Last, (watch, name_arrivals).chain());
         let render = |k: usize| move || RENDER_AT[k].store(now_us(), Relaxed);
         type S = RenderSystems;
         let order = [
@@ -220,6 +281,22 @@ impl Plugin for BenchPlugin {
                 render(k + 1).after(pair[0].clone()).before(pair[1].clone()),
             );
         }
+        let parts = [
+            S::PrepareResources,
+            S::PrepareResourcesBatchPhases,
+            S::PrepareResourcesWritePhaseBuffers,
+            S::PrepareResourcesCollectPhaseBuffers,
+            S::PrepareResourcesFlush,
+            S::PrepareBindGroups,
+        ];
+        for (k, pair) in parts.windows(2).enumerate() {
+            render_app.add_systems(
+                Render,
+                (move || PREPARE_AT[k].store(now_us(), Relaxed))
+                    .after(pair[0].clone())
+                    .before(pair[1].clone()),
+            );
+        }
         render_app.add_systems(
             Render,
             (
@@ -229,8 +306,20 @@ impl Plugin for BenchPlugin {
                     RENDER_US.store(at(9).saturating_sub(at(0)), Relaxed);
                     let split: [f32; 9] = stages(&RENDER_AT);
                     let mut slowest = SLOWEST_RENDER.lock().unwrap();
-                    if split.iter().sum::<f32>() > slowest.iter().sum::<f32>() {
-                        *slowest = split;
+                    if split.iter().sum::<f32>() > slowest.0.iter().sum::<f32>() {
+                        let marks = [
+                            at(6),
+                            PREPARE_AT[0].load(Relaxed),
+                            PREPARE_AT[1].load(Relaxed),
+                            PREPARE_AT[2].load(Relaxed),
+                            PREPARE_AT[3].load(Relaxed),
+                            PREPARE_AT[4].load(Relaxed),
+                            at(7),
+                        ];
+                        let prepare = std::array::from_fn(|k| {
+                            marks[k + 1].saturating_sub(marks[k]) as f32 / 1000.0
+                        });
+                        *slowest = (split, prepare);
                     }
                     COMPILING.store(cache.waiting_pipelines().count() as u64, Relaxed);
                     if TIMING.load(Relaxed) {
@@ -281,6 +370,8 @@ fn shader_failed(cache: Res<PipelineCache>) {
 /// Closes the last frame's main-thread stages and opens this one's.
 fn start_frame() {
     MAIN_AT[9].store(now_us(), Relaxed);
+    let mut usage = USAGE.lock().unwrap();
+    *usage = [usage[1], Usage::now()];
     if TIMING.load(Relaxed) && MAIN_AT[0].load(Relaxed) > 0 {
         MAIN_FRAMES.lock().unwrap().push(stages(&MAIN_AT));
     }
@@ -694,12 +785,12 @@ fn summary(args: &Args, scale: f32, world: &World, frames: &mut [f64], span: f64
 }
 
 /// What arrived in one frame.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Arrived {
     tiles: usize,
     meshes: u32,
     images: u32,
-    entities: u32,
+    entities: Vec<Entity>,
 }
 
 /// Logs each slow frame once `ready` has been sent.
@@ -710,7 +801,7 @@ fn watch(
     tiles: Res<Tiles>,
     mut meshes: MessageReader<AssetEvent<Mesh>>,
     mut images: MessageReader<AssetEvent<Image>>,
-    spawned: Query<(), Added<Mesh3d>>,
+    spawned: Query<Entity, Added<Mesh3d>>,
     mut recent: Local<[Arrived; 3]>,
 ) {
     MAIN_AT[8].store(now_us(), Relaxed);
@@ -729,34 +820,72 @@ fn watch(
             .read()
             .filter(|e| matches!(e, AssetEvent::Added { .. }))
             .count() as u32,
-        entities: spawned.iter().count() as u32,
+        entities: spawned.iter().collect(),
     };
     let ms = time.delta_secs_f64() * 1000.0;
-    if TIMING.load(Relaxed) && recent[2].entities > 0 {
+    if TIMING.load(Relaxed) && !recent[2].entities.is_empty() {
         ARRIVALS.lock().unwrap().push(ms);
     }
-    let slowest = std::mem::take(&mut *SLOWEST_RENDER.lock().unwrap());
+    let (slowest, prepare) = std::mem::take(&mut *SLOWEST_RENDER.lock().unwrap());
     if ms < SLOW || !ipc::READY.load(Relaxed) {
         return;
     }
     let p = player.now.pos;
     let render = RENDER_US.load(Relaxed) as f64 / 1000.0;
-    let slowest: Vec<String> = slowest.iter().map(|ms| format!("{ms:.1}")).collect();
-    let arrived =
-        recent.map(|a| format!("{}t {}m {}i {}e", a.tiles, a.meshes, a.images, a.entities));
+    let fmt = |split: &[f32]| -> String {
+        let split: Vec<String> = split.iter().map(|ms| format!("{ms:.1}")).collect();
+        split.join("/")
+    };
+    let arrived = recent.each_ref().map(|a| {
+        format!(
+            "{}t {}m {}i {}e",
+            a.tiles,
+            a.meshes,
+            a.images,
+            a.entities.len()
+        )
+    });
+    let [then, now] = *USAGE.lock().unwrap();
     // This frame's main-thread stages so far, through `Last`.
     let split: [f32; 8] = stages(&MAIN_AT[..9]);
-    let split: Vec<String> = split.iter().map(|ms| format!("{ms:.1}")).collect();
     info!(
-        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, slowest render frame since the last ({}), {} compiling, at {:.0},{:.0}; arrived {}",
+        "slow frame at {:.2} s: {ms:.1} ms, main {main:.1} ms ({}), render {render:.1} ms, slowest render frame since the last ({}; prepare {}), cpu {:.1} ms, {} faults, {} preempted, {} compiling, at {:.0},{:.0}; arrived {}",
         time.elapsed_secs_f64(),
-        split.join("/"),
-        slowest.join("/"),
+        fmt(&split),
+        fmt(&slowest),
+        fmt(&prepare),
+        (now.cpu_us - then.cpu_us) as f64 / 1000.0,
+        now.faults - then.faults,
+        now.preempted - then.preempted,
         COMPILING.load(Relaxed),
         p.x,
         p.z,
         arrived.join(" | "),
     );
+    let entities = recent.iter().flat_map(|a| a.entities.iter().copied());
+    *SLOW_ARRIVALS.lock().unwrap() = Some((time.elapsed_secs_f64(), entities.collect()));
+}
+
+/// After a slow frame with mesh entities arriving, logs what they were.
+fn name_arrivals(world: &mut World) {
+    let Some((at, arrived)) = SLOW_ARRIVALS.lock().unwrap().take() else {
+        return;
+    };
+    if arrived.is_empty() {
+        return;
+    }
+    let kinds = kinds(world);
+    let mut counts: BTreeMap<Kind, usize> = BTreeMap::new();
+    for e in &arrived {
+        if let Some(&(kind, _)) = kinds.get(e) {
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    let counts: Vec<String> = counts
+        .iter()
+        .map(|(kind, n)| format!("{} {n}", kind.name()))
+        .collect();
+    info!("slow frame at {at:.2} s brought {}", counts.join(", "));
 }
 
 /// The values below which each share of `values` lies.
