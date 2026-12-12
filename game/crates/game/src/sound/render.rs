@@ -32,6 +32,8 @@ struct Step {
     gear: i8,
     horn: bool,
     traffic: [traffic::Passer; traffic::VOICES],
+    /// Seconds since the turn signals came on.
+    flasher: Option<f32>,
 }
 
 /// Drives the car on flat ground, the script choosing controls from the
@@ -187,7 +189,7 @@ fn render(steps: &[Step], chase: bool, voice: &'static EngineVoice) -> (Vec<[f32
                 horn: last.horn,
                 traffic: last.traffic,
                 gain: 1.0,
-                flasher: None,
+                flasher: last.flasher,
             });
             for (i, step) in steps.iter().enumerate().take(done).skip(sent) {
                 let t = (i + 1) as f64 * STEP;
@@ -372,6 +374,43 @@ fn drives() {
     };
     let steady: Vec<Step> = (0..240).map(held).collect();
 
+    // Standing at idle: the left signal on for three seconds, the hazards
+    // for two, the handbrake pulled up and let off, then the chime.
+    let cabin: Vec<Step> = (0..600)
+        .map(|i| {
+            let t = i as f32 / 60.0;
+            let mut cues = Vec::new();
+            for (at, cue) in [
+                (30, Cue::Switch { stalk: true }),
+                (210, Cue::Switch { stalk: true }),
+                (240, Cue::Switch { stalk: false }),
+                (360, Cue::Switch { stalk: false }),
+                (390, Cue::Handbrake(true)),
+                (450, Cue::Handbrake(false)),
+                (500, Cue::Chime(1.0)),
+            ] {
+                if at == i {
+                    cues.push(cue);
+                }
+            }
+            let flasher = match i {
+                30..210 => Some(t - 0.5),
+                240..360 => Some(t - 4.0),
+                _ => None,
+            };
+            Step {
+                car: synth::Car {
+                    rpm: 750.0,
+                    grounded: 1.0,
+                    ..synth::Car::default()
+                },
+                cues,
+                flasher,
+                ..Step::default()
+            }
+        })
+        .collect();
+
     // Cruising north at 15 m/s: a car overtakes in the lane to the right at
     // 25 m/s, then one comes the other way in the lane to the left.
     let mut voices = [None; traffic::VOICES];
@@ -421,7 +460,7 @@ fn drives() {
     let (wood, steel) = (city(&[post], &[]), city(&[], &[post]));
     let (tree, pole) = (hit(&wood, 60.0), hit(&steel, 40.0));
 
-    let runs: [(&str, &[Step]); 12] = [
+    let runs: [(&str, &[Step]); 13] = [
         ("gears", &gears),
         ("lift", &lift),
         ("corner", &corner),
@@ -434,6 +473,7 @@ fn drives() {
         ("tree60", &tree),
         ("pole40", &pole),
         ("passing", &passing),
+        ("cabin", &cabin),
     ];
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);

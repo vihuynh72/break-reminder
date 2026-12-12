@@ -67,8 +67,9 @@ const HALF_DISTANCE: f64 = 12.0;
 /// hit, looked for this far from its middle, m.
 const TOUCH: f64 = 0.6;
 const REACH: f64 = 6.0;
-/// Samples the device asks for at a time: 5 ms at 48 kHz.
-const DEVICE_BUFFER: u32 = 256;
+/// Samples the device asks for at a time: 11 ms at 48 kHz, which rides out
+/// the audio thread being woken a few ms late on a busy machine.
+const DEVICE_BUFFER: u32 = 512;
 
 pub struct SoundPlugin;
 
