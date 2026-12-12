@@ -14,13 +14,15 @@
 //! off screen, in pixels; 1920x1080 by default. Off screen, the scale is
 //! the pixels per point of the screen it stands for, by default this Mac's. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
-//! `--goto <query>` and `--search <query>`: see `gps`.
+//! `--goto <query>` and `--search <query>`: see `gps`. `--shots <folder>
+//! --every <seconds>`: see `film`.
 
 mod autodrive;
 mod bench;
 mod camera;
 mod car;
 mod clock;
+mod film;
 mod gps;
 mod ground;
 mod hud;
@@ -64,6 +66,8 @@ pub struct Args {
     pub bench: Option<f64>,
     pub goto: Option<String>,
     pub search: Option<String>,
+    pub shots: Option<String>,
+    pub every: Option<f64>,
 }
 
 impl Args {
@@ -132,6 +136,15 @@ impl Args {
                 }
                 "--goto" => parsed.goto = Some(args.next().ok_or("--goto needs a place")?),
                 "--search" => parsed.search = Some(args.next().ok_or("--search needs text")?),
+                "--shots" => parsed.shots = Some(args.next().ok_or("--shots needs a folder")?),
+                "--every" => {
+                    let seconds = args.next().and_then(|s| s.parse().ok());
+                    parsed.every = Some(
+                        seconds
+                            .filter(|&s| s > 0.0)
+                            .ok_or("--every needs seconds")?,
+                    );
+                }
                 "--pack" => {
                     parsed.pack = Some(args.next().ok_or("--pack needs a directory")?.into())
                 }
@@ -143,7 +156,7 @@ impl Args {
 
     /// Whether the picture goes into an image instead of the window.
     pub fn offscreen(&self) -> bool {
-        self.screenshot.is_some() || self.bench.is_some()
+        self.screenshot.is_some() || self.bench.is_some() || self.shots.is_some()
     }
 }
 
@@ -208,7 +221,7 @@ fn main() -> AppExit {
         street_names::StreetNamesPlugin,
         gps::GpsPlugin(source),
     ))
-    .add_plugins(bench::BenchPlugin)
+    .add_plugins((bench::BenchPlugin, film::FilmPlugin))
     .add_observer(car::mirrors::show_in_mirrors)
     .add_systems(
         Update,
