@@ -190,7 +190,9 @@ fn main() -> AppExit {
     startup::mark("main");
     let args =
         Args::parse(std::env::args().skip(1), bench::main_display).unwrap_or_else(|err| fail(err));
-    let (quality, offscreen) = (args.quality, args.offscreen());
+    // A fly camera shows no cockpit, so its runs make fewer shaders than
+    // the count a break's start is checked against.
+    let (quality, checked) = (args.quality, args.offscreen() && !args.fly);
     let source = world::source(args.pack.as_deref()).unwrap_or_else(|err| fail(err));
     // Runs drawn off screen keep the window out of sight and must not be
     // throttled while it is; a hidden game loads at full speed, then rests
@@ -260,7 +262,7 @@ fn main() -> AppExit {
     )
     .add_systems(PostStartup, screen::setup)
     .add_systems(Update, (screen::fit, screenshot));
-    startup::built(quality, offscreen);
+    startup::built(quality, checked);
     app.run()
 }
 
