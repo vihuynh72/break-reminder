@@ -12,7 +12,10 @@
 //! posts with a blue light on top; the benches black iron with wooden
 //! slats, or stone where OpenStreetMap says so; the bins square concrete
 //! with a brown panel; the racks steel hoops, a bike or two in them; the
-//! tables wooden picnic tables with their benches.
+//! tables wooden picnic tables with their benches, and on the Student
+//! Union's terrace metal café tables and chairs under blue umbrellas, in
+//! rows over the outdoor seating OpenStreetMap maps there, as the
+//! photograph "Student Union on el paseo de chavez.jpg" shows them.
 //!
 //! Sources: benches, bins, bike racks, picnic tables, bollards and lamps
 //! where OpenStreetMap maps them (© OpenStreetMap contributors, ODbL),
@@ -58,6 +61,12 @@ const PANEL: Finish = Finish::Paint(0x6E4A33, 0.8, 0.0);
 const DARK: Finish = Finish::Paint(0x151515, 0.9, 0.0);
 const TIRE: Finish = Finish::Paint(0x1A1A1A, 0.9, 0.0);
 const RED: Finish = Finish::Paint(0xA33228, 0.6, 0.2);
+/// The terrace's umbrellas, blue.
+const CANVAS: Finish = Finish::Paint(0x2F7FD0, 0.8, 0.0);
+const SILVER: Finish = Finish::Paint(0x8C9196, 0.4, 0.6);
+
+/// How far a café chair stands from its table's middle, m.
+const CHAIR: f64 = 0.7;
 
 /// The kinds of thing, each one mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,9 +83,11 @@ pub enum Model {
     /// Its hoops across its front, bikes in two of them.
     Rack,
     Picnic,
+    /// A round café table with four chairs under a blue umbrella.
+    Patio,
 }
 
-const MODELS: [Model; 9] = [
+const MODELS: [Model; 10] = [
     Model::Lantern,
     Model::Globe,
     Model::Phone,
@@ -86,7 +97,24 @@ const MODELS: [Model; 9] = [
     Model::Bin,
     Model::Rack,
     Model::Picnic,
+    Model::Patio,
 ];
+
+/// The Student Union's dining terrace by the César Chávez arch, which
+/// OpenStreetMap maps as outdoor seating (way 762193698): café tables under
+/// blue umbrellas stand on it in rows, this far apart and in from its edge.
+const TERRACE: &[[f64; 2]] = &[
+    [813.8, -123.0],
+    [780.1, -104.1],
+    [777.7, -106.2],
+    [762.9, -100.5],
+    [756.1, -112.3],
+    [769.0, -119.8],
+    [784.7, -127.0],
+    [799.1, -132.2],
+    [806.9, -134.6],
+];
+const TERRACE_ROWS: (f64, f64) = (4.6, 1.8);
 
 impl Model {
     /// The post that stops the car, m across, for those that do.
@@ -270,6 +298,45 @@ fn each(buildings: &[Vec<DVec2>], mut f: impl FnMut(Model, DVec2, f64)) {
         // Seats and racks face the walk; posts any way.
         f(model, at, facing + 180.0);
     }
+    let terrace: Vec<DVec2> = TERRACE.iter().map(|&p| DVec2::from(p)).collect();
+    let (spacing, inset) = TERRACE_ROWS;
+    for p in fill(&terrace, spacing, inset) {
+        f(Model::Patio, p, bearing(TERRACE[0], TERRACE[1]));
+    }
+}
+
+/// Points `spacing` m apart in rows along `outline`'s first side, inside
+/// it and at least `inset` m from its edges.
+fn fill(outline: &[DVec2], spacing: f64, inset: f64) -> Vec<DVec2> {
+    let along = (outline[1] - outline[0]).normalize();
+    let across = along.perp();
+    let (lo, hi) = outline
+        .iter()
+        .fold((DVec2::MAX, DVec2::MIN), |(lo, hi), &p| {
+            let q = DVec2::new(p.dot(along), p.dot(across));
+            (lo.min(q), hi.max(q))
+        });
+    let clear = |p: DVec2| {
+        (0..outline.len()).all(|k| {
+            let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+            p.distance(a + (b - a) * t) >= inset
+        })
+    };
+    let mut out = Vec::new();
+    let mut v = lo.y + inset;
+    while v <= hi.y {
+        let mut u = lo.x + inset;
+        while u <= hi.x {
+            let p = along * u + across * v;
+            if inside(&[outline.to_vec()], p) && clear(p) {
+                out.push(p);
+            }
+            u += spacing;
+        }
+        v += spacing;
+    }
+    out
 }
 
 /// Where a person can sit on what is drawn here: the middle of each seat in
@@ -292,6 +359,12 @@ pub fn seats() -> Vec<([f32; 2], f32)> {
                 ([0.45, -0.62], 180.0),
                 ([-0.45, 0.62], 0.0),
                 ([0.45, 0.62], 0.0),
+            ],
+            Model::Patio => &[
+                ([0.0, -CHAIR], 180.0),
+                ([CHAIR, 0.0], 270.0),
+                ([0.0, CHAIR], 0.0),
+                ([-CHAIR, 0.0], 90.0),
             ],
             _ => &[],
         };
@@ -503,6 +576,7 @@ fn model(m: Model) -> Geometry {
         Model::Bin => bin(&mut kit),
         Model::Rack => rack(&mut kit),
         Model::Picnic => picnic(&mut kit),
+        Model::Patio => patio(&mut kit),
     }
     let mut g = Geometry::new(DVec3::ZERO);
     for shapes in [kit.body, kit.fine, kit.signature] {
@@ -665,6 +739,40 @@ fn bike(s: &mut Shapes, x: f64, paint: Finish) {
     s.bar([x, 0.97, 0.12], [x, 0.97, 0.26], 0.07, DARK);
 }
 
+/// A round metal café table with a chair on each side and a blue umbrella
+/// through its middle.
+fn patio(kit: &mut Kit) {
+    let s = &mut kit.body;
+    s.cylinder([0.0, 0.0], 0.25, 0.0, 0.03, SILVER, SILVER);
+    s.cylinder([0.0, 0.0], 0.04, 0.03, 0.72, SILVER, SILVER);
+    s.cylinder([0.0, 0.0], 0.45, 0.72, 0.75, SILVER, SILVER);
+    s.cylinder([0.0, 0.0], 0.025, 0.75, 2.4, SILVER, SILVER);
+    s.frustum([0.0, 0.0], [1.1, 0.05], [2.0, 2.45], 8, [CANVAS, CANVAS]);
+    for k in 0..4 {
+        let toward = f64::from(k) * 90.0;
+        let (c, back) = (dir(toward) * CHAIR, dir(toward) * (CHAIR + 0.2));
+        let seat = rect([c.x, c.y], [0.42, 0.42], toward);
+        kit.fine.extrude(&seat, 0.43, 0.46, SILVER, SILVER);
+        for (u, w) in [(-0.18, -0.18), (-0.18, 0.18), (0.18, -0.18), (0.18, 0.18)] {
+            let leg = c + dir(toward) * u + dir(toward + 90.0) * w;
+            kit.fine
+                .bar([leg.x, 0.0, leg.y], [leg.x, 0.44, leg.y], 0.03, SILVER);
+        }
+        let side = dir(toward + 90.0) * 0.2;
+        kit.fine.bar(
+            [back.x - side.x, 0.85, back.y - side.y],
+            [back.x + side.x, 0.85, back.y + side.y],
+            0.08,
+            SILVER,
+        );
+        for w in [-1.0, 1.0] {
+            let post = back + side * w;
+            kit.fine
+                .bar([post.x, 0.45, post.y], [post.x, 0.88, post.y], 0.03, SILVER);
+        }
+    }
+}
+
 /// A wooden picnic table with its benches either side, along east and west.
 fn picnic(kit: &mut Kit) {
     let f = &mut kit.body;
@@ -717,6 +825,16 @@ mod tests {
             closer += usize::from(near(ahead) < near(p));
         }
         assert!(closer * 2 > seats.len(), "{closer} of {}", seats.len());
+    }
+
+    #[test]
+    fn the_terrace_holds_rows_of_tables_clear_of_its_edges() {
+        let terrace: Vec<DVec2> = TERRACE.iter().map(|&p| DVec2::from(p)).collect();
+        let tables = fill(&terrace, TERRACE_ROWS.0, TERRACE_ROWS.1);
+        assert!((10..60).contains(&tables.len()), "{}", tables.len());
+        for w in tables.windows(2) {
+            assert!(w[0].distance(w[1]) >= 3.5);
+        }
     }
 
     #[test]
