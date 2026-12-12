@@ -135,6 +135,7 @@ mod science_building;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
+mod south_sheds;
 mod spartan_complex;
 mod spartan_memorial;
 mod stadium;
@@ -245,6 +246,9 @@ const LANDMARKS: &[Landmark] = &[
     south_campus::STADIUM_CENTER,
     south_campus::ATHLETIC_BUILDING,
     south_campus::EAST_FIELDHOUSE,
+    south_sheds::PLAZA_SHED,
+    south_sheds::ENCLOSURE,
+    south_sheds::WASHBURN_SHED,
 ];
 
 pub struct Landmark {

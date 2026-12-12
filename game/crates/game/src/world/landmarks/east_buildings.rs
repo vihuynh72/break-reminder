@@ -13,7 +13,7 @@
 //! yard's brick is OpenStreetMap's; the rest is by eye from an aerial
 //! photograph on the university's pages.
 
-use super::kit::{dir, rect, Finish, Kit, Room};
+use super::kit::{bearing, dir, inset, rect, Finish, Kit, Room};
 use super::trim::{bands, bold, mullions};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
@@ -67,7 +67,7 @@ pub const SERVICE_BUILDING: Landmark = Landmark {
         Replace::Containing(37.337403, -121.879441),
         Replace::Containing(37.337322, -121.879612),
     ],
-    bounds: [[-28.0, -1.5, -45.0], [17.0, 7.0, 15.0]],
+    bounds: [[-30.0, -1.5, -46.0], [17.0, 7.0, 15.0]],
     build: service_building,
 };
 
@@ -87,6 +87,11 @@ const FRAME: Finish = Finish::Paint(0xB8BCBE, 0.4, 0.6);
 const BRICK: Finish = Finish::Paint(0x9C5440, 0.9, 0.0);
 const TAN_BRICK: Finish = Finish::Paint(0xB89A78, 0.9, 0.0);
 const WHITE: Finish = Finish::Stucco(0xE6E4DE);
+/// The cash machines' dark grey fronts, their lit screens and keypads, and
+/// the lettering over them.
+const SCREEN: Finish = Finish::Paint(0x7FA2B8, 0.2, 0.0);
+const KEYPAD: Finish = Finish::Paint(0x2A2C2E, 0.5, 0.3);
+const INK: Finish = Finish::Paint(0x24385C, 0.6, 0.0);
 /// The Health Building's windows' glass, onto offices.
 const GLASS: Finish = Finish::Glass {
     room: Room::Office,
@@ -348,18 +353,7 @@ fn service_building(kit: &mut Kit) {
         [5.4, 9.1],
     ]);
     block(kit, &outline, 4.3, [BUFF, YARD_GLASS], &[[1.2, 3.0]]);
-    // The kiosk, 31 m south-west, measured from its own middle.
-    let kiosk: Vec<[f64; 2]> = [
-        [0.3, 6.7],
-        [-6.4, 0.1],
-        [0.3, -6.8],
-        [2.9, -4.2],
-        [2.9, 4.2],
-    ]
-    .iter()
-    .map(|&[u, v]| g([u - 7.3, v - 30.2]))
-    .collect();
-    block(kit, &kiosk, 3.1, [WHITE, YARD_GLASS], &[]);
+    kiosk(kit);
     // The sheds, from the landmark's point in meters east and south.
     for (shed, top) in [
         (
@@ -385,6 +379,69 @@ fn service_building(kit: &mut Kit) {
         ),
     ] {
         block(kit, &shed, top, [METAL, YARD_GLASS], &[]);
+    }
+}
+
+/// The cash machines' kiosk, 31 m south-west of the service building,
+/// measured from its own middle: buff walls on a grey base under a white
+/// canopy reaching out over the plaza, a cash machine in each of its two
+/// long faces with "ATM" over it, and a steel door at its back. No
+/// photograph of it was found: plain, not known.
+fn kiosk(kit: &mut Kit) {
+    let corners = [
+        [0.3, 6.7],
+        [-6.4, 0.1],
+        [0.3, -6.8],
+        [2.9, -4.2],
+        [2.9, 4.2],
+    ];
+    let at = |[u, v]: [f64; 2]| DVec2::from(g([u - 7.3, v - 30.2]));
+    let outline: Vec<[f64; 2]> = corners.iter().map(|&p| at(p).to_array()).collect();
+    kit.body.extrude(&outline, 0.0, 3.1, BUFF, ROOF);
+    kit.solid(&outline);
+    kit.body
+        .extrude(&inset(&outline, -1.0), 3.1, 3.45, CREAM, ROOF);
+    kit.fine
+        .extrude(&inset(&outline, -0.04), 0.0, 0.3, METAL, METAL);
+    let middle = corners.iter().map(|&p| at(p)).sum::<DVec2>() / 5.0;
+    // The faces: two long ones with a machine each, and the back with the
+    // door, each its two corners.
+    for (k, machine) in [(0, true), (1, true), (3, false)] {
+        let (a, b) = (at(corners[k]), at(corners[(k + 1) % 5]));
+        let mut out = (b - a).normalize().perp();
+        if out.dot((a + b) / 2.0 - middle) < 0.0 {
+            out = -out;
+        }
+        let facing = bearing([0.0, 0.0], out.to_array());
+        let on = |ahead: f64| {
+            let p = (a + b) / 2.0 + out * ahead;
+            [p.x, 0.0, p.y]
+        };
+        let f = &mut kit.fine;
+        if !machine {
+            f.doors(on(0.05), facing, [1.0, 2.2], [STEEL, STEEL]);
+            continue;
+        }
+        f.pane(
+            &rect([0.0, 1.25], [1.3, 2.1], 90.0),
+            on(0.01),
+            facing,
+            STEEL,
+        );
+        f.pane(
+            &rect([0.0, 1.6], [0.62, 0.48], 90.0),
+            on(0.02),
+            facing,
+            SCREEN,
+        );
+        f.pane(
+            &rect([0.0, 1.0], [0.6, 0.3], 90.0),
+            on(0.02),
+            facing,
+            KEYPAD,
+        );
+        let [x, _, z] = on(0.02);
+        bold(f, [x, 2.5, z], facing, "ATM", 0.45, INK);
     }
 }
 

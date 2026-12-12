@@ -22,12 +22,18 @@
 
 use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
+use bevy::math::DVec2;
 
 pub const REC_CENTER: Landmark = Landmark {
     name: "Spartan Recreation and Aquatic Center",
     // The middle of the building, in the same map tile as its outline.
     at: (37.334424, -121.879754),
-    replaces: &[Replace::Named("Spartan Recreation and Aquatic Center")],
+    replaces: &[
+        Replace::Named("Spartan Recreation and Aquatic Center"),
+        // The block at the south end of the pool deck, which the map has
+        // without a name.
+        Replace::Containing(37.334464, -121.878843),
+    ],
     bounds: [[-75.0, -1.5, -86.0], [103.0, 17.0, 70.0]],
     build,
 };
@@ -198,34 +204,58 @@ fn chavez(kit: &mut Kit) {
     }
 }
 
-/// The low white block at the paseo end of the pool deck: a coping, a pair
-/// of service doors and louvres toward the paseo.
+/// The low white blocks at the ends of the pool deck: a coping round each,
+/// and service doors and louvres in their faces to the walks: the paseo,
+/// the walk to the Dining Commons and the plaza at Campus Village.
 fn pool_house(kit: &mut Kit) {
-    let north = ACROSS - 90.0;
-    let v = NORTH_END[0][1];
-    let coping = plan(&NORTH_END);
-    kit.fine.extrude(
-        &super::kit::inset(&coping, -0.12),
-        GROUND - 0.3,
-        GROUND,
-        COPING,
-        COPING,
-    );
-    for u in [62.0, 82.0] {
-        let louvre = rect(at(u, v - 0.04), [0.1, 3.0], north);
-        kit.fine.extrude(&louvre, 2.0, 3.4, LOUVRE, LOUVRE);
+    for end in [&NORTH_END, &SOUTH_END] {
+        let coping = super::kit::inset(&plan(end), -0.12);
+        kit.fine
+            .extrude(&coping, GROUND - 0.3, GROUND, COPING, COPING);
+    }
+    let north = NORTH_END[0][1];
+    // The south block's south face leans a little across its length.
+    let ([u0, v0], [u1, v1]) = (SOUTH_END[3], SOUTH_END[2]);
+    let south = |u: f64| [u, v0 + (v1 - v0) * (u - u0) / (u1 - u0)];
+    service(kit, |u| [u, north], ACROSS - 90.0, 72.0, &[62.0, 82.0]);
+    service(kit, south, ALONG, 66.0, &[60.0, 76.0, 84.0]);
+    service(kit, |v| [90.55, v], ACROSS, 37.0, &[]);
+}
+
+/// A pair of service doors under a lamp at `door` m along a face of the
+/// pool deck's blocks, `face` giving the [u, v] of a point along it, that
+/// looks `facing`, and louvres at `louvres` m along it.
+fn service(kit: &mut Kit, face: impl Fn(f64) -> [f64; 2], facing: f64, door: f64, louvres: &[f64]) {
+    let on = |s: f64, out: f64| {
+        let [u, v] = face(s);
+        (DVec2::from(at(u, v)) + dir(facing) * out).to_array()
+    };
+    let f = &mut kit.fine;
+    for &s in louvres {
+        f.extrude(
+            &rect(on(s, 0.04), [0.1, 3.0], facing),
+            2.0,
+            3.4,
+            LOUVRE,
+            LOUVRE,
+        );
     }
     for side in [-0.6, 0.6] {
-        let leaf = rect(at(72.0 + side, v - 0.05), [0.06, 1.1], north);
-        kit.fine.extrude(&leaf, 0.0, 2.4, METAL, METAL);
+        let leaf = rect(on(door + side, 0.05), [0.06, 1.1], facing);
+        f.extrude(&leaf, 0.0, 2.4, METAL, METAL);
     }
-    let frame = rect(at(72.0, v - 0.03), [0.06, 2.6], north);
-    kit.fine.extrude(&frame, 0.0, 2.55, INK, INK);
+    let frame = rect(on(door, 0.03), [0.06, 2.6], facing);
+    f.extrude(&frame, 0.0, 2.55, INK, INK);
     // A lamp over the door.
-    let lamp = rect(at(72.0, v - 0.15), [0.3, 0.45], north);
-    kit.fine.extrude(&lamp, 2.75, 3.0, INK, INK);
-    let glass = rect(at(72.0, v - 0.15), [0.32, 0.36], north);
-    kit.fine.extrude(&glass, 2.68, 2.75, LAMP, LAMP);
+    f.extrude(
+        &rect(on(door, 0.15), [0.3, 0.45], facing),
+        2.75,
+        3.0,
+        INK,
+        INK,
+    );
+    let glass = rect(on(door, 0.15), [0.32, 0.36], facing);
+    f.extrude(&glass, 2.68, 2.75, LAMP, LAMP);
 }
 
 /// The point `u` m toward the pool deck and `v` m along Paseo de César
