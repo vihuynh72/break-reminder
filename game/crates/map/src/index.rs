@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3};
 const MAX_CELLS: i64 = 1 << 20;
 
 /// Item ids bucketed by the cells their bounding boxes touch, on the `(x, z)` plane.
+#[derive(Debug, PartialEq)]
 pub(crate) struct Grid {
     cell: f64,
     origin: DVec2,

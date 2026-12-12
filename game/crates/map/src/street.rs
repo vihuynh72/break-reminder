@@ -557,6 +557,14 @@ pub(crate) struct Paving {
     tiles: HashMap<(i32, i32), (Vec<Piece>, Grid)>,
 }
 
+/// One tile's walks, worked out apart from the paving they join.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TileWalks {
+    id: (i32, i32),
+    pieces: Vec<Piece>,
+    grid: Grid,
+}
+
 /// Farther out from a curb line than a walk reaches, m.
 const BEYOND: f64 = 5.0;
 
@@ -597,11 +605,11 @@ impl Paving {
         }
     }
 
-    /// Builds the walks of tile `(tx, tz)`: the pieces whose middle is in it.
-    pub(crate) fn add(&mut self, graph: &RoadGraph, tx: i32, tz: i32) {
-        let Some((segments, nodes)) = self.reach.get(&(tx, tz)) else {
-            return;
-        };
+    /// The walks of tile `(tx, tz)`: the pieces whose middle is in it, and
+    /// their grid; none where no walk reaches it. Only reads, so a loader
+    /// thread can work it out with its own copy before [`Self::insert`].
+    pub(crate) fn walks(&self, graph: &RoadGraph, tx: i32, tz: i32) -> Option<TileWalks> {
+        let (segments, nodes) = self.reach.get(&(tx, tz))?;
         let pieces: Vec<Piece> = walks(graph, segments, nodes)
             .iter()
             .flat_map(Piece::along)
@@ -625,8 +633,15 @@ impl Paving {
                 (i as u32, lo - WHEEL, hi + WHEEL)
             })
             .collect();
-        self.tiles
-            .insert((tx, tz), (pieces, Grid::new(16.0, &boxes)));
+        Some(TileWalks {
+            id: (tx, tz),
+            pieces,
+            grid: Grid::new(16.0, &boxes),
+        })
+    }
+
+    pub(crate) fn insert(&mut self, walks: TileWalks) {
+        self.tiles.insert(walks.id, (walks.pieces, walks.grid));
     }
 
     pub(crate) fn remove(&mut self, tx: i32, tz: i32) {
@@ -692,6 +707,7 @@ impl Paving {
 }
 
 /// The walk between two cross-sections of a curb line, a four-sided patch.
+#[derive(Debug, PartialEq)]
 struct Piece {
     /// The line's points at the two cross-sections, on the road's base.
     a: DVec3,

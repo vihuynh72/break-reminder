@@ -11,6 +11,43 @@ use glam::{DVec2, DVec3};
 use pitstop_core::ground::{Contact, Ground, Surface};
 use std::{collections::HashMap, sync::Arc};
 
+/// A tile's share of a paved ground: its heights and its walks.
+#[derive(Debug, PartialEq)]
+pub struct TilePart {
+    id: (i32, i32),
+    terrain: HeightGrid,
+    walks: Option<crate::street::TileWalks>,
+}
+
+fn part_of(graph: &RoadGraph, paving: Option<&Paving>, tile: &Tile) -> TilePart {
+    TilePart {
+        id: (tile.tx, tile.tz),
+        terrain: tile.terrain.clone(),
+        walks: paving.and_then(|p| p.walks(graph, tile.tx, tile.tz)),
+    }
+}
+
+/// Works out tiles' parts of a paved ground apart from it, so a tile's
+/// loader thread can, and the ground only files them
+/// ([`MapGround::insert_tile`]).
+pub struct TilePlanner {
+    graph: Arc<RoadGraph>,
+    paving: Paving,
+}
+
+impl TilePlanner {
+    pub fn new(graph: Arc<RoadGraph>) -> TilePlanner {
+        TilePlanner {
+            paving: Paving::new(&graph),
+            graph,
+        }
+    }
+
+    pub fn part(&self, tile: &Tile) -> TilePart {
+        part_of(&self.graph, Some(&self.paving), tile)
+    }
+}
+
 /// Meters past a road edge over which the road surface blends into the terrain.
 pub const SKIRT: f64 = 3.0;
 /// The farthest past a road edge that [`MapGround::road_near`] looks.
@@ -198,10 +235,21 @@ impl MapGround {
     }
 
     pub fn add_tile(&mut self, tile: &Tile) {
-        self.terrain
-            .insert((tile.tx, tile.tz), tile.terrain.clone());
-        if let Some(paving) = &mut self.paving {
-            paving.add(&self.graph, tile.tx, tile.tz);
+        let part = self.tile_part(tile);
+        self.insert_tile(part);
+    }
+
+    /// `tile`'s part of this ground, worked out without changing it.
+    pub fn tile_part(&self, tile: &Tile) -> TilePart {
+        part_of(&self.graph, self.paving.as_ref(), tile)
+    }
+
+    /// Joins a tile's part worked out by [`Self::tile_part`] or a
+    /// [`TilePlanner`], as [`Self::add_tile`] would have.
+    pub fn insert_tile(&mut self, part: TilePart) {
+        self.terrain.insert(part.id, part.terrain);
+        if let (Some(paving), Some(walks)) = (&mut self.paving, part.walks) {
+            paving.insert(walks);
         }
     }
 
@@ -444,6 +492,38 @@ mod tests {
             lights: Vec::new(),
             areas: Vec::new(),
             rails: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_tile_worked_out_apart_joins_the_ground_as_if_added() {
+        let graph = Arc::new(crate::fixtures::shaped_city(3));
+        let planner = TilePlanner::new(graph.clone());
+        let (mut added, mut joined) = (
+            MapGround::paved(graph.clone()),
+            MapGround::paved(graph.clone()),
+        );
+        let ids = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
+        for (tx, tz) in ids {
+            let tile = flat_tile(tx, tz);
+            let part = planner.part(&tile);
+            // The same heights and the same walks, piece for piece.
+            assert_eq!(part, added.tile_part(&tile));
+            added.add_tile(&tile);
+            joined.insert_tile(part);
+        }
+        let walks = |g: &MapGround| ids.map(|(tx, tz)| g.tile_part(&flat_tile(tx, tz)));
+        assert!(walks(&added).iter().any(|p| p.walks.is_some()));
+        // And the same ground under a wheel everywhere on a 2 m grid.
+        for x in (-300..300).step_by(2) {
+            for z in (-300..300).step_by(2) {
+                let (x, z) = (f64::from(x), f64::from(z));
+                assert_eq!(
+                    added.contact(x, z, 0.0),
+                    joined.contact(x, z, 0.0),
+                    "{x},{z}"
+                );
+            }
         }
     }
 
