@@ -18,7 +18,7 @@
 //! 9, and "Historic Santa Clara County Superior Courthouse"), measured
 //! against the bays between the columns, for shape and color only.
 
-use super::kit::{arch, arch_curve, dir, rect, Finish, Kit, Shapes};
+use super::kit::{arch, arch_curve, dir, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 
 pub const OLD_COURTHOUSE: Landmark = Landmark {
@@ -36,8 +36,13 @@ const RENDER: Finish = Finish::Stucco(0xD9AE98);
 const WHITE: Finish = Finish::Paint(0xEEEAE2, 0.7, 0.0);
 /// The granite of the plinth and the steps.
 const GRANITE: Finish = Finish::Paint(0xCFCCC6, 0.85, 0.0);
-/// Windows, dark from outside.
-const GLASS: Finish = Finish::Paint(0x262A2F, 0.3, 0.4);
+/// Windows, dark from outside, onto the courts' offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x262A2F,
+    floor: 6.5,
+    ground: 6.8,
+};
 /// The front door's dark wood.
 const DOOR: Finish = Finish::Paint(0x5A3A26, 0.7, 0.0);
 /// Clay tile.

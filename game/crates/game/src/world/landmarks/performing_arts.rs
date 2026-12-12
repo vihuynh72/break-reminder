@@ -18,7 +18,9 @@
 //! photographs on Wikimedia Commons (category "San Jose Center for the
 //! Performing Arts"), for shape and color only.
 
-use super::kit::{arc, arch_curve, band, circle, dir, rect, stations, Dome, Finish, Kit, Shapes};
+use super::kit::{
+    arc, arch_curve, band, circle, dir, rect, stations, Dome, Finish, Kit, Room, Shapes,
+};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 use std::f64::consts::TAU;
@@ -37,7 +39,13 @@ const CONCRETE: Finish = Finish::Paint(0xD4C6A4, 0.9, 0.0);
 /// The hall's low cone of a roof.
 const ROOF: Finish = Finish::Paint(0xA8A7A2, 0.9, 0.0);
 const DECK: Finish = Finish::Deck(0);
-const GLASS: Finish = Finish::Paint(0x283236, 0.1, 0.85);
+/// The lobby drum's glass and the arcade's, onto the lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x283236,
+    floor: 6.0,
+    ground: 4.3,
+};
 /// Gold anodized aluminium: the lobby's columns and circles.
 const GOLD: Finish = Finish::Paint(0xB8914E, 0.35, 0.8);
 const GLOBE: Finish = Finish::Paint(0xF2EFE6, 0.3, 0.0);
