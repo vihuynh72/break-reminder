@@ -27,12 +27,35 @@ const DOORS: &[((f64, f64), [f64; 2], [f64; 2])] = &[
 ];
 /// Hollows in the survey's ground on the grounds that nothing drawn there
 /// explains, so the paving laid over them would sag into a pit: each a box
-/// in world meters, [x0, z0, x1, z1], raised to the ground's height at a
-/// point on the open paving beside it.
-const HOLLOWS: &[([f64; 4], [f64; 2])] = &[
+/// in world meters, [x0, z0, x1, z1], raised to the height of the open
+/// ground round it as the survey reads it, m. Stored rather than read from
+/// a tile, so a hollow on a tile's edge is raised alike in both.
+/// `hollows.py` in the lane's tools finds them.
+const HOLLOWS: &[([f64; 4], f64)] = &[
     // The sunken court between the Student Union's Kump building and its
     // east wing, 4 m deep, opening onto the 9th Street plaza.
-    ([872.0, -224.0, 904.0, -194.0], [888.0, -230.0]),
+    ([872.0, -224.0, 904.0, -194.0], 26.0),
+    // On the paving east of 9th Street by San Fernando Street, 1.9 m and
+    // 1.7 m deep.
+    ([990.0, -254.0, 1022.0, -206.0], 26.65),
+    ([958.0, -250.0, 986.0, -210.0], 26.48),
+    // On the plaza east of 9th Street north of the Student Union, 1.6 m.
+    ([950.0, -202.0, 1002.0, -138.0], 26.32),
+    // On the paving west of 10th Street, 2.4 m and 2.5 m.
+    ([1022.0, -138.0, 1062.0, -118.0], 26.53),
+    ([1002.0, -110.0, 1042.0, -86.0], 26.81),
+    // South of the Event Center, 1.2 m.
+    ([1010.0, 118.0, 1046.0, 142.0], 26.98),
+    // By Duncan Hall, 1.0 m and 1.5 m.
+    ([630.0, 190.0, 662.0, 230.0], 27.14),
+    ([630.0, 246.0, 654.0, 258.0], 27.51),
+    // Their rims, low beside the ground raised, found by filling again.
+    ([970.0, -210.0, 986.0, -202.0], 26.32),
+    ([1022.0, -118.0, 1058.0, -106.0], 26.53),
+    ([1122.0, -18.0, 1134.0, -2.0], 26.72),
+    ([1058.0, 102.0, 1082.0, 114.0], 26.95),
+    ([598.0, 206.0, 610.0, 222.0], 26.93),
+    ([646.0, 234.0, 666.0, 250.0], 27.91),
 ];
 /// Ground this far from a door, or from a walk's back, takes its height;
 /// it blends back to the map's over the next `BLEND` m.
@@ -44,16 +67,8 @@ const BLEND: f64 = 5.0;
 /// off it, and level with the sill before each garage door.
 pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
     let corner = super::corner((tile.tx, tile.tz));
-    for &([x0, z0, x1, z1], [x, z]) in HOLLOWS {
-        if pitstop_map::tile::tile_of(x, z) != (tile.tx, tile.tz) {
-            continue;
-        }
-        let ground = tile.terrain.sample(x - corner.x, z - corner.z);
-        let weight = |p: DVec2| {
-            let out = (x0 - p.x).max(p.x - x1).max(z0 - p.y).max(p.y - z1);
-            (1.0 - out / BLEND).clamp(0.0, 1.0)
-        };
-        level(tile, ground, weight, true);
+    for &(hollow, ground) in HOLLOWS {
+        level(tile, ground, |p| filled(hollow, p), true);
     }
     for d in &graph.driveways {
         let (a, b) = (DVec2::new(d.from.x, d.from.z), DVec2::new(d.to.x, d.to.z));
@@ -84,6 +99,13 @@ pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
         };
         level(tile, sill, weight, false);
     }
+}
+
+/// How much of the way to its level the ground at `p` is raised in the
+/// hollow `[x0, z0, x1, z1]`: all of it inside, less over `BLEND` m out.
+fn filled([x0, z0, x1, z1]: [f64; 4], p: DVec2) -> f64 {
+    let out = (x0 - p.x).max(p.x - x1).max(z0 - p.y).max(p.y - z1);
+    (1.0 - out / BLEND).clamp(0.0, 1.0)
 }
 
 /// Moves `tile`'s terrain samples toward `height` by `weight` of the way,
@@ -481,36 +503,136 @@ mod tests {
             .all(|&(_, _, h, was)| h == was));
     }
 
+    /// On the map at `PITSTOP_PACK`, no open ground on the main campus's
+    /// grounds (outside the walls drawn, and away from the mapped service
+    /// drives, whose ramps down to loading docks keep their hollows) lies
+    /// in a hollow of 100 m² or more, 0.5 m below the open ground within
+    /// 8 m of it.
     #[test]
-    fn a_hollow_is_filled_level_with_the_paving_beside_it() {
-        for &([x0, z0, x1, z1], [x, z]) in HOLLOWS {
-            // Whole in one tile, with its blend, so tiles meet.
-            let home = pitstop_map::tile::tile_of(x, z);
-            for (cx, cz) in [(x0, z0), (x1, z1)] {
-                for d in [-BLEND, BLEND] {
-                    assert_eq!(pitstop_map::tile::tile_of(cx + d, cz + d), home);
+    #[ignore = "needs the downtown pack"]
+    fn no_hollow_is_left_in_the_open_grounds() {
+        // How far past a drive's edge its ramp's hollow reaches, m.
+        const DRIVE: f64 = 6.0;
+        use super::super::plan::{Cover, Stroke};
+        use crate::world::WorldSource;
+        use pitstop_map::tile::inside;
+        use std::collections::{HashMap, HashSet};
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = super::super::Grounds::new(pack);
+        let plan = &super::super::PRECINCTS[0];
+        let ring = vec![plan.outline.iter().map(|&p| point(p)).collect::<Vec<_>>()];
+        let drive = |c: Cover| matches!(c, Cover::Asphalt | Cover::Lot);
+        let near_drive = |p: DVec2| {
+            let lines = plan
+                .lines
+                .iter()
+                .filter(|l| l.stroke == Stroke::Path && drive(l.cover));
+            let on_line = lines.into_iter().any(|l| {
+                l.path.windows(2).any(|w| {
+                    let (a, d) = (point(w[0]), point(w[1]) - point(w[0]));
+                    let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    p.distance(a + d * t) < f64::from(l.width) / 2.0 + DRIVE
+                })
+            });
+            on_line
+                || plan.areas.iter().any(|a| {
+                    drive(a.cover) && inside(&[a.outline.iter().map(|&q| point(q)).collect()], p)
+                })
+        };
+        let (lo, hi) = super::super::bounds(ring[0].iter().copied());
+        let ((x0, z0), (x1, z1)) = (
+            pitstop_map::tile::tile_of(lo.x, lo.y),
+            pitstop_map::tile::tile_of(hi.x, hi.y),
+        );
+        let tiles: Vec<Tile> = (x0..=x1)
+            .flat_map(|x| (z0..=z1).map(move |z| (x, z)))
+            .filter_map(|(tx, tz)| grounds.tile(tx, tz))
+            .collect();
+        // A building on a tile's edge is one tile's: read every tile's walls.
+        let walls: Vec<Vec<DVec2>> = tiles
+            .iter()
+            .flat_map(|tile| crate::world::landmarks::solids(tile).0)
+            .collect();
+        let mut open: HashMap<[i64; 2], f64> = HashMap::new();
+        for tile in &tiles {
+            for (p, h) in samples(tile) {
+                let walled = walls.iter().any(|w| inside(std::slice::from_ref(w), p));
+                if inside(&ring, p) && !walled && !near_drive(p) {
+                    open.insert([p.x.round() as i64, p.y.round() as i64], h);
                 }
             }
-            let reference = DVec2::new(x, z);
-            let mut tile = tile_at(reference);
-            let corner = super::super::corner((tile.tx, tile.tz));
-            let ground = tile.terrain.sample(x - corner.x, z - corner.z);
-            shape(&mut tile, &RoadGraph::default());
-            let after = samples(&tile);
+        }
+        let low: HashSet<[i64; 2]> = open
+            .iter()
+            .filter(|&(k, &h)| {
+                let mut round: Vec<f64> = (-2..=2)
+                    .flat_map(|i| (-2..=2).map(move |j| [k[0] + 4 * i, k[1] + 4 * j]))
+                    .filter_map(|q| open.get(&q).copied())
+                    .collect();
+                round.sort_by(f64::total_cmp);
+                round.len() > 5 && h < round[round.len() * 7 / 10] - 0.5
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        // Hollows: low samples joined side by side; 100 m² is 7 of them.
+        let (mut seen, mut hollows) = (HashSet::new(), Vec::new());
+        for &start in &low {
+            if !seen.insert(start) {
+                continue;
+            }
+            let (mut todo, mut size) = (vec![start], 0);
+            while let Some(k) = todo.pop() {
+                size += 1;
+                for q in [[4, 0], [-4, 0], [0, 4], [0, -4]].map(|d| [k[0] + d[0], k[1] + d[1]]) {
+                    if low.contains(&q) && seen.insert(q) {
+                        todo.push(q);
+                    }
+                }
+            }
+            if size >= 7 {
+                hollows.push((start, size));
+            }
+        }
+        assert!(hollows.is_empty(), "{hollows:?}");
+    }
+
+    #[test]
+    fn a_hollow_is_filled_level_and_alike_in_every_tile_it_reaches() {
+        use pitstop_map::tile::{tile_of, TILE_SIZE};
+        use std::collections::{BTreeSet, HashMap};
+        for &([x0, z0, x1, z1], ground) in HOLLOWS {
+            let reach = [x0 - BLEND, z0 - BLEND, x1 + BLEND, z1 + BLEND];
+            let tiles: BTreeSet<_> = [(0, 1), (2, 1), (0, 3), (2, 3)]
+                .map(|(i, j)| tile_of(reach[i], reach[j]))
+                .into_iter()
+                .collect();
             let inside = |p: DVec2| (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.y);
-            let filled: Vec<_> = after.iter().filter(|(p, _)| inside(*p)).collect();
-            assert!(!filled.is_empty());
-            // Never lowered: the sloping test ground lies above it in part.
-            let before = samples(&tile_at(reference));
-            for (&(p, h), &(_, was)) in after.iter().zip(&before) {
-                assert!(h >= was - 1e-4, "{p}");
-                if inside(p) {
-                    assert!(
-                        (h - ground.max(was)).abs() < 1e-4,
-                        "{p}: {h} {ground} {was}"
-                    );
+            let filled_by = |p: DVec2| filled([x0, z0, x1, z1], p) > 0.0;
+            let mut heights: HashMap<[i64; 2], f64> = HashMap::new();
+            let mut filled = 0;
+            for (tx, tz) in tiles {
+                let at = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE + 1.0;
+                let mut tile = tile_at(at);
+                shape(&mut tile, &RoadGraph::default());
+                for (&(p, h), &(_, was)) in samples(&tile).iter().zip(&samples(&tile_at(at))) {
+                    // Raised, never lowered, to its level inside.
+                    if filled_by(p) {
+                        assert!(h >= was - 1e-4, "{p}");
+                    }
+                    if inside(p) {
+                        // At least its level; another hollow may overlap it.
+                        assert!(h >= ground.max(was) - 1e-4, "{p}: {h} {ground}");
+                        filled += 1;
+                    }
+                    // A sample two tiles share is as high in both.
+                    let key = [p.x.round() as i64, p.y.round() as i64];
+                    if let Some(&other) = heights.get(&key) {
+                        assert!((other - h).abs() < 1e-4, "{p}: {other} and {h}");
+                    }
+                    heights.insert(key, h);
                 }
             }
+            assert!(filled > 0);
         }
     }
 
