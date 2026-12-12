@@ -90,6 +90,7 @@
 //!   not at the lowest corner.
 //! - The kit's point is `kit.origin()`; never read it back from the meshes.
 
+mod administration;
 mod arena;
 mod bank_of_italy;
 mod business_tower;
@@ -104,6 +105,7 @@ mod clark_hall;
 mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
+mod dwight_bentel;
 mod hotel_de_anza;
 mod joe_west_hall;
 mod king_library;
@@ -186,6 +188,8 @@ const LANDMARKS: &[Landmark] = &[
     washburn_hall::WASHBURN_HALL,
     central_classroom::CENTRAL_CLASSROOM,
     wellness_center::WELLNESS_CENTER,
+    dwight_bentel::DWIGHT_BENTEL,
+    administration::ADMINISTRATION,
 ];
 
 pub struct Landmark {
