@@ -4,6 +4,7 @@
 //! simulation, with a working cockpit, lamps and mirrors.
 
 mod cockpit;
+mod glass;
 pub mod lights;
 pub mod mirrors;
 mod model;

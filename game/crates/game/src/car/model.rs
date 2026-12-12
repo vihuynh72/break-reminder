@@ -4,7 +4,7 @@
 //! suspension holds them, steered and turning. It is built again when the
 //! player chooses another car or paint.
 
-use super::{cockpit, lights, mirrors, paint, Player};
+use super::{cockpit, glass, lights, mirrors, paint, Player};
 use crate::origin::WorldPos;
 use bevy::{math::DVec3, prelude::*, world_serialization::WorldInstanceReady};
 use pitstop_vehicle::CarSpec;
@@ -81,6 +81,7 @@ pub fn build(
         .observe(cockpit::tag)
         .observe(lights::tag)
         .observe(paint::tag)
+        .observe(glass::tag)
         .observe(mirrors::fit);
 }
 
