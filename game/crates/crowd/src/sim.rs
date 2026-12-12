@@ -15,6 +15,11 @@ const NOTICE: f64 = 9.0;
 /// How far people keep from strangers, m, and from friends.
 const ROOM: f64 = 0.75;
 const FRIENDS: f64 = 0.55;
+/// Within this share of the radius people are in sight of the car: nobody
+/// comes or goes there but at a door.
+pub(crate) const SIGHT: f64 = 0.6;
+/// Seconds each in a group speaks before another does.
+const TURN: f64 = 4.0;
 /// Seconds to take up a new pace or direction.
 const EASE: f64 = 0.35;
 /// Nobody comes out of a door nearer the car than this, m.
@@ -109,6 +114,8 @@ pub struct Person {
     pub(crate) seat: Option<usize>,
     /// The way they step when it is a toss-up: 1 right, -1 left.
     pub(crate) side: f64,
+    /// Walking off along a street's walk: from where, and which way.
+    pub(crate) away: Option<(DVec2, DVec2)>,
     pub(crate) done: bool,
 }
 
@@ -196,6 +203,35 @@ impl Crowd {
         for i in due {
             self.depart(i);
         }
+        self.see_off(car.pos);
+    }
+
+    /// Someone at a street in sight of the car goes on along its walk until
+    /// out of sight, rather than vanishing there; at a door they go in.
+    fn see_off(&mut self, car: DVec2) {
+        let sight = SIGHT * self.cfg.radius;
+        for p in self.people.iter_mut().filter(|p| p.leader.is_none()) {
+            if let Some((from, along)) = p.away {
+                p.done = p.pos.distance(car) > sight || (p.pos - from).dot(along) > 2.0 * sight;
+                continue;
+            }
+            let (Some(&end), Some(&before)) = (p.route.last(), p.route.iter().rev().nth(1)) else {
+                continue;
+            };
+            let at = self.net.nodes[end as usize];
+            let Some(along) = self.net.streets[end as usize] else {
+                continue;
+            };
+            if p.done && at.distance(car) < sight {
+                let out = (at - self.net.nodes[before as usize]).normalize_or_zero();
+                let along = if (at - car).dot(along) < 0.0 {
+                    -along
+                } else {
+                    along
+                };
+                (p.away, p.done) = (Some((at + out * 2.5, along)), false);
+            }
+        }
     }
 
     fn find(&self, id: u32) -> Option<usize> {
@@ -239,6 +275,9 @@ impl Crowd {
     /// The point a walker aims for: `LOOK` meters on along the route, at
     /// their place across the way.
     pub(crate) fn aim(&self, p: &Person) -> DVec2 {
+        if let Some((from, along)) = p.away {
+            return from + along * ((p.pos - from).dot(along).max(0.0) + LOOK);
+        }
         let Some(&n) = p.route.get(p.next) else {
             return p.pos;
         };
@@ -265,7 +304,8 @@ impl Crowd {
     fn decide(&self, i: usize, car: &Car) -> Plan {
         let p = &self.people[i];
         let zone = Zone::of(car);
-        let look = (zone.gap(p.pos) < NOTICE).then_some(car.pos);
+        let near = (zone.gap(p.pos) < NOTICE).then_some(car.pos);
+        let look = near.or_else(|| self.speaker(i));
         let mut face = None;
         let mut want = match p.doing {
             Doing::Sit(_) => {
@@ -314,6 +354,27 @@ impl Crowd {
             face,
             look,
         }
+    }
+
+    /// Where someone standing with friends looks: at whoever is speaking,
+    /// or, speaking, at one of the others.
+    fn speaker(&self, i: usize) -> Option<DVec2> {
+        let p = &self.people[i];
+        if p.doing != Doing::Stand {
+            return None;
+        }
+        let group = p.leader.unwrap_or(p.id);
+        let first = self.find(group)?;
+        let n = self.people[first..]
+            .iter()
+            .take_while(|q| q.id == group || q.leader == Some(group))
+            .count();
+        let turn = (self.t / TURN) as usize + group as usize;
+        let mut k = first + turn % n;
+        if k == i {
+            k = first + (turn + 1) % n;
+        }
+        (k != i).then(|| self.people[k].pos)
     }
 
     /// A push away from anyone too near, and aside from anyone coming the

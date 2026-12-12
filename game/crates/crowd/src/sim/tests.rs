@@ -1,5 +1,6 @@
 use super::*;
 use crate::net::Way;
+use crate::sim::SIGHT;
 use crate::zone::Zone;
 
 /// Two crossing malls, with a quiet path either side of the east-west one
@@ -10,6 +11,12 @@ fn campus() -> Walkways {
         width,
         busy,
     };
+    let edge = [
+        (-200.0, -200.0),
+        (200.0, -200.0),
+        (200.0, 200.0),
+        (-200.0, 200.0),
+    ];
     Walkways::new(&[
         way(&[(-200.0, 0.0), (200.0, 0.0)], 6.0, 1.0),
         way(&[(0.0, -200.0), (0.0, 200.0)], 6.0, 1.0),
@@ -20,6 +27,7 @@ fn campus() -> Walkways {
         way(&[(50.0, 40.0), (50.0, 50.0)], 2.4, 0.25),
         way(&[(-50.0, -40.0), (-50.0, -50.0)], 2.4, 0.25),
     ])
+    .with_streets(&edge.map(|(x, z)| DVec2::new(x, z)))
 }
 
 /// A car facing east at `x` on the east-west mall, at `speed`.
@@ -114,16 +122,28 @@ fn people_step_aside_and_wait_for_a_car_then_walk_on() {
 }
 
 #[test]
-fn people_come_out_of_doors_or_from_out_of_sight_and_go_in_at_the_ends() {
+fn people_come_and_go_only_at_doors_or_out_of_sight() {
     let mut c = crowd(Vec::new());
     let dt = 1.0 / 60.0;
-    // Near the east ends of the ways.
+    // Near the east ends of the ways, where they meet a street.
     let at = car(150.0, 0.0);
+    let sight = SIGHT * 160.0;
     c.step(dt, &at);
     let first = c.next_id;
     let mut seen: Vec<u32> = c.people().iter().map(|p| p.id).collect();
-    let mut gone = 0;
-    for _ in 0..7200 {
+    let (mut gone, mut walked_on) = (0, 0);
+    // How far `p` is from the nearest door, the ends not on a street.
+    let door = |c: &Crowd, p: DVec2| {
+        let doors = c
+            .net
+            .ends
+            .iter()
+            .filter(|&&n| c.net.streets[n as usize].is_none());
+        doors
+            .map(|&n| c.net.nodes[n as usize].distance(p))
+            .fold(f64::MAX, f64::min)
+    };
+    for _ in 0..10800 {
         let before: Vec<(u32, DVec2)> = c.people().iter().map(|p| (p.id, p.pos)).collect();
         c.step(dt, &at);
         let new: Vec<&Person> = c
@@ -134,37 +154,34 @@ fn people_come_out_of_doors_or_from_out_of_sight_and_go_in_at_the_ends() {
         for p in new {
             seen.push(p.id);
             let d = p.pos.distance(at.pos);
-            let door = c
-                .net
-                .ends
-                .iter()
-                .any(|&n| c.net.nodes[n as usize].distance(p.pos) < 1.0);
             let friend = p.leader.is_some();
             assert!(d >= DOOR - 1.0, "{} appeared {d} m from the car", p.id);
             assert!(
-                door || friend || d > 0.75 * 160.0 - 5.0,
-                "{} at {:?}",
+                door(&c, p.pos) < 1.0 || friend || d > sight,
+                "{} appeared at {:?}",
                 p.id,
                 p.pos
             );
         }
         for (id, pos) in before {
-            if c.find(id).is_none() && pos.distance(at.pos) < 140.0 {
-                gone += 1;
-                let end = c
-                    .net
-                    .ends
-                    .iter()
-                    .map(|&n| c.net.nodes[n as usize].distance(pos));
-                assert!(
-                    end.fold(f64::MAX, f64::min) < 6.0,
-                    "{id} vanished at {pos:?}"
-                );
+            let d = pos.distance(at.pos);
+            if c.find(id).is_some() || d > 140.0 {
+                continue;
+            }
+            gone += 1;
+            assert!(
+                door(&c, pos) < 6.0 || d > sight - 2.0,
+                "{id} vanished {d} m off at {pos}"
+            );
+            // Off the ways, along the street beyond the ends.
+            if pos.x > 201.0 {
+                walked_on += 1;
             }
         }
     }
     let came = seen.iter().filter(|&&id| id >= first).count();
-    assert!(came > 10 && gone > 5, "{came} came, {gone} went");
+    assert!(came > 10 && gone > 3, "{came} came, {gone} went");
+    assert!(walked_on > 0, "nobody went on along the street");
 }
 
 #[test]
@@ -203,4 +220,38 @@ fn people_sit_and_later_walk_off() {
         .filter(|p| matches!(p.doing, Doing::Sit(_)))
         .count();
     assert_eq!(taken, sitting);
+}
+
+#[test]
+fn friends_stand_in_a_ring_facing_in_and_look_at_whoever_speaks() {
+    let mut c = crowd(Vec::new());
+    for _ in 0..120 {
+        c.step(1.0 / 60.0, &car(0.0, 0.0));
+    }
+    let mut rings = 0;
+    let leads = c
+        .people()
+        .iter()
+        .filter(|p| p.doing == Doing::Stand && p.leader.is_none());
+    for lead in leads {
+        let group: Vec<&Person> = c
+            .people()
+            .iter()
+            .filter(|p| p.id == lead.id || p.leader == Some(lead.id))
+            .collect();
+        let middle = group.iter().map(|p| p.pos).sum::<DVec2>() / group.len() as f64;
+        for p in &group {
+            let reach = p.pos.distance(middle);
+            assert!((0.3..1.2).contains(&reach), "{} stands {reach} m out", p.id);
+            let ahead = DVec2::new(-p.yaw.sin(), -p.yaw.cos());
+            let toward = (middle - p.pos).normalize();
+            assert!(ahead.dot(toward) > 0.8, "{} faces away", p.id);
+            let look = p.look.expect("looks at someone");
+            assert!(group
+                .iter()
+                .any(|q| q.id != p.id && q.pos.distance(look) < 0.5));
+        }
+        rings += usize::from(group.len() >= 3);
+    }
+    assert!(rings > 0, "no group of three or more");
 }

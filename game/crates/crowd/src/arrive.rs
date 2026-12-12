@@ -1,7 +1,7 @@
 //! Where people appear and leave: walkers on their way out of a door or
 //! in from out of sight, friends standing talking, and people on seats.
 
-use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR};
+use crate::sim::{frame, middle, yaw_of, Crowd, Doing, Person, DOOR, SIGHT};
 use crate::zone::Zone;
 use crate::Car;
 use glam::DVec2;
@@ -59,6 +59,7 @@ impl Crowd {
             until: f64::INFINITY,
             seat: None,
             side: if r.bool() { 1.0 } else { -1.0 },
+            away: None,
             done: false,
         }
     }
@@ -126,14 +127,19 @@ impl Crowd {
         if Zone::of(car).gap(middle) < 3.0 {
             return;
         }
+        // A loose ring, each turned roughly to its middle, as people stand
+        // to talk.
         let n = 2 + self.rng.usize(0..3);
-        let (turn, round) = (self.rng.f64() * TAU, if n == 2 { 0.45 } else { 0.6 });
+        let (turn, round) = (self.rng.f64() * TAU, 0.35 + 0.12 * n as f64);
         let until = self.t + 30.0 + 90.0 * self.rng.f64();
         let mut lead = None;
         for k in 0..n {
-            let angle = turn + TAU * k as f64 / n as f64;
+            let r = &mut self.rng;
+            let angle = turn + TAU * k as f64 / n as f64 + 0.5 * (r.f64() - 0.5);
             let out = DVec2::new(angle.cos(), angle.sin());
-            let mut p = self.person(middle + out * round, yaw_of(-out), Doing::Stand);
+            let at = middle + out * round * (0.9 + 0.2 * r.f64());
+            let face = yaw_of(-out) + 0.4 * (r.f64() - 0.5);
+            let mut p = self.person(at, face, Doing::Stand);
             (p.leader, p.until) = (lead, until);
             lead = lead.or(Some(p.id));
             self.people.push(p);
@@ -206,7 +212,11 @@ impl Crowd {
             let d = self.net.nodes[n as usize].distance(c);
             let (l, _) = self.net.next[n as usize][0];
             let link = &self.net.links[l as usize];
-            (d >= DOOR && d < self.cfg.radius).then_some(((n, link.width), link.busy + 0.15))
+            // Out of a door in sight of the car, but in from a street only
+            // out of it.
+            let street = self.net.streets[n as usize].is_some();
+            let seen = d < DOOR || (street && d < SIGHT * self.cfg.radius);
+            (!seen && d < self.cfg.radius).then_some(((n, link.width), link.busy + 0.15))
         });
         let (n, width) = pick(&mut self.rng, ends)?;
         Some((self.net.nodes[n as usize], n, width))

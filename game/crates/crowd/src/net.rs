@@ -36,6 +36,9 @@ pub struct Walkways {
     pub(crate) next: Vec<Vec<(u32, u32)>>,
     /// The dead ends: doors, gates, and where the paths meet the streets.
     pub(crate) ends: Vec<u32>,
+    /// For each end where a path meets a street, the way along the street's
+    /// walk there.
+    pub(crate) streets: Vec<Option<DVec2>>,
 }
 
 impl Walkways {
@@ -67,6 +70,7 @@ impl Walkways {
             links: Vec::new(),
             next: Vec::new(),
             ends: Vec::new(),
+            streets: Vec::new(),
         };
         let mut grid = HashMap::new();
         let mut seen = HashMap::new();
@@ -106,7 +110,20 @@ impl Walkways {
         net.ends = (0..net.nodes.len() as u32)
             .filter(|&n| net.next[n as usize].len() == 1)
             .collect();
+        net.streets = vec![None; net.nodes.len()];
         net
+    }
+
+    /// Takes the ends on `edge`, the outline of the grounds, as where the
+    /// ways meet the streets, whose walks run along it.
+    pub fn with_streets(mut self, edge: &[DVec2]) -> Self {
+        for &n in &self.ends {
+            let p = self.nodes[n as usize];
+            let sides = (0..edge.len()).map(|k| (edge[k], edge[(k + 1) % edge.len()]));
+            let near = sides.filter(|&(a, b)| touch(p, a, b).is_some());
+            self.streets[n as usize] = near.map(|(a, b)| (b - a).normalize()).next();
+        }
+        self
     }
 
     /// The node at `p`, made if there is none within `SNAP`.
@@ -222,12 +239,22 @@ mod tests {
             way(&[(-10.0, 0.0), (10.0, 0.0)], 1.0),
             way(&[(0.0, -10.0), (0.0, 10.0)], 1.0),
             way(&[(6.0, 0.2), (6.0, 8.0)], 0.3),
-        ]);
+        ])
+        .with_streets(
+            &[(-10.0, -12.0), (10.0, -12.0), (10.0, 12.0), (-10.0, 12.0)]
+                .map(|(x, z)| DVec2::new(x, z)),
+        );
         assert_eq!(net.nodes.len(), 7, "{:?}", net.nodes);
         assert_eq!(net.links.len(), 6);
         let middle = net.nearest(DVec2::ZERO).unwrap();
         assert_eq!(net.next[middle as usize].len(), 4);
         assert_eq!(net.ends.len(), 5);
+        // The ends of the cross on the outline meet the streets; the other
+        // two are doors.
+        let street = |x, z| net.streets[net.nearest(DVec2::new(x, z)).unwrap() as usize];
+        assert_eq!(street(10.0, 0.0), Some(DVec2::new(0.0, 1.0)));
+        assert_eq!(street(-10.0, 0.0), Some(DVec2::new(0.0, -1.0)));
+        assert!(street(0.0, 10.0).is_none() && street(6.0, 8.0).is_none());
         // From the end of the short path to the far west end, through both joins.
         let from = net.nearest(DVec2::new(6.0, 8.0)).unwrap();
         let to = net.nearest(DVec2::new(-10.0, 0.0)).unwrap();
