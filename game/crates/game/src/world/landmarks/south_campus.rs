@@ -9,18 +9,24 @@
 //!   locker rooms: two flat-roofed storeys of beige stucco either side of a
 //!   hall under a blue metal gable, a porch under a blue hipped roof toward
 //!   Seventh Street and the Hall of Champions' glass entrance under a blue
-//!   steel canopy toward the stadium.
+//!   steel canopy toward the stadium;
+//! - the Simpkins Athletic Building (1997), the athletics department's
+//!   offices at Seventh Street and Alma Avenue: one tall storey of beige
+//!   stucco under a blue coping, its face stepping back along Seventh
+//!   Street, glass entrances under blue canopies;
+//! - the East Fieldhouse, a long, low block of painted masonry between
+//!   Tenth Street and the softball field.
 //!
 //! Sources: the outlines and heights are the county's, as the pack has them
-//! (OpenStreetMap ways 32828201 and 32828228 give the names; ©
-//! OpenStreetMap contributors, ODbL). The roofs, their colors and the
-//! parts' extents are from USGS aerial imagery (NAIP, public domain) and
-//! the photograph "Aerial view of the southern half of Spartan Keyes" on
-//! Wikimedia Commons. The university's athletics pages give the dates and
-//! uses, and their photographs the training center's high-windowed hall,
-//! the 2020 glass doors onto the turf and the Hall of Champions' entrance,
-//! for shape and color only. Where no photograph shows a face, it is drawn
-//! as its neighbours are.
+//! (OpenStreetMap ways 32828201, 32828228, 32828237 and 32828249 give the
+//! names; © OpenStreetMap contributors, ODbL). The roofs, their colors and
+//! the parts' extents are from USGS aerial imagery (NAIP, public domain)
+//! and the photograph "Aerial view of the southern half of Spartan Keyes"
+//! on Wikimedia Commons. The university's athletics pages give the dates
+//! and uses, and their photographs the training center's high-windowed
+//! hall, the 2020 glass doors onto the turf and the Hall of Champions'
+//! entrance, for shape and color only. Where no photograph shows a face,
+//! it is drawn as its neighbours are.
 
 use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::trim::{bands, curtain};
@@ -42,6 +48,22 @@ pub const STADIUM_CENTER: Landmark = Landmark {
     replaces: &[Replace::Named("Simpkins Stadium Center")],
     bounds: [[-28.0, -1.5, -36.0], [45.0, 12.0, 33.0]],
     build: stadium_center,
+};
+
+pub const ATHLETIC_BUILDING: Landmark = Landmark {
+    name: "Simpkins Athletic Building",
+    at: (37.3186018, -121.8694427),
+    replaces: &[Replace::Named("Simpkins Athletic Building")],
+    bounds: [[-43.0, -1.5, -23.0], [40.0, 9.0, 38.0]],
+    build: athletic_building,
+};
+
+pub const EAST_FIELDHOUSE: Landmark = Landmark {
+    name: "East Fieldhouse",
+    at: (37.3226712, -121.8672202),
+    replaces: &[Replace::Named("East Fieldhouse")],
+    bounds: [[-20.0, -1.5, -26.0], [38.0, 7.0, 51.0]],
+    build: east_fieldhouse,
 };
 
 /// Split-face block in a warm tan, its base course darker.
@@ -107,6 +129,16 @@ const LOBBY: Finish = Finish::Glass {
     floor: 3.7,
     ground: 4.1,
 };
+/// Painted block, smoother and paler than the split-face.
+const PAINTED_BLOCK: Finish = Finish::Panels {
+    rgb: 0xC9BFAE,
+    size: [0.4, 0.2],
+    joint: 0.01,
+    tone: 0.1,
+};
+/// The athletic building's warmer beige stucco.
+const ADMIN_STUCCO: Finish = Finish::Stucco(0xB9AB94);
+const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
 
 /// A building's own frame, square to its walls: `a` m along the bearing it
 /// holds and `b` m along the bearing a quarter turn right of it, from its
@@ -596,4 +628,212 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         posts.push([edge[0], edge[2]]);
     }
     kit.posts(&posts, 0.35);
+}
+
+/// The Simpkins Athletic Building: one tall storey of beige stucco over a
+/// concrete base under a blue coping, its face stepping back along Seventh
+/// Street, offices' windows along Seventh Street and Alma Avenue, a glass
+/// entrance under a blue canopy toward the stadium across Seventh Street, a
+/// second toward the car park, and a lower wing to the west.
+fn athletic_building(kit: &mut Kit) {
+    const TOP: f64 = 6.8;
+    let f = Frame(73.8);
+    let outline: Vec<[f64; 2]> = [
+        [0.1, -9.6],
+        [0.1, -14.3],
+        [21.3, -14.3],
+        [21.3, -9.1],
+        [25.6, -9.1],
+        [25.6, 9.8],
+        [29.9, 9.8],
+        [29.9, 27.3],
+        [-29.6, 27.3],
+        [-29.6, -5.7],
+        [-7.7, -5.7],
+        [-7.7, -9.6],
+    ]
+    .iter()
+    .map(|&[a, b]| f.p(a, b))
+    .collect();
+    let wing = f.block([-39.8, -29.6], [-5.7, 1.6]);
+    kit.solid(&outline);
+    kit.solid(&wing);
+    let b = &mut kit.body;
+    for (walls, top) in [(&outline, TOP), (&wing, 4.4)] {
+        b.extrude(walls, 0.0, top, ADMIN_STUCCO, DECK);
+        b.extrude(&inset(walls, -0.04), 0.0, 0.8, CONCRETE, CONCRETE);
+        bands(b, walls, [top - 0.4, top], 0.3, -0.15, BLUE);
+        // A reveal at the head of the windows.
+        bands(b, walls, [3.5, 3.65], 0.1, -0.05, CONCRETE);
+    }
+    for (a, bb) in [
+        (-20.0, 5.0),
+        (-8.0, 15.0),
+        (4.0, 2.0),
+        (12.0, 18.0),
+        (16.0, -8.0),
+    ] {
+        b.extrude(
+            &f.block([a, a + 2.6], [bb, bb + 3.6]),
+            TOP,
+            TOP + 1.3,
+            STEEL,
+            STEEL,
+        );
+    }
+    let s = &mut kit.fine;
+    let row = [1.1, 3.0];
+    // Along Alma Avenue, and along Seventh Street.
+    for k in 0..12 {
+        let a = -27.0 + 4.9 * f64::from(k);
+        window(
+            s,
+            f,
+            [a, 27.3],
+            f.face(1),
+            2.4,
+            row,
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    for bb in [13.0, 17.4, 21.8, 25.6] {
+        window(
+            s,
+            f,
+            [29.9, bb],
+            f.face(0),
+            2.4,
+            row,
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    for bb in [-6.0, 6.0] {
+        window(
+            s,
+            f,
+            [25.6, bb],
+            f.face(0),
+            2.4,
+            row,
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    for a in [-24.0, -18.0, -12.0] {
+        window(
+            s,
+            f,
+            [a, -5.7],
+            f.face(3),
+            2.4,
+            row,
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    for a in [4.0, 15.0] {
+        window(
+            s,
+            f,
+            [a, -14.3],
+            f.face(3),
+            2.4,
+            row,
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    entrance(kit, f, [25.6, 0.0], 0);
+    entrance(kit, f, [10.0, -14.3], 3);
+    let s = &mut kit.fine;
+    door(s, f, [-39.8, -2.0], f.face(2), 1.0, STEEL);
+    door(s, f, [-20.0, 27.3], f.face(1), 1.0, STEEL);
+}
+
+/// A glass entrance 5 m wide in the wall at [a, b] of the face `k` (as
+/// [`Frame::face`] numbers them): a glass front with a pair of doors,
+/// under a blue canopy.
+fn entrance(kit: &mut Kit, f: Frame, at: [f64; 2], k: u8) {
+    let facing = f.face(k);
+    let s = &mut kit.fine;
+    let glass = rect([0.0, 1.6], [5.0, 3.1], 90.0);
+    s.upright(&glass, f.on(at, facing, 0.0, 0.0), facing, 0.12, LOBBY);
+    let [da, db] = if k % 2 == 0 { [0.0, 2.5] } else { [2.5, 0.0] };
+    let ends = [[at[0] - da, at[1] - db], [at[0] + da, at[1] + db]];
+    glazing(s, f, ends, facing, [0.1, 3.15], [1.25, 3.0]);
+    door(s, f, at, facing, 1.9, LOBBY);
+    let [x, _, z] = f.on(at, facing, 1.1, 0.0);
+    kit.body.extrude(
+        &rect([x, z], [6.0, 2.2], facing + 90.0),
+        3.3,
+        3.55,
+        BLUE,
+        BLUE,
+    );
+}
+
+/// The East Fieldhouse: a long, low block of painted masonry along Tenth
+/// Street with the softball field behind it, a blue band under its coping,
+/// steel doors to the field and high windows to the street.
+fn east_fieldhouse(kit: &mut Kit) {
+    const TOP: f64 = 4.1;
+    let f = Frame(59.2);
+    let outline: Vec<[f64; 2]> = [
+        [-6.1, -20.3],
+        [8.1, -20.3],
+        [8.1, -18.5],
+        [12.8, -18.5],
+        [12.8, 46.9],
+        [-14.8, 46.9],
+        [-14.8, -8.0],
+        [-6.1, -8.0],
+    ]
+    .iter()
+    .map(|&[a, b]| f.p(a, b))
+    .collect();
+    kit.solid(&outline);
+    let b = &mut kit.body;
+    b.extrude(&outline, 0.0, TOP, PAINTED_BLOCK, DECK);
+    b.extrude(&inset(&outline, -0.04), 0.0, 0.6, BASE_BLOCK, BASE_BLOCK);
+    bands(b, &outline, [TOP - 0.55, TOP - 0.2], 0.14, -0.07, BLUE);
+    bands(b, &outline, [TOP - 0.2, TOP + 0.05], 0.3, -0.15, CONCRETE);
+    let s = &mut kit.fine;
+    // High windows toward Tenth Street, doors toward the field.
+    for k in 0..9 {
+        let bb = -3.0 + 5.4 * f64::from(k);
+        window(
+            s,
+            f,
+            [-14.8, bb],
+            f.face(2),
+            1.8,
+            [2.2, 3.1],
+            [OFFICE, MULLIONS],
+            3,
+            true,
+        );
+    }
+    for bb in [-2.0, 12.0, 26.0, 40.0] {
+        door(s, f, [12.8, bb], f.face(0), 1.8, BLUE_DOOR);
+        window(
+            s,
+            f,
+            [12.8, bb + 4.0],
+            f.face(0),
+            1.8,
+            [2.2, 3.1],
+            [OFFICE, MULLIONS],
+            3,
+            true,
+        );
+    }
+    door(s, f, [1.0, -20.3], f.face(3), 1.0, BLUE_DOOR);
+    door(s, f, [-14.8, 44.0], f.face(2), 1.0, BLUE_DOOR);
 }
