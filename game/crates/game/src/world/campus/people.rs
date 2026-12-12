@@ -21,6 +21,7 @@ use crate::origin::WorldPos;
 use crate::world::sky::Graphics;
 use bevy::{
     camera::{primitives::Aabb, visibility::VisibilityRange},
+    light::NotShadowCaster,
     math::{DVec2, DVec3},
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
@@ -33,6 +34,7 @@ use pitstop_vehicle::collide::{self, Post};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
 
 /// Fine figures nearer the camera than this, m, and coarse ones beyond.
 const NEAR: f32 = 30.0;
@@ -56,6 +58,8 @@ impl Plugin for PeoplePlugin {
             warm: false,
             drawn: HashMap::new(),
             stamp: 0,
+            took: Default::default(),
+            frames: 0,
         })
         .add_systems(Startup, Looks::setup)
         .add_systems(FixedPostUpdate, step)
@@ -79,6 +83,10 @@ struct People {
     /// Each person's drawn figure, and the step that last saw them.
     drawn: HashMap<u32, (Entity, u64)>,
     stamp: u64,
+    /// Time spent stepping and posing since the last report, and the
+    /// frames posed.
+    took: [Duration; 2],
+    frames: u32,
 }
 
 /// Where a person stands, which way they face and how far through their
@@ -163,8 +171,8 @@ impl Looks {
             VisibilityRange::abrupt(0.0, NEAR),
             VisibilityRange::abrupt(NEAR, f32::INFINITY),
         ];
-        for (mesh, range) in figures.iter().zip(ranges) {
-            commands.spawn((
+        for (k, (mesh, range)) in figures.iter().zip(ranges).enumerate() {
+            let mut figure = commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(self.material.clone()),
                 SkinnedMesh {
@@ -175,6 +183,11 @@ impl Looks {
                 range,
                 ChildOf(root),
             ));
+            // A distant figure's shadow is a few pixels, and would be drawn
+            // again into every shadow map.
+            if k > 0 {
+                figure.insert(NotShadowCaster);
+            }
         }
         commands.entity(root).insert(Walker {
             before: state,
@@ -255,9 +268,21 @@ fn step(
             people.crowd.step(dt, &car);
         }
     }
+    let start = Instant::now();
     people.crowd.step(dt, &car);
+    people.took[0] += start.elapsed();
     people.stamp += 1;
     let stamp = people.stamp;
+    if stamp % 600 == 0 {
+        let [step, posed] = people.took.map(|t| t.as_secs_f64() * 1000.0);
+        info!(
+            "people: {} near the car, {:.2} ms a step, {:.2} ms a frame posing them",
+            people.crowd.people().len(),
+            step / 600.0,
+            posed / f64::from(people.frames.max(1)),
+        );
+        (people.took, people.frames) = (Default::default(), 0);
+    }
     for p in people.crowd.people() {
         let drawn = people.drawn.get_mut(&p.id);
         let mut walker = drawn.as_ref().and_then(|d| walkers.get_mut(d.0).ok());
@@ -295,7 +320,9 @@ fn pose(
     fixed: Res<Time<Fixed>>,
     mut walkers: Query<(&mut Walker, &mut WorldPos, &mut Transform)>,
     mut bones: Query<&mut Transform, Without<Walker>>,
+    mut people: ResMut<People>,
 ) {
+    let start = Instant::now();
     let a = fixed.overstep_fraction_f64();
     let (t, dt) = (time.elapsed_secs(), time.delta_secs());
     for (mut w, mut at, mut transform) in &mut walkers {
@@ -340,4 +367,6 @@ fn pose(
             }
         }
     }
+    people.took[1] += start.elapsed();
+    people.frames += 1;
 }
