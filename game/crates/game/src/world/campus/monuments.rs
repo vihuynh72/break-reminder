@@ -1,13 +1,13 @@
 //! The campus's fountains, monuments and flagpoles: each one of a kind.
 //!
 //! - The paseo fountain where Paseo de San Carlos crosses Paseo de César
-//!   Chávez: a stone bowl on a tapered, fluted square pedestal with a
-//!   stone ball on top, water spilling from notches in its rim, in a ring
-//!   of stone cube seats with four stone balls outside it.
-//! - The Tower Lawn fountain: jets rising from the paving of its round
-//!   plaza.
+//!   Chávez: a stone bowl brimming with water on a tapered, fluted square
+//!   pedestal with a stone ball on top, in a ring of stone cube seats with
+//!   four stone balls outside it.
+//! - The Tower Lawn fountain: the bronze nozzles of its jets in the paving
+//!   of its round plaza.
 //! - The Silva Family Fountain before the César Chávez arch: a bronze bowl
-//!   on a square pedestal.
+//!   of water on a square pedestal.
 //! - The César E. Chávez Monument, the Arch of Dignity, Equality and
 //!   Justice: drawn as a stand-in of its size and outline, a white flared
 //!   wall with a pointed opening, two arched niches in an earth color and a
@@ -18,8 +18,10 @@
 //!   empty, with no faces or likeness.
 //! - The flagpoles where OpenStreetMap maps them, flying the flag it names.
 //!
-//! The water stands still. The arch's pier walls, the statue's podium and
-//! the flagpoles stop the car; the car fits through the arch.
+//! The water stands still in the bowls; falling water and jets are left
+//! out until water can be drawn clear and moving, as thin solid streams
+//! read as a frame of pipes. The arch's pier walls, the statue's podium
+//! and the flagpoles stop the car; the car fits through the arch.
 //!
 //! Sources: where each stands is OpenStreetMap's (© OpenStreetMap
 //! contributors, ODbL): fountains 6680815492 and 2410181845 and their
@@ -29,8 +31,11 @@
 //! esculturas logo de SJSU - panoramio.jpg", "Gate (San José State
 //! University) - DSC03929.JPG" and "Pro-Palestine Protest at SJSU.jpg" on
 //! Wikimedia Commons, for shape and color only; the statue's height and
-//! empty second step from its Wikipedia article. Which way the statue faces
-//! is a guess: east, toward Paseo de César Chávez.
+//! empty second step from its Wikipedia article. It faces north-north-west:
+//! in "Pro-Palestine Protest at SJSU.jpg" the figures face the camera with
+//! Dwight Bentel Hall's three floors of paned windows under a tiled roof,
+//! and the Interdisciplinary Science Building's glass, both south of the
+//! statue, behind them.
 
 use super::{point, Lot};
 use crate::world::landmarks::kit::{arch as arch_outline, dir, rect, Dome, Finish, Kit, Shapes};
@@ -38,8 +43,8 @@ use bevy::math::DVec2;
 
 const STONE: Finish = Finish::Paint(0xCDB48A, 0.8, 0.0);
 const CUBE: Finish = Finish::Paint(0xBDB3A3, 0.85, 0.0);
-/// Falling water, white with the light in it.
-const WATER: Finish = Finish::Paint(0xBFD3DC, 0.05, 0.1);
+/// Still water in a bowl, smooth enough to catch the sky.
+const WATER: Finish = Finish::Paint(0x7F9DAE, 0.05, 0.2);
 const BRONZE: Finish = Finish::Paint(0x8A6A3E, 0.4, 0.7);
 const WHITE: Finish = Finish::Stucco(0xEDEBE4);
 const EARTH: Finish = Finish::Paint(0xB08A62, 0.9, 0.0);
@@ -60,7 +65,7 @@ const LAWN_FOUNTAIN: [f32; 2] = [583.6, 32.7];
 const SILVA_FOUNTAIN: [f32; 2] = [760.6, -88.0];
 /// The arch's middle, and the bearing its face looks toward the fountain.
 const ARCH: ([f32; 2], f64) = ([768.3, -92.7], 224.0);
-const STATUE: ([f32; 2], f64) = ([658.6, -55.1], 75.0);
+const STATUE: ([f32; 2], f64) = ([658.6, -55.1], 345.0);
 
 /// Flagpoles, and the flag each flies.
 #[derive(Clone, Copy, PartialEq)]
@@ -151,21 +156,8 @@ fn paseo_fountain(kit: &mut Kit) {
     }
     s.frustum(c, [0.42, 0.32], [0.2, 1.45], 4, [STONE, STONE]);
     s.frustum(c, [0.3, 0.95], [1.4, 1.78], 16, [STONE, STONE]);
-    s.cylinder(c, 0.9, 1.74, 1.79, WATER, WATER);
+    s.cylinder(c, 0.9, 1.74, 1.77, WATER, WATER);
     ball(&mut kit.signature, c, 0.36, 1.76, STONE);
-    // Water spills from four notches in the rim to the paving.
-    for k in 0..4 {
-        let p = dir(PASEO + 45.0 + 90.0 * f64::from(k));
-        let (rim, fall) = (p * 0.95, p * 1.15);
-        kit.fine
-            .bar([rim.x, 1.76, rim.y], [fall.x, 1.2, fall.y], 0.05, WATER);
-        kit.fine.bar(
-            [fall.x, 1.2, fall.y],
-            [fall.x * 1.04, 0.02, fall.y * 1.04],
-            0.035,
-            WATER,
-        );
-    }
     for (p, out) in cubes() {
         let block = rect([p.x, p.y], [0.5, 0.5], out);
         kit.fine.extrude(&block, 0.0, 0.45, CUBE, CUBE);
@@ -177,18 +169,18 @@ fn paseo_fountain(kit: &mut Kit) {
     kit.solid(&rect(c, [1.6, 1.6], PASEO));
 }
 
-/// Jets from the paving: one tall in the middle, eight round it.
+/// The jets' nozzles in the paving: one in the middle, eight round it.
 fn lawn_fountain(kit: &mut Kit) {
-    kit.fine.cylinder([0.0, 0.0], 0.07, 0.0, 1.9, WATER, WATER);
+    kit.fine
+        .cylinder([0.0, 0.0], 0.15, 0.0, 0.05, BRONZE, BRONZE);
     for k in 0..8 {
         let p = dir(45.0 * f64::from(k)) * 2.2;
-        kit.fine.cylinder([p.x, p.y], 0.05, 0.0, 1.1, WATER, WATER);
         kit.fine
             .cylinder([p.x, p.y], 0.12, 0.0, 0.05, BRONZE, BRONZE);
     }
 }
 
-/// A bronze bowl on a square pedestal with a jet in it.
+/// A bronze bowl of water on a square pedestal.
 fn silva_fountain(kit: &mut Kit) {
     let c = [0.0, 0.0];
     let facing = ARCH.1;
@@ -198,13 +190,7 @@ fn silva_fountain(kit: &mut Kit) {
         .extrude(&rect(c, [0.55, 0.55], facing), 0.12, 0.62, STONE, STONE);
     kit.body
         .frustum(c, [0.2, 0.68], [0.6, 0.95], 16, [BRONZE, BRONZE]);
-    kit.fine.cylinder(c, 0.62, 0.91, 0.94, WATER, WATER);
-    kit.fine.cylinder(c, 0.04, 0.94, 1.25, WATER, WATER);
-    for k in 0..4 {
-        let p = dir(facing + 45.0 + 90.0 * f64::from(k)) * 0.7;
-        kit.fine
-            .bar([p.x, 0.93, p.y], [p.x * 1.1, 0.02, p.y * 1.1], 0.025, WATER);
-    }
+    kit.fine.cylinder(c, 0.62, 0.91, 0.93, WATER, WATER);
     kit.solid(&rect(c, [0.8, 0.8], facing));
 }
 
@@ -281,36 +267,58 @@ fn statue(kit: &mut Kit, facing: f64) {
         on(facing, 1.4, 0.0),
         0.45,
         facing,
-        [-1.0, 0.3],
+        [-1.0, 0.1],
     );
 }
 
-/// A plain standing figure about 5.8 m tall to its raised fist, on `base`
-/// m at `c`, facing `facing`: `arm` is the raised arm's side (1 its right)
-/// and how far its elbow juts out, m.
+/// A plain standing figure, a person of 1.78 m drawn 2.7 times over so the
+/// statue stands its 6.7 m to the raised fist, on `base` m at `c`, facing
+/// `facing`: feet apart, hips, a torso tapering to the waist, shoulders,
+/// the head bowed. `arm` is the raised arm's side (1 its right) and how far
+/// its elbow juts out, m at life size.
 fn figure(s: &mut Shapes, c: [f64; 2], base: f64, facing: f64, [hand, crook]: [f64; 2]) {
+    let k = 2.7;
+    // A point `side` m to its right, `up` m up and `out` m forward, at life
+    // size.
     let at = |side: f64, up: f64, out: f64| {
-        let p = DVec2::from(c) + dir(facing + 90.0) * side + dir(facing) * out;
-        [p.x, base + up, p.y]
+        let p = DVec2::from(c) + (dir(facing + 90.0) * side + dir(facing) * out) * k;
+        [p.x, base + up * k, p.y]
     };
-    for side in [-0.22, 0.22] {
-        s.bar(at(side, 0.0, 0.0), at(side * 0.9, 2.35, 0.0), 0.38, NAVY);
+    let body = |r: [f64; 2], [from, to]: [f64; 2]| {
+        ([r[0] * k, r[1] * k], [base + from * k, base + to * k])
+    };
+    for side in [-1.0, 1.0] {
+        s.bar(
+            at(0.15 * side, 0.0, 0.0),
+            at(0.09 * side, 0.9, 0.0),
+            0.15 * k,
+            NAVY,
+        );
     }
-    s.bar(at(0.0, 2.2, 0.0), at(0.0, 4.05, 0.0), 0.9, NAVY);
+    for (r, h) in [
+        ([0.17, 0.14], [0.82, 1.05]),
+        ([0.14, 0.19], [1.05, 1.36]),
+        ([0.19, 0.08], [1.36, 1.5]),
+    ] {
+        let (r, h) = body(r, h);
+        s.frustum(c, r, h, 8, [NAVY, NAVY]);
+    }
+    s.bar(at(-0.2, 1.41, 0.0), at(0.2, 1.41, 0.0), 0.11 * k, NAVY);
+    s.bar(at(0.0, 1.45, 0.0), at(0.0, 1.58, 0.03), 0.1 * k, NAVY);
     s.bar(
-        at(-0.55 * hand, 3.9, 0.0),
-        at(-0.6 * hand, 2.4, 0.05),
-        0.24,
+        at(-0.21 * hand, 1.41, 0.0),
+        at(-0.25 * hand, 0.8, 0.03),
+        0.09 * k,
         NAVY,
     );
-    let elbow = at((0.55 + crook) * hand, 4.85, 0.0);
-    s.bar(at(0.55 * hand, 3.9, 0.0), elbow, 0.24, NAVY);
-    let fist = at(0.55 * hand, 5.7, 0.0);
-    s.bar(elbow, fist, 0.22, NAVY);
-    ball(s, [fist[0], fist[2]], 0.16, fist[1] - 0.05, NAVY);
-    // The head bowed a little forward.
-    let head = at(0.0, 4.1, 0.12);
-    ball(s, [head[0], head[2]], 0.32, head[1], NAVY);
+    let elbow = at((0.23 + crook) * hand, 1.74, 0.0);
+    s.bar(at(0.21 * hand, 1.41, 0.0), elbow, 0.09 * k, NAVY);
+    let fist = at(0.21 * hand, 2.04, 0.0);
+    s.bar(elbow, fist, 0.08 * k, NAVY);
+    ball(s, [fist[0], fist[2]], 0.06 * k, fist[1] - 0.02 * k, NAVY);
+    // The head bowed: forward of the neck and low on it.
+    let head = at(0.0, 1.53, 0.05);
+    ball(s, [head[0], head[2]], 0.115 * k, head[1], NAVY);
 }
 
 /// A flagpole 9 m tall with a gilt ball, flying `flag`.
