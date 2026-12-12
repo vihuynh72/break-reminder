@@ -42,6 +42,13 @@ pub const DUNCAN_HALL: Landmark = Landmark {
 
 /// The white precast of the fins and floor bands.
 const WHITE: Finish = Finish::Paint(0xE6E6E0, 0.75, 0.0);
+/// The north slab's blank ends, of square white panels.
+const END: Finish = Finish::Panels {
+    rgb: 0xE6E6E0,
+    size: [1.2, 1.2],
+    joint: 0.02,
+    tone: 0.25,
+};
 /// The dark glass between them, onto labs and classrooms on floors `floor`
 /// m apart, as each block's bands are.
 fn glass(floor: f64) -> Finish {
@@ -174,6 +181,10 @@ fn north_ground_floor(kit: &mut Kit) {
     let mut posts = Vec::new();
     for k in 0..4 {
         let (a, c) = (DVec2::from(NORTH[k]), DVec2::from(NORTH[(k + 1) % 4]));
+        // The ends are blank walls to the ground (see `block`).
+        if a.distance(c) < 30.0 {
+            continue;
+        }
         let out = outward(a, c, middle);
         let facing = bearing([0.0, 0.0], out.to_array());
         for p in stations(&[a.to_array(), c.to_array()], 6.0) {
@@ -241,6 +252,17 @@ fn block(kit: &mut Kit, outline: &[[f64; 2]; 4], floors: u32, top: f64) {
         let (a, c) = (DVec2::from(outline[k]), DVec2::from(outline[(k + 1) % 4]));
         let out = outward(a, c, middle);
         let facing = bearing([0.0, 0.0], out.to_array());
+        if outline == &NORTH && a.distance(c) < 30.0 {
+            // The slab's ends: blank walls of square white panels from the
+            // ground to the parapet, standing out over the bands' ends.
+            let wall = rect(
+                ((a + c) / 2.0 + out * 0.18).to_array(),
+                [0.4, a.distance(c) + 0.6],
+                facing,
+            );
+            kit.body.extrude(&wall, 0.0, top, END, ROOF);
+            continue;
+        }
         for p in stations(&[a.to_array(), c.to_array()], 1.5)
             .into_iter()
             .skip(1)
