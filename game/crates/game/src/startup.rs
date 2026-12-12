@@ -16,7 +16,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        render_resource::{CachedPipelineState, PipelineCache},
+        render_resource::{PipelineCache, PipelineDescriptor},
         Render, RenderApp, RenderSystems,
     },
 };
@@ -130,8 +130,8 @@ fn first_frame(mut done: Local<bool>) {
     }
 }
 
-/// Logs each render frame that made pipelines. After `ready` such a frame
-/// is a hitch.
+/// Logs each render frame that made pipelines; after `ready`, with their
+/// names, as such a frame is a hitch.
 fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)>) {
     let (made, at) = &mut *last;
     let now = Instant::now();
@@ -139,16 +139,30 @@ fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)
     if at.replace(now).is_none() {
         mark("first render frame");
     }
-    let ok = cache
-        .pipelines()
-        .filter(|p| matches!(p.state, CachedPipelineState::Ok(_)))
-        .count();
-    if ok != *made {
-        mark(&format!(
-            "{} pipelines made ({} shaders so far), render frame {took:.0} ms",
-            ok - *made,
-            SHADERS_DONE.load(Relaxed)
-        ));
-        *made = ok;
+    // New pipelines join the end of the list.
+    let new: Vec<_> = cache.pipelines().skip(*made).collect();
+    if new.is_empty() {
+        return;
     }
+    *made += new.len();
+    let names = if READY.load(Relaxed) {
+        let names: Vec<_> = new.iter().map(|p| name(&p.descriptor)).collect();
+        format!(": {}", names.join(", "))
+    } else {
+        String::new()
+    };
+    mark(&format!(
+        "{} pipelines made ({} shaders so far), render frame {took:.0} ms{names}",
+        new.len(),
+        SHADERS_DONE.load(Relaxed)
+    ));
+}
+
+fn name(pipeline: &PipelineDescriptor) -> String {
+    let label = match pipeline {
+        PipelineDescriptor::RenderPipelineDescriptor(d) => &d.label,
+        PipelineDescriptor::ComputePipelineDescriptor(d) => &d.label,
+        PipelineDescriptor::MeshPipelineDescriptor(d) => &d.label,
+    };
+    label.as_deref().unwrap_or("unnamed").to_string()
 }

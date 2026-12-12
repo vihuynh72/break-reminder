@@ -16,8 +16,19 @@ use std::sync::{mpsc, Mutex};
 
 /// Set once the world around the camera has been built.
 pub static WORLD_LOADED: AtomicBool = AtomicBool::new(false);
+/// Set once a frame of the loaded world has been drawn with no pipeline
+/// left to make.
+pub static DRAWN: AtomicBool = AtomicBool::new(false);
+/// Set once the sky's light has formed and is kept.
+static SKY_KEPT: AtomicBool = AtomicBool::new(false);
 /// Set once `ready` has been sent.
 pub static READY: AtomicBool = AtomicBool::new(false);
+
+/// Frames in a row that must make no pipeline before `ready`: the sky's
+/// kept light and the mirrors change how every material is drawn, and a
+/// pipeline made after the game shows freezes it, for many seconds on a
+/// first start.
+const QUIET: u32 = 10;
 
 #[derive(Resource)]
 struct Inbox(Mutex<mpsc::Receiver<ToGame>>);
@@ -39,7 +50,7 @@ impl Plugin for IpcPlugin {
         app.insert_resource(Inbox(Mutex::new(rx)))
             .add_message::<Received>()
             .add_systems(PreUpdate, receive)
-            .add_systems(Update, rest_when_loaded)
+            .add_systems(Update, (rest_when_loaded, sky_kept))
             .add_systems(Last, exit_on_request);
         app.sub_app_mut(RenderApp)
             .add_systems(Render, report_ready.in_set(RenderSystems::Cleanup));
@@ -154,14 +165,29 @@ pub fn exit_on_request(mut exits: MessageReader<AppExit>) {
     }
 }
 
-/// Runs in the render world after each frame: sends `ready` after the second
-/// frame drawn with the world loaded and no pipeline left compiling.
-fn report_ready(mut frames: Local<u32>, cache: Res<PipelineCache>) {
-    if *frames >= 2 || !WORLD_LOADED.load(Relaxed) || cache.waiting_pipelines().count() > 0 {
+fn sky_kept(kept: Option<Res<crate::world::sky::KeptSky>>) {
+    if kept.is_some() {
+        SKY_KEPT.store(true, Relaxed);
+    }
+}
+
+/// Runs in the render world after each frame: once the world has loaded,
+/// counts the frames in a row that made no pipeline and left none waiting.
+/// `ready` goes once the sky's light is kept and [`QUIET`] such frames have
+/// passed, so everything the break shows is ready to draw.
+fn report_ready(mut quiet: Local<u32>, mut made: Local<usize>, cache: Res<PipelineCache>) {
+    if READY.load(Relaxed) || !WORLD_LOADED.load(Relaxed) {
         return;
     }
-    *frames += 1;
-    if *frames == 2 {
+    let pipelines = cache.pipelines().count();
+    let busy = pipelines != *made || cache.waiting_pipelines().count() > 0;
+    *made = pipelines;
+    *quiet = if busy { 0 } else { *quiet + 1 };
+    if *quiet == 1 && !DRAWN.load(Relaxed) {
+        crate::startup::mark("drawn");
+        DRAWN.store(true, Relaxed);
+    }
+    if *quiet >= QUIET && SKY_KEPT.load(Relaxed) {
         crate::startup::mark("ready");
         send(&FromGame::Ready);
         READY.store(true, Relaxed);
