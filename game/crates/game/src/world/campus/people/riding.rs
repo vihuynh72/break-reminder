@@ -4,8 +4,8 @@
 //! and back on the deck between pushes.
 
 use super::gait::{
-    arm, legs, smooth, upper, Bone, Frame, Mind, ANKLE, HIP, JOINTS, PELVIS, PELVIS_UP, SHIN_LEN,
-    THIGH, THIGH_LEN,
+    arm, legs, reach, smooth, upper, Bone, Frame, Mind, ANKLE, FOOT, HIP, JOINTS, PELVIS,
+    PELVIS_UP, SHIN_LEN, THIGH, THIGH_LEN,
 };
 use super::rides::{deck, CRANK, CRANK_ARM, PEDAL, SADDLE};
 use bevy::math::{Quat, Vec3};
@@ -15,6 +15,11 @@ use std::f32::consts::{PI, TAU};
 /// How far ahead of the hips a pushing foot comes down, and where it lifts
 /// off behind them, m.
 const PUSH: [f32; 2] = [0.25, -0.45];
+/// The right-hand grip of a bike's bar and of a scooter's, m.
+const BIKE_GRIP: Vec3 = Vec3::new(0.2, 0.98, -0.46);
+const SCOOTER_GRIP: Vec3 = Vec3::new(0.18, 0.98, -0.3);
+/// A skater's feet turned across the board, rad.
+const ACROSS: f32 = -1.4;
 
 /// The pose of a body riding `ride`, `phase` cycles of `cycle` body
 /// meters on, and `amount` from 0 stopped to 1 under way.
@@ -24,35 +29,66 @@ pub fn pose(f: &Frame, ride: Ride, phase: f32, cycle: f32, amount: f32, m: Mind)
         pos: Vec3::ZERO,
     }; JOINTS];
     let rest = f.rest();
+    let (w, grips) = (amount.clamp(0.0, 1.0), |grip: Vec3, k: usize| {
+        let side = if k == 0 { -1.0 } else { 1.0 };
+        (grip * Vec3::new(side, 1.0, 1.0), Vec3::new(side, -0.3, 0.6))
+    });
+    let stop = 1.0 - w;
     if ride == Ride::Bike {
+        // Stopped, a cyclist slides forward off the saddle and puts the left
+        // foot down.
         let lean = Quat::from_rotation_x(-0.3);
+        let off = Vec3::new(0.0, 0.07 + PELVIS_UP - 0.1 * stop, -0.12 * stop);
         b[PELVIS] = Bone {
             rot: lean,
-            pos: SADDLE + Vec3::Y * (0.07 + PELVIS_UP),
+            pos: SADDLE + off,
         };
         for (k, side) in [-1.0, 1.0].into_iter().enumerate() {
-            let at = pedal(side, phase) + Vec3::new(0.0, 0.07, 0.05);
-            legs(&mut b, &rest, k, at, Vec3::new(0.0, 0.6, -1.0), 0.2);
+            let on = pedal(side, phase) + Vec3::new(0.0, 0.07, 0.05);
+            let at = if k == 0 {
+                on.lerp(Vec3::new(-0.3, ANKLE, -0.1), stop)
+            } else {
+                on
+            };
+            legs(&mut b, &rest, k, at, Vec3::new(0.0, 0.6, -1.0), 0.2 * w);
         }
-        let chest = Quat::from_rotation_x(-0.6);
+        let chest = Quat::from_rotation_x(-0.6 + 0.2 * stop);
         upper(&mut b, &rest, chest, m, 0.0);
         for k in 0..2 {
-            arm(&mut b, &rest, k, chest, 1.4, 0.1, 0.25);
+            let (hand, out) = grips(BIKE_GRIP, k);
+            reach(&mut b, &rest, k, chest, hand, out);
         }
         return b;
     }
     let board = ride == Ride::Board;
     let on = deck(ride) + ANKLE;
-    let front = Vec3::new(-0.04, on, if board { -0.12 } else { -0.05 });
-    let tail = Vec3::new(0.05, on, if board { 0.28 } else { 0.22 });
-    let back = tail.lerp(push(phase, cycle, tail), amount.clamp(0.0, 1.0));
-    // A skater stands turned a little toward the board's side.
-    let turn = Quat::from_rotation_y(if board { -0.35 } else { 0.0 });
-    let reach = (THIGH_LEN + SHIN_LEN) * 0.995;
-    let mut hip = HIP + on - ANKLE - 0.04;
+    // A skater faces ahead to push and turns side on to ride, the feet
+    // across the board, the head still looking ahead.
+    let u = phase.rem_euclid(1.0);
+    let down = (PUSH[0] - PUSH[1]) / cycle;
+    let side_on = if board {
+        w * smooth(down + 0.05, down + 0.25, u) * (1.0 - smooth(0.78, 0.92, u))
+    } else {
+        0.0
+    };
+    let (front, tail) = if board {
+        let front = Vec3::new(-0.04, on, -0.12).lerp(Vec3::new(0.0, on, -0.22), side_on);
+        (front, Vec3::new(0.0, on, 0.2))
+    } else {
+        (Vec3::new(-0.04, on, -0.05), Vec3::new(0.05, on, 0.22))
+    };
+    // Stopped, the back foot is down on the ground beside the deck.
+    let back = Vec3::new(0.2, ANKLE, 0.05).lerp(push(phase, cycle, tail), w);
+    let turn = Quat::from_rotation_y(if board { -0.3 - side_on } else { 0.0 });
+    let reach_leg = (THIGH_LEN + SHIN_LEN) * 0.995;
+    let mut hip = HIP + on - ANKLE - 0.06;
     for (k, at) in [front, back].into_iter().enumerate() {
         let across = (turn * (rest[THIGH[k]] - rest[PELVIS]) - at).with_y(0.0);
-        hip = hip.min(at.y + (reach * reach - across.length_squared()).max(0.0).sqrt());
+        hip = hip.min(
+            at.y + (reach_leg * reach_leg - across.length_squared())
+                .max(0.0)
+                .sqrt(),
+        );
     }
     b[PELVIS] = Bone {
         rot: turn,
@@ -60,14 +96,22 @@ pub fn pose(f: &Frame, ride: Ride, phase: f32, cycle: f32, amount: f32, m: Mind)
     };
     legs(&mut b, &rest, 0, front, Vec3::NEG_Z, 0.0);
     legs(&mut b, &rest, 1, back, Vec3::NEG_Z, 0.0);
-    let chest = turn * Quat::from_rotation_x(if board { -0.12 } else { -0.15 });
+    if board {
+        let feet = ACROSS * side_on - 0.25 * (1.0 - side_on);
+        for k in 0..2 {
+            b[FOOT[k]].rot = Quat::from_rotation_y(feet);
+        }
+    }
+    let chest = Quat::from_rotation_y(if board { 0.6 * (-0.3 - side_on) } else { 0.0 })
+        * Quat::from_rotation_x(if board { -0.12 } else { -0.15 });
     upper(&mut b, &rest, chest, m, 0.0);
     for k in 0..2 {
         if board {
             // Arms a little out, for balance.
             arm(&mut b, &rest, k, chest, 0.15, 0.35, 0.4);
         } else {
-            arm(&mut b, &rest, k, chest, 0.75, 0.1, 0.35);
+            let (hand, out) = grips(SCOOTER_GRIP, k);
+            reach(&mut b, &rest, k, chest, hand, out);
         }
     }
     b
@@ -102,7 +146,7 @@ fn push(phase: f32, cycle: f32, tail: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::campus::people::gait::FOOT;
+    use crate::world::campus::people::gait::{FOREARM, GRIP};
 
     const FRAME: Frame = Frame {
         hips: 0.09,
@@ -145,6 +189,29 @@ mod tests {
                 let want = pedal(side, phase) + Vec3::new(0.0, 0.07, 0.05);
                 assert!(b[FOOT[k]].pos.distance(want) < 0.005, "{phase} {k}");
             }
+        }
+    }
+
+    #[test]
+    fn hands_hold_the_grips_and_a_stopped_rider_puts_a_foot_down() {
+        for (ride, grip) in [(Ride::Bike, BIKE_GRIP), (Ride::Scooter, SCOOTER_GRIP)] {
+            for amount in [0.0, 1.0] {
+                let b = pose(&FRAME, ride, 0.3, ride.cycle() as f32, amount, MIND);
+                for (k, side) in [-1.0, 1.0].into_iter().enumerate() {
+                    let forearm = b[FOREARM[k]];
+                    let hand = forearm.pos + forearm.rot * Vec3::NEG_Y * GRIP;
+                    let want = grip * Vec3::new(side, 1.0, 1.0);
+                    assert!(
+                        hand.distance(want) < 0.01,
+                        "{ride:?} {amount} {hand} {want}"
+                    );
+                }
+            }
+        }
+        for ride in [Ride::Bike, Ride::Board, Ride::Scooter] {
+            let b = pose(&FRAME, ride, 0.5, ride.cycle() as f32, 0.0, MIND);
+            let low = b[FOOT[0]].pos.y.min(b[FOOT[1]].pos.y);
+            assert!((low - ANKLE).abs() < 0.01, "{ride:?} stands at {low}");
         }
     }
 }
