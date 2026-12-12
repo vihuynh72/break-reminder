@@ -185,6 +185,8 @@ impl Finish {
     fn bay(self) -> f64 {
         match self {
             Finish::Windows { kind, .. } => kind.bay(),
+            // The shader lays its courses out in meters along the wall.
+            Finish::Brick(_) => 1.0,
             _ => 3.0,
         }
     }
@@ -1879,6 +1881,32 @@ pub(super) mod tests {
         let mut s = shapes();
         s.letters([0.0, 0.0, 0.0], 0.0, "I", 1.0, ink);
         assert!(s.geometry.uvs.iter().all(|uv| uv[1].abs() == 1.0));
+    }
+
+    #[test]
+    fn brick_on_a_kit_wall_runs_in_meters() {
+        // The shader lays a brick 0.205 m long in u, so u must count meters
+        // along the wall, not 3 m bays. A run counts whole ones, so its u
+        // is its length rounded.
+        let mut s = shapes();
+        let outline = rect([0.0, 0.0], [12.4, 7.6], 30.0);
+        s.extrude(&outline, 0.0, 1.0, Finish::Brick(0x8A4A36), PAINT);
+        let (g, p) = (&s.geometry, local(&s));
+        let mut runs = 0;
+        for t in g.indices.chunks(3) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let (a, b) = (a as usize, b as usize);
+                let level = (p[a].y - p[b].y).abs() < 1e-6;
+                if g.normals[a][1].abs() > 0.5 || !level {
+                    continue;
+                }
+                let run = (p[a] - p[b]).length();
+                let du = f64::from((g.uvs[a][0] - g.uvs[b][0]).abs());
+                assert!((du - run).abs() <= 0.5 + 1e-3, "u {du} over {run} m");
+                runs += 1;
+            }
+        }
+        assert!(runs >= 4, "{runs}");
     }
 
     #[test]

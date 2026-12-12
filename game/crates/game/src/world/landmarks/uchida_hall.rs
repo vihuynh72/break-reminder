@@ -30,11 +30,12 @@ pub const UCHIDA_HALL: Landmark = Landmark {
     build,
 };
 
-/// Khaki stucco, painted cooler than it is because the sun warms it.
-const STUCCO: Finish = Finish::Paint(0xA6A07E, 0.9, 0.0);
+/// Coarse ochre stucco, mottled, cooler than it looks because the sun
+/// warms it.
+const STUCCO: Finish = Finish::Stucco(0xA69D79);
 /// The base's muted red-brown brick, its courses drawn by the shader;
 /// greyer than it looks because the sun here warms it toward orange.
-const BRICK: Finish = Finish::Brick(0x6A4C46);
+const BRICK: Finish = Finish::Brick(0x5F3F3F);
 const TILE: Finish = Finish::Tile(0xA8604E);
 /// The red frames and panels of the renovated windows.
 const RED: Finish = Finish::Paint(0xA63A2C, 0.6, 0.0);
