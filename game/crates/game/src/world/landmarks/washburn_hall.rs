@@ -1,14 +1,17 @@
 //! Washburn Hall, the last of San José State University's older
 //! three-floor residence halls, on East San Salvador Street east of the
 //! South Garage: two red brick wings set at 45 degrees to the street grid,
-//! meeting in a lobby, with rows of wide white-framed windows under a thin
-//! flat roof that overhangs a little.
+//! meeting in a lobby, with rows of wide windows of dark glass in white
+//! frames, each parted down the middle, under a thin flat roof that
+//! overhangs a little; the lobby's doors open on the east side of the
+//! crossing under a white hood.
 //!
 //! Sources: the outline, the floors and the height are OpenStreetMap's
 //! (relation 10631685, way 25774828; © OpenStreetMap contributors, ODbL),
 //! simplified to half a meter. The look is by eye from the photographs on
-//! the university's housing page for the hall, for shape and color only;
-//! where its doors are is not known, so none are drawn.
+//! the university's housing page for the hall and on Wikimedia Commons
+//! ("Modern Brick Building (2530369838)"), for shape and color only; the
+//! door is where the university's building access map (2017) marks one.
 
 use super::kit::{bearing, dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
@@ -27,13 +30,24 @@ pub const WASHBURN_HALL: Landmark = Landmark {
 
 /// Red brick; the windows are drawn.
 const BRICK: Finish = Finish::Wall(Kind::Office, 24);
-/// The windows: pale glass in white frames, onto the residents' rooms.
+/// The windows: dark glass onto the residents' rooms, in white frames.
 const WINDOW: Finish = Finish::Glass {
     room: Room::Residence,
-    tint: 0xD5DADB,
+    tint: 0x56646C,
     floor: 3.2,
     ground: 3.6,
 };
+const FRAME: Finish = Finish::Paint(0xEDEDE8, 0.6, 0.0);
+/// The doors' glass, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: 3.2,
+    ground: 3.6,
+};
+/// The lobby's doors: a corner of the outline (the face from it to the
+/// next) on the east side of the crossing.
+const DOOR_FACE: usize = 19;
 const COPING: Finish = Finish::Paint(0xD9D4C8, 0.8, 0.0);
 const ROOF: Finish = Finish::Deck(4);
 
@@ -62,9 +76,6 @@ fn windows(kit: &mut Kit, hall: &[[f64; 2]]) {
         let (a, b) = (ring[k], ring[(k + 1) % n]);
         let length = a.distance(b);
         let count = ((length - 2.4) / 3.6).floor();
-        if count < 1.0 {
-            continue;
-        }
         let along = (b - a) / length;
         // Of the two sides, the one away from the hall's inside.
         let mut out = along.perp();
@@ -72,14 +83,42 @@ fn windows(kit: &mut Kit, hall: &[[f64; 2]]) {
             out = -out;
         }
         let facing = bearing([0.0, 0.0], out.to_array());
+        if k == DOOR_FACE {
+            entrance(kit, (a + b) / 2.0, out);
+        }
+        if count < 1.0 {
+            continue;
+        }
         for j in 0..=count as i32 {
             let s = 1.2 + (length - 2.4) * f64::from(j) / count;
-            let pane = rect((a + along * s + out * 0.05).to_array(), [0.2, 1.9], facing);
+            let middle = a + along * s;
+            let pane = rect((middle + out * 0.05).to_array(), [0.2, 1.9], facing);
             for sill in [0.9, 4.4, 7.6] {
                 kit.fine.extrude(&pane, sill, sill + 1.5, WINDOW, WINDOW);
+                // The frame round the glass and down its middle.
+                let [x, z] = (middle + out * 0.17).to_array();
+                let frame = [
+                    [[-0.95, 0.0], [0.95, 0.0]],
+                    [[0.95, 0.0], [0.95, 1.5]],
+                    [[0.95, 1.5], [-0.95, 1.5]],
+                    [[-0.95, 1.5], [-0.95, 0.0]],
+                    [[0.0, 0.0], [0.0, 1.5]],
+                ];
+                kit.fine.strokes([x, sill, z], facing, &frame, 0.09, FRAME);
             }
         }
     }
+}
+
+/// The lobby's doors in the middle of the face at `on` whose way out is
+/// `out`, under a white hood.
+fn entrance(kit: &mut Kit, on: DVec2, out: DVec2) {
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let [x, z] = (on + out * 0.12).to_array();
+    kit.fine
+        .doors([x, 0.0, z], facing, [2.4, 2.5], [FRAME, LOBBY]);
+    let hood = rect((on + out * 0.9).to_array(), [1.8, 3.4], facing);
+    kit.fine.extrude(&hood, 2.75, 2.95, FRAME, FRAME);
 }
 
 /// Way 25774828, in meters along San Salvador eastward and across it
