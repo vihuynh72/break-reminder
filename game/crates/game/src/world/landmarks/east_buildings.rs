@@ -16,6 +16,7 @@
 use super::kit::{dir, rect, Finish, Kit, Room};
 use super::trim::{bands, bold, mullions};
 use super::{Landmark, Replace};
+use bevy::math::DVec2;
 
 pub const HEALTH_CENTER: Landmark = Landmark {
     name: "Student Health Center",
@@ -123,6 +124,10 @@ const HOUSE_GLASS: Finish = Finish::Glass {
     ground: 3.3,
 };
 const METAL: Finish = Finish::Paint(0xA8ACAE, 0.5, 0.4);
+/// Roll-up doors' slats, steel doors and louvres.
+const ROLL: Finish = Finish::Slats(0xB8BCBE, 0.5, 0.4);
+const STEEL: Finish = Finish::Paint(0x6A6E70, 0.5, 0.4);
+const LOUVRE: Finish = Finish::Slats(0x8A8E90, 0.5, 0.4);
 const SHINGLE: Finish = Finish::Roof(2);
 const ROOF: Finish = Finish::Deck(7);
 
@@ -206,12 +211,58 @@ fn health_center(kit: &mut Kit) {
     );
 }
 
-/// Brick walls with high windows and louvred plant on the roof.
+/// Brick walls with high windows and louvred plant on the roof; on the
+/// 9th Street Plaza two roll-up doors for the plant's machines, a steel
+/// door between them and louvres at each end, and a steel door and a
+/// louvre on the side toward Paseo de San Carlos.
 fn cogeneration(kit: &mut Kit) {
-    let outline = map(&[[-37.9, 20.8], [-37.8, -23.6], [20.7, -23.5], [20.0, 20.4]]);
+    let corners = [[-37.9, 20.8], [-37.8, -23.6], [20.7, -23.5], [20.0, 20.4]];
+    let outline = map(&corners);
     block(kit, &outline, 9.9, [BRICK, PLANT_GLASS], &[[6.4, 8.4]]);
     let unit = map(&[[-20.0, -8.0], [0.0, -8.0], [0.0, 6.0], [-20.0, 6.0]]);
     kit.body.extrude(&unit, 9.9, 12.4, METAL, METAL);
+    use Opening::{Louvre, Roll, Steel};
+    let plaza = [Louvre, Roll, Steel, Roll, Louvre];
+    service_face(kit, [corners[0], corners[1]], GRID + 180.0, &plaza);
+    let south = [Steel, Louvre];
+    service_face(kit, [corners[3], corners[0]], GRID + 90.0, &south);
+}
+
+/// What opens in a service building's wall.
+#[derive(Clone, Copy)]
+enum Opening {
+    /// A roll-up door 3.6 m wide and 4 m tall under its housing.
+    Roll,
+    /// A painted steel door in its frame.
+    Steel,
+    /// A louvred vent 1.8 m wide, high in the wall.
+    Louvre,
+}
+
+/// `openings` spaced evenly along the face from `a` to `b`, [u, v] (see
+/// [`g`]), looking `facing`.
+fn service_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], facing: f64, openings: &[Opening]) {
+    let f = &mut kit.fine;
+    let (a, b) = (DVec2::from(g(a)), DVec2::from(g(b)));
+    let out = dir(facing);
+    let n = openings.len() as f64;
+    for (k, opening) in openings.iter().enumerate() {
+        let at = a.lerp(b, (k as f64 + 0.5) / n);
+        let slab = |width: f64, d: f64| rect((at + out * d / 2.0).to_array(), [d, width], facing);
+        match opening {
+            Opening::Roll => {
+                f.extrude(&slab(3.6, 0.1), 0.0, 4.0, ROLL, ROLL);
+                f.extrude(&slab(4.0, 0.35), 4.0, 4.5, METAL, METAL);
+            }
+            Opening::Steel => {
+                f.extrude(&slab(1.2, 0.08), 0.0, 2.3, FRAME, FRAME);
+                f.extrude(&slab(1.0, 0.12), 0.05, 2.2, STEEL, STEEL);
+            }
+            Opening::Louvre => {
+                f.extrude(&slab(1.8, 0.1), 3.0, 4.2, LOUVRE, LOUVRE);
+            }
+        }
+    }
 }
 
 /// The yard's two buildings of tan brick and its sheds.
