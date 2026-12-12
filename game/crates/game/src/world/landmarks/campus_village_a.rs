@@ -11,7 +11,7 @@
 //! meter. The look is by eye from photographs on Wikimedia Commons
 //! (category "Campus Village Building A"), for shape and color only.
 
-use super::campus_village_b::village;
+use super::campus_village_b::{balcony, village, Arches};
 use super::kit::{dir, Finish, Kit};
 use super::{Landmark, Replace};
 
@@ -37,11 +37,19 @@ fn build(kit: &mut Kit) {
         (at(-4.9, 20.8), [35.2, 18.2], ACROSS),
     ];
     // Eight floors, six and five.
-    village(kit, &plan(&MAIN), 25.5, &roofs, 4.4);
+    village(kit, &plan(&MAIN), 25.5, &roofs, 4.4, Arches::Ground);
     let north = [(at(-14.95, -26.65), [12.5, 6.5], ACROSS)];
-    village(kit, &plan(&NORTH_END), 19.5, &north, 2.0);
+    village(kit, &plan(&NORTH_END), 19.5, &north, 2.0, Arches::Ground);
     let east = [(at(17.6, 20.45), [17.5, 9.8], ALONG)];
-    village(kit, &plan(&EAST_END), 16.5, &east, 2.2);
+    village(kit, &plan(&EAST_END), 16.5, &east, 2.2, Arches::Ground);
+    // Columns of balconies on the faces to the 9th Street walk and to San
+    // Salvador, from the third floor to the seventh.
+    for (u, v, facing) in BALCONIES {
+        for floor in 0..5 {
+            let y = 7.5 + 3.0 * f64::from(floor);
+            balcony(&mut kit.fine, at(u, v), facing, y);
+        }
+    }
     for (tower, top) in [(&WEST_STAIR, 31.5), (&EAST_STAIR, 30.0)] {
         kit.body.extrude(&plan(tower), 25.5, top, STAIR, ROOF);
     }
@@ -56,6 +64,14 @@ fn at(u: f64, v: f64) -> [f64; 2] {
 fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|&[u, v]| at(u, v)).collect()
 }
+
+/// The balconies' columns: [u, v] on the wall (see [`at`]) and the way
+/// they face.
+const BALCONIES: [(f64, f64, f64); 3] = [
+    (-22.5, -9.0, ACROSS + 180.0),
+    (-22.5, 11.5, ACROSS + 180.0),
+    (-3.5, 29.9, ALONG),
+];
 
 // Outlines in meters along San Salvador eastward and across it southward
 // from the landmark's point (see [`at`]).

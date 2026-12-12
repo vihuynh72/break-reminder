@@ -12,7 +12,7 @@
 //! Village Building C" and "Sjsu View FROM EC.JPG"), for shape and color
 //! only.
 
-use super::campus_village_b::village;
+use super::campus_village_b::{stair_slot, village, Arches};
 use super::kit::{dir, Finish, Kit};
 use super::{Landmark, Replace};
 
@@ -45,9 +45,14 @@ fn build(kit: &mut Kit) {
         (at(1.3, -22.1), [62.2, 20.3], ACROSS),
         (at(-19.65, 5.45), [34.9, 20.1], ALONG),
     ];
-    village(kit, &plan(&MAIN), SEVEN, &roofs, 3.6);
+    village(kit, &plan(&MAIN), SEVEN, &roofs, 3.6, Arches::Second);
     let end = [(at(-19.3, 27.4), [9.0, 18.6], ALONG)];
-    village(kit, &plan(&SOUTH_END), FIVE, &end, 2.0);
+    village(kit, &plan(&SOUTH_END), FIVE, &end, 2.0, Arches::Second);
+    // The glazed stairs: one in the middle of the face to the 9th Street
+    // walk, a wide one and a narrow one in the face to the court.
+    for (u, v, facing, width) in SLOTS {
+        stair_slot(kit, at(u, v), facing, width, SEVEN);
+    }
     kit.body
         .extrude(&plan(&STAIR_TOWER), SEVEN, 29.1, STAIR, ROOF);
 }
@@ -61,6 +66,14 @@ fn at(u: f64, v: f64) -> [f64; 2] {
 fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     points.iter().map(|&[u, v]| at(u, v)).collect()
 }
+
+/// The glazed stairs: [u, v] on the wall (see [`at`]), the way they face
+/// and their width.
+const SLOTS: [(f64, f64, f64, f64); 3] = [
+    (-29.7, -5.9, ACROSS + 180.0, 4.2),
+    (-3.7, -11.9, ALONG, 5.0),
+    (19.4, -12.05, ALONG, 2.6),
+];
 
 // Outlines in meters along Paseo de San Carlos eastward and across it
 // southward from the court's corner (see [`at`]).
