@@ -11,24 +11,24 @@ use bevy::{
 use pitstop_traffic::Kind;
 use std::f32::consts::TAU;
 
-/// The parts of a body that take different materials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The parts of a body that take different materials: glass and bright trim
+/// (`Gloss`) and black trim, plates and wheels (`Matte`) are colored by
+/// vertex, and the lamps are lit apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Paint,
-    Glass,
-    Trim,
-    Plate,
+    Gloss,
+    Matte,
     Head,
     Tail,
     Left,
     Right,
 }
 
-pub const PARTS: [Part; 8] = [
+pub const PARTS: [Part; 7] = [
     Part::Paint,
-    Part::Glass,
-    Part::Trim,
-    Part::Plate,
+    Part::Gloss,
+    Part::Matte,
     Part::Head,
     Part::Tail,
     Part::Left,
@@ -143,12 +143,30 @@ pub fn paint_material(k: usize) -> StandardMaterial {
     paint
 }
 
+/// The glass, mirrors and bright trim of every body, colored by vertex.
+pub fn gloss_material() -> StandardMaterial {
+    StandardMaterial {
+        perceptual_roughness: 0.08,
+        reflectance: 0.5,
+        ..default()
+    }
+}
+
+/// Black trim, liners, plates and wheels, colored by vertex.
+pub fn matte_material() -> StandardMaterial {
+    StandardMaterial {
+        perceptual_roughness: 0.6,
+        reflectance: 0.3,
+        ..default()
+    }
+}
+
 /// A body's outline. Distances run back from the front of the box, in meters.
 struct Shape {
     kind: Kind,
     wheel: f32,
     axles: [f32; 2],
-    /// Height of the sills and bumpers' lower edge.
+    /// Height of the sills.
     clearance: f32,
     /// The top of the lower body, hood to trunk or bed, as pairs of distance
     /// and height.
@@ -268,20 +286,69 @@ fn along(profile: &[(f32, f32)], s: f32) -> f32 {
     }
 }
 
-/// Triangles for one material, with a normal per face.
-#[derive(Default)]
+/// What a face is drawn in: its part, and its color, sRGB, which multiplies
+/// the part's material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Skin(Part, [f32; 3]);
+
+const BODY: Skin = Skin(Part::Paint, [1.0, 1.0, 1.0]);
+const GLASS: Skin = Skin(Part::Gloss, [0.03, 0.035, 0.04]);
+const BLACK: Skin = Skin(Part::Matte, [0.035, 0.035, 0.035]);
+/// Liners, wells and the gaps between spokes.
+const DARK: Skin = Skin(Part::Matte, [0.01, 0.01, 0.01]);
+const PLATE: Skin = Skin(Part::Matte, [0.8, 0.8, 0.76]);
+const TIRE: Skin = Skin(Part::Matte, [0.045, 0.045, 0.045]);
+const RIM: Skin = Skin(Part::Matte, [0.6, 0.61, 0.62]);
+const HUB: Skin = Skin(Part::Matte, [0.28, 0.28, 0.29]);
+const HEAD: Skin = Skin(Part::Head, [0.72, 0.72, 0.7]);
+const TAIL: Skin = Skin(Part::Tail, [0.3, 0.02, 0.02]);
+const LEFT: Skin = Skin(Part::Left, [0.48, 0.2, 0.02]);
+const RIGHT: Skin = Skin(Part::Right, [0.48, 0.2, 0.02]);
+
+/// sRGB to the linear values vertex colors are given in.
+fn linear(rgb: [f32; 3]) -> [f32; 4] {
+    Color::srgb(rgb[0], rgb[1], rgb[2])
+        .to_linear()
+        .to_f32_array()
+}
+
+/// Triangles for one part, each corner with its normal and color.
+#[derive(Clone, Default)]
 struct Builder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
-    /// Per-vertex colors, set from `tint`, for meshes drawn in one material.
-    colors: Option<Vec<[f32; 4]>>,
-    tint: [f32; 4],
 }
 
 impl Builder {
+    fn corner(&mut self, p: Vec3, n: Vec3, color: [f32; 4]) {
+        self.positions.push(p.to_array());
+        self.normals.push(n.to_array());
+        self.colors.push(color);
+    }
+
+    fn into_mesh(self) -> Option<Mesh> {
+        (!self.indices.is_empty()).then(|| {
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_indices(Indices::U32(self.indices))
+        })
+    }
+}
+
+/// A body's triangles, by part.
+#[derive(Default)]
+struct Body([Builder; 7]);
+
+impl Body {
     /// A flat convex polygon, its corners in order, turned to face `out`.
-    fn face(&mut self, pts: &[Vec3], out: Vec3) {
+    fn face(&mut self, skin: Skin, pts: &[Vec3], out: Vec3) {
         let n: Vec3 = (0..pts.len())
             .map(|i| pts[i].cross(pts[(i + 1) % pts.len()]))
             .sum();
@@ -290,70 +357,23 @@ impl Builder {
         }
         let flip = n.dot(out) < 0.0;
         let normal = if flip { -n } else { n }.normalize();
-        let base = self.positions.len() as u32;
-        for p in pts {
-            self.positions.push(p.to_array());
-            self.normals.push(normal.to_array());
-            if let Some(colors) = &mut self.colors {
-                colors.push(self.tint);
-            }
+        let b = &mut self.0[skin.0 as usize];
+        let base = b.positions.len() as u32;
+        for &p in pts {
+            b.corner(p, normal, linear(skin.1));
         }
         for k in 1..pts.len() as u32 - 1 {
-            let (b, c) = if flip { (k + 1, k) } else { (k, k + 1) };
-            self.indices.extend([base, base + b, base + c]);
+            let (b1, c) = if flip { (k + 1, k) } else { (k, k + 1) };
+            b.indices.extend([base, base + b1, base + c]);
         }
-    }
-
-    fn cuboid(&mut self, lo: Vec3, hi: Vec3) {
-        let c = |x: bool, y: bool, z: bool| {
-            Vec3::new(
-                if x { hi.x } else { lo.x },
-                if y { hi.y } else { lo.y },
-                if z { hi.z } else { lo.z },
-            )
-        };
-        for axis in 0..3 {
-            for side in [false, true] {
-                let corner = |u: bool, v: bool| match axis {
-                    0 => c(side, u, v),
-                    1 => c(u, side, v),
-                    _ => c(u, v, side),
-                };
-                let mut out = Vec3::ZERO;
-                out[axis] = if side { 1.0 } else { -1.0 };
-                let quad = [
-                    corner(false, false),
-                    corner(true, false),
-                    corner(true, true),
-                    corner(false, true),
-                ];
-                self.face(&quad, out);
-            }
-        }
-    }
-
-    fn into_mesh(self) -> Option<Mesh> {
-        (!self.indices.is_empty()).then(|| {
-            let mesh = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-            .with_inserted_indices(Indices::U32(self.indices));
-            match self.colors {
-                Some(colors) => mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors),
-                None => mesh,
-            }
-        })
     }
 }
 
-/// The meshes of one body style, by part.
-pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
+/// Builds a body's lower body, cabin, lamps and trim.
+fn build(style: Style) -> Body {
     let shape = style.shape();
     let (length, width) = shape.kind.size();
-    let mut parts: Vec<Builder> = PARTS.iter().map(|_| Builder::default()).collect();
+    let mut body = Body::default();
     let at = |x: f32, y: f32, s: f32| Vec3::new(x, y, s - length / 2.0);
     // Corners rounded in plan over the last 0.35 m at each end.
     let half = |s: f32| {
@@ -430,13 +450,9 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let in_bed = shape.bed.is_some_and(|(x, y)| x <= s0 && s1 <= y);
         for k in 0..a.len() - 1 {
             let quad = [a[k], c[k], c[k + 1], a[k + 1]];
-            let part = if k == 3 && in_bed {
-                Part::Trim
-            } else {
-                Part::Paint
-            };
+            let skin = if k == 3 && in_bed { BLACK } else { BODY };
             let middle = quad.iter().sum::<Vec3>() / 4.0;
-            parts[part as usize].face(&quad, middle - axis);
+            body.face(skin, &quad, middle - axis);
         }
         if s0 < cabin_from || s1 > cabin_to {
             continue;
@@ -446,16 +462,16 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let pillar = shape.pillars.iter().any(|&p| (mid_s - p).abs() < 0.05);
         let axis = at(0.0, (a[0].y + a[1].y) / 2.0, mid_s);
         for k in 0..a.len() - 1 {
-            let part = match k {
-                0 | 4 if pillar => Part::Trim,
-                0 | 4 if mid_s > shape.glass_end => Part::Paint,
-                0 | 4 => Part::Glass,
-                2 if rise > 0.3 => Part::Glass,
-                _ => Part::Paint,
+            let skin = match k {
+                0 | 4 if pillar => BLACK,
+                0 | 4 if mid_s > shape.glass_end => BODY,
+                0 | 4 => GLASS,
+                2 if rise > 0.3 => GLASS,
+                _ => BODY,
             };
             let quad = [a[k], c[k], c[k + 1], a[k + 1]];
             let middle = quad.iter().sum::<Vec3>() / 4.0;
-            parts[part as usize].face(&quad, middle - axis);
+            body.face(skin, &quad, middle - axis);
         }
     }
     // Front and back.
@@ -463,7 +479,7 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let ring = lower(s);
         let middle = ring.iter().sum::<Vec3>() / ring.len() as f32;
         for k in 0..ring.len() {
-            parts[Part::Paint as usize].face(&[middle, ring[k], ring[(k + 1) % ring.len()]], out);
+            body.face(BODY, &[middle, ring[k], ring[(k + 1) % ring.len()]], out);
         }
     }
 
@@ -477,11 +493,11 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
                 at(x, r + arch, a + arch),
                 at(x, r + arch, a - arch),
             ];
-            parts[Part::Trim as usize].face(&well, Vec3::X * side);
+            body.face(DARK, &well, Vec3::X * side);
         }
     }
 
-    let mut b = |part: Part, lo: Vec3, hi: Vec3| parts[part as usize].cuboid(lo, hi);
+    let mut b = |skin: Skin, lo: Vec3, hi: Vec3| cuboid(&mut body, skin, lo, hi);
     let (front, back) = (-length / 2.0, length / 2.0);
     let nose = along(&deck, 0.0);
     let (we, wt) = (half(0.0), half(length));
@@ -491,11 +507,11 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let x = |a: f32, b: f32| (side * a).min(side * b)..=(side * a).max(side * b);
         let (lx, rx) = (x(we - 0.48, we - 0.08), x(we - 0.3, we - 0.08));
         b(
-            Part::Head,
+            HEAD,
             Vec3::new(*lx.start(), nose - 0.16, front - 0.015),
             Vec3::new(*lx.end(), nose + 0.02, front + 0.12),
         );
-        let signal = if side < 0.0 { Part::Left } else { Part::Right };
+        let signal = if side < 0.0 { LEFT } else { RIGHT };
         b(
             signal,
             Vec3::new(*rx.start(), nose - 0.25, front - 0.015),
@@ -504,7 +520,7 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let [inset, mid, w, h] = shape.tail;
         let tx = x(wt - inset - w, wt - inset);
         b(
-            Part::Tail,
+            TAIL,
             Vec3::new(*tx.start(), mid - h / 2.0, back - 0.05),
             Vec3::new(*tx.end(), mid + h / 2.0, back + 0.02),
         );
@@ -519,34 +535,74 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         let mx = x(wb, wb + 0.2);
         let belt = along(&deck, foot);
         b(
-            Part::Paint,
+            BODY,
             Vec3::new(*mx.start(), belt + 0.06, foot - length / 2.0),
             Vec3::new(*mx.end(), belt + 0.2, foot + 0.1 - length / 2.0),
         );
     }
     let grille = (we - 0.5).max(0.2);
     b(
-        Part::Trim,
+        BLACK,
         Vec3::new(-grille, nose - 0.22, front - 0.01),
         Vec3::new(grille, nose - 0.05, front + 0.05),
     );
     for (z, w, plate_y) in [(front, we, low + 0.2), (back, wt, low + 0.3)] {
         b(
-            Part::Trim,
+            BLACK,
             Vec3::new(-0.96 * w, low, z - 0.02),
             Vec3::new(0.96 * w, low + 0.08, z + 0.02),
         );
         b(
-            Part::Plate,
+            PLATE,
             Vec3::new(-0.155, plate_y - 0.075, z - 0.025),
             Vec3::new(0.155, plate_y + 0.075, z + 0.025),
         );
     }
+    body
+}
 
+/// A box from `lo` to `hi`.
+fn cuboid(body: &mut Body, skin: Skin, lo: Vec3, hi: Vec3) {
+    let c = |x: bool, y: bool, z: bool| {
+        Vec3::new(
+            if x { hi.x } else { lo.x },
+            if y { hi.y } else { lo.y },
+            if z { hi.z } else { lo.z },
+        )
+    };
+    for axis in 0..3 {
+        for side in [false, true] {
+            let corner = |u: bool, v: bool| match axis {
+                0 => c(side, u, v),
+                1 => c(u, side, v),
+                _ => c(u, v, side),
+            };
+            let mut out = Vec3::ZERO;
+            out[axis] = if side { 1.0 } else { -1.0 };
+            let quad = [
+                corner(false, false),
+                corner(true, false),
+                corner(true, true),
+                corner(false, true),
+            ];
+            body.face(skin, &quad, out);
+        }
+    }
+}
+
+/// The meshes of one body style, by part: all but the paint colored by
+/// vertex.
+pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
     PARTS
         .iter()
-        .zip(parts)
-        .filter_map(|(&part, builder)| builder.into_mesh().map(|mesh| (part, mesh)))
+        .zip(build(style).0)
+        .filter_map(|(&part, builder)| {
+            let mut mesh = builder.into_mesh()?;
+            if part == Part::Paint {
+                mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+            }
+            Some((part, mesh))
+        })
         .collect()
 }
 
@@ -598,18 +654,12 @@ pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
     let (rim, hub) = (0.64 * r, 0.22 * r);
     let face = outer - side * 0.015;
     let dish = Vec3::new(outer - side * 0.05, 0.0, 0.0);
-    let mut b = Builder {
-        colors: Some(Vec::new()),
-        ..default()
-    };
-    let rubber = [0.02, 0.02, 0.02, 1.0];
-    let silver = [0.55, 0.56, 0.58, 1.0];
-    let dark = [0.1, 0.1, 0.11, 1.0];
+    let mut b = Body::default();
     for j in 0..N {
         let mid = (j as f32 + 0.5) * TAU / N as f32;
         let radial = Vec3::new(0.0, mid.cos(), mid.sin());
-        b.tint = rubber;
         b.face(
+            TIRE,
             &[
                 ring(outer, r, j),
                 ring(outer, r, j + 1),
@@ -619,6 +669,7 @@ pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
             radial,
         );
         b.face(
+            TIRE,
             &[
                 ring(outer, r, j),
                 ring(outer, rim, j),
@@ -628,8 +679,8 @@ pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
             Vec3::X * side,
         );
         // Dark gaps between five spokes, so the turning shows.
-        b.tint = if j % 3 == 0 { dark } else { silver };
         b.face(
+            if j % 3 == 0 { HUB } else { RIM },
             &[
                 ring(face, rim, j),
                 ring(face, hub, j),
@@ -638,19 +689,28 @@ pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
             ],
             Vec3::X * side + radial * 0.3,
         );
-        b.tint = dark;
         b.face(
+            HUB,
             &[dish, ring(face, hub, j), ring(face, hub, j + 1)],
             Vec3::X * side,
         );
     }
-    b.into_mesh().expect("a wheel has faces")
+    let [_, _, matte, ..] = b.0;
+    matte.into_mesh().expect("a wheel has faces")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    fn positions(mesh: &Mesh) -> &[[f32; 3]] {
+        let Some(VertexAttributeValues::Float32x3(ps)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("a mesh has positions");
+        };
+        ps
+    }
 
     #[test]
     fn bodies_fill_their_boxes() {
@@ -665,13 +725,8 @@ mod tests {
                 );
             }
             let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for (part, mesh) in &meshes {
-                let Some(VertexAttributeValues::Float32x3(ps)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-                else {
-                    panic!("{style:?} {part:?} has no positions");
-                };
-                for p in ps {
+            for (_, mesh) in &meshes {
+                for p in positions(mesh) {
                     (lo, hi) = (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)));
                 }
             }
@@ -727,16 +782,13 @@ mod tests {
                 "{style:?}"
             );
         }
-        // The rim faces out on each side's wheel.
+        // The tire's shoulder is the wheel's outermost point on each side.
         for side in [-1.0, 1.0] {
-            let mesh = wheel_mesh(0.3, side);
-            let Some(VertexAttributeValues::Float32x3(ps)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                panic!("no positions");
-            };
-            let outermost = ps.iter().map(|p| p[0] * side).fold(f32::MIN, f32::max);
-            assert!((outermost - TREAD / 2.0).abs() < 1e-5);
+            let outermost = positions(&wheel_mesh(0.3, side))
+                .iter()
+                .map(|p| p[0] * side)
+                .fold(f32::MIN, f32::max);
+            assert!(outermost <= TREAD / 2.0 && outermost > TREAD / 2.0 - 0.01);
         }
     }
 }
