@@ -1,5 +1,6 @@
 """The windscreen and everything on it: glass, the frame, its rubber seal,
-wipers, sun visors folded up under the header, and the three mirrors.
+wipers and the three mirrors. No sun visors: under a header this low they
+would hide the signals ahead.
 
 With the top down the frame is all there is over the driver's head: painted
 outside like the body, black inside so it does not glare in the view.
@@ -83,7 +84,7 @@ def frame(sc, M):
         path.append(sc.at(s, 1.0) + (sc.at(s, 1.0) - sc.at(s, 0.9)).normalized() * 0.014)
     path += [Vector((-p.x, p.y, p.z)) for p in reversed(path[:10])]
     path = smooth_corners(path)
-    tube = sweep("screen_frame", path, rounded_rect(0.040, 0.030, 0.012, 3), sc.normal,
+    tube = sweep("screen_frame", path, rounded_rect(0.036, 0.028, 0.011, 3), sc.normal,
                  [M["paint"], M["frame"]])
     # Along the foot of the glass; the frame covers the other three edges.
     foot = [sc.at(s, 0.0) for s in sc.ss()]
@@ -110,27 +111,6 @@ def wipers(sc, M):
     return parts
 
 
-def visors(sc, M):
-    """Sun visors folded flat under the header, inside the glass."""
-    parts = []
-    for s0, s1 in ((-0.84, -0.22), (0.22, 0.84)):
-        corners = [sc.at(s, t) - sc.normal * 0.024 for s, t in ((s0, 0.82), (s1, 0.82), (s1, 0.975), (s0, 0.975))]
-        c = sum(corners, Vector()) / 4
-        u = (corners[1] - corners[0]).normalized()
-        v = (corners[3] - corners[0]).normalized()
-        w, h = (corners[1] - corners[0]).length, (corners[3] - corners[0]).length
-        pad = [c + u * a + v * b for a, b in rounded_rect(w, h, 0.035, 3)]
-        back = [p - sc.normal * 0.010 for p in pad]
-        n = len(pad)
-        faces = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))]
-        faces += [(i, n + i, n + (i + 1) % n, (i + 1) % n) for i in range(n)]
-        ob = mesh_object("visor", pad + back, faces, [M["vinyl"]], smooth=False)
-        if ob.data.polygons[0].normal.dot(sc.normal) > 0:
-            ob.data.flip_normals()
-        parts.append(ob)
-    return parts
-
-
 def aim(centre, look):
     """Normal, right and up of a mirror at centre that shows the driver's eye the direction look."""
     d = (Vector(centre) - EYE).normalized()
@@ -147,14 +127,16 @@ def mirrors(sc, M):
         n, u, v = aim(c, (sx * 0.10, -1, -0.02))
         quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.135, 0.085, M["mirror"])
         outside.append(pod("mirror_pod", c, n, u, v, 0.135, 0.085, 0.07, M["paint"], r=0.028))
-        # A short wedge of a base on the door's front corner, not a stalk.
-        outside.append(arm((sx * 0.725, 0.372, 0.852), (sx * 0.79, 0.362, 0.918), 0.075, 0.034, M["paint"],
-                           "mirror_base"))
-    c = sc.at(0, 0.80) - sc.normal * 0.07
+        # A short base from the door's front corner into the housing's front, behind the glass from the eye.
+        inboard = Vector((-sx, 0, 0))
+        outside.append(arm((sx * 0.73, 0.40, 0.852), c - n * 0.045 + inboard * 0.035 - v * 0.012, 0.07, 0.03,
+                           M["paint"], "mirror_base"))
+    # High on the glass, so it hangs above the road ahead rather than over it.
+    c = sc.at(0, 0.93) - sc.normal * 0.05
     n, u, v = aim(c, (0, -1, -0.03))
     quads["mirror_center"] = quad("mirror_center", c + n * 0.001, n, u, v, 0.180, 0.052, M["mirror"])
     inside.append(pod("rear_view_pod", c, n, u, v, 0.180, 0.052, 0.03, M["plastic"], r=0.02))
-    inside.append(arm(c - n * 0.02 + v * 0.02, sc.at(0, 0.98) - sc.normal * 0.004, 0.018, 0.010, M["plastic"]))
+    inside.append(arm(c - n * 0.02 + v * 0.02, sc.at(0, 1.0) - sc.normal * 0.004, 0.018, 0.010, M["plastic"]))
     return quads, outside, inside
 
 
@@ -162,5 +144,5 @@ def build(ref, M):
     """(glass, mirror quads, parts for the body, parts for the interior)"""
     sc = Screen(ref)
     quads, outside, inside = mirrors(sc, M)
-    return glass(sc, M), quads, frame(sc, M) + wipers(sc, M) + outside, visors(sc, M) + inside
+    return glass(sc, M), quads, frame(sc, M) + wipers(sc, M) + outside, inside
 

@@ -103,8 +103,8 @@ def belt(sx, M):
 
 
 def folded_top(M):
-    """The soft top folded on the shelf behind the seats: a soft roll in three folds,
-    tucked down at the ends."""
+    """The soft top folded on the shelf behind the seats in three pleats, tucked down at
+    the ends."""
     y0, y1 = Y_OPEN_REAR + 0.015, -0.755
     secs = []
     n = 17
@@ -115,12 +115,12 @@ def folded_top(M):
         h = 0.27 * math.sqrt(max(0.0, 1 - end ** 2)) + 0.03
         yr = y0 + 0.10 * end ** 2                            # ends follow the opening's rounded corners
         sec = []
-        for j in range(13):
-            t = j / 12
+        for j in range(31):
+            t = j / 30
             y = yr + (y1 - yr) * t
-            bulge = math.sin(math.pi * t) ** 0.6
-            folds = 0.012 * math.cos(t * 3 * 2 * math.pi) * bulge
-            sec.append((x, y, 0.655 + h * bulge + folds))
+            # Three pleats, each a rounded hump with a crease between it and the next.
+            pleat = math.sin(math.pi * ((t * 3) % 1.0 if j < 30 else 1.0)) ** 0.5
+            sec.append((x, y, 0.655 + h * math.sin(math.pi * t) ** 0.6 * (0.84 + 0.16 * pleat)))
         secs.append(sec)
     return loft("folded_top", secs, [M["top"]], closed=False, sharp_angle=70)
 

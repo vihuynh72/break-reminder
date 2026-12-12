@@ -42,7 +42,7 @@ def materials():
     M["paint"].node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (
         *common.srgb("#1d3f86"), 1)
     M["paint"].diffuse_color = (*common.srgb("#1d3f86"), 1)
-    M["top"] = common.mat("soft_top", "#1e1f21", rough=0.8)
+    M["top"] = common.mat("soft_top", "#1c1d1f", rough=0.6)
     M["vinyl"] = common.mat("interior_vinyl", "#161617", rough=0.55)
     M["frame"] = common.mat("screen_frame", "#0e0e0f", rough=0.4)
     M["plate"] = common.mat("plate_recess", "#202123", rough=0.6)

@@ -159,5 +159,5 @@ def door_tops(ref, M):
 
 
 def build(ref, M):
-    """Parts that join the body."""
-    return shut_lines(ref, M) + handles(ref, M) + [plate(ref, M), door_tops(ref, M)] + exhaust(M)
+    """(strips lying on the paint, parts standing off it), all for the body."""
+    return shut_lines(ref, M) + handles(ref, M) + [plate(ref, M)], [door_tops(ref, M)] + exhaust(M)
