@@ -783,8 +783,9 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
             look.albedo *= 1.0 - 0.7 * joint * far;
         }
         if kind == C_PAVERS {
-            // Concrete pavers: the bricks' shape in a warm grey.
-            look.albedo = vec3(luma(look.albedo) / 0.07) * vec3(0.24, 0.215, 0.18);
+            // Concrete pavers: the bricks' shape in the warm light grey of
+            // the campus's paving, each unit near its neighbours' tone.
+            look.albedo = vec3(mix(1.0, luma(look.albedo) / 0.07, 0.5)) * vec3(0.33, 0.3, 0.26);
         } else {
             // The photograph's brown brick fired redder, as the campus's is.
             look.albedo *= vec3(2.3, 1.25, 1.1);
