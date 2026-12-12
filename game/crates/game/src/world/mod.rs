@@ -140,6 +140,8 @@ pub enum Part {
     /// The ground from fewer samples, further out.
     FarTerrain,
     Road,
+    /// Bridge decks, which shade the streets under them.
+    Deck,
     Marking,
     Building,
     /// A landmark's small parts, drawn only near it.
@@ -244,7 +246,7 @@ impl Palette {
         match part {
             Part::Terrain | Part::FarTerrain => self.terrain.clone(),
             Part::Campus => self.campus.clone(),
-            Part::Road => self.road.clone(),
+            Part::Road | Part::Deck => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Building | Part::Detail => self.building.clone(),
         }
@@ -313,9 +315,10 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
         terrain::build(&mut ground, tile, corner, step);
         add(part, ground);
     }
-    let mut road = Geometry::new(middle);
-    roads::build(&mut road, graph, segments, nodes);
+    let (mut road, mut decks) = (Geometry::new(middle), Geometry::new(middle));
+    roads::build(&mut road, &mut decks, graph, segments, nodes);
     add(Part::Road, road);
+    add(Part::Deck, decks);
     let mut paint = Geometry::new(middle);
     markings::build(&mut paint, graph, segments);
     add(Part::Marking, paint);

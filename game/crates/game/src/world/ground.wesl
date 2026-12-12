@@ -49,6 +49,7 @@ const S_GUTTER: u32 = 1u;
 const S_CURB: u32 = 2u;
 const S_WALK: u32 = 3u;
 const S_STRIP: u32 = 4u;
+const S_DECK: u32 = 5u;
 
 // A drive lane's wheels run this far either side of its middle; a vertex
 // further than NO_LANE from any lane's middle has none.
@@ -301,6 +302,15 @@ fn curb(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, up: f32, corner: bool, age: 
     return look;
 }
 
+// A bridge deck's concrete, streaked where rain runs off its edge; p runs
+// along it and up on its sides.
+fn deck(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Look {
+    var look = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+    let streaks = noise(vec2(p.x, p.y * 0.1), 0.5, 44u);
+    look.albedo *= (0.7 + 0.25 * noise(p, 4.0, 45u)) * (1.0 - 0.3 * smoothstep(0.55, 0.85, streaks));
+    return look;
+}
+
 // A walk's top, `x` meters out from the curb's face and `s` along it; `w`
 // is how far each of those changes across a pixel.
 fn walk(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, w: vec2<f32>) -> Look {
@@ -506,6 +516,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             walled = true;
         } else if surface == S_WALK {
             look = walk(flat, fdx, fdy, in.uv.x, in.uv.y, age, uvw);
+        } else if surface == S_DECK {
+            walled = abs(N.y) < 0.5;
+            if walled {
+                look = deck(side, sdx, sdy);
+            } else {
+                look = deck(flat, fdx, fdy);
+            }
         } else {
             look = strip(flat, fdx, fdy, in.uv.x, age, uvw);
         }
