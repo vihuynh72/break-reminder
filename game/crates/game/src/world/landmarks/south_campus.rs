@@ -285,6 +285,12 @@ fn door(s: &mut Shapes, f: Frame, at: [f64; 2], facing: f64, width: f64, leaves:
     );
 }
 
+/// A pair of steel service doors drawn as [`door`] draws them.
+fn service(s: &mut Shapes, f: Frame, at: [f64; 2], facing: f64, width: f64) {
+    let at3 = f.on(at, facing, 0.06, 0.0);
+    s.service_doors(at3, facing, [width, 2.2], [FRAME, STEEL]);
+}
+
 /// The training center: a hall of tan block 7 m to its eaves under a blue
 /// standing-seam gable running down its length, a band of high windows
 /// along both sides, a low block toward Seventh Street, glass doors onto
@@ -359,7 +365,7 @@ fn training_center(kit: &mut Kit) {
             4,
             false,
         );
-        s.door_drawn(f.on([a1, bb], f.face(0), 0.06, 0.0), f.face(0), 3.8);
+        s.service_door(f.on([a1, bb], f.face(0), 0.06, 0.0), f.face(0), 3.8);
         let rails: Vec<[[f64; 2]; 2]> = (1..4)
             .map(|k| {
                 let y = 0.05 + 3.05 * f64::from(k) / 4.0;
@@ -384,8 +390,8 @@ fn training_center(kit: &mut Kit) {
     }
     door(s, f, [a1, 6.0], f.face(0), 1.0, STEEL);
     // The north end: service doors and a louvre.
-    door(s, f, [0.0, b0], f.face(3), 1.8, STEEL);
-    door(s, f, [18.0, b0], f.face(3), 1.0, STEEL);
+    service(s, f, [0.0, b0], f.face(3), 1.8);
+    service(s, f, [18.0, b0], f.face(3), 1.0);
     let louvre = rect([0.0, 5.0], [3.0, 1.2], 90.0);
     s.upright(
         &louvre,
@@ -400,7 +406,7 @@ fn training_center(kit: &mut Kit) {
     b.extrude(&inset(&annex, -0.04), 0.0, 1.0, BASE_BLOCK, BASE_BLOCK);
     bands(b, &annex, [3.85, 4.2], 0.2, -0.1, BLUE);
     let s = &mut kit.fine;
-    door(s, f, [-11.1, -4.0], f.face(2), 1.0, STEEL);
+    service(s, f, [-11.1, -4.0], f.face(2), 1.0);
     let vent = rect([0.0, 2.9], [2.4, 0.9], 90.0);
     s.upright(
         &vent,

@@ -247,7 +247,7 @@ fn service(kit: &mut Kit, face: impl Fn(f64) -> [f64; 2], facing: f64, door: f64
     let frame = rect(on(door, 0.03), [0.06, 2.6], facing);
     f.extrude(&frame, 0.0, 2.55, INK, INK);
     let [x, z] = on(door, 0.05);
-    f.door_drawn([x, 0.0, z], facing, 2.2);
+    f.service_door([x, 0.0, z], facing, 2.2);
     // A lamp over the door.
     f.extrude(
         &rect(on(door, 0.15), [0.3, 0.45], facing),

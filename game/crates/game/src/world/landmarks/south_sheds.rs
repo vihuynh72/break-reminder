@@ -59,7 +59,8 @@ const EAST: f64 = 59.5;
 fn plaza_shed(kit: &mut Kit) {
     shed(kit, &PLAZA, 3.95, WHITE);
     let (on, facing, _) = face(&PLAZA, EAST);
-    kit.fine.doors(on(0.05), facing, [1.8, 2.3], [STEEL, STEEL]);
+    kit.fine
+        .service_doors(on(0.05), facing, [1.8, 2.3], [STEEL, STEEL]);
     let (on, facing, _) = face(&PLAZA, EAST + 180.0);
     let [x, _, z] = on(0.04);
     kit.fine
@@ -69,7 +70,8 @@ fn plaza_shed(kit: &mut Kit) {
 fn washburn_shed(kit: &mut Kit) {
     shed(kit, &BY_WASHBURN, 3.57, BUFF);
     let (on, facing, _) = face(&BY_WASHBURN, EAST + 180.0);
-    kit.fine.doors(on(0.05), facing, [1.0, 2.2], [STEEL, STEEL]);
+    kit.fine
+        .service_doors(on(0.05), facing, [1.0, 2.2], [STEEL, STEEL]);
 }
 
 /// Block walls to 2 m under a blue metal roof on posts, a gap between for
@@ -84,7 +86,7 @@ fn enclosure(kit: &mut Kit) {
     kit.fine.columns(&posts, 0.2, 2.0, 2.2, STEEL);
     let (on, facing, width) = face(&BESIDE_HALL, EAST + 180.0);
     kit.fine
-        .doors(on(0.05), facing, [width.min(3.0), 1.9], [STEEL, STEEL]);
+        .service_doors(on(0.05), facing, [width.min(3.0), 1.9], [STEEL, STEEL]);
 }
 
 /// Walls of `walls` to `top` on a grey base under a coping, with a flat
