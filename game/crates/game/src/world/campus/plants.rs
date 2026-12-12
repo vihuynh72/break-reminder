@@ -109,9 +109,9 @@ mod tests {
         }
         let count = |k| data::TREES.iter().filter(|t| t.0 == k).count();
         // The campus's character: hundreds of trees, rows of palms, a few
-        // cypresses and conifers.
+        // cypresses, conifers and weeping peppers.
         assert!(data::TREES.len() > 800 && data::SHRUBS.len() > 500 && !data::ROSES.is_empty());
         assert!(count(Kind::FanPalm) + count(Kind::DatePalm) > 100);
-        assert!(count(Kind::Cypress) > 0 && count(Kind::Conifer) > 20);
+        assert!(count(Kind::Cypress) > 0 && count(Kind::Conifer) > 20 && count(Kind::Pepper) > 3);
     }
 }
