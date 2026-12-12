@@ -127,14 +127,19 @@ impl Crowd {
         if Zone::of(car).gap(middle) < 3.0 {
             return;
         }
+        // A loose ring, each turned roughly to its middle, as people stand
+        // to talk.
         let n = 2 + self.rng.usize(0..3);
-        let (turn, round) = (self.rng.f64() * TAU, if n == 2 { 0.45 } else { 0.6 });
+        let (turn, round) = (self.rng.f64() * TAU, 0.35 + 0.12 * n as f64);
         let until = self.t + 30.0 + 90.0 * self.rng.f64();
         let mut lead = None;
         for k in 0..n {
-            let angle = turn + TAU * k as f64 / n as f64;
+            let r = &mut self.rng;
+            let angle = turn + TAU * k as f64 / n as f64 + 0.5 * (r.f64() - 0.5);
             let out = DVec2::new(angle.cos(), angle.sin());
-            let mut p = self.person(middle + out * round, yaw_of(-out), Doing::Stand);
+            let at = middle + out * round * (0.9 + 0.2 * r.f64());
+            let face = yaw_of(-out) + 0.4 * (r.f64() - 0.5);
+            let mut p = self.person(at, face, Doing::Stand);
             (p.leader, p.until) = (lead, until);
             lead = lead.or(Some(p.id));
             self.people.push(p);

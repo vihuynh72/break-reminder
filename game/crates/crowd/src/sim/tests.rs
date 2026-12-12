@@ -221,3 +221,37 @@ fn people_sit_and_later_walk_off() {
         .count();
     assert_eq!(taken, sitting);
 }
+
+#[test]
+fn friends_stand_in_a_ring_facing_in_and_look_at_whoever_speaks() {
+    let mut c = crowd(Vec::new());
+    for _ in 0..120 {
+        c.step(1.0 / 60.0, &car(0.0, 0.0));
+    }
+    let mut rings = 0;
+    let leads = c
+        .people()
+        .iter()
+        .filter(|p| p.doing == Doing::Stand && p.leader.is_none());
+    for lead in leads {
+        let group: Vec<&Person> = c
+            .people()
+            .iter()
+            .filter(|p| p.id == lead.id || p.leader == Some(lead.id))
+            .collect();
+        let middle = group.iter().map(|p| p.pos).sum::<DVec2>() / group.len() as f64;
+        for p in &group {
+            let reach = p.pos.distance(middle);
+            assert!((0.3..1.2).contains(&reach), "{} stands {reach} m out", p.id);
+            let ahead = DVec2::new(-p.yaw.sin(), -p.yaw.cos());
+            let toward = (middle - p.pos).normalize();
+            assert!(ahead.dot(toward) > 0.8, "{} faces away", p.id);
+            let look = p.look.expect("looks at someone");
+            assert!(group
+                .iter()
+                .any(|q| q.id != p.id && q.pos.distance(look) < 0.5));
+        }
+        rings += usize::from(group.len() >= 3);
+    }
+    assert!(rings > 0, "no group of three or more");
+}

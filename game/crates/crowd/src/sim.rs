@@ -18,6 +18,8 @@ const FRIENDS: f64 = 0.55;
 /// Within this share of the radius people are in sight of the car: nobody
 /// comes or goes there but at a door.
 pub(crate) const SIGHT: f64 = 0.6;
+/// Seconds each in a group speaks before another does.
+const TURN: f64 = 4.0;
 /// Seconds to take up a new pace or direction.
 const EASE: f64 = 0.35;
 /// Nobody comes out of a door nearer the car than this, m.
@@ -302,7 +304,8 @@ impl Crowd {
     fn decide(&self, i: usize, car: &Car) -> Plan {
         let p = &self.people[i];
         let zone = Zone::of(car);
-        let look = (zone.gap(p.pos) < NOTICE).then_some(car.pos);
+        let near = (zone.gap(p.pos) < NOTICE).then_some(car.pos);
+        let look = near.or_else(|| self.speaker(i));
         let mut face = None;
         let mut want = match p.doing {
             Doing::Sit(_) => {
@@ -351,6 +354,27 @@ impl Crowd {
             face,
             look,
         }
+    }
+
+    /// Where someone standing with friends looks: at whoever is speaking,
+    /// or, speaking, at one of the others.
+    fn speaker(&self, i: usize) -> Option<DVec2> {
+        let p = &self.people[i];
+        if p.doing != Doing::Stand {
+            return None;
+        }
+        let group = p.leader.unwrap_or(p.id);
+        let first = self.find(group)?;
+        let n = self.people[first..]
+            .iter()
+            .take_while(|q| q.id == group || q.leader == Some(group))
+            .count();
+        let turn = (self.t / TURN) as usize + group as usize;
+        let mut k = first + turn % n;
+        if k == i {
+            k = first + (turn + 1) % n;
+        }
+        (k != i).then(|| self.people[k].pos)
     }
 
     /// A push away from anyone too near, and aside from anyone coming the
