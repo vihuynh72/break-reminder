@@ -38,7 +38,8 @@
 //!
 //! A layer is a file with `pub fn build(lot: &mut Lot)`, listed in a
 //! precinct's layers: `ground.rs` lays the paving, lawns, paths and water;
-//! `steps.rs` raises the steps and low walls; `plants.rs` the trees,
+//! `steps.rs` raises the steps and low walls; `fences.rs` the fences, open
+//! at their gates; `plants.rs` the trees,
 //! hedges and beds; `objects.rs` what
 //! stands on the ground: gates, lamps, benches, signs. Add a file rather
 //! than growing another's. A layer that serves more than one precinct reads
@@ -61,6 +62,7 @@
 //! `--fly --at 1990,420,1560,0,-89.9`.
 
 mod entrances;
+mod fences;
 mod gates;
 mod ground;
 mod monuments;
@@ -71,8 +73,6 @@ mod osm;
 pub mod people;
 mod plan;
 mod plants;
-// Its points, the trees, lamps and gates, are not drawn yet.
-#[allow(dead_code)]
 #[rustfmt::skip]
 mod south;
 mod steps;
@@ -91,7 +91,7 @@ use pitstop_map::{
     graph::RoadGraph,
     tile::{inside, tile_of, AreaKind, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
 };
-use plan::{Area, Cover, Line};
+use plan::{Area, Cover, Line, Point};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -101,6 +101,7 @@ pub struct Precinct {
     pub outline: &'static [[f32; 2]],
     pub areas: &'static [Area],
     pub lines: &'static [Line],
+    pub points: &'static [Point],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -113,6 +114,7 @@ const PRECINCTS: &[Precinct] = &[
         outline: osm::PRECINCT,
         areas: osm::AREAS,
         lines: osm::LINES,
+        points: osm::POINTS,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -130,8 +132,9 @@ const PRECINCTS: &[Precinct] = &[
         outline: south::PRECINCT,
         areas: south::AREAS,
         lines: south::LINES,
+        points: south::POINTS,
         base: None,
-        layers: &[ground::build, steps::build],
+        layers: &[ground::build, steps::build, fences::build],
     },
 ];
 
