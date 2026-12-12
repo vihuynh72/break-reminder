@@ -418,19 +418,21 @@ fn reveal(base: Look, tr: Trace, depth: f32) -> Shade {
 // Meters a pixel covers on glass whose room is being drawn: the room's
 // finest lines are no sharper.
 var<private> room_mpp: f32 = 0.0;
-// How bright a room's lamps show against its walls: behind landmarks'
-// glass, seen from a few meters, as bright as lamps by day.
-var<private> lamps: f32 = 1.0;
+// How bright the lamps behind landmarks' glass show against their walls:
+// seen from a few meters, as bright as lamps by day.
+const LAMPS: f32 = 2.5;
 
 // Rows of boxes standing on a room's floor, parallel to its window: the
 // first `first` m back, then every `pitch` m, each `deep` m deep and
-// `height` tall, cut every seg.x m across by gaps seg.y wide, shifted
-// seg.z across.
+// `height` tall, open below `legs` m but for a leg at each end (tables
+// and chairs; 0 for cabinets and shelving), cut every seg.x m across by
+// gaps seg.y wide, shifted seg.z across.
 struct Rows {
     first: f32,
     pitch: f32,
     deep: f32,
     height: f32,
+    legs: f32,
     seg: vec3<f32>,
 }
 
@@ -442,26 +444,46 @@ struct Hit {
     at: vec2<f32>,
 }
 
-// The first of the rows the view from q (across and up from the room's
-// floor) meets before `limit`, drifting as `drift` per meter back; t is
-// past the limit where it meets none. The four nearest rows are enough:
-// further back, the room fades to its average.
-fn rows(q: vec2<f32>, drift: vec2<f32>, row: Rows, limit: f32) -> Hit {
-    let solid = 1.0 - row.seg.y / row.seg.x;
+// Where the view from q (across and up from the room's floor), drifting
+// as `drift` per meter back, meets a row's box whose front is `z` m back,
+// if it does before `limit`; t is past the limit where it does not.
+fn box_hit(q: vec2<f32>, drift: vec2<f32>, z: f32, row: Rows, limit: f32) -> Hit {
+    let solid = row.seg.x - row.seg.y;
+    let f = q + drift * z;
+    let u = fract((f.x + row.seg.z) / row.seg.x) * row.seg.x;
+    let leg = u < 0.05 || u > solid - 0.05 || f.y > row.legs;
+    if z < limit && f.y > 0.0 && f.y < row.height && u < solid && leg {
+        return Hit(z, 0.0, f);
+    }
+    if drift.y < 0.0 && f.y >= row.height {
+        let top = (row.height - q.y) / drift.y;
+        let a = q + drift * top;
+        if top < min(z + row.deep, limit) && fract((a.x + row.seg.z) / row.seg.x) * row.seg.x < solid {
+            return Hit(top, 1.0, a);
+        }
+    }
+    return Hit(limit + 1.0, 0.0, q);
+}
+
+// The first of the rows, and of the chairs behind them at the same pitch
+// (none where chairs.height is 0), the view meets before `limit`, as
+// box_hit gives it, a chair's with top 2. The four nearest rows are
+// enough: further back, the room fades to its average. One loop, as two
+// made the shader take seconds to compile.
+fn rows(q: vec2<f32>, drift: vec2<f32>, row: Rows, chairs: Rows, limit: f32) -> Hit {
     for (var k = 0; k < 4; k++) {
-        let z = row.first + f32(k) * row.pitch;
-        if z >= limit {
+        let back = f32(k) * row.pitch;
+        if row.first + back >= limit {
             break;
         }
-        let f = q + drift * z;
-        if f.y > 0.0 && f.y < row.height && fract((f.x + row.seg.z) / row.seg.x) < solid {
-            return Hit(z, 0.0, f);
+        let hit = box_hit(q, drift, row.first + back, row, limit);
+        if hit.t < limit {
+            return hit;
         }
-        if drift.y < 0.0 && f.y >= row.height {
-            let top = (row.height - q.y) / drift.y;
-            let a = q + drift * top;
-            if top < min(z + row.deep, limit) && fract((a.x + row.seg.z) / row.seg.x) < solid {
-                return Hit(top, 1.0, a);
+        if chairs.height > 0.0 {
+            let seat = box_hit(q, drift, chairs.first + back, chairs, limit);
+            if seat.t < limit {
+                return Hit(seat.t, 2.0, seat.at);
             }
         }
     }
@@ -530,11 +552,102 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
         floor_c = srgb(vec3(0.20, 0.20, 0.21));
         ceiling = srgb(vec3(0.50, 0.50, 0.49));
         light = 1.0;
+    }
+    var c = walls;
+    var t = tr.t;
+    if tr.side == 0u {
+        // The back walls: furniture, shelves or parked cars against it.
+        if kind == HOME && h.y < lo.y + 0.85 && span(fract((h.x + r * 3.0) / 2.7), 0.1, 0.65, 0.01) > 0.5 {
+            c = srgb(mix(vec3(0.25, 0.20, 0.17), vec3(0.45, 0.42, 0.40), r));
+        } else if kind == STORE && h.y < lo.y + 2.2 {
+            let shelf = floor((h.y - lo.y) / 0.45);
+            let item = cell(vec2(h.x / 0.22, shelf), seed);
+            c = mix(goods(item), srgb(vec3(0.9)), step(0.82, fract((h.y - lo.y) / 0.45)));
+        } else if kind == PARKING && h.y < lo.y + 1.4 {
+            let car = cell(vec2(h.x / 2.6, 0.0), seed);
+            c = mix(c, goods(car) * 0.8, step(0.35, car) * step(lo.y + 0.3, h.y));
+        }
+    } else if tr.side == 1u || tr.side == 2u {
+        c = walls * 0.8;
+    } else if tr.side == 3u {
+        c = ceiling;
+        if kind == WORK || kind == STORE || kind == LOBBY || kind == PARKING {
+            // Light panels in rows, a lamp every few bays in a garage;
+            // deep in, too fine to draw, their average.
+            var pitch = vec2(1.5, 2.4);
+            if kind == PARKING {
+                pitch = vec2(5.0, 6.0);
+            }
+            let along = fract(h.x / pitch.x);
+            let back = fract(t / pitch.y);
+            let size = vec2(0.36, 0.25) / pitch;
+            var panel = span(along, 0.5 - size.x, 0.5 + size.x, 0.02) * span(back, 0.5 - size.y, 0.5 + size.y, 0.02);
+            panel = mix(panel, 4.0 * size.x * size.y, smoothstep(5.0, 12.0, t));
+            c = mix(c * 0.7, vec3(2.2), panel);
+        }
+    } else {
+        c = floor_c;
+    }
+    // Desks, counters and car roofs stand between the window and the back.
+    if kind == WORK || kind == STORE || kind == PARKING {
+        var top = 0.75;
+        if kind == STORE {
+            top = 0.95;
+        } else if kind == PARKING {
+            top = 1.35;
+        }
+        let y = lo.y + top;
+        if drift.y < 0.0 && q.y > y {
+            let td = (y - q.y) / drift.y;
+            let at = q + drift * td;
+            if td < t && td > 1.2 && span(fract(td / 3.0 + r), 0.2, 0.65, 0.02) > 0.5 && span(fract(at.x / 2.4 + r), 0.1, 0.8, 0.02) > 0.5 {
+                c = srgb(vec3(0.24, 0.24, 0.25));
+                if kind == PARKING {
+                    c = goods(cell(vec2(at.x / 2.4 + r, td / 3.0), seed));
+                }
+                t = td;
+            }
+        }
+    }
+    // Daylight from the window falls off toward the back.
+    let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
+    return c * light * fall * INDOOR;
+}
+
+// The light a room behind landmarks' glass gives off where the view
+// meets it, as room() for buildings but for the kinds a campus and a
+// downtown have, furnished. Its own function, called once, so the
+// shader compiles in seconds: room() is inlined at every window.
+fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
+    let tr = trace(q, lo, hi, deep, drift);
+    let h = tr.q;
+    let r = rnd(seed);
+    let lit = rnd(seed + 17u);
+    var light = 0.5 + 0.9 * step(0.6, lit);
+    var walls = room_paint(r);
+    var floor_c = srgb(vec3(0.45, 0.32, 0.22));
+    var ceiling = srgb(vec3(0.85, 0.85, 0.82));
+    if kind == WORK {
+        walls = srgb(vec3(0.86, 0.86, 0.84));
+        floor_c = srgb(vec3(0.30, 0.32, 0.36));
+        light = 1.2;
+    } else if kind == STORE {
+        floor_c = srgb(vec3(0.70, 0.68, 0.64));
+        light = 1.3;
+    } else if kind == LOBBY {
+        walls = srgb(mix(vec3(0.55, 0.40, 0.28), vec3(0.80, 0.78, 0.74), step(0.5, r)));
+        floor_c = srgb(vec3(0.75, 0.73, 0.70));
+        light = 1.6;
+    } else if kind == PARKING {
+        walls = srgb(vec3(0.42, 0.42, 0.41));
+        floor_c = srgb(vec3(0.20, 0.20, 0.21));
+        ceiling = srgb(vec3(0.50, 0.50, 0.49));
+        light = 1.0;
     } else if kind == CLASSROOM {
-        // Lights on in most, as a class is in.
-        walls = srgb(vec3(0.88, 0.86, 0.80));
+        // Lights on where a class is in, off in the empty rooms.
+        walls = srgb(mix(vec3(0.88, 0.86, 0.80), vec3(0.80, 0.84, 0.86), step(0.5, r)));
         floor_c = srgb(vec3(0.40, 0.42, 0.45));
-        light = mix(0.6, 1.3, step(0.25, lit));
+        light = mix(0.35, 1.3, step(0.4, lit));
     } else if kind == LAB {
         walls = srgb(vec3(0.92, 0.93, 0.92));
         floor_c = srgb(vec3(0.72, 0.74, 0.72));
@@ -569,6 +682,8 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
     let width = hi.x - lo.x;
     // Across the room from its left wall, and up from its floor.
     let a = h - lo;
+    // Where the view meets books, if it does, and how lit they are.
+    var shelf = vec3(0.0);
     if tr.side == 0u {
         // The back walls: furniture, shelves or parked cars against it.
         if kind == HOME && h.y < lo.y + 0.85 && span(fract((h.x + r * 3.0) / 2.7), 0.1, 0.65, 0.01) > 0.5 {
@@ -596,7 +711,7 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
                 let hood = fract(a.x / 3.0 + r) < 0.45;
                 if hood && a.y < 2.3 {
                     let sash = inbox(vec2(fract(a.x / 3.0 + r) * 3.0, a.y), vec2(0.12, 1.0), vec2(1.23, 1.75), vec2(w));
-                    c = mix(srgb(vec3(0.80, 0.81, 0.80)), vec3(2.0 * lamps), sash);
+                    c = mix(srgb(vec3(0.80, 0.81, 0.80)), vec3(2.0 * LAMPS), sash);
                 } else if !hood && a.y > 1.45 && a.y < 2.25 {
                     let shelf = floor((a.y - 1.45) / 0.27);
                     let bottle = cell(vec2(a.x / 0.09, shelf), seed);
@@ -606,17 +721,21 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
                 }
             }
         } else if kind == STACKS && a.y < 2.2 {
-            c = books(a, seed);
+            shelf = vec3(a, 1.0);
         } else if kind == DINING {
             // The serving counter, a menu board lit over it and a cooler.
             if a.y < 1.05 {
                 c = srgb(vec3(0.62, 0.63, 0.64)) * (1.0 - 0.25 * step(0.95, a.y));
             } else if a.y > 1.8 && a.y < 2.5 && fract(a.x / 4.0) < 0.75 {
                 let line = step(0.55, fract(a.y / 0.11)) * step(0.3, cell(vec2(a.x / 0.4, a.y / 0.11), seed));
-                c = mix(srgb(vec3(0.07)), vec3(1.6 * lamps), line * 0.7);
+                c = mix(srgb(vec3(0.07)), vec3(1.6 * LAMPS), line * 0.7);
             }
             if fract(a.x / 4.0) > 0.8 && a.y < 2.0 {
-                c = mix(vec3(1.8 * lamps), goods(cell(vec2(a.x / 0.12, a.y / 0.3), seed)), 0.4);
+                // A cooler: bottles on lit shelves behind its glass door.
+                let u = fract(a.x / 4.0) * 4.0 - 3.2;
+                let bottles = goods(cell(vec2(a.x / 0.09, floor(a.y / 0.4)), seed));
+                c = mix(bottles, srgb(vec3(0.80, 0.86, 0.90)), step(0.8, fract(a.y / 0.4))) * 1.4;
+                c = mix(c, srgb(vec3(0.15)), max(1.0 - span(u, 0.05, 0.75, w), step(a.y, 0.12)));
             }
         } else if kind == GYM {
             // Mats round the foot of the walls, and a backboard and hoop.
@@ -634,28 +753,35 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
         }
     } else if tr.side == 1u || tr.side == 2u {
         c = walls * 0.8;
-        if kind == STACKS && a.y < 2.2 {
-            c = books(vec2(tr.t, a.y), seed) * 0.8;
+        let board = (kind == CLASSROOM || kind == WORK) && a.y > 0.9 && a.y < 2.1 && fract(tr.t / 4.0 + r) < 0.55;
+        if (kind == STACKS && a.y < 2.2) || (board && kind == WORK) {
+            // Books, or an office's shelves of files.
+            shelf = vec3(tr.t, a.y, 0.8);
+        } else if board {
+            // A pinboard.
+            c = srgb(vec3(0.50, 0.37, 0.26));
         }
     } else if tr.side == 3u {
         c = ceiling;
         if kind == CLASSROOM || kind == STACKS {
-            // Strip lights across the room, or along the stacks' aisles.
-            var strip = span(a.x, 0.5, width - 0.5, w) * span(fract(t / 2.0), 0.46, 0.54, w / 2.0);
+            // Strip lights across the room, each room's spaced its own way,
+            // or along the stacks' aisles.
+            let pitch = 1.8 + 0.8 * fract(r * 5.3);
+            var strip = span(a.x, 0.5, width - 0.5, w) * span(fract(t / pitch + r), 0.46, 0.54, w / pitch);
             if kind == STACKS {
                 strip = span(fract(a.x / 1.6), 0.46, 0.54, w / 1.6);
             }
             strip = mix(strip, 0.08, smoothstep(5.0, 12.0, t));
-            c = mix(c * 0.8, vec3(mix(0.9, 2.4 * lamps, step(0.9, light))), strip);
+            c = mix(c * 0.8, vec3(mix(0.9, 2.4 * LAMPS, step(0.9, light))), strip);
         } else if kind == DINING || kind == GYM {
             // Pendant lamps, or high lamps over a court.
             var pitch = 2.4;
             var size = 0.14;
-            var lamp = vec3(2.4, 1.9, 1.3) * lamps;
+            var lamp = vec3(2.4, 1.9, 1.3) * LAMPS;
             if kind == GYM {
                 pitch = 6.0;
                 size = 0.4;
-                lamp = vec3(2.4 * lamps);
+                lamp = vec3(2.4 * LAMPS);
             }
             let p = vec2(fract(a.x / pitch), fract(t / pitch)) * pitch - 0.5 * pitch;
             var spot = 1.0 - smoothstep(size - w, size + w, length(p));
@@ -663,7 +789,7 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             c = mix(c, lamp, spot);
         } else if kind == LAB {
             let panel = span(fract(a.x / 1.5), 0.26, 0.74, w / 1.5) * span(fract(t / 2.4), 0.4, 0.6, w / 2.4);
-            c = mix(c * 0.7, vec3(2.2 * lamps), mix(panel, 0.1, smoothstep(5.0, 12.0, t)));
+            c = mix(c * 0.7, vec3(2.2 * LAMPS), mix(panel, 0.1, smoothstep(5.0, 12.0, t)));
         }
         if kind == WORK || kind == STORE || kind == LOBBY || kind == PARKING {
             // Light panels in rows, a lamp every few bays in a garage;
@@ -677,7 +803,7 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             let size = vec2(0.36, 0.25) / pitch;
             var panel = span(along, 0.5 - size.x, 0.5 + size.x, 0.02) * span(back, 0.5 - size.y, 0.5 + size.y, 0.02);
             panel = mix(panel, 4.0 * size.x * size.y, smoothstep(5.0, 12.0, t));
-            c = mix(c * 0.7, vec3(2.2 * lamps), panel);
+            c = mix(c * 0.7, vec3(2.2 * LAMPS), panel);
         }
     } else {
         c = floor_c;
@@ -687,34 +813,49 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             c = mix(c, srgb(vec3(0.92)), line * (1.0 - smoothstep(6.0, 14.0, t)));
         }
     }
-    // Rows standing on the floor between the window and the back: desks,
-    // benches, ranges of shelving, tables, a lobby's desk.
-    var row = Rows(0.0, 1.0, 1.0, 0.0, vec3(1.0, 0.0, 0.0));
+    // Rows standing on the floor between the window and the back: desks
+    // and tables on legs with chairs behind them, benches, ranges of
+    // shelving, a lobby's desk, and desks behind landmarks' office glass.
+    var row = Rows(0.0, 1.0, 1.0, 0.0, 0.0, vec3(1.0, 0.0, 0.0));
+    var chairs = row;
     if kind == CLASSROOM {
-        row = Rows(1.2, 1.1, 0.5, 0.74, vec3(1.7, 0.25, r));
+        row = Rows(1.2, 1.1, 0.5, 0.74, 0.69, vec3(1.7, 0.25, r));
+        chairs = Rows(1.75, 1.1, 0.4, 0.86, 0.46, vec3(0.6, 0.18, r));
     } else if kind == LAB {
-        row = Rows(1.4, 2.7, 0.8, 0.92, vec3(4.0, 0.9, r));
+        row = Rows(1.4, 2.7, 0.8, 0.92, 0.0, vec3(4.0, 0.9, r));
     } else if kind == STACKS {
-        row = Rows(1.6, 1.5, 0.45, 2.1, vec3(5.8, 1.3, 5.8 * r));
+        row = Rows(1.6, 1.5, 0.45, 2.1, 0.0, vec3(5.8, 1.3, 5.8 * r));
     } else if kind == DINING {
-        row = Rows(1.0, 2.2, 0.8, 0.75, vec3(2.0, 1.2, r));
+        row = Rows(1.0, 2.2, 0.8, 0.75, 0.7, vec3(2.0, 1.2, r));
+        chairs = Rows(1.85, 2.2, 0.4, 0.88, 0.46, vec3(0.5, 0.05, r + 0.25));
     } else if kind == LOBBY && r < 0.5 {
-        row = Rows(4.0, 99.0, 0.8, 1.05, vec3(99.0, 99.0 - 0.3 * width, -0.35 * width));
+        row = Rows(4.0, 99.0, 0.8, 1.05, 0.0, vec3(99.0, 99.0 - 0.3 * width, -0.35 * width));
+    } else if kind == WORK {
+        row = Rows(1.3, 2.4, 0.75, 0.74, 0.0, vec3(1.6, 0.2, r));
     }
     if row.height > 0.0 {
-        let hit = rows(q - lo, drift, row, t);
-        if hit.t < t {
+        let hit = rows(q - lo, drift, row, chairs, t);
+        let front = step(hit.top, 0.5);
+        if hit.t < t && hit.top > 1.5 {
             t = hit.t;
+            shelf.z = 0.0;
+            // Chairs in a plastic or fabric of the room's.
+            c = srgb(mix(vec3(0.12, 0.14, 0.20), vec3(0.35, 0.16, 0.10), step(0.6, r)));
+        } else if hit.t < t {
+            t = hit.t;
+            shelf.z = 0.0;
             if kind == CLASSROOM {
-                c = srgb(mix(vec3(0.70, 0.64, 0.54), vec3(0.16, 0.18, 0.24), step(hit.top, 0.5)));
+                c = srgb(mix(vec3(0.70, 0.64, 0.54), vec3(0.30, 0.30, 0.32), front));
             } else if kind == LAB {
-                c = srgb(mix(vec3(0.07), vec3(0.85, 0.86, 0.85), step(hit.top, 0.5) * step(hit.at.y, 0.86)));
+                c = srgb(mix(vec3(0.07), vec3(0.85, 0.86, 0.85), front * step(hit.at.y, 0.86)));
             } else if kind == STACKS {
-                c = books(hit.at, seed + u32(hit.t));
+                shelf = vec3(hit.at, 1.0);
             } else if kind == DINING {
-                c = srgb(mix(vec3(0.55, 0.40, 0.28), vec3(0.20, 0.18, 0.17), step(hit.top, 0.5)));
+                c = srgb(mix(vec3(0.55, 0.40, 0.28), vec3(0.25, 0.20, 0.16), front));
+            } else if kind == WORK {
+                c = srgb(mix(vec3(0.75, 0.74, 0.70), vec3(0.42, 0.43, 0.45), front));
             } else {
-                c = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.45, 0.30, 0.20), step(hit.top, 0.5)));
+                c = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.45, 0.30, 0.20), front));
             }
         }
     }
@@ -757,6 +898,10 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             }
         }
     }
+    // Books drawn once, wherever the view met them.
+    if shelf.z > 0.0 {
+        c = books(shelf.xy, seed) * shelf.z;
+    }
     // Daylight from the window falls off toward the back.
     let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
     return c * light * fall * INDOOR;
@@ -769,8 +914,8 @@ var<private> room_detail: f32 = 1.0;
 // A room's light as room() gives it, or, for windows too small to show
 // one, the average a room of the kind gives.
 fn room_lit(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
-    var light = array<f32, 12>(0.9, 1.2, 1.3, 1.6, 1.0, 1.1, 1.5, 1.0, 1.3, 1.4, 1.0, 0.3);
-    let average = srgb(vec3(0.6)) * light[min(kind, 11u)] * 0.6 * INDOOR;
+    var light = array<f32, 5>(0.9, 1.2, 1.3, 1.6, 1.0);
+    let average = srgb(vec3(0.6)) * light[min(kind, 4u)] * 0.6 * INDOOR;
     if room_detail < 0.01 {
         return average;
     }
@@ -890,12 +1035,24 @@ fn glass(
     let px = min(size.x / max(dp.x, 1e-6), h / max(dp.y, 1e-6));
     room_detail = smoothstep(10.0, 24.0, px) * near;
     room_mpp = max(dp.x, dp.y);
-    lamps = 2.5;
     let drift = -view.xy / max(view.z, 0.25);
     // Through tinted glass a room takes the tint's hue, not its darkness.
     let hue = tint / max(max(tint.r, tint.g), max(tint.b, 1e-3));
-    let glow = room_lit(c, vec2(0.0), vec2(size.x, ceiling), size.y, drift, k, seed) * mix(vec3(1.8), hue * 1.8, 0.7);
-    var g = Shade(Look(tint * 0.15, 0.04, 0.0, 0.7), vec3(0.0, 0.0, 1.0), glow);
+    // A room's average light where it is too small or far to draw.
+    var light = array<f32, 12>(0.9, 1.2, 1.3, 1.6, 1.0, 1.1, 1.5, 1.0, 1.3, 1.4, 1.0, 0.3);
+    var lit = srgb(vec3(0.6)) * light[min(k, 11u)] * 0.6 * INDOOR;
+    if room_detail > 0.01 {
+        lit = mix(lit, interior(c, vec2(0.0), vec2(size.x, ceiling), size.y, drift, k, seed), room_detail);
+    }
+    let glow = lit * mix(vec3(1.8), hue * 1.8, 0.7);
+    // What stands opposite, faint in the glass where the sky is not: the
+    // sunlit ground below the eye's height, trees and walls above it, so
+    // glass in shade or under a canopy still reads as glass.
+    let fresnel = 0.05 + 0.6 * pow(1.0 - clamp(view.z, 0.0, 1.0), 5.0);
+    let opposite = mix(srgb(vec3(0.62, 0.58, 0.52)), srgb(vec3(0.30, 0.33, 0.29)), smoothstep(-0.04, 0.04, -view.y));
+    let mirrored = 3.0 * opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5);
+    // The glass's own color, and a little of it in what it reflects.
+    var g = Shade(Look(tint * 0.45, 0.04, 0.25, 0.8), vec3(0.0, 0.0, 1.0), glow + mirrored);
     // Blinds or curtains down from the ceiling in some rooms, lit by the
     // day through the glass in front of them.
     let b = rnd(seed + 11u);
@@ -905,7 +1062,7 @@ fn glass(
         g = Shade(Look(blind * 0.8, 0.06, 0.0, 0.6), g.n, glow * 0.2);
     }
     // The slab and the ceiling's void behind the glass at each floor.
-    let slab = solid(Look(tint * 0.12, 0.05, 0.0, 0.7));
+    let slab = solid(Look(tint * 0.3, 0.05, 0.25, 0.8));
     return mixs(g, slab, (1.0 - span(y, 0.0, ceiling, w.y)) * upright);
 }
 
