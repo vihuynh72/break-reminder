@@ -1,14 +1,101 @@
 //! Where the malls and drives meet the streets: a sparse row of bollards
 //! in front of each mall's mouth, its middle left open for a car, and a
 //! driveway on the road graph, so the street's walk leaves a gap there at
-//! the road's height and a car rolls in without a curb. The gates
-//! themselves are `gates.rs`'s; a gated mouth stands on its gate's point,
-//! so the opening lines up with the passage between the towers.
+//! the road's height and a car rolls in without a curb. Behind the walk
+//! the grounds' terrain is raised to meet it, and before each garage's car
+//! door levelled with its sill. The gates themselves are `gates.rs`'s; a
+//! gated mouth stands on its gate's point, so the opening lines up with
+//! the passage between the towers.
 
 use super::Lot;
 use crate::world::landmarks::kit::{dir, Finish};
 use bevy::math::{DVec2, DVec3};
+use pitstop_core::geo::to_local;
 use pitstop_map::graph::{Driveway, RoadGraph};
+use pitstop_map::street::LIFT;
+use pitstop_map::tile::Tile;
+
+/// The garages' car doors: each garage's latitude and longitude, where its
+/// landmark stands on the ground and so its doors' sill is, and each
+/// door's middle and the way out of it in meters from there, as
+/// `landmarks/west_garage.rs` and `landmarks/south_garage.rs` place them.
+const DOORS: &[((f64, f64), [f64; 2], [f64; 2])] = &[
+    ((37.332455, -121.883123), [-6.6, 17.0], [-0.860, 0.511]),
+    ((37.333138, -121.880736), [58.0, -35.0], [0.867, -0.498]),
+    ((37.333138, -121.880736), [42.1, 24.8], [0.519, 0.855]),
+];
+/// Ground this far from a door, or from a walk's back, takes its height;
+/// it blends back to the map's over the next `BLEND` m.
+const HOLD: f64 = 3.0;
+const BLEND: f64 = 5.0;
+/// An intersection this near a mouth may own the walk there, m.
+const CORNER: f64 = 25.0;
+
+/// Shapes `tile`'s ground where the grounds meet the streets: up to the
+/// walk's back behind each of `graph`'s driveways, so a car does not drop
+/// off it, and level with the sill before each garage door.
+pub fn shape(tile: &mut Tile, graph: &RoadGraph) {
+    for d in &graph.driveways {
+        let (a, b) = (DVec2::new(d.from.x, d.from.z), DVec2::new(d.to.x, d.to.z));
+        let (along, length) = ((b - a).normalize_or_zero(), a.distance(b));
+        // From the road's edge, under the walk's paving, to past the mouth;
+        // just under the paving's height, so the paving shows.
+        let weight = |p: DVec2| {
+            let (t, s) = ((p - a).dot(along), (p - a).dot(along.perp()).abs());
+            let fade = |x: f64| (1.0 - x / BLEND).clamp(0.0, 1.0);
+            let ahead = if t < 0.0 { 0.0 } else { fade(t - length) };
+            ahead * fade(s - d.width / 2.0 - HOLD)
+        };
+        // A walk round an intersection's corner is paved at the height of
+        // the intersection, which can stand a little above the road.
+        let mouth = b - along * PAST;
+        let paved = graph
+            .nodes
+            .iter()
+            .filter(|n| DVec2::new(n.pos.x, n.pos.z).distance(mouth) < CORNER)
+            .fold(d.from.y, |y, n| y.max(n.pos.y));
+        level(tile, paved + LIFT - 0.01, weight, true);
+    }
+    for &((lat, lon), on, out) in DOORS {
+        let origin = to_local(lat, lon);
+        let corner = super::corner((tile.tx, tile.tz));
+        if pitstop_map::tile::tile_of(origin.x, origin.y) != (tile.tx, tile.tz) {
+            continue;
+        }
+        let sill = tile
+            .terrain
+            .sample(origin.x - corner.x, origin.y - corner.z);
+        let (door, out) = (origin + DVec2::from(on), DVec2::from(out));
+        let weight = |p: DVec2| {
+            let (t, s) = ((p - door).dot(out), (p - door).dot(out.perp()).abs());
+            let fade = |x: f64| (1.0 - x / BLEND).clamp(0.0, 1.0);
+            fade(t.abs() - HOLD) * fade(s - HOLD - 1.0)
+        };
+        level(tile, sill, weight, false);
+    }
+}
+
+/// Moves `tile`'s terrain samples toward `height` by `weight` of the way,
+/// only upward if `raise`.
+fn level(tile: &mut Tile, height: f64, weight: impl Fn(DVec2) -> f64, raise: bool) {
+    let corner = super::corner((tile.tx, tile.tz));
+    let grid = &mut tile.terrain;
+    let (n, cell) = (usize::from(grid.n), f64::from(grid.cell));
+    for j in 0..n {
+        for i in 0..n {
+            let p = DVec2::new(corner.x + i as f64 * cell, corner.z + j as f64 * cell);
+            let w = weight(p);
+            if w <= 0.0 {
+                continue;
+            }
+            let h = &mut grid.heights[j * n + i];
+            let to = f64::from(*h) + (height - f64::from(*h)) * w;
+            if !raise || to > f64::from(*h) {
+                *h = to as f32;
+            }
+        }
+    }
+}
 
 /// Black, as the campus's bollards are in photographs.
 const BLACK: Finish = Finish::Paint(0x1c1c1c, 0.5, 0.3);
@@ -151,30 +238,32 @@ fn row(mouth: &Mouth) -> Vec<[f64; 2]> {
 }
 
 /// The driveways where the mouths cross the walks of `graph`'s streets:
-/// from the middle of the street each leaves to past the mouth's point,
-/// as wide as the mouth.
+/// from the edge of the road each leaves to past the mouth's point, as
+/// wide as the mouth.
 pub fn driveways(graph: &RoadGraph) -> Vec<Driveway> {
     MOUTHS
         .iter()
         .filter_map(|mouth| {
             let at = super::point(mouth.at);
             // The nearest piece of road, and where the mouth meets it.
-            let (foot, base) = graph
+            let (foot, base, half) = graph
                 .segments
                 .iter()
                 .filter(|s| !s.bridge)
-                .flat_map(|s| s.centerline.windows(2))
-                .map(|w| {
+                .flat_map(|s| s.centerline.windows(2).map(move |w| (w, s.width)))
+                .map(|(w, width)| {
                     let (a, b) = (DVec2::new(w[0].x, w[0].z), DVec2::new(w[1].x, w[1].z));
                     let d = b - a;
                     let t = ((at - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-                    (a + d * t, w[0].y + (w[1].y - w[0].y) * t)
+                    let base = w[0].y + (w[1].y - w[0].y) * t;
+                    (a + d * t, base, f64::from(width) / 2.0)
                 })
                 .min_by(|x, y| x.0.distance(at).total_cmp(&y.0.distance(at)))
-                .filter(|(foot, _)| foot.distance(at) < STREET)?;
-            let end = at + (at - foot).normalize_or_zero() * PAST;
+                .filter(|(foot, _, _)| foot.distance(at) < STREET)?;
+            let out = (at - foot).normalize_or_zero();
+            let (edge, end) = (foot + out * half, at + out * PAST);
             Some(Driveway {
-                from: DVec3::new(foot.x, base, foot.y),
+                from: DVec3::new(edge.x, base, edge.y),
                 to: DVec3::new(end.x, base, end.y),
                 width: f64::from(mouth.width),
             })
@@ -280,6 +369,108 @@ mod tests {
             // A curb is 0.15 m; a corner's walk stands at its intersection's
             // height, which can be a few centimeters off the road beside it.
             assert!(rise < 0.12, "a curb at {}", d.to);
+        }
+    }
+
+    /// The tile holding `p` on ground sloping down to the east, 1 m in 20.
+    fn tile_at(p: DVec2) -> Tile {
+        let (tx, tz) = pitstop_map::tile::tile_of(p.x, p.y);
+        let x0 = f64::from(tx) * pitstop_map::tile::TILE_SIZE;
+        Tile {
+            tx,
+            tz,
+            terrain: pitstop_map::tile::HeightGrid {
+                n: 129,
+                cell: 4.0,
+                heights: (0..129 * 129)
+                    .map(|k| (60.0 - (x0 + (k % 129) as f64 * 4.0) / 20.0) as f32)
+                    .collect(),
+            },
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        }
+    }
+
+    /// Each terrain sample of `tile` where it lies, and its height.
+    fn samples(tile: &Tile) -> Vec<(DVec2, f64)> {
+        let corner = super::super::corner((tile.tx, tile.tz));
+        let n = usize::from(tile.terrain.n);
+        (0..n * n)
+            .map(|k| {
+                let p = DVec2::new((k % n) as f64, (k / n) as f64) * 4.0;
+                (
+                    DVec2::new(corner.x, corner.z) + p,
+                    f64::from(tile.terrain.heights[k]),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_ground_before_a_garage_door_is_level_with_its_sill() {
+        let ((lat, lon), on, out) = DOORS[0];
+        let origin = to_local(lat, lon);
+        let mut tile = tile_at(origin);
+        let corner = super::super::corner((tile.tx, tile.tz));
+        let sill = tile
+            .terrain
+            .sample(origin.x - corner.x, origin.y - corner.z);
+        shape(&mut tile, &RoadGraph::default());
+        let (door, out) = (origin + DVec2::from(on), DVec2::from(out));
+        let before: Vec<_> = samples(&tile)
+            .into_iter()
+            .zip(samples(&tile_at(origin)))
+            .map(|((p, h), (_, was))| ((p - door).dot(out), (p - door).dot(out.perp()), h, was))
+            .collect();
+        // Out to `HOLD` m before it, the ground is the sill's height.
+        let level: Vec<_> = before
+            .iter()
+            .filter(|&&(t, s, _, _)| (0.0..=HOLD).contains(&t) && s.abs() < HOLD)
+            .collect();
+        assert!(!level.is_empty());
+        assert!(level.iter().all(|&&(_, _, h, _)| (h - sill).abs() < 1e-4));
+        // Far off, the map's ground stays.
+        assert!(before
+            .iter()
+            .filter(|&&(t, s, _, _)| (t.abs() > 20.0 || s.abs() > 20.0) && t.hypot(s) < 40.0)
+            .all(|&(_, _, h, was)| h == was));
+    }
+
+    #[test]
+    fn the_ground_behind_a_walk_rises_to_meet_it() {
+        let gate = point(MOUTHS[0].at);
+        let mut tile = tile_at(gate);
+        let corner = super::super::corner((tile.tx, tile.tz));
+        let road = tile.terrain.sample(gate.x - corner.x, gate.y - corner.z) + 0.5;
+        let into = DVec2::new(1.0, -0.5).normalize();
+        let (from, to) = (gate - into * 12.0, gate + into * PAST);
+        let mut graph = RoadGraph::default();
+        graph.driveways.push(Driveway {
+            from: DVec3::new(from.x, road, from.y),
+            to: DVec3::new(to.x, road, to.y),
+            width: 4.0,
+        });
+        shape(&mut tile, &graph);
+        let height = road + LIFT - 0.01;
+        for ((p, h), (_, was)) in samples(&tile).into_iter().zip(samples(&tile_at(gate))) {
+            let (t, s) = ((p - gate).dot(into), (p - gate).dot(into.perp()).abs());
+            // From the road's edge, 12 m out, to past the mouth, the walk's
+            // height; never lowered; the map's again a few meters on.
+            if (-12.0..=PAST).contains(&t) && s < 2.0 + HOLD {
+                assert!(
+                    (h - height.max(was)).abs() < 1e-4,
+                    "{t} {s}: {}",
+                    h - height
+                );
+            }
+            let near = t.hypot(s) < 40.0;
+            assert!(!near || h >= was);
+            if near && (t > PAST + BLEND || t < -12.01 || s > 2.0 + HOLD + BLEND) {
+                assert_eq!(h, was, "{t} {s}");
+            }
         }
     }
 

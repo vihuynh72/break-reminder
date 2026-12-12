@@ -76,7 +76,7 @@ use bevy::{
 };
 use pitstop_map::{
     graph::RoadGraph,
-    tile::{inside, tile_of, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
+    tile::{inside, tile_of, AreaKind, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -122,6 +122,12 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
         let mut tile = self.map.tile(tx, tz)?;
+        entrances::shape(&mut tile, &self.graph());
+        // The fountains stand on dry paving, not in the map's basins.
+        tile.areas.retain(|a| {
+            let middle = a.outline.iter().sum::<DVec2>() / a.outline.len().max(1) as f64;
+            a.kind != AreaKind::Water || !ground::in_fountain(middle)
+        });
         let added = Lot::run(&tile, Want::Data).map(|lot| (lot.trees, lot.lights));
         if let Some((trees, lights)) = added {
             tile.trees.extend(trees);

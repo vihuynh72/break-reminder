@@ -27,8 +27,7 @@ fn color(cover: Cover) -> Color {
         Cover::Bed => Color::srgb(0.27, 0.24, 0.17),
         Cover::Court => Color::srgb(0.32, 0.42, 0.5),
         Cover::Pool => Color::srgb(0.14, 0.42, 0.52),
-        // Wet stone.
-        Cover::Fountain => Color::srgb(0.3, 0.31, 0.31),
+        Cover::Fountain => Color::srgb(0.53, 0.5, 0.46),
         Cover::Gatepost => Color::srgb(0.55, 0.3, 0.23),
     }
 }
@@ -132,23 +131,38 @@ fn bearing(outline: &[DVec2]) -> f64 {
     d.x.atan2(-d.y).to_degrees()
 }
 
-/// A round fountain plaza flush with the ground: rings of pavers round a
-/// wet stone middle, where the jets rise, out to the path that rings it.
+/// The middle and mean radius of a roughly round outline.
+fn round(outline: &[DVec2]) -> (DVec2, f64) {
+    let middle = outline.iter().sum::<DVec2>() / outline.len() as f64;
+    let radius = outline.iter().map(|p| p.distance(middle)).sum::<f64>() / outline.len() as f64;
+    (middle, radius)
+}
+
+/// Whether `p` lies in one of the campus's fountain plazas, which are dry
+/// paving: the water is in the bowls and jets that stand on them.
+pub fn in_fountain(p: DVec2) -> bool {
+    AREAS
+        .iter()
+        .filter(|a| a.cover == Cover::Fountain)
+        .any(|a| {
+            let outline: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
+            let (middle, radius) = round(&outline);
+            p.distance(middle) < radius
+        })
+}
+
+/// A round fountain plaza flush with the ground: rings of pavers out to
+/// the path that rings it.
 fn fountain(lot: &mut Lot, outline: &[DVec2]) {
     const TO_PATH: f64 = 1.2;
-    let middle = outline.iter().sum::<DVec2>() / outline.len() as f64;
-    let radius =
-        TO_PATH + outline.iter().map(|p| p.distance(middle)).sum::<f64>() / outline.len() as f64;
     const RING: f64 = 0.6;
-    const WET: f64 = 1.2;
+    let (middle, radius) = round(outline);
+    let radius = radius + TO_PATH;
     let sides = 32;
     let at = |r: f64, k: usize| middle + DVec2::from_angle(k as f64 * TAU / sides as f64) * r;
-    let rings = ((radius - WET) / RING).ceil().max(1.0) as usize;
+    let rings = (radius / RING).ceil() as usize;
     for ring in 0..rings {
-        let (inner, outer) = (
-            WET + ring as f64 * RING,
-            (WET + (ring + 1) as f64 * RING).min(radius),
-        );
+        let (inner, outer) = (ring as f64 * RING, ((ring + 1) as f64 * RING).min(radius));
         let tone = if ring % 2 == 0 { 1.04 } else { 0.95 };
         let paver = super::super::landcover::shade(color(Cover::Pavers), tone);
         for k in 0..sides {
@@ -158,11 +172,15 @@ fn fountain(lot: &mut Lot, outline: &[DVec2]) {
                 at(outer, k + 1),
                 at(inner, k + 1),
             ];
-            lot.lay(&quad, PAVED, paver);
+            // The middle ring meets at a point.
+            let piece: Vec<DVec2> = if ring == 0 {
+                quad[1..].to_vec()
+            } else {
+                quad.to_vec()
+            };
+            lot.lay(&piece, PAVED, paver);
         }
     }
-    let wet: Vec<DVec2> = (0..sides).map(|k| at(WET, k)).collect();
-    lot.lay(&wet, PAVED, color(Cover::Fountain));
 }
 
 /// A pool: water inside a light coping half a meter wide.
