@@ -83,7 +83,7 @@ fn settings(quality: MirrorQuality) -> Option<Mirror> {
     match quality {
         MirrorQuality::Off => None,
         MirrorQuality::Low => mirror(6.0, 100.0, false, true),
-        MirrorQuality::Medium => mirror(12.0, 150.0, true, false),
+        MirrorQuality::Medium => mirror(12.0, 150.0, true, true),
         MirrorQuality::High => mirror(24.0, 300.0, true, false),
     }
 }
