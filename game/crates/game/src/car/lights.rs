@@ -17,7 +17,7 @@ pub enum Lamp {
 }
 
 /// Flashes a minute; the law allows 60 to 120.
-const FLASHES: f32 = 85.0;
+pub const FLASHES: f32 = 85.0;
 
 /// Gives each lamp its own material, to light it on its own.
 pub fn tag(

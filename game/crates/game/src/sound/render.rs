@@ -186,6 +186,7 @@ fn render(steps: &[Step], chase: bool) -> (Vec<[f32; 2]>, f64) {
                 horn: last.horn,
                 traffic: last.traffic,
                 gain: 1.0,
+                flasher: None,
             });
             for (i, step) in steps.iter().enumerate().take(done).skip(sent) {
                 let t = (i + 1) as f64 * STEP;

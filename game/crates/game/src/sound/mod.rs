@@ -40,7 +40,8 @@ use synth::{Car, Cue, Frame, Synth};
 use watch::Watch;
 
 /// A sound somewhere in the world, such as another car's horn or a crash
-/// between two cars: write one as a message. Nearer is louder.
+/// between two cars, or the dashboard's chime: write one as a message.
+/// Nearer is louder.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct SoundCue {
     pub at: DVec3,
@@ -51,8 +52,13 @@ pub struct SoundCue {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CueKind {
-    Horn { seconds: f32 },
+    Horn {
+        seconds: f32,
+    },
     Hit,
+    /// A soft two-note chime from the dashboard, as before a turn; heard
+    /// at `strength` wherever `at` is.
+    Chime,
 }
 
 /// Cue strength halves this far from the car, m.
@@ -111,6 +117,11 @@ struct Feed {
     watch: Watch,
     /// The newest step's time on the fixed clock, s.
     newest: f64,
+    /// The switches and the handbrake as last heard, and when the lamps'
+    /// flasher came on by the game's clock, s.
+    switches: Switches,
+    handbrake: bool,
+    flasher: Option<f32>,
     /// Plays out of sight, for the tap.
     tapping: bool,
     /// The traffic car each voice follows.
@@ -153,6 +164,9 @@ fn start(world: &mut World) {
         volume: 1.0,
         watch: Watch::default(),
         newest: 0.0,
+        switches: Switches::default(),
+        handbrake: false,
+        flasher: None,
         tapping,
         voices: [None; traffic::VOICES],
     });
@@ -177,6 +191,7 @@ fn feed(
     (player, world, cars): (Res<Player>, Res<WorldGround>, Option<Res<Traffic>>),
     (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
     (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
+    lamps: Res<Time>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Option<Single<(&WorldPos, &Transform), With<OriginFocus>>>,
     mut received: MessageReader<Received>,
@@ -210,7 +225,17 @@ fn feed(
     let half = p.spec.half_extents.y;
     let bay = p.now.pos + p.now.rot * DVec3::new(0.0, 0.6, 0.6 - half);
     let pipes = p.now.pos + p.now.rot * DVec3::new(0.0, 0.3, half);
+    // The lamps flash from when they came on, by the game's clock (see `lights`).
+    let flashing = switches.signal_left || switches.signal_right || switches.hazards;
+    let flasher = if flashing {
+        let now = lamps.elapsed_secs();
+        Some(now - *feed.flasher.get_or_insert(now))
+    } else {
+        feed.flasher = None;
+        None
+    };
     let mut frame = Frame {
+        flasher,
         horn: switches.horn,
         chase: view.chase,
         pan: [ear.pan(bay), ear.pan(pipes)],
@@ -231,6 +256,10 @@ fn feed(
     for (t, before, now, controls) in stepped.0.drain(..) {
         let car = watch::car(&p.spec, &now, &controls, &p.assists);
         let _ = tx.try_send(Packet::Step(t, car));
+        if controls.handbrake != feed.handbrake {
+            feed.handbrake = controls.handbrake;
+            events.push((t, now, Cue::Handbrake(controls.handbrake)));
+        }
         feed.watch
             .see(&p.spec, &before, &now, controls.throttle, dt, |cue| {
                 events.push((t, now, cue))
@@ -242,6 +271,14 @@ fn feed(
     let send = |t, cue| {
         let _ = tx.try_send(Packet::Cue(t, cue));
     };
+    let was = std::mem::replace(&mut feed.switches, *switches);
+    let s = &*switches;
+    if (was.signal_left, was.signal_right) != (s.signal_left, s.signal_right) {
+        send(newest, Cue::Switch { stalk: true });
+    }
+    if was.hazards != s.hazards {
+        send(newest, Cue::Switch { stalk: false });
+    }
     // Traffic tells of its own knocks on the car; one sound serves both.
     let mut bumped: Option<(f32, f32)> = None;
     for cue in cues.read() {
@@ -257,10 +294,13 @@ fn feed(
                 },
             ),
             CueKind::Hit => bumped = Some((strength.max(bumped.map_or(0.0, |b| b.0)), pan)),
+            CueKind::Chime => send(newest, Cue::Chime(cue.strength.clamp(0.0, 1.0))),
         }
     }
     for (t, now, event) in events {
         let cue = match event {
+            // An automatic's lever stays in drive.
+            Cue::Shift(_) if p.assists.auto_shift => continue,
             Cue::Hit { strength, pan, .. } => {
                 let what = match bumped.take() {
                     Some(_) => Struck::Car,
