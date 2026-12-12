@@ -824,17 +824,17 @@ fn card_crown(shape: Shape, cards: Cards) -> Mesh {
                 0.45 + 0.55 * depth(p) * (0.75 + 0.25 * p.y)
             });
         }
-        // Curtains of twigs hanging from the outer clusters, two from each,
-        // down to near the foot of the crown's box.
-        if shape == Shape::Weeping && depth(c) >= 0.5 && c.y < 0.85 {
-            for j in 0..2 {
+        // Strands of twigs hanging from the outer clusters, four from
+        // each, down past the foot of the crown's box, as a pepper's do.
+        if shape == Shape::Weeping && depth(c) >= 0.5 && c.y < 0.9 {
+            for j in 0..4 {
                 let flat = c.with_y(0.0).normalize_or(Vec3::X);
                 let along = Vec3::new(-flat.z, 0.0, flat.x);
-                let side = along * (0.1 + 0.06 * r(700 + 2 * k + j));
-                let top = c + flat * 0.03 + along * (j as f32 - 0.5) * 0.1;
-                let fall = (0.4 + 0.3 * r(800 + 2 * k + j)).min(c.y + 0.05);
-                let bottom = top + flat * 0.05 - Vec3::Y * fall;
-                let region = CLUSTERS[((k + j) % 2) as usize];
+                let side = along * (0.05 + 0.03 * r(700 + 4 * k + j));
+                let top = c + Vec3::Y * 0.05 + along * (j as f32 - 1.5) * 0.09;
+                let fall = (0.55 + 0.4 * r(800 + 4 * k + j)).min(c.y + 0.35);
+                let bottom = top + flat * 0.08 - Vec3::Y * fall;
+                let region = CLUSTERS[((k + j) % 2) as usize].sub(0.3, 0.7);
                 b.quad(
                     [bottom - side, bottom + side, top + side, top - side],
                     region,
@@ -1286,8 +1286,10 @@ mod tests {
             .into_iter()
             .flat_map(|s| [(s, FULL), (s, LIGHT)])
         {
+            // A weeping crown's strands hang a little below it.
             let (lo, hi) = span(&card_crown(shape, cards));
-            assert!(lo.y > -0.2 && hi.y < 1.3, "{shape:?} spans {lo} to {hi}");
+            let foot = if shape == Shape::Weeping { -0.4 } else { -0.2 };
+            assert!(lo.y > foot && hi.y < 1.3, "{shape:?} spans {lo} to {hi}");
             assert!(
                 hi.x - lo.x > 0.9 && hi.x - lo.x < 1.6,
                 "{shape:?} is {} wide",
