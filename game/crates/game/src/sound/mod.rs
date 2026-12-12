@@ -1,11 +1,14 @@
-//! Engine, tire and wind sound, made in code from the car's state each frame
-//! and played as one endless stream straight to the sound device, with a
-//! short buffer so the throttle is heard within a frame. Other parts of the
-//! game ask for a horn or a hit with `SoundCue`.
+//! Engine, tire and wind sound, made in code from the car's state after each
+//! step and played as one endless stream straight to the sound device, with
+//! a short buffer. Each step is sent with its time on the fixed clock, and
+//! the synthesizer plays them back evenly (see `playhead`), however the
+//! frames that carry them are spaced. Other parts of the game ask for a
+//! horn or a hit with `SoundCue`.
 
 mod dsp;
 mod engine;
 mod knock;
+mod playhead;
 #[cfg(test)]
 mod render;
 mod synth;
@@ -29,12 +32,12 @@ use bevy::{
 };
 use knock::Struck;
 use pitstop_core::ipc::ToGame;
-use pitstop_vehicle::{CarSpec, Telemetry};
+use pitstop_vehicle::{CarSpec, Controls, Telemetry};
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::Duration;
-use synth::{Cue, Frame, Synth};
-use watch::{frame, Watch};
+use synth::{Car, Cue, Frame, Synth};
+use watch::Watch;
 
 /// A sound somewhere in the world, such as another car's horn or a crash
 /// between two cars: write one as a message. Nearer is louder.
@@ -67,14 +70,37 @@ impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SoundCue>()
             .add_plugins(tap::TapPlugin)
+            .init_resource::<Stepped>()
             .add_systems(Startup, start)
+            .add_systems(FixedPostUpdate, remember.run_if(resource_exists::<Feed>))
             .add_systems(Update, feed.run_if(resource_exists::<Feed>));
     }
 }
 
 enum Packet {
+    /// The car after a step, at its time on the fixed clock, s.
+    Step(f64, Car),
     Frame(Frame),
-    Cue(Cue),
+    /// A one-off sound, at a time on the fixed clock, s.
+    Cue(f64, Cue),
+}
+
+/// The car's steps since the last frame: the time each ended on the fixed
+/// clock, the car before and after it, and its controls.
+#[derive(Resource, Default)]
+struct Stepped(Vec<(f64, Telemetry, Telemetry, Controls)>);
+
+/// Steps kept for a frame that is long in coming: a few seconds.
+const STEPS_KEPT: usize = 240;
+
+fn remember(time: Res<Time>, player: Res<Player>, mut stepped: ResMut<Stepped>) {
+    if stepped.0.len() == STEPS_KEPT {
+        stepped.0.remove(0);
+    }
+    let p = &*player;
+    stepped
+        .0
+        .push((time.elapsed_secs_f64(), p.before, p.now, p.controls));
 }
 
 /// The game's end of the stream.
@@ -83,6 +109,8 @@ struct Feed {
     tx: SyncSender<Packet>,
     volume: f32,
     watch: Watch,
+    /// The newest step's time on the fixed clock, s.
+    newest: f64,
     /// Plays out of sight, for the tap.
     tapping: bool,
     /// The traffic car each voice follows.
@@ -95,7 +123,8 @@ fn start(world: &mut World) {
     if world.resource::<Args>().offscreen() && tap::dir().is_none() {
         return;
     }
-    let (tx, rx) = sync_channel(64);
+    // Room for the steps of a long stall and their cues.
+    let (tx, rx) = sync_channel(512);
     let voice = Voice {
         synth: Synth::new(world.resource::<Player>().spec.engine.redline_rpm as f32),
         rx,
@@ -123,6 +152,7 @@ fn start(world: &mut World) {
         tx,
         volume: 1.0,
         watch: Watch::default(),
+        newest: 0.0,
         tapping,
         voices: [None; traffic::VOICES],
     });
@@ -146,7 +176,7 @@ fn feed(
     mut feed: ResMut<Feed>,
     (player, world, cars): (Res<Player>, Res<WorldGround>, Option<Res<Traffic>>),
     (view, switches, session): (Res<View>, Res<Switches>, Res<Session>),
-    (time, fixed): (Res<Time<Real>>, Res<Time<Fixed>>),
+    (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Option<Single<(&WorldPos, &Transform), With<OriginFocus>>>,
     mut received: MessageReader<Received>,
@@ -180,10 +210,13 @@ fn feed(
     let half = p.spec.half_extents.y;
     let bay = p.now.pos + p.now.rot * DVec3::new(0.0, 0.6, 0.6 - half);
     let pipes = p.now.pos + p.now.rot * DVec3::new(0.0, 0.3, half);
-    let mut frame = frame(&p.spec, &p.before, &p.now, &p.controls, &p.assists, dt);
-    frame.horn = switches.horn;
-    frame.chase = view.chase;
-    frame.pan = [ear.pan(bay), ear.pan(pipes)];
+    let mut frame = Frame {
+        horn: switches.horn,
+        chase: view.chase,
+        pan: [ear.pan(bay), ear.pan(pipes)],
+        gain: feed.volume * f32::from(u8::from(shown)) * fade as f32,
+        ..Frame::default()
+    };
     if let Some(cars) = cars {
         let moving = cars.sim.vehicles().iter().map(|v| {
             let ahead = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
@@ -191,12 +224,23 @@ fn feed(
         });
         frame.traffic = traffic::hear(ear.at, ear.right, p.now.vel, moving, &mut feed.voices);
     }
-    frame.gain = feed.volume * f32::from(u8::from(shown)) * fade as f32;
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();
     let _ = tx.try_send(Packet::Frame(frame));
-    let send = |cue| {
-        let _ = tx.try_send(Packet::Cue(cue));
+    let mut events = Vec::new();
+    for (t, before, now, controls) in stepped.0.drain(..) {
+        let car = watch::car(&p.spec, &now, &controls, &p.assists);
+        let _ = tx.try_send(Packet::Step(t, car));
+        feed.watch
+            .see(&p.spec, &before, &now, controls.throttle, dt, |cue| {
+                events.push((t, now, cue))
+            });
+        feed.newest = t;
+    }
+    // Sounds from elsewhere in the world come with the newest step.
+    let newest = feed.newest;
+    let send = |t, cue| {
+        let _ = tx.try_send(Packet::Cue(t, cue));
     };
     // Traffic tells of its own knocks on the car; one sound serves both.
     let mut bumped: Option<(f32, f32)> = None;
@@ -204,25 +248,23 @@ fn feed(
         let near = (HALF_DISTANCE / (HALF_DISTANCE + cue.at.distance(p.now.pos))) as f32;
         let (strength, pan) = (cue.strength.clamp(0.0, 1.0) * near, ear.pan(cue.at));
         match cue.kind {
-            CueKind::Horn { seconds } => send(Cue::Horn {
-                seconds,
-                gain: strength,
-                pan,
-            }),
+            CueKind::Horn { seconds } => send(
+                newest,
+                Cue::Horn {
+                    seconds,
+                    gain: strength,
+                    pan,
+                },
+            ),
             CueKind::Hit => bumped = Some((strength.max(bumped.map_or(0.0, |b| b.0)), pan)),
         }
     }
-    let mut events = Vec::new();
-    feed.watch
-        .see(&p.spec, &p.before, &p.now, p.controls.throttle, dt, |cue| {
-            events.push(cue)
-        });
-    for event in events {
-        send(match event {
+    for (t, now, event) in events {
+        let cue = match event {
             Cue::Hit { strength, pan, .. } => {
                 let what = match bumped.take() {
                     Some(_) => Struck::Car,
-                    None => struck(&world, &p.spec, &p.now),
+                    None => struck(&world, &p.spec, &now),
                 };
                 Cue::Hit {
                     what,
@@ -231,14 +273,18 @@ fn feed(
                 }
             }
             other => other,
-        });
+        };
+        send(t, cue);
     }
     if let Some((strength, pan)) = bumped {
-        send(Cue::Hit {
-            what: Struck::Car,
-            strength,
-            pan,
-        });
+        send(
+            newest,
+            Cue::Hit {
+                what: Struck::Car,
+                strength,
+                pan,
+            },
+        );
     }
 }
 
@@ -305,17 +351,18 @@ impl Iterator for Voice {
         if self.count.is_multiple_of(dsp::BLOCK) {
             for message in self.rx.try_iter() {
                 match message {
-                    Packet::Frame(f) => {
+                    Packet::Step(t, car) => {
                         if let Some(tap) = &mut self.tap {
-                            tap.frame(u64::from(self.count), &f);
+                            tap.step(u64::from(self.count), t, &car);
                         }
-                        self.synth.set(f)
+                        self.synth.step(t, car)
                     }
-                    Packet::Cue(c) => self.synth.cue(c),
+                    Packet::Frame(f) => self.synth.set(f),
+                    Packet::Cue(t, c) => self.synth.cue(t, c),
                 }
             }
             if let Some(tap) = &mut self.tap {
-                tap.block(u64::from(self.count), self.synth.rpm());
+                tap.block(u64::from(self.count), self.synth.rpm(), self.synth.clock());
             }
         }
         self.count = self.count.wrapping_add(1);

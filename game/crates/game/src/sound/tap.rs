@@ -1,16 +1,17 @@
-//! For test runs, a tap on the sound and a hand on the keys.
+//! For test runs, a tap on the sound.
 //!
 //! `PITSTOP_SOUND_TAP=<dir>` writes every sample sent to the sound device to
 //! `<dir>/tap.wav`, silences the device itself, and plays the sound even with
 //! the game out of sight. Beside it: `blocks.csv`, when each block of samples
 //! was made, which shows the device's bursts and any that came late, with the
-//! engine speed the synthesizer played; `frames.csv`, when each frame from the
-//! game reached the synthesizer and what it said; and `steps.csv`, the car
-//! after each step. Times are nanoseconds since the game started. Off-screen
-//! runs, such as `--bench` with keys from `PITSTOP_KEYS`, are heard this way.
+//! engine speed played and where the playback was on the fixed clock;
+//! `arrivals.csv`, when each step reached the synthesizer and what it said;
+//! and `steps.csv`, the car after each step. Times are nanoseconds since the
+//! game started. Off-screen runs, such as `--bench` with keys from
+//! `PITSTOP_KEYS`, are heard this way.
 
 use super::dsp::BLOCK;
-use super::synth::Frame;
+use super::synth::Car;
 use crate::car::Player;
 use crate::ipc;
 use bevy::prelude::*;
@@ -64,10 +65,10 @@ pub struct Tap {
 struct Chunk {
     /// Left and right, interleaved.
     samples: Vec<f32>,
-    /// (sample, ns, rpm played).
-    blocks: Vec<(u64, u64, f32)>,
-    /// (sample, ns, the frame).
-    frames: Vec<(u64, u64, Frame)>,
+    /// (sample, ns, rpm played, the playback's time on the fixed clock).
+    blocks: Vec<(u64, u64, f32, f64)>,
+    /// (sample, ns, the step's time on the fixed clock, the car).
+    arrivals: Vec<(u64, u64, f64, Car)>,
 }
 
 impl Chunk {
@@ -75,7 +76,7 @@ impl Chunk {
         Self {
             samples: Vec::with_capacity(2 * CHUNK),
             blocks: Vec::with_capacity(CHUNK / BLOCK as usize + 1),
-            frames: Vec::with_capacity(64),
+            arrivals: Vec::with_capacity(512),
         }
     }
 }
@@ -96,13 +97,13 @@ impl Tap {
         }
     }
 
-    pub fn block(&mut self, sample: u64, rpm: f32) {
-        self.chunk.blocks.push((sample, nanos(), rpm));
+    pub fn block(&mut self, sample: u64, rpm: f32, clock: f64) {
+        self.chunk.blocks.push((sample, nanos(), rpm, clock));
     }
 
-    pub fn frame(&mut self, sample: u64, frame: &Frame) {
-        if self.chunk.frames.len() < self.chunk.frames.capacity() {
-            self.chunk.frames.push((sample, nanos(), *frame));
+    pub fn step(&mut self, sample: u64, t: f64, car: &Car) {
+        if self.chunk.arrivals.len() < self.chunk.arrivals.capacity() {
+            self.chunk.arrivals.push((sample, nanos(), t, *car));
         }
     }
 
@@ -123,12 +124,9 @@ fn write(dir: &std::path::Path, chunks: Receiver<Chunk>, back: SyncSender<Chunk>
     let create = |name: &str| std::fs::File::create(dir.join(name)).expect("the tap's files");
     let mut wav = create("tap.wav");
     let mut blocks = std::io::BufWriter::new(create("blocks.csv"));
-    let mut frames = std::io::BufWriter::new(create("frames.csv"));
-    let _ = writeln!(blocks, "sample,ns,rpm");
-    let _ = writeln!(
-        frames,
-        "sample,ns,rpm,rpm_rate,throttle,boost,speed,squeal,gain"
-    );
+    let mut arrivals = std::io::BufWriter::new(create("arrivals.csv"));
+    let _ = writeln!(blocks, "sample,ns,rpm,clock");
+    let _ = writeln!(arrivals, "sample,ns,t,rpm,throttle,boost,speed,squeal");
     let rate = super::dsp::RATE as u32;
     // Float samples, two channels; the sizes are written as the data grows.
     let mut header = Vec::new();
@@ -157,21 +155,21 @@ fn write(dir: &std::path::Path, chunks: Receiver<Chunk>, back: SyncSender<Chunk>
             let _ = wav.write_all(&v.to_le_bytes());
         }
         let _ = wav.seek(SeekFrom::End(0));
-        for (s, ns, rpm) in &chunk.blocks {
-            let _ = writeln!(blocks, "{s},{ns},{rpm:.1}");
+        for (s, ns, rpm, clock) in &chunk.blocks {
+            let _ = writeln!(blocks, "{s},{ns},{rpm:.1},{clock:.5}");
         }
-        for (s, ns, f) in &chunk.frames {
+        for (s, ns, t, c) in &chunk.arrivals {
             let _ = writeln!(
-                frames,
-                "{s},{ns},{:.1},{:.0},{:.3},{:.3},{:.2},{:.3},{:.2}",
-                f.rpm, f.rpm_rate, f.throttle, f.boost, f.speed, f.squeal, f.gain
+                arrivals,
+                "{s},{ns},{t:.5},{:.1},{:.3},{:.3},{:.2},{:.3}",
+                c.rpm, c.throttle, c.boost, c.speed, c.squeal
             );
         }
         let _ = blocks.flush();
-        let _ = frames.flush();
+        let _ = arrivals.flush();
         chunk.samples.clear();
         chunk.blocks.clear();
-        chunk.frames.clear();
+        chunk.arrivals.clear();
         let _ = back.try_send(chunk);
     }
 }

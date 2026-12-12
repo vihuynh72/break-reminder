@@ -5,22 +5,20 @@
 use super::dsp::*;
 use super::engine::{Drive, Engine};
 use super::knock::{Knock, Struck};
+use super::playhead::Playhead;
 use super::traffic::{Passer, Wash, VOICES};
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
 
-/// The engine speed is carried forward along its last rate of change for
-/// at most this long while waiting for the next frame, s.
-const AHEAD: f32 = 0.05;
 const KNOCKS: usize = 8;
+/// One-off sounds waiting for their time.
+const WAITING: usize = 32;
 /// How far toward one ear a sound at the side is put: 1 would be all of it.
 const WIDTH: f32 = 0.8;
 
-/// What the game tells the synthesizer each frame.
+/// The car after a step, as the engine and tires sound it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Frame {
-    /// Engine speed, rpm, and how fast it is changing, rpm/s.
+pub struct Car {
     pub rpm: f32,
-    pub rpm_rate: f32,
     /// The throttle the engine gets, 0 to 1.
     pub throttle: f32,
     /// Boost as a share of full boost.
@@ -31,6 +29,26 @@ pub struct Frame {
     pub squeal: f32,
     /// Share of the wheels on the ground.
     pub grounded: f32,
+}
+
+impl Car {
+    /// A share `s` of the way from this to `b`.
+    pub fn lerp(&self, b: &Car, s: f32) -> Car {
+        let m = |x: f32, y: f32| x + (y - x) * s;
+        Car {
+            rpm: m(self.rpm, b.rpm),
+            throttle: m(self.throttle, b.throttle),
+            boost: m(self.boost, b.boost),
+            speed: m(self.speed, b.speed),
+            squeal: m(self.squeal, b.squeal),
+            grounded: m(self.grounded, b.grounded),
+        }
+    }
+}
+
+/// What the game tells the synthesizer each frame, heard at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
     pub horn: bool,
     pub chase: bool,
     /// Where the engine bay and the tailpipes are, from -1 at the left ear
@@ -76,8 +94,11 @@ fn add(to: &mut [f32; 2], x: f32, at: [f32; 2]) {
 pub struct Synth {
     redline: f32,
     frame: Frame,
-    /// Seconds since the last frame arrived.
-    since: f32,
+    /// The car's steps, played back evenly, and the car there now.
+    playhead: Playhead,
+    car: Car,
+    /// One-off sounds and the time on the fixed clock each is heard.
+    waiting: Vec<(f64, Cue)>,
     count: u32,
     limiting: bool,
     rpm: f32,
@@ -116,7 +137,9 @@ impl Synth {
         Self {
             redline,
             frame: Frame::default(),
-            since: 0.0,
+            playhead: Playhead::new(),
+            car: Car::default(),
+            waiting: Vec::with_capacity(WAITING),
             count: 0,
             limiting: false,
             rpm: 0.0,
@@ -152,12 +175,28 @@ impl Synth {
         self.rpm
     }
 
-    pub fn set(&mut self, frame: Frame) {
-        self.frame = frame;
-        self.since = 0.0;
+    /// Where the sound is on the fixed clock, s.
+    pub fn clock(&self) -> f64 {
+        self.playhead.clock()
     }
 
-    pub fn cue(&mut self, cue: Cue) {
+    pub fn set(&mut self, frame: Frame) {
+        self.frame = frame;
+    }
+
+    /// The car after the step that ended at `t` on the fixed clock, s.
+    pub fn step(&mut self, t: f64, car: Car) {
+        self.playhead.push(t, car);
+    }
+
+    /// A one-off sound, heard when the playback reaches `t` on the fixed clock, s.
+    pub fn cue(&mut self, t: f64, cue: Cue) {
+        if self.waiting.len() < WAITING {
+            self.waiting.push((t, cue));
+        }
+    }
+
+    fn start(&mut self, cue: Cue) {
         let new = match cue {
             Cue::Shift(s) => Knock::lever(s, [1.0; 2]),
             Cue::Clunk(s) => Knock::clunk(s, [1.0; 2]),
@@ -184,35 +223,46 @@ impl Synth {
         // Out of sight and faded out: nothing to work out.
         if f.gain == 0.0 && self.gain < 1e-6 {
             self.gain = 0.0;
+            self.waiting.clear();
             return [0.0; 2];
         }
-        self.since += DT;
-        // Frames come too seldom to follow the limiter's own cuts, so it
-        // takes over from the redline until the revs or the throttle drop.
+        if self.count.is_multiple_of(BLOCK) {
+            self.playhead.pace();
+            let now = self.playhead.clock();
+            while let Some(i) = self.waiting.iter().position(|w| w.0 <= now) {
+                let (_, cue) = self.waiting.swap_remove(i);
+                self.start(cue);
+            }
+        }
+        let c = self.playhead.next();
+        self.car = c;
+        // The steps are too far apart to follow the limiter's own cuts, so
+        // it takes over from the redline until the revs or the throttle drop.
         let floor = if self.limiting { 300.0 } else { 30.0 };
-        self.limiting = f.rpm > self.redline - floor && f.throttle > 0.5;
+        self.limiting = c.rpm > self.redline - floor && c.throttle > 0.5;
         let rpm = if self.limiting {
             self.redline - 10.0
         } else {
-            f.rpm + f.rpm_rate * self.since.min(AHEAD)
+            c.rpm
         };
-        ease(&mut self.rpm, rpm.max(0.0), pole(0.015));
-        let k = if f.throttle > self.throttle {
+        // Rounds the corners between steps.
+        ease(&mut self.rpm, rpm.max(0.0), pole(0.004));
+        let k = if c.throttle > self.throttle {
             pole(0.010)
         } else {
             pole(0.035)
         };
-        ease(&mut self.throttle, f.throttle, k);
-        ease(&mut self.boost, f.boost, pole(0.03));
-        ease(&mut self.speed, f.speed, pole(0.08));
+        ease(&mut self.throttle, c.throttle, k);
+        ease(&mut self.boost, c.boost, pole(0.03));
+        ease(&mut self.speed, c.speed, pole(0.08));
         ease(&mut self.view, f32::from(u8::from(f.chase)), pole(0.12));
         ease(&mut self.gain, f.gain, pole(0.03));
-        let k = if f.squeal > self.squeal {
+        let k = if c.squeal > self.squeal {
             pole(0.03)
         } else {
             pole(0.09)
         };
-        ease(&mut self.squeal, f.squeal, k);
+        ease(&mut self.squeal, c.squeal, k);
         ease(&mut self.horn, f32::from(u8::from(f.horn)), pole(0.008));
         let drive = Drive {
             rpm: self.rpm,
@@ -302,7 +352,7 @@ impl Synth {
             self.roar[ear].tune(90.0 + 3.0 * self.speed, 0.6);
             self.wind[ear].tune(200.0 + 12.0 * self.speed, 0.5);
         }
-        let grounded = self.frame.grounded;
+        let grounded = self.car.grounded;
         let gust = 1.0 + 0.35 * self.gust.next();
         self.levels = [
             0.6 * v * v.sqrt().sqrt() * grounded,
@@ -426,11 +476,17 @@ impl Horns {
 mod tests {
     use super::*;
 
-    /// The left and right ears over `seconds`.
-    fn run(synth: &mut Synth, frame: Frame, seconds: f32) -> [Vec<f32>; 2] {
+    /// Plays `car` as a step every 1/60 s, with `frame`, for `seconds`, on
+    /// the fixed clock `t`, and returns the left and right ears.
+    fn run(synth: &mut Synth, t: &mut f64, frame: Frame, car: Car, seconds: f32) -> [Vec<f32>; 2] {
         synth.set(frame);
+        let per = (RATE / 60.0) as usize;
         let mut out = [Vec::new(), Vec::new()];
-        for _ in 0..(seconds * RATE) as usize {
+        for i in 0..(seconds * RATE) as usize {
+            if i % per == 0 {
+                *t += 1.0 / 60.0;
+                synth.step(*t, car);
+            }
             let [l, r] = synth.next();
             out[0].push(l);
             out[1].push(r);
@@ -442,43 +498,59 @@ mod tests {
         (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
     }
 
-    fn cruising() -> Frame {
-        Frame {
+    const SHOWN: Frame = Frame {
+        horn: false,
+        chase: false,
+        pan: [0.0; 2],
+        traffic: [Passer {
+            gain: 0.0,
+            pan: 0.0,
+            speed: 0.0,
+            closing: 0.0,
+            distance: 0.0,
+        }; VOICES],
+        gain: 1.0,
+    };
+
+    fn cruising() -> Car {
+        Car {
             rpm: 3000.0,
             speed: 20.0,
             grounded: 1.0,
-            gain: 1.0,
-            ..Frame::default()
+            ..Car::default()
         }
     }
 
     #[test]
     fn silent_while_hidden_and_bounded_flat_out() {
-        let mut synth = Synth::new(6800.0);
-        let hidden = Frame {
-            gain: 0.0,
-            ..cruising()
-        };
-        assert!(run(&mut synth, hidden, 0.5)
+        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+        let hidden = Frame { gain: 0.0, ..SHOWN };
+        assert!(run(&mut synth, &mut t, hidden, cruising(), 0.5)
             .iter()
             .flatten()
             .all(|x| *x == 0.0));
-        let everything = Frame {
+        let everything = Car {
             rpm: 6800.0,
             throttle: 1.0,
             boost: 1.0,
             speed: 60.0,
             squeal: 1.5,
-            horn: true,
-            chase: true,
             ..cruising()
         };
-        synth.cue(Cue::Hit {
-            what: Struck::Pole,
-            strength: 1.0,
-            pan: -1.0,
-        });
-        let loud = run(&mut synth, everything, 2.0);
+        let loud = Frame {
+            horn: true,
+            chase: true,
+            ..SHOWN
+        };
+        synth.cue(
+            t,
+            Cue::Hit {
+                what: Struck::Pole,
+                strength: 1.0,
+                pan: -1.0,
+            },
+        );
+        let loud = run(&mut synth, &mut t, loud, everything, 2.0);
         assert!(loud
             .iter()
             .flatten()
@@ -487,23 +559,24 @@ mod tests {
     }
 
     #[test]
-    fn answers_the_throttle_within_a_frame() {
-        let mut synth = Synth::new(6800.0);
-        let closed = rms(&run(&mut synth, cruising(), 1.0)[0][24_000..]);
-        let open = Frame {
+    fn answers_the_throttle_within_two_steps() {
+        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+        let closed = rms(&run(&mut synth, &mut t, SHOWN, cruising(), 1.0)[0][24_000..]);
+        let open = Car {
             throttle: 1.0,
             ..cruising()
         };
-        let [after, _] = run(&mut synth, open, 1.0);
+        let [after, _] = run(&mut synth, &mut t, SHOWN, open, 1.0);
         let steady = rms(&after[24_000..]);
-        // Most of the way there in the first frame, all of it by the second.
-        let frame = (RATE / 60.0) as usize;
-        let first = rms(&after[..frame]);
-        let second = rms(&after[frame..2 * frame]);
+        // The step is played back a few ms late and reached gradually from
+        // the one before.
+        let step = (RATE / 60.0) as usize;
+        let second = rms(&after[step..2 * step]);
+        let third = rms(&after[2 * step..3 * step]);
         assert!(steady > 2.0 * closed, "{closed} {steady}");
         assert!(
-            first > 0.6 * steady && second > 0.85 * steady,
-            "{first} {second} {steady}"
+            second > 0.5 * steady && third > 0.9 * steady,
+            "{second} {third} {steady}"
         );
     }
 
@@ -511,21 +584,24 @@ mod tests {
     fn lifting_on_boost_vents() {
         // The hiss of the valve, above the engine's own sound.
         let hiss = |boost: f32| {
-            let mut synth = Synth::new(6800.0);
-            let pulling = Frame {
+            let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
+            let pulling = Car {
                 rpm: 5000.0,
                 throttle: 1.0,
                 boost,
-                chase: true,
                 ..cruising()
             };
-            run(&mut synth, pulling, 1.0);
-            let lifted = Frame {
+            let chase = Frame {
+                chase: true,
+                ..SHOWN
+            };
+            run(&mut synth, &mut t, chase, pulling, 1.0);
+            let lifted = Car {
                 throttle: 0.0,
                 ..pulling
             };
             let mut high = Svf::new(2500.0, 0.7);
-            let [after, _] = run(&mut synth, lifted, 0.3);
+            let [after, _] = run(&mut synth, &mut t, chase, lifted, 0.3);
             rms(&after.iter().map(|x| high.high(*x)).collect::<Vec<_>>())
         };
         let (vented, without) = (hiss(1.0), hiss(0.0));
@@ -535,13 +611,13 @@ mod tests {
     #[test]
     fn places_sounds_by_side() {
         // The engine bay to the right, a horn to the left.
-        let mut synth = Synth::new(6800.0);
+        let (mut synth, mut t) = (Synth::new(6800.0), 0.0);
         let right = Frame {
             pan: [1.0, 1.0],
             chase: true,
-            ..cruising()
+            ..SHOWN
         };
-        let [l, r] = run(&mut synth, right, 1.0);
+        let [l, r] = run(&mut synth, &mut t, right, cruising(), 1.0);
         assert!(rms(&r[24_000..]) > 2.0 * rms(&l[24_000..]));
         let [l, r] = place(-1.0);
         assert!(l > 4.0 * r && (place(0.0)[0] - 1.0).abs() < 1e-6);
