@@ -1,7 +1,8 @@
 //! The pause menu and the key card. Esc opens the menu at any moment: the
 //! drive pauses while the break clock runs on, the pointer is let go and the
 //! sound hushes. The up and down keys or the pointer pick an entry, Return
-//! or a click takes it, and Esc resumes. It lists every key. The drive also
+//! or a click takes it, and Esc resumes. The left and right keys change the
+//! car and its paint while it stands still. It lists every key. The drive also
 //! stands still while the player is in another app and as it fades out. The
 //! key card shows the main keys at the start of a drive and fades once the
 //! car is under way.
@@ -18,6 +19,7 @@ use bevy::{
     window::WindowFocused,
 };
 use pitstop_core::ipc::ToGame;
+use pitstop_vehicle::cars;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// The key card fades once the car has gone this far, m, over this long, s.
@@ -31,17 +33,58 @@ const PANEL: Color = Color::srgb(0.055, 0.06, 0.07);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Entry {
     Resume,
+    Car,
+    Paint,
     Park,
 }
 
-const ENTRIES: [Entry; 2] = [Entry::Resume, Entry::Park];
+const ENTRIES: [Entry; 4] = [Entry::Resume, Entry::Car, Entry::Paint, Entry::Park];
 
 impl Entry {
     fn label(self, phase: Phase) -> &'static str {
         match (self, phase) {
             (Entry::Resume, _) => "Resume",
+            (Entry::Car, _) => "Car",
+            (Entry::Paint, _) => "Paint",
             (Entry::Park, Phase::Free) => "Park and quit",
             (Entry::Park, _) => "Park and end the break",
+        }
+    }
+
+    /// What a row that chooses shows beside its label: the choice, or why
+    /// it cannot change now.
+    fn value(self, player: &Player) -> String {
+        let choice = match self {
+            Entry::Car => &player.entry.name,
+            Entry::Paint => &player.entry.paints[player.paint].name,
+            Entry::Resume | Entry::Park => return String::new(),
+        };
+        if player.at_rest() {
+            format!("\u{2039}   {choice}   \u{203a}")
+        } else {
+            format!("{choice}   \u{b7}   stop the car to change it")
+        }
+    }
+
+    /// Steps the car, or its paint, `by` places along the catalogue's,
+    /// leaving out test cars. Only a car at rest changes.
+    fn change(self, by: isize, player: &mut Player) {
+        let step = |at: usize, n: usize| (at as isize + by).rem_euclid(n as isize) as usize;
+        let entry = player.entry;
+        match self {
+            Entry::Car => {
+                let list: Vec<_> = cars::catalogue().iter().filter(|e| !e.fixture).collect();
+                let next = match list.iter().position(|e| e.id == entry.id) {
+                    Some(at) => step(at, list.len()),
+                    None if by > 0 => 0,
+                    None => list.len() - 1,
+                };
+                player.choose(&list[next].id, 0);
+            }
+            Entry::Paint => {
+                player.choose(&entry.id, step(player.paint, entry.paints.len()));
+            }
+            Entry::Resume | Entry::Park => {}
         }
     }
 }
@@ -65,10 +108,14 @@ impl Menu {
         self.open || self.away
     }
 
-    fn take(&mut self, entry: Entry, session: &mut Session) {
-        self.open = false;
-        if entry == Entry::Park {
-            session.park();
+    fn take(&mut self, entry: Entry, session: &mut Session, player: &mut Player) {
+        match entry {
+            Entry::Car | Entry::Paint => entry.change(1, player),
+            Entry::Resume => self.open = false,
+            Entry::Park => {
+                self.open = false;
+                session.park();
+            }
         }
     }
 }
@@ -103,6 +150,7 @@ fn choose(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
     mut session: ResMut<Session>,
+    mut player: ResMut<Player>,
 ) {
     if !menu.open {
         return;
@@ -117,10 +165,16 @@ fn choose(
             KeyCode::ArrowDown | KeyCode::KeyS if down => {
                 menu.pick = (menu.pick + 1).min(ENTRIES.len() - 1);
             }
+            KeyCode::ArrowLeft | KeyCode::KeyA if down && !key.repeat => {
+                ENTRIES[menu.pick].change(-1, &mut player);
+            }
+            KeyCode::ArrowRight | KeyCode::KeyD if down && !key.repeat => {
+                ENTRIES[menu.pick].change(1, &mut player);
+            }
             KeyCode::Escape if down && !key.repeat => menu.open = false,
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space if down && !key.repeat => {
                 let entry = ENTRIES[menu.pick];
-                menu.take(entry, &mut session);
+                menu.take(entry, &mut session, &mut player);
             }
             _ => {}
         }
@@ -182,6 +236,10 @@ struct Row(usize);
 
 #[derive(Component)]
 struct Label(usize);
+
+/// A row's choice, beside its label.
+#[derive(Component)]
+struct Value(usize);
 
 #[derive(Component)]
 struct CardPanel;
@@ -278,7 +336,16 @@ fn spawn(mut commands: Commands) {
                                     border_radius: BorderRadius::all(px(8.0)),
                                     ..default()
                                 },
-                                children![(Label(k), words("", 28.0, true, Color::WHITE))],
+                                children![
+                                    (
+                                        Node {
+                                            min_width: px(130.0),
+                                            ..default()
+                                        },
+                                        children![(Label(k), words("", 28.0, true, Color::WHITE))]
+                                    ),
+                                    (Value(k), words("", 24.0, false, PALE))
+                                ],
                             ))
                             .observe(move |_: On<PointerOver>, mut menu: ResMut<Menu>| {
                                 menu.pick = k;
@@ -286,16 +353,17 @@ fn spawn(mut commands: Commands) {
                             .observe(
                                 move |_: On<PointerClick>,
                                       mut menu: ResMut<Menu>,
-                                      mut session: ResMut<Session>| {
+                                      mut session: ResMut<Session>,
+                                      mut player: ResMut<Player>| {
                                     if menu.open {
-                                        menu.take(ENTRIES[k], &mut session);
+                                        menu.take(ENTRIES[k], &mut session, &mut player);
                                     }
                                 },
                             );
                         }
                     });
                 panel.spawn(words(
-                    "Up and down to choose   ·   Return or a click to take it   ·   Esc to resume",
+                    "Up and down to choose   ·   Left and right to change   ·   Return or a click to take it   ·   Esc to resume",
                     16.0,
                     false,
                     PALE,
@@ -337,14 +405,17 @@ fn spawn(mut commands: Commands) {
         .with_children(|card| key_rows(card, &KEYS[..CARD], 19.0));
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show(
     menu: Res<Menu>,
     session: Res<Session>,
+    player: Res<Player>,
     time: Res<Time<Real>>,
     mut root: Single<&mut Visibility, With<Root>>,
-    mut status: Single<&mut Text, (With<Status>, Without<Label>)>,
+    mut status: Single<&mut Text, (With<Status>, Without<Label>, Without<Value>)>,
     mut rows: Query<(&Row, &mut BackgroundColor, &mut BorderColor)>,
-    mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
+    mut labels: Query<(&Label, &mut Text, &mut TextColor), Without<Value>>,
+    mut values: Query<(&Value, &mut Text, &mut TextColor), Without<Label>>,
 ) {
     root.set_if_neq(if menu.open {
         Visibility::Inherited
@@ -385,6 +456,17 @@ fn show(
         }
         color.0 = if label.0 == menu.pick {
             Color::WHITE
+        } else {
+            PALE
+        };
+    }
+    for (value, mut text, mut color) in &mut values {
+        let words = ENTRIES[value.0].value(&player);
+        if text.0 != words {
+            text.0 = words;
+        }
+        color.0 = if value.0 == menu.pick && player.at_rest() {
+            AMBER
         } else {
             PALE
         };
@@ -458,6 +540,7 @@ mod tests {
             .init_resource::<Menu>()
             .init_resource::<Time<Virtual>>()
             .init_resource::<Seen>()
+            .insert_resource(Player::new(bevy::math::DVec3::ZERO, 0.0))
             .add_message::<WindowFocused>()
             .add_systems(
                 PreUpdate,
@@ -523,9 +606,11 @@ mod tests {
         // Esc again resumes.
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<Menu>().open && !paused(&app));
-        // Down to Park, and Return takes it.
+        // Down past the car and its paint to Park, and Return takes it.
         tap(&mut app, KeyCode::Escape);
-        tap(&mut app, KeyCode::ArrowDown);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
         tap(&mut app, KeyCode::Enter);
         assert!(!app.world().resource::<Menu>().open);
         let mut session = app.world_mut().resource_mut::<Session>();
@@ -541,6 +626,52 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn left_and_right_change_the_car_and_its_paint_at_rest() {
+        let mut app = app();
+        let car = |app: &App| {
+            let p = app.world().resource::<Player>();
+            (p.entry.id.clone(), p.paint)
+        };
+        let ids: Vec<String> = cars::catalogue()
+            .iter()
+            .filter(|e| !e.fixture)
+            .map(|e| e.id.clone())
+            .collect();
+        tap(&mut app, KeyCode::Escape);
+        tap(&mut app, KeyCode::ArrowDown);
+        // Right to the next car in its first paint, left back, and left
+        // again round to the last, never a test car.
+        tap(&mut app, KeyCode::ArrowRight);
+        assert_eq!(car(&app), (ids[1].clone(), 0));
+        tap(&mut app, KeyCode::KeyA);
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(car(&app), (ids[ids.len() - 1].clone(), 0));
+        // The paint, round from its last to its first.
+        tap(&mut app, KeyCode::ArrowDown);
+        let paints = app.world().resource::<Player>().entry.paints.len();
+        tap(&mut app, KeyCode::KeyD);
+        assert_eq!(car(&app).1, 1);
+        tap(&mut app, KeyCode::ArrowLeft);
+        tap(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(car(&app).1, paints - 1);
+        // Return on the car steps it on as right does, and the menu stays open.
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(car(&app), (ids[0].clone(), 0));
+        assert!(app.world().resource::<Menu>().open);
+        // On the move nothing changes, and the row says why.
+        let mut player = app.world_mut().resource_mut::<Player>();
+        player.now.speed = 5.0;
+        let before = car(&app);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(car(&app), before);
+        let player = app.world().resource::<Player>();
+        assert!(Entry::Car.value(player).contains("stop the car"));
+        assert!(app.world().resource::<Menu>().open);
     }
 
     #[test]
