@@ -32,7 +32,7 @@ pub const NORTH_END: Landmark = Landmark {
     name: "San José State's stadium, north end",
     at: FIELD,
     replaces: GRANDSTAND,
-    bounds: [[-75.0, -1.5, -105.0], [5.0, 28.0, -40.0]],
+    bounds: [[-75.0, -1.5, -105.0], [5.0, 29.0, -40.0]],
     build: north_end,
 };
 
@@ -52,6 +52,8 @@ const CLADDING: Finish = Finish::Panels {
     tone: 0.35,
 };
 const GOLD: Finish = Finish::Paint(0xE2A72A, 0.5, 0.0);
+/// The north board's legs, square pillars of tan concrete.
+const PILLAR: Finish = Finish::Paint(0xC4B49C, 0.85, 0.0);
 /// The south end's aluminium bleachers: their galvanized frame, the
 /// undersides of their rows as the street sees them, and the pale panels
 /// along their back.
@@ -150,12 +152,13 @@ fn south_stand(kit: &mut Kit) {
         );
     }
     gate(kit);
-    // The video board behind, on two legs, toward the field.
+    // The video board behind, 30 by 24 feet on two blue posts, toward the
+    // field.
     let board = back + 1.6;
-    board_on_legs(kit, [-9.0, 9.0], board, [16.0, 23.5], -1.0);
+    board_on_legs(kit, [-4.6, 4.6], board, [16.0, 23.3], -1.0, (0.6, BLUE));
     let [x, z] = at(0.0, board - 0.75);
     kit.fine
-        .letters([x, 18.3, z], AXIS + 180.0, "SPARTANS", 2.4, GOLD);
+        .letters([x, 19.2, z], AXIS + 180.0, "SPARTANS", 1.1, GOLD);
 }
 
 /// Chain link 2.4 m tall along `points` across and down the field, hung
@@ -222,8 +225,16 @@ fn gate(kit: &mut Kit) {
 /// A video board from `u[0]` to `u[1]` across the field at `v` down it,
 /// from `y[0]` to `y[1]` m up on two white legs, its screen on the side
 /// `toward` the field: -1 up the field, 1 down it. Its back and ends are
-/// grey metal panels, trimmed white at the top and the foot.
-fn board_on_legs(kit: &mut Kit, u: [f64; 2], v: f64, y: [f64; 2], toward: f64) {
+/// grey metal panels, trimmed white at the top and the foot; its legs are
+/// `leg` = (width, finish).
+fn board_on_legs(
+    kit: &mut Kit,
+    u: [f64; 2],
+    v: f64,
+    y: [f64; 2],
+    toward: f64,
+    (width, finish): (f64, Finish),
+) {
     let case = block(u, [v - 0.6, v + 0.6]);
     kit.body.extrude(&case, y[0], y[1], CLADDING, WHITE);
     for (from, to) in [(y[0], y[0] + 0.35), (y[1] - 0.35, y[1])] {
@@ -239,16 +250,17 @@ fn board_on_legs(kit: &mut Kit, u: [f64; 2], v: f64, y: [f64; 2], toward: f64) {
         SCREEN,
     );
     let legs = [u[0] + (u[1] - u[0]) * 0.25, u[1] - (u[1] - u[0]) * 0.25];
+    let half = width / 2.0;
     for leg in legs {
         kit.body.extrude(
-            &block([leg - 0.7, leg + 0.7], [v - 0.7, v + 0.7]),
+            &block([leg - half, leg + half], [v - half, v + half]),
             0.0,
             y[0] + 0.1,
-            WHITE,
-            WHITE,
+            finish,
+            finish,
         );
     }
-    kit.posts(&legs.map(|leg| at(leg, v)), 1.0);
+    kit.posts(&legs.map(|leg| at(leg, v)), half * 1.4);
 }
 
 /// The north end: the terrace at street level over the end of the field,
@@ -285,9 +297,15 @@ fn north_end(kit: &mut Kit) {
         kit.fine.cone([x, z], 1.4, 5.6, 0.7, 8, BLUE);
         kit.fine.cylinder([x, z], 0.5, 4.3, 4.35, WHITE, WHITE);
     }
-    board_on_legs(kit, [-14.5, 12.5], -84.5, [13.0, 24.0], 1.0);
+    board_on_legs(kit, [-14.5, 12.5], -84.5, [13.0, 24.0], 1.0, (2.4, PILLAR));
     let [x, z] = at(-1.0, -83.75);
     kit.fine
         .letters([x, 19.6, z], AXIS, "SAN JOSE STATE", 2.2, GOLD);
     kit.fine.letters([x, 16.2, z], AXIS, "SPARTANS", 1.8, WHITE);
+    // The blue box on top with the stadium's name toward the field.
+    kit.body
+        .extrude(&block([-5.5, 3.5], [-85.0, -84.0]), 24.0, 28.4, BLUE, BLUE);
+    let [x, z] = at(-1.0, -83.97);
+    kit.fine.letters([x, 26.0, z], AXIS, "SPARTAN", 1.5, WHITE);
+    kit.fine.letters([x, 24.7, z], AXIS, "STADIUM", 0.9, WHITE);
 }
