@@ -21,8 +21,8 @@ use bevy::{
         Render, RenderApp, RenderSystems,
     },
 };
-use pitstop_core::ipc::FromGame;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use pitstop_core::ipc::{FromGame, Quality};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -31,11 +31,21 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// The engine logs an event here, at debug level, as it starts processing
 /// each shader.
 const SHADERS: &str = "bevy_shader::shader_cache";
-/// Shaders processed on the way to `ready` at Medium: about 110 in
-/// December 2026; Low needs fewer.
-const EXPECTED_SHADERS: u32 = 110;
+/// Shaders processed on the way to `ready` at each level, as counted in
+/// December 2026. Runs drawn off screen warn when the count strays by more
+/// than a tenth, so the loading picture's progress is kept true.
+fn expected_shaders(q: Quality) -> u32 {
+    match q {
+        Quality::Low => 115,
+        Quality::Medium => 190,
+        Quality::High => 210,
+    }
+}
 
 static BUILT: AtomicU32 = AtomicU32::new(0);
+static EXPECTED: AtomicU32 = AtomicU32::new(1);
+/// Whether the run is drawn off screen, and so checks the count at `ready`.
+static CHECKED: AtomicBool = AtomicBool::new(false);
 static SHADERS_DONE: AtomicU32 = AtomicU32::new(0);
 /// Tiles near the camera loaded, and wanted.
 static TILES: AtomicU32 = AtomicU32::new(0);
@@ -52,6 +62,14 @@ pub fn seconds() -> f64 {
 /// standard error, as logging starts only once the app is built.
 pub fn mark(phase: &str) {
     eprintln!("pitstop-game: {:6.2} s {phase}", seconds());
+    if phase == "ready" && CHECKED.load(Relaxed) {
+        let (done, expected) = (SHADERS_DONE.load(Relaxed), EXPECTED.load(Relaxed));
+        if done.abs_diff(expected) * 10 > expected {
+            warn!(
+                "{done} shaders were processed on the way to ready, where {expected} are expected"
+            );
+        }
+    }
 }
 
 /// The engine's logging, which also counts the shaders it processes.
@@ -83,8 +101,11 @@ impl<S: Subscriber> Layer<S> for ShaderCount {
     }
 }
 
-/// The app has been built: everything up to the first frame.
-pub fn built() {
+/// The app has been built at quality `q`: everything up to the first
+/// frame.
+pub fn built(q: Quality, offscreen: bool) {
+    EXPECTED.store(expected_shaders(q), Relaxed);
+    CHECKED.store(offscreen, Relaxed);
     mark("app built");
     BUILT.store(1, Relaxed);
     report();
@@ -104,7 +125,7 @@ fn report() {
     }
     let share = |a: &AtomicU32, b: u32| (a.load(Relaxed) as f32 / b as f32).min(1.0);
     let done = 0.05 * share(&BUILT, 1)
-        + 0.85 * share(&SHADERS_DONE, EXPECTED_SHADERS)
+        + 0.85 * share(&SHADERS_DONE, EXPECTED.load(Relaxed))
         + 0.1 * share(&TILES, TILES_WANTED.load(Relaxed));
     let hundredths = (done * 100.0) as u32;
     if SENT.fetch_max(hundredths, Relaxed) < hundredths {
