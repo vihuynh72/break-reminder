@@ -1,6 +1,6 @@
 //! Overlays until the cockpit gauges exist: speed, gear and revs bottom
-//! left, the break time left top right, the parking message, and the fade
-//! to black before the autopilot parks. All on-screen text is set in
+//! left, the break time left top right, the parking message with its keys,
+//! and the fade to black as the drive ends. All on-screen text is set in
 //! Barlow Semi Condensed, drawn from California's road signs and plates.
 
 use crate::car::Player;
@@ -22,6 +22,8 @@ pub enum Hud {
     Gear,
     Clock,
     Message,
+    /// The keys for what the message asks.
+    Hint,
 }
 
 /// The speed, gear and revs, hidden in the cockpit, whose dials show them.
@@ -35,7 +37,10 @@ struct Revs;
 #[derive(Component)]
 pub struct Fade;
 
-const MESSAGE: &str = "Break's over. Find a spot to park.";
+const PARK: &str = "Break's over. Time to park.";
+const PARK_KEYS: &str =
+    "Stop anywhere and pull the handbrake (Space)   ·   Return parks for you   ·   Esc menu";
+const PARKING: &str = "Parking";
 /// The rev bar: its width and height, points, and the colors below and near
 /// the redline.
 const REV_BAR: (f32, f32) = (150.0, 5.0);
@@ -188,10 +193,15 @@ fn spawn(mut commands: Commands) {
             position_type: PositionType::Absolute,
             top: px(90.0),
             width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(8.0),
             ..default()
         })
-        .with_child(text(Hud::Message, 34.0, true));
+        .with_children(|column| {
+            column.spawn(text(Hud::Message, 34.0, true));
+            column.spawn(text(Hud::Hint, 21.0, false));
+        });
     commands.spawn((
         Fade,
         Node {
@@ -230,7 +240,9 @@ fn update(
                 let left = (ends - now).max(0.0).ceil() as u64;
                 format!("{}:{:02}", left / 60, left % 60)
             }
-            (Hud::Message, Phase::Parking { .. } | Phase::Fading { .. }) => MESSAGE.to_string(),
+            (Hud::Message, Phase::Parking { .. }) => PARK.to_string(),
+            (Hud::Hint, Phase::Parking { .. }) => PARK_KEYS.to_string(),
+            (Hud::Message, Phase::Fading { .. }) => PARKING.to_string(),
             _ => String::new(),
         };
         if text.0 != wanted {

@@ -1,7 +1,9 @@
-//! The break (spec 6.1): drive until the break is over, then park at the
-//! marked curb before the grace period runs out, or the autopilot fades out
-//! and parks the car there. In free mode there is no timer and Esc parks the
-//! car where it stands. Each way ends with a save, `parked` and the exit.
+//! The drive (spec 6.1). In a break: drive until the break time is up, then
+//! park by stopping anywhere with the handbrake or by pressing Return, or the
+//! autopilot parks at the marked bay once the grace period runs out. The menu
+//! ends any drive at any moment (`park`). Each way fades out, leaves the car
+//! somewhere sensible (`curbside`), saves, sends `parked` and exits;
+//! Command-Q does the same at once.
 
 use crate::car::{Lanes, Player};
 use crate::ground::WorldGround;
@@ -11,14 +13,16 @@ use crate::world::Roads;
 use crate::{route, save};
 use bevy::{input::InputSystems, math::DVec3, prelude::*};
 use pitstop_core::ipc::{FromGame, Mode, ParkReason, ToGame};
+use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_vehicle::Assists;
 
-/// Parked this close to the marked spot counts, m.
-const NEAR: f64 = 8.0;
-/// The fade to black before the autopilot parks the car, s.
+/// The fade to black before the drive ends, s.
 pub const FADE: f64 = 1.5;
 /// The spot is marked this far down the road, m.
 const SPOT_AHEAD: f64 = 60.0;
+/// A car this close to the curb spot beside it is parked at the curb, m:
+/// the outer half of the outer lane, where the spot itself lies.
+const AT_CURB: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
@@ -27,40 +31,40 @@ pub struct Spot {
     pub yaw: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Phase {
     /// No timer: free mode, or before `show`.
+    #[default]
     Free,
     Driving {
         ends: f64,
     },
-    /// The break is over: park at `spot` before `grace_ends`.
+    /// The break is over: park anywhere, the bay at `spot` a suggestion,
+    /// before `grace_ends`.
     Parking {
         spot: Spot,
         grace_ends: f64,
     },
-    /// Fading out until `done`, when the autopilot parks the car at `spot`.
+    /// Fading out until `done`, when the car is left at `spot` and the drive
+    /// ends for `reason`.
     Fading {
         spot: Spot,
         done: f64,
+        reason: ParkReason,
     },
     Over(ParkReason),
 }
 
 /// Times are seconds on any clock that keeps running.
-#[derive(Resource, Debug)]
+#[derive(Resource, Debug, Default)]
 pub struct Session {
     pub phase: Phase,
     grace: f64,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            phase: Phase::Free,
-            grace: 0.0,
-        }
-    }
+    /// Asked to park now, by the menu or Return.
+    asked: bool,
+    /// Whether the car stood with the handbrake on at the last tick, so
+    /// only a fresh stop parks.
+    parked: bool,
 }
 
 impl Session {
@@ -74,37 +78,87 @@ impl Session {
         };
     }
 
-    /// Esc. Only free mode can be left this way.
-    pub fn quit(&mut self) {
-        if self.phase == Phase::Free {
-            self.phase = Phase::Over(ParkReason::Quit);
-        }
+    /// Ends the drive at the next tick, parking the car: the menu, or Return
+    /// once the break is over.
+    pub fn park(&mut self) {
+        self.asked = true;
     }
 
-    /// Command-Q: any drive ends at once, the car saved where it stands.
+    /// Command-Q: any drive ends at once.
     pub fn quit_now(&mut self) {
         if !matches!(self.phase, Phase::Over(_)) {
             self.phase = Phase::Over(ParkReason::Quit);
         }
     }
 
-    /// Moves on to `now` with the car's ground point at `car`, `parked` when
-    /// it is at rest with the handbrake on. `spot` marks where to park.
-    pub fn tick(&mut self, now: f64, car: DVec3, parked: bool, spot: impl FnOnce() -> Spot) {
-        let near = |spot: Spot| car.with_y(0.0).distance(spot.pos.with_y(0.0)) < NEAR;
+    /// Moves on to `now`, `parked` when the car is at rest with the handbrake
+    /// on. `bay` marks a place to park down the road, and `here` is where the
+    /// car belongs if the drive ends now (`curbside`).
+    pub fn tick(
+        &mut self,
+        now: f64,
+        parked: bool,
+        bay: impl FnOnce() -> Spot,
+        here: impl FnOnce() -> Spot,
+    ) {
+        let pulled = parked && !self.parked;
+        self.parked = parked;
+        let asked = std::mem::take(&mut self.asked);
+        let fade = |spot, reason| Phase::Fading {
+            spot,
+            done: now + FADE,
+            reason,
+        };
         self.phase = match self.phase {
+            Phase::Free if asked => fade(here(), ParkReason::Quit),
+            Phase::Driving { .. } if asked => fade(here(), ParkReason::Player),
             Phase::Driving { ends } if now >= ends => Phase::Parking {
-                spot: spot(),
+                spot: bay(),
                 grace_ends: ends + self.grace,
             },
-            Phase::Parking { spot, .. } if parked && near(spot) => Phase::Over(ParkReason::Player),
-            Phase::Parking { spot, grace_ends } if now >= grace_ends => Phase::Fading {
-                spot,
-                done: now + FADE,
-            },
-            Phase::Fading { done, .. } if now >= done => Phase::Over(ParkReason::Autopilot),
+            Phase::Parking { .. } if asked || pulled => fade(here(), ParkReason::Player),
+            Phase::Parking { spot, grace_ends } if now >= grace_ends => {
+                fade(spot, ParkReason::Autopilot)
+            }
+            Phase::Fading { done, reason, .. } if now >= done => Phase::Over(reason),
             phase => phase,
         };
+    }
+}
+
+/// Where a car left at `pos` facing `yaw` belongs: where it stands when it
+/// is off the road or already at a curb, else at the curb beside its lane,
+/// clear of the junction ahead. A car `half_width` wide that reaches onto
+/// a lane, a crosswalk or a junction counts as on the road.
+pub fn curbside(
+    world: &WorldGround,
+    lanes: &LaneIndex,
+    graph: &RoadGraph,
+    pos: DVec3,
+    yaw: f64,
+    half_width: f64,
+) -> Spot {
+    let here = Spot { pos, yaw };
+    let Some((lane, along)) = lanes.nearest(pos, yaw) else {
+        return here;
+    };
+    let flat = |p: DVec3| p.with_y(0.0);
+    let l = &graph.lanes[lane as usize];
+    let (middle, _) = route::at(&l.path, f64::from(along));
+    // Bridges are not in the ground's roads, but their lanes are lanes.
+    let in_lane = flat(middle).distance(flat(pos)) < f64::from(l.width) / 2.0 + half_width;
+    let on_road = in_lane
+        || world
+            .ground
+            .road_near(pos.x, pos.z, pos.y, half_width)
+            .is_some();
+    let (curb, yaw) = route::curb_spot(graph, lane, f64::from(along), 0.0, half_width);
+    if !on_road || flat(curb).distance(flat(pos)) < AT_CURB {
+        return here;
+    }
+    Spot {
+        pos: world.settle(curb),
+        yaw,
     }
 }
 
@@ -184,27 +238,24 @@ fn advance(
     mut exit: MessageWriter<AppExit>,
     mut seen: Local<Option<Phase>>,
 ) {
-    // The phase this saw last, so a drive ended elsewhere since, by Esc or
+    // The phase this saw last, so a drive ended elsewhere since, by
     // Command-Q, is wound up here too.
     let before = seen.unwrap_or(session.phase);
-    if keys.just_pressed(KeyCode::Escape) {
-        session.quit();
+    if keys.just_pressed(KeyCode::Enter) && matches!(session.phase, Phase::Parking { .. }) {
+        session.park();
     }
-    let spot = || {
-        let (pos, yaw) = lanes.0.nearest(player.now.pos, player.yaw()).map_or(
-            (player.now.pos, player.yaw()),
-            |(lane, along)| {
-                let half_width = player.spec.half_extents.x;
-                route::curb_spot(&roads.0, lane, f64::from(along), SPOT_AHEAD, half_width)
-            },
-        );
+    let (at, yaw, half_width) = (player.now.pos, player.yaw(), player.spec.half_extents.x);
+    let bay = || {
+        let (pos, yaw) = lanes.0.nearest(at, yaw).map_or((at, yaw), |(lane, along)| {
+            route::curb_spot(&roads.0, lane, f64::from(along), SPOT_AHEAD, half_width)
+        });
         Spot {
             pos: world.settle(pos),
             yaw,
         }
     };
-    let (now, at, parked) = (now(&time), player.now.pos, player.parked());
-    session.tick(now, at, parked, spot);
+    let here = || curbside(&world, &lanes.0, &roads.0, at, yaw, half_width);
+    session.tick(now(&time), player.parked(), bay, &here);
     *seen = Some(session.phase);
     match (before, session.phase) {
         (Phase::Driving { .. }, Phase::Parking { spot, .. }) => {
@@ -221,9 +272,11 @@ fn advance(
             ));
         }
         (before, Phase::Over(reason)) if before != session.phase => {
-            if let Phase::Fading { spot, .. } = before {
-                player.place(spot.pos, spot.yaw);
-            }
+            let spot = match before {
+                Phase::Fading { spot, .. } => spot,
+                _ => here(),
+            };
+            player.place(spot.pos, spot.yaw);
             save::store(&player);
             ipc::send(&FromGame::Parked { reason });
             exit.write(AppExit::Success);
@@ -236,67 +289,121 @@ fn advance(
 mod tests {
     use super::*;
 
-    const SPOT: Spot = Spot {
+    const BAY: Spot = Spot {
         pos: DVec3::new(100.0, 26.0, -60.0),
         yaw: 0.0,
     };
+    const HERE: Spot = Spot {
+        pos: DVec3::new(40.0, 26.0, -60.0),
+        yaw: 1.0,
+    };
+    fn none() -> Spot {
+        unreachable!()
+    }
+    fn fading(at: f64, spot: Spot, reason: ParkReason) -> Phase {
+        Phase::Fading {
+            spot,
+            done: at + FADE,
+            reason,
+        }
+    }
 
     #[test]
-    fn player_parks_at_the_spot_after_the_break() {
+    fn a_fresh_stop_with_the_handbrake_anywhere_parks_after_the_break() {
         let mut s = Session::default();
         s.show(Mode::Break, 300, 300, 10.0);
-        s.tick(309.9, DVec3::ZERO, false, || unreachable!());
+        // Stopped with the handbrake on before the break is over: driving on.
+        s.tick(309.9, true, none, none);
         assert_eq!(s.phase, Phase::Driving { ends: 310.0 });
-        s.tick(310.0, DVec3::ZERO, false, || SPOT);
+        s.tick(310.0, true, || BAY, none);
         let parking = Phase::Parking {
-            spot: SPOT,
+            spot: BAY,
             grace_ends: 610.0,
         };
         assert_eq!(s.phase, parking);
-        // Stopped with the handbrake on, but far from the spot.
-        s.tick(320.0, DVec3::ZERO, true, || unreachable!());
+        // Still held from before: not yet. Let go, then pulled again.
+        s.tick(320.0, true, none, none);
+        s.tick(321.0, false, none, none);
         assert_eq!(s.phase, parking);
-        // At the spot but still rolling.
-        let close = SPOT.pos + DVec3::new(1.0, 0.0, 3.0);
-        s.tick(330.0, close, false, || unreachable!());
-        assert_eq!(s.phase, parking);
-        s.tick(331.0, close, true, || unreachable!());
+        s.tick(322.0, true, none, || HERE);
+        assert_eq!(s.phase, fading(322.0, HERE, ParkReason::Player));
+        s.tick(322.0 + FADE, true, none, none);
         assert_eq!(s.phase, Phase::Over(ParkReason::Player));
     }
 
     #[test]
-    fn autopilot_parks_after_the_grace_period() {
+    fn autopilot_parks_at_the_bay_after_the_grace_period() {
         let mut s = Session::default();
         s.show(Mode::Break, 300, 60, 0.0);
-        s.tick(300.0, DVec3::ZERO, false, || SPOT);
-        s.tick(359.9, DVec3::ZERO, true, || unreachable!());
+        s.tick(300.0, false, || BAY, none);
+        s.tick(359.9, false, none, none);
         assert!(matches!(s.phase, Phase::Parking { .. }));
-        s.tick(360.0, DVec3::ZERO, false, || unreachable!());
-        let fading = Phase::Fading {
-            spot: SPOT,
-            done: 360.0 + FADE,
-        };
-        assert_eq!(s.phase, fading);
-        s.tick(361.0, DVec3::ZERO, false, || unreachable!());
-        assert_eq!(s.phase, fading);
-        s.tick(360.0 + FADE, DVec3::ZERO, false, || unreachable!());
+        s.tick(360.0, false, none, none);
+        assert_eq!(s.phase, fading(360.0, BAY, ParkReason::Autopilot));
+        s.tick(361.0, false, none, none);
+        assert_eq!(s.phase, fading(360.0, BAY, ParkReason::Autopilot));
+        s.tick(360.0 + FADE, false, none, none);
         assert_eq!(s.phase, Phase::Over(ParkReason::Autopilot));
     }
 
     #[test]
-    fn free_mode_has_no_timer_and_quits_on_esc() {
+    fn any_drive_can_be_parked_at_any_moment() {
+        // A break, before its time is up, and after.
+        for (now, reason) in [(5.0, ParkReason::Player), (305.0, ParkReason::Player)] {
+            let mut s = Session::default();
+            s.show(Mode::Break, 300, 300, 0.0);
+            s.tick(now, false, || BAY, none);
+            s.park();
+            s.tick(now + 1.0, false, none, || HERE);
+            assert_eq!(s.phase, fading(now + 1.0, HERE, reason));
+        }
+        // Free mode has no timer and quits.
         let mut s = Session::default();
         s.show(Mode::Free, 300, 300, 0.0);
-        s.tick(1e6, DVec3::ZERO, true, || unreachable!());
+        s.tick(1e6, true, none, none);
         assert_eq!(s.phase, Phase::Free);
-        s.quit();
-        assert_eq!(s.phase, Phase::Over(ParkReason::Quit));
+        s.park();
+        s.tick(1e6, false, none, || HERE);
+        assert_eq!(s.phase, fading(1e6, HERE, ParkReason::Quit));
+        // Asking again while it fades changes nothing.
+        s.park();
+        s.tick(1e6 + 1.0, false, none, none);
+        assert_eq!(s.phase, fading(1e6, HERE, ParkReason::Quit));
+    }
 
-        // A break cannot be quit.
-        let mut s = Session::default();
-        s.show(Mode::Break, 300, 300, 0.0);
-        s.quit();
-        assert_eq!(s.phase, Phase::Driving { ends: 300.0 });
+    #[test]
+    fn a_car_left_in_the_road_belongs_at_the_curb() {
+        use pitstop_map::fixtures::grid_city;
+        use std::f64::consts::FRAC_PI_2;
+        // Streets 120 m apart with a 3.3 m lane each way; the one at z =
+        // -180 runs east from x = -172 to -68, its eastbound lane at z =
+        // -178.35 and its south curb at z = -176.7.
+        let graph = std::sync::Arc::new(grid_city(3));
+        let (lanes, world) = (LaneIndex::new(&graph), WorldGround::new(graph.clone()));
+        let east = -FRAC_PI_2;
+        let at = |x: f64, z: f64, yaw: f64| {
+            curbside(&world, &lanes, &graph, DVec3::new(x, 0.0, z), yaw, 0.9)
+        };
+        let curb = Spot {
+            pos: DVec3::new(-120.0, 0.0, -177.9),
+            yaw: east,
+        };
+        // At the curb, and on the walk beyond it: left there.
+        assert_eq!(at(-120.0, -177.9, east), curb);
+        let walk = at(-120.0, -174.0, 0.3);
+        assert_eq!(walk.pos, DVec3::new(-120.0, 0.0, -174.0));
+        // The wrong way in the far lane: turned round to the curb.
+        let wrong = at(-120.0, -181.65, east);
+        assert!(wrong.pos.distance(curb.pos) < 1e-6 && wrong.yaw == east);
+        // In the crosswalk before the junction at x = -60, and in the
+        // junction: across it, clear of it on the next street.
+        for x in [-70.0, -60.0] {
+            let spot = at(x, -178.35, east);
+            assert!(
+                spot.pos.x > -45.0 && (spot.pos.z + 177.9).abs() < 1e-6,
+                "{x}: {spot:?}"
+            );
+        }
     }
 
     #[test]
