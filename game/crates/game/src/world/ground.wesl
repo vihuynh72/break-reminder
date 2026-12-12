@@ -565,6 +565,7 @@ const C_GRATE: u32 = 16u;
 const C_BASEBALL: u32 = 17u;
 const C_SOFTBALL: u32 = 18u;
 const C_SURROUND: u32 = 19u;
+const C_GRANITE: u32 = 20u;
 
 // A bed's margin of bare mulch inside its edge, m (campus/margin.rs).
 const MARGIN: f32 = 0.3;
@@ -623,8 +624,7 @@ fn diamond(q: vec2<f32>, base: f32, softball: bool, w: vec2<f32>) -> vec2<f32> {
     let foul = line(abs(abs(q.y) - q.x) * 0.7071, 0.08, length(w)) * step(0.0, q.x) * step(r, 100.0);
     return vec2(clay, foul);
 }
-// A tree well's half side, and its curb's width, m.
-const WELL: f32 = 0.75;
+// A tree well's curb's width, m.
 const CURB: f32 = 0.1;
 
 // How much of a pixel a line `width` wide along x at y = `at` covers, from
@@ -803,24 +803,41 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         let ripple = vec2(noise(p, 0.5, 151u), noise(p + 0.25, 0.5, 152u)) - 0.5;
         return Look(vec3(0.03, 0.12, 0.15), ripple * 0.12, 0.05, 0.0);
     }
-    if kind == C_WELL || kind == C_GRATE {
+    if kind == C_WELL || kind == C_GRATE || kind == C_GRANITE {
+        // Square round the trunk, its side the slabs' length.
+        let half = size.x * 0.5;
         let a = abs(q);
         let edge = max(a.x, a.y);
         let wm = max(w.x, w.y);
-        // The curb: a band of fresher concrete, a joint at either side.
+        let r = length(q);
+        // The curb: fresher, lighter concrete than the paving round it, a
+        // tooled joint at its outer edge and the fill's shadow at its inner.
         var curb = tex(CONCRETE, q.yx, dq.yx, dr.yx, CONCRETE_M);
-        curb.albedo *= 1.08;
-        curb.albedo *= 1.0 - TOOLED * max(line(abs(edge - WELL + CURB), TOOLED_W, wm), line(abs(edge - WELL), TOOLED_W, wm));
-        let inner = smoothstep(WELL - CURB + wm * 0.5, WELL - CURB - wm * 0.5, edge);
-        var fill = tex(SOIL, p, dx, dy, SOIL_M);
-        fill.albedo *= vec3(0.55, 0.42, 0.33) * (0.85 + 0.3 * noise(p, 0.3, 154u));
+        curb.albedo *= 1.22;
+        curb.albedo *= 1.0 - TOOLED * line(abs(edge - half), TOOLED_W, wm);
+        curb.albedo *= 1.0 - 0.45 * line(abs(edge - half + CURB), 0.025, wm);
+        let inner = smoothstep(half - CURB + wm * 0.5, half - CURB - wm * 0.5, edge);
+        var fill: Look;
+        if kind == C_GRANITE {
+            // Decomposed granite raked flush: pale tan grit, damper and
+            // darker round the trunk.
+            fill = tex(SOIL, p, dx, dy, SOIL_M * 0.5);
+            fill.albedo = vec3(luma(fill.albedo) / 0.1) * vec3(0.5, 0.35, 0.19) * (0.9 + 0.2 * noise(p, 0.5, 163u));
+            fill.albedo *= mix(0.8, 1.0, smoothstep(0.3, 0.65, r));
+            fill.n *= 0.5;
+            fill.rough = 0.95;
+        } else {
+            // Shredded bark: warm brown chips, paler where they have dried.
+            fill = tex(SOIL, p, dx, dy, SOIL_M);
+            fill.albedo *= vec3(0.78, 0.55, 0.38) * (0.75 + 0.5 * noise(p, 0.1, 154u));
+            fill.n += (vec2(noise(p, 0.07, 164u), noise(p, 0.07, 165u)) - 0.5) * 0.8;
+        }
         if kind == C_GRATE {
-            // Cast iron in rings of slots round an opening for the trunk,
-            // rust in its hollows; the slots fade to the iron's shade.
-            let r = length(q);
+            // Cast iron weathered to a dusty grey, in rings of slots round
+            // an opening for the trunk; through the slots, the bark in shade.
             let slot = line(off_grid(edge, 0.06), 0.025, wm) * step(0.3, r);
-            let iron = vec3(0.045, 0.04, 0.035) * (0.8 + 0.4 * noise(p, 0.4, 155u)) + vec3(0.03, 0.012, 0.0) * noise(p, 0.2, 156u);
-            let grate = Look(mix(iron, iron * 0.3, slot), vec2(0.0), mix(0.45, 0.9, slot), 0.6 * (1.0 - slot));
+            let iron = vec3(0.1, 0.095, 0.088) * (0.85 + 0.3 * noise(p, 0.4, 155u)) + vec3(0.03, 0.012, 0.0) * noise(p, 0.2, 156u);
+            let grate = Look(mix(iron, fill.albedo * 0.35, slot), vec2(0.0), mix(0.55, 0.95, slot), 0.5 * (1.0 - slot));
             fill = blend(grate, fill, 1.0 - step(0.3, r));
         }
         return blend(curb, fill, inner);

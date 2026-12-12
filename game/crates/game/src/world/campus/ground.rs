@@ -5,6 +5,7 @@
 
 use super::plan::{Cover, Stroke};
 use super::planted::LANDINGS;
+use super::plants::Kind;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
 use bevy::math::DVec2;
@@ -123,15 +124,14 @@ pub fn build(lot: &mut Lot) {
             finish(cover, along, outline[0], None),
         );
     }
-    for &(trunk, along, grate) in wells().iter().filter(|w| ours(w.0)) {
-        let square = rectangle(trunk, [WELL; 2], along);
+    for &(trunk, along, paving, side) in wells().iter().filter(|w| ours(w.0)) {
         let finish = Finish {
-            paving: if grate { Paving::Grate } else { Paving::Well },
+            paving,
             bearing: along,
             origin: trunk,
-            size: [0.0; 2],
+            size: [side; 2],
         };
-        lot.lay(&square, PATH + 0.02, finish);
+        lot.lay(&rectangle(trunk, [side; 2], along), PATH + 0.02, finish);
     }
 }
 
@@ -151,22 +151,36 @@ fn rectangle(middle: DVec2, [length, width]: [f64; 2], bearing: f64) -> [DVec2; 
     ]
 }
 
-/// A tree well's side, m: mulch, or an iron grate on a mall, in a
-/// concrete curb, round a trunk that stands in paving.
-const WELL: f64 = 1.5;
-
 /// The trunks of each precinct's planting that stand in its paving, each
-/// with the bearing its well is squared to and whether it wears a grate.
-fn wells() -> &'static [(DVec2, f64, bool)] {
-    static WELLS: OnceLock<Vec<(DVec2, f64, bool)>> = OnceLock::new();
+/// with the bearing its well is squared to, what fills it and its side, m,
+/// in a concrete curb: a palm's decomposed granite raked flush, as round
+/// the palms of Paseo de César Chávez; a broadleaf tree's iron grate four
+/// feet square on a mall; bark mulch elsewhere.
+fn wells() -> &'static [(DVec2, f64, Paving, f64)] {
+    static WELLS: OnceLock<Vec<(DVec2, f64, Paving, f64)>> = OnceLock::new();
+    // Not on the pavers of a landing or a walk to one.
+    let landed = |p: DVec2| {
+        LANDINGS.iter().any(|&(middle, [l, w], along)| {
+            let r = rectangle(point(middle), [l, w].map(f64::from), f64::from(along));
+            inside(&[r.to_vec()], p)
+        })
+    };
     WELLS.get_or_init(|| {
         PRECINCTS
             .iter()
             .flat_map(|plan| {
                 plan.trees.iter().filter_map(|tree| {
                     let p = point(tree.1);
-                    let (along, grate) = paved(plan, p)?;
-                    Some((p, along, grate))
+                    if landed(p) {
+                        return None;
+                    }
+                    let (along, mall) = paved(plan, p)?;
+                    let (paving, side) = match tree.0 {
+                        Kind::FanPalm | Kind::DatePalm | Kind::Clump => (Paving::Granite, 1.5),
+                        _ if mall => (Paving::Grate, 1.22),
+                        _ => (Paving::Well, 1.5),
+                    };
+                    Some((p, along, paving, side))
                 })
             })
             .collect()
@@ -519,10 +533,15 @@ mod tests {
     #[test]
     fn every_tree_well_lies_under_a_planted_tree_on_paving() {
         let wells = wells();
-        println!("{} tree wells", wells.len());
-        assert!(wells.len() > 20);
+        let count = |kind| wells.iter().filter(|w| w.2 == kind).count();
+        let [granite, grates] = [Paving::Granite, Paving::Grate].map(count);
+        println!(
+            "{} tree wells: {granite} of decomposed granite, {grates} grates",
+            wells.len()
+        );
+        assert!(wells.len() > 20 && granite > 0);
         let ring = |o: &[[f32; 2]]| vec![o.iter().map(|&q| point(q)).collect::<Vec<_>>()];
-        for &(p, _, _) in wells {
+        for &(p, ..) in wells {
             let plan = PRECINCTS
                 .iter()
                 .find(|plan| plan.trees.iter().any(|t| point(t.1) == p))

@@ -139,8 +139,9 @@ pub enum Paving {
     /// A car park, its stalls in rows along its frame's length on the side
     /// the frame starts from.
     Lot = 14,
-    /// A tree well of mulch with a concrete curb, square in its frame
-    /// round the trunk at its origin; and one covered by an iron grate.
+    /// A tree well of bark mulch in a concrete curb, square in its frame
+    /// round the trunk at its origin, the slabs' length its side; one
+    /// covered by an iron grate; and one of decomposed granite.
     Well = 15,
     Grate = 16,
     /// Ball diamonds, laid from home plate toward center field, the
@@ -149,6 +150,7 @@ pub enum Paving {
     Softball = 18,
     /// A tennis complex's green acrylic round its courts.
     Surround = 19,
+    Granite = 20,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.
