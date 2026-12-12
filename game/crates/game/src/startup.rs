@@ -140,7 +140,7 @@ pub struct StartupPlugin;
 
 impl Plugin for StartupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(First, first_frame);
+        app.add_systems(First, (first_frame, warmed));
         app.sub_app_mut(RenderApp)
             .add_systems(Render, pipelines.in_set(RenderSystems::Cleanup));
     }
@@ -150,6 +150,17 @@ fn first_frame(mut done: Local<bool>) {
     if !*done {
         *done = true;
         mark("first frame");
+    }
+}
+
+/// With `--warm`, ends the run at `ready`, when every pipeline the start of
+/// a break makes is in the system's shader cache, so the next start finds
+/// them there. It exits here rather than through the shell's exit, which
+/// would store the car.
+fn warmed(args: Res<crate::Args>) {
+    if args.warm && READY.load(Relaxed) {
+        mark("warm");
+        std::process::exit(0);
     }
 }
 

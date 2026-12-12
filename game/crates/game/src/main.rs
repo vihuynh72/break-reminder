@@ -16,7 +16,10 @@
 //! stands for, by default this Mac's. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
 //! `--goto <query>` and `--search <query>`: see `gps`. `--shots <folder>
-//! --every <seconds>`: see `film`.
+//! --every <seconds>`: see `film`. `--warm` loads as a break at the main
+//! display's size would, off screen and silent, and exits at `ready`
+//! without saving, so the pipelines the next break needs are in the
+//! system's shader cache (see `startup`).
 
 mod autodrive;
 mod bench;
@@ -77,11 +80,13 @@ pub struct Args {
     pub every: Option<f64>,
     /// `--car <id>`: drive that car from the catalogue.
     pub car: Option<String>,
+    pub warm: bool,
 }
 
 impl Args {
-    /// The flags in `args`; a timing given no `--size` stands for `display`,
-    /// the main display's pixels and pixels per point, when it is known.
+    /// The flags in `args`; a timing or a warm-up given no `--size` stands
+    /// for `display`, the main display's pixels and pixels per point, when
+    /// it is known.
     fn parse(
         mut args: impl Iterator<Item = String>,
         display: impl FnOnce() -> Option<([u32; 2], f32)>,
@@ -94,6 +99,7 @@ impl Args {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--hidden" => parsed.hidden = true,
+                "--warm" => parsed.warm = true,
                 "--fly" => parsed.fly = true,
                 "--chase" => parsed.chase = true,
                 "--driver" => parsed.driver = true,
@@ -168,7 +174,7 @@ impl Args {
                 other => return Err(format!("unknown flag {other}")),
             }
         }
-        if parsed.bench.is_some() && !sized {
+        if (parsed.bench.is_some() || parsed.warm) && !sized {
             if let Some((size, scale)) = display() {
                 (parsed.size, parsed.scale) = (size, Some(scale));
             }
@@ -178,7 +184,7 @@ impl Args {
 
     /// Whether the picture goes into an image instead of the window.
     pub fn offscreen(&self) -> bool {
-        self.screenshot.is_some() || self.bench.is_some() || self.shots.is_some()
+        self.screenshot.is_some() || self.bench.is_some() || self.shots.is_some() || self.warm
     }
 }
 
@@ -370,6 +376,9 @@ mod tests {
         let parsed = timed("--bench 12 --size 1512x982@2").unwrap();
         assert_eq!((parsed.size, parsed.scale), ([1512, 982], Some(2.0)));
         assert_eq!(timed("--screenshot /tmp/a.png").unwrap().size, [1920, 1080]);
+        let parsed = timed("--warm --quality low").unwrap();
+        assert!(parsed.warm && parsed.offscreen());
+        assert_eq!((parsed.size, parsed.scale), ([3024, 1964], Some(2.0)));
         let parsed = args("--goto japantown --search park --size 3024x1964").unwrap();
         assert_eq!(parsed.goto.as_deref(), Some("japantown"));
         assert_eq!(parsed.search.as_deref(), Some("park"));
