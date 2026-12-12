@@ -17,21 +17,37 @@
 //! Commons (category "Student Union (San José State University)"), for
 //! shape and color only.
 
-use super::kit::{band, bow, dir, inset, rect, Finish, Kit};
+use super::kit::{band, bearing, bow, dir, inset, rect, Finish, Kit, Shapes};
+use super::trim::{bands, bold, door};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
+use bevy::math::DVec2;
 
+/// The Kump building and the east wing.
 pub const STUDENT_UNION: Landmark = Landmark {
     name: "Diaz Compean Student Union",
     // The middle of the map's outline, in the Kump building.
     at: (37.336621, -121.880389),
     replaces: &[Replace::Named("Diaz Compean Student Union")],
-    bounds: [[-137.0, -1.5, -68.0], [80.0, 21.0, 100.0]],
+    bounds: [[-45.0, -1.5, -68.0], [80.0, 21.0, 45.0]],
     build,
 };
 
-/// The wings' silver perforated panels, and the pylon's.
-const PANEL: Finish = Finish::Paint(0xA4AAB0, 0.4, 0.5);
+/// The west wing, its canopy and the pylon: a second landmark measured
+/// from the same point, for the triangles the two wings take.
+pub const STUDENT_UNION_WEST: Landmark = Landmark {
+    name: "Student Union West",
+    at: STUDENT_UNION.at,
+    replaces: &[Replace::Named("Diaz Compean Student Union")],
+    bounds: [[-135.0, -1.5, -15.0], [-9.0, 21.0, 96.0]],
+    build: build_west,
+};
+
+/// The wings' silver perforated panels, and the pylon's: their rows of
+/// holes read as fine dark lines.
+const PANEL: Finish = Finish::Slats(0xB6BCC2, 0.4, 0.5);
+/// The dark joints between the panels and the frames of doors.
+const JOINT: Finish = Finish::Paint(0x50565C, 0.5, 0.5);
 /// The glass ground floor in a grid of mullions.
 const GLASS: Finish = Finish::Windows {
     kind: Kind::Tower,
@@ -60,9 +76,12 @@ const PYLON_TOP: f64 = 19.8;
 const KUMP_GROUND: f64 = 3.8;
 const KUMP_TOP: f64 = 9.5;
 const ATRIUM_TOP: f64 = 12.5;
-/// The canopy: its underside and depth.
-const CANOPY_AT: f64 = 4.4;
+/// The canopy: its underside, its fascia's height and its depth.
+const CANOPY_AT: f64 = 4.2;
+const FASCIA: f64 = 0.8;
 const CANOPY_DEEP: f64 = 3.6;
+/// The panels' width, between joints.
+const PANEL_WIDTH: f64 = 3.0;
 
 /// A point `u` m along the grid (east-north-east) and `v` m across it
 /// (south-south-east) from the landmark's point.
@@ -153,14 +172,45 @@ const EAST_WING: [[f64; 2]; 13] = [
 const PYLON: [[f64; 2]; 2] = [[-46.1, -41.1], [23.2, 28.2]];
 
 fn build(kit: &mut Kit) {
-    wing(kit, &west_wing());
     wing(kit, &EAST_WING);
     kump(kit);
+    let east = [62.0, 11.46];
+    for ([u, v], facing) in [
+        (east, GRID - 90.0 + 13.0),
+        ([10.0, -33.1], GRID - 90.0),
+        ([10.0, 31.0], GRID + 90.0),
+    ] {
+        door(&mut kit.fine, g([u, v]), facing, 3.6, JOINT);
+    }
+}
+
+fn build_west(kit: &mut Kit) {
+    wing(kit, &west_wing());
     canopy(kit);
+    pylon(kit);
+    let middle = curve()[3];
+    for ([u, v], facing) in [
+        ([-132.0, 3.0], GRID + 180.0),
+        ([middle[0], middle[1] - RECESS], GRID + 90.0 + 10.2),
+        ([-38.0, 18.4 - RECESS], GRID + 93.0),
+    ] {
+        door(&mut kit.fine, g([u, v]), facing, 3.6, JOINT);
+    }
+}
+
+/// The pylon: perforated panels in a dark frame, and a cap.
+fn pylon(kit: &mut Kit) {
     let [u, v] = PYLON;
     let pylon = block(u, v);
     kit.body.extrude(&pylon, 0.0, PYLON_TOP, PANEL, ROOF);
     kit.solid(&pylon);
+    for (cu, cv) in [(u[0], v[0]), (u[0], v[1]), (u[1], v[0]), (u[1], v[1])] {
+        let post = block([cu - 0.2, cu + 0.2], [cv - 0.2, cv + 0.2]);
+        kit.body.extrude(&post, 0.0, PYLON_TOP, JOINT, JOINT);
+    }
+    let cap = block([u[0] - 0.2, u[1] + 0.2], [v[0] - 0.2, v[1] + 0.2]);
+    kit.body
+        .extrude(&cap, PYLON_TOP, PYLON_TOP + 0.4, JOINT, JOINT);
 }
 
 /// A wing: glass set back under four floors of panels.
@@ -171,6 +221,35 @@ fn wing(kit: &mut Kit, outline: &[[f64; 2]]) {
     b.extrude(&glass, 0.0, WING_GROUND, GLASS, ROOF);
     b.extrude(&outline, WING_GROUND, WING_TOP, PANEL, ROOF);
     kit.solid(&glass);
+    // A joint at every floor and between panels, and a coping.
+    for y in [WING_GROUND, 9.4, 13.7] {
+        bands(&mut kit.body, &outline, [y, y + 0.12], 0.1, -0.05, JOINT);
+    }
+    bands(
+        &mut kit.body,
+        &outline,
+        [WING_TOP - 0.3, WING_TOP + 0.1],
+        0.3,
+        -0.15,
+        JOINT,
+    );
+    joints(&mut kit.fine, &outline);
+}
+
+/// Upright joints every [`PANEL_WIDTH`] along each side of `outline`.
+fn joints(s: &mut Shapes, outline: &[[f64; 2]]) {
+    let n = outline.len();
+    for k in 0..n {
+        let (a, b) = (DVec2::from(outline[k]), DVec2::from(outline[(k + 1) % n]));
+        let length = a.distance(b);
+        let along = bearing(a.to_array(), b.to_array());
+        let count = (length / PANEL_WIDTH).floor() as usize;
+        for j in 1..count {
+            let p = a.lerp(b, j as f64 * PANEL_WIDTH / length);
+            let joint = rect(p.to_array(), [0.1, 0.1], along);
+            s.extrude(&joint, WING_GROUND, WING_TOP - 0.3, JOINT, JOINT);
+        }
+    }
 }
 
 /// The Kump building: glass behind its piers on the ground floor, concrete
@@ -181,6 +260,15 @@ fn kump(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&glass, 0.0, KUMP_GROUND, DARK_GLASS, ROOF);
     b.extrude(&outline, KUMP_GROUND, KUMP_TOP, CONCRETE, ROOF);
+    // The deep fascia round the roof, standing out over the piers.
+    bands(
+        b,
+        &outline,
+        [KUMP_TOP - 1.4, KUMP_TOP + 0.2],
+        0.9,
+        -0.45,
+        CONCRETE,
+    );
     b.extrude(
         &block([-8.0, 22.0], [-14.0, 14.0]),
         KUMP_TOP,
@@ -214,22 +302,24 @@ fn canopy(kit: &mut Kit) {
     path.extend(curve().iter().map(|&[u, v]| [u, v + half]));
     let strip = map(&band(&path, CANOPY_DEEP));
     kit.body
-        .extrude(&strip, CANOPY_AT, CANOPY_AT + 0.5, CANOPY, CANOPY);
+        .extrude(&strip, CANOPY_AT, CANOPY_AT + FASCIA, CANOPY, CANOPY);
     let f = &mut kit.fine;
     let [x, z] = g([-132.6 - CANOPY_DEEP - 0.02, 2.5]);
-    f.letters(
-        [x, CANOPY_AT + 0.04, z],
+    bold(
+        f,
+        [x, CANOPY_AT + 0.1, z],
         GRID + 180.0,
         "STUDENT UNION WEST",
-        0.42,
+        0.58,
         INK,
     );
     // Over the glass on the straight stretch east of the curve, clear of
     // the canopy, which would hide it from the patio.
     let [x, z] = g([-35.5, 18.61]);
     let facing = GRID + 90.0 + 3.0;
-    f.letters(
-        [x, WING_GROUND + 0.3, z],
+    bold(
+        f,
+        [x, WING_GROUND + 0.35, z],
         facing,
         "DIAZ COMPEAN STUDENT UNION",
         0.55,
