@@ -22,15 +22,16 @@ def rear_patch(ref, outline, name, material, offset):
     return patch(ref, prism(outline, (0, -2.3, 0), (1, 0, 0), (0, 0, 1), BACK, 0.35), name, material, offset)
 
 
-# The right headlamp seen from ahead: a wide slanted wedge, its outer end round the corner.
-HEADLAMP = [(0.345, 0.688), (0.760, 0.668), (0.792, 0.688), (0.796, 0.748), (0.775, 0.771), (0.350, 0.779),
-            (0.322, 0.760)]
+# The right headlamp seen from ahead: a wedge, tall at the corner and narrowing to a point
+# beside the grille.
+HEADLAMP = [(0.37, 0.722), (0.760, 0.664), (0.792, 0.684), (0.796, 0.748), (0.775, 0.771), (0.350, 0.779),
+            (0.322, 0.768)]
 
 
 def headlamps(ref, M):
     # Seen through clear glass, the reflectors fill the lamp with bright metal.
     housing = front_patch(ref, rounded_poly(HEADLAMP, 0.018), "lamp_housing", M["reflector_chrome"], 0.0015)
-    eyes = ((0.452, 0.730, 0.036), (0.630, 0.724, 0.041))
+    eyes = ((0.462, 0.742, 0.030), (0.640, 0.722, 0.042))
     rings = [front_patch(ref, circle(r + 0.008, 28, x, z), "lamp_ring", M["chrome"], 0.0028) for x, z, r in eyes]
     lenses = [front_patch(ref, circle(r, 28, x, z), "head", M["head"], 0.004) for x, z, r in eyes]
     side = front_patch(ref, circle(0.016, 16, 0.768, 0.716), "side_lamp", M["reverse"], 0.0028)
