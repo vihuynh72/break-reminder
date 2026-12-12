@@ -431,7 +431,6 @@ fn fill(outline: &[DVec2], spacing: f64, inset: f64) -> Vec<DVec2> {
 /// -121.8900, as the plan's points are), on a seat 0.45 m over the ground,
 /// and the yaw a person sitting there faces, in radians: 0 faces north and
 /// more turns left, counter-clockwise seen from above, as the car's yaw.
-#[allow(dead_code)] // Nothing sits on them yet.
 pub fn seats() -> Vec<([f32; 2], f32)> {
     let mut out = Vec::new();
     each(&[], |model, at, facing| {
