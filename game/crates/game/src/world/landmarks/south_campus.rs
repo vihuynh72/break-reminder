@@ -111,8 +111,9 @@ const MULLIONS: Finish = Finish::Ink {
     rough: 0.4,
     metal: 0.6,
 };
-/// The dark glass of the transom the hall's name is lettered on.
-const TRANSOM: Finish = Finish::Glass {
+/// The Hall of Champions' dark glass: its front, its doors and the
+/// transom its name is lettered on.
+const HALL_GLASS: Finish = Finish::Glass {
     room: Room::Service,
     tint: 0x1E2428,
     floor: 3.7,
@@ -614,7 +615,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         f.on([middle, front], out, 0.0, 0.0),
         out,
         0.12,
-        LOBBY,
+        HALL_GLASS,
     );
     glazing(
         s,
@@ -624,7 +625,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         [0.1, 3.7],
         [1.55, 2.5],
     );
-    door(s, f, [middle, front], out, 1.9, LOBBY);
+    door(s, f, [middle, front], out, 1.9, HALL_GLASS);
     // The name in gold on the dark transom over the doors.
     let transom = rect([0.0, 2.82], [2.3, 0.7], 90.0);
     s.upright(
@@ -632,7 +633,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         f.on([middle, front], out, 0.04, 0.0),
         out,
         0.06,
-        TRANSOM,
+        HALL_GLASS,
     );
     let sign = f.on([middle, front], out, 0.08, 0.0);
     s.weighted_letters(
