@@ -14,8 +14,9 @@
 //! a meter and squared to the campus grid. Wikipedia's "Provident Credit
 //! Union Event Center" gives the date and the seats. The rest is by eye
 //! from photographs on Wikimedia Commons ("Event Center (San José State
-//! University) - DSC03932.JPG", "SJSU Event Center.jpg"), for shape and
-//! colour only.
+//! University) - DSC03932.JPG", "SJSU Event Center.jpg", and for the
+//! lamps along the paseo "Sjsu View FROM EC.JPG"), for shape and colour
+//! only.
 
 use super::kit::{dir, rect, Finish, Kit, Room, Shapes};
 use super::trim::{bands, bold};
@@ -57,6 +58,8 @@ const OPENING: Finish = Finish::Paint(0x3A3632, 0.9, 0.0);
 /// The sky-blue letters and the pylon's metal cap.
 const BLUE: Finish = Finish::Paint(0x4F9BE0, 0.5, 0.0);
 const METAL: Finish = Finish::Paint(0x9A9C9A, 0.4, 0.6);
+/// The drum lamps' darker grey metal.
+const DRUM: Finish = Finish::Paint(0x6A6C6A, 0.45, 0.5);
 /// The stair's terracotta treads.
 const STEPS: Finish = Finish::Paint(0xB0877D, 0.85, 0.0);
 /// The medallion's green tile, the window frames, and the windows' glass
@@ -132,7 +135,8 @@ fn build(kit: &mut Kit) {
 
 /// The arena's flanks on Paseo de San Carlos and the 9th Street Plaza: a
 /// sand coping over the terracotta base, pairs of steel exit doors under
-/// concrete hoods along it, and louvred vents high in the wall over them.
+/// concrete hoods along it, louvred vents high in the wall over them, and
+/// on the paseo a row of big grey drum lamps on the wall between them.
 fn exits(kit: &mut Kit) {
     bands(
         &mut kit.fine,
@@ -166,6 +170,15 @@ fn exits(kit: &mut Kit) {
             kit.fine.upright(&panel, [x, 6.2, z], facing, 0.08, LOUVRE);
         }
     }
+    // On the paseo, big grey drum lamps on the wall every 4.5 m between
+    // the exits.
+    let lamps: Vec<[f64; 2]> = [4.0, 22.0, 40.0, 58.0]
+        .iter()
+        .flat_map(|&door| [door - 4.5, door + 4.5, door + 9.0])
+        .filter(|&u| u < ARENA[9][0] - 1.0)
+        .map(|u| g([u, ARENA[10][1] + 0.3]))
+        .collect();
+    kit.fine.columns(&lamps, 0.56, 1.9, 3.35, DRUM);
 }
 
 /// The arena: its base and lower walls, the upper storey with its ends
