@@ -31,7 +31,9 @@ pub fn build(lot: &mut Lot) {
     let plan = lot.precinct();
     for line in plan.lines.iter().filter(|l| l.stroke == Stroke::Fence) {
         let path: Vec<DVec2> = line.path.iter().map(|&p| point(p)).collect();
-        let runs = runs(&path, &openings(&path, plan));
+        let open = openings(&path, plan);
+        gates(lot, &path, &open);
+        let runs = runs(&path, &open);
         // A post and the rails to the next are made by the lot that owns
         // the post, so a fence across tiles is made once.
         let owned: Vec<(DVec2, Option<DVec2>)> = runs
@@ -69,7 +71,8 @@ pub fn build(lot: &mut Lot) {
         for (p, q) in links {
             let (a, b) = (lot.ground_at(p), lot.ground_at(q));
             let (lo, hi) = (RAILS[0], RAILS[2]);
-            lot.net([(p, a + lo), (q, b + lo), (q, b + hi), (p, a + hi)]);
+            let span = [(p, a + lo), (q, b + lo), (q, b + hi), (p, a + hi)];
+            lot.net(span, Color::WHITE);
         }
     }
 }
@@ -111,6 +114,72 @@ pub fn chain_link() -> Image {
         ..ImageSamplerDescriptor::linear()
     });
     image
+}
+
+/// The gates the plan maps on the fence along `path`: in each opening
+/// round one, two leaves of chain link on a steel frame, hinged on posts at
+/// its sides and swung open into the grounds.
+fn gates(lot: &mut Lot, path: &[DVec2], open: &[[f64; 2]]) {
+    let plan = lot.precinct();
+    let inner = plan.outline.iter().map(|&p| point(p)).sum::<DVec2>() / plan.outline.len() as f64;
+    for gate in plan.points.iter().filter(|p| p.thing == Thing::Gate) {
+        let (off, s) = along(path, point(gate.at));
+        let Some(&[a, b]) = open.iter().find(|o| (o[0]..=o[1]).contains(&s)) else {
+            continue;
+        };
+        if off >= ON || !lot.owns(gate.at) {
+            continue;
+        }
+        let (h1, h2) = (point_at(path, a), point_at(path, b));
+        let mut swing = (h2 - h1).perp().normalize_or_zero();
+        if (inner - point(gate.at)).dot(swing) < 0.0 {
+            swing = -swing;
+        }
+        let leaf = (b - a) / 2.0;
+        let mut kit = lot.kit(gate.at);
+        let o = kit.origin();
+        let at = |p: DVec2, y: f64| [p.x - o.x, lot.ground_at(p) - o.y + y, p.y - o.z];
+        let mut leaves = Vec::new();
+        for hinge in [h1, h2] {
+            let foot = at(hinge, 0.0);
+            let post = rect([foot[0], foot[2]], [0.1; 2], 0.0);
+            kit.fine
+                .extrude(&post, foot[1], foot[1] + POST[0], STEEL, STEEL);
+            let end = hinge + swing * leaf;
+            for y in [0.1, 2.1] {
+                kit.fine.bar(at(hinge, y), at(end, y), RAIL, STEEL);
+            }
+            kit.fine.bar(at(end, 0.1), at(end, 2.1), RAIL, STEEL);
+            let (p, q) = ([hinge.x - o.x, hinge.y - o.z], [end.x - o.x, end.y - o.z]);
+            let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+            kit.solid(&rect(middle, [leaf, 0.1], bearing(p, q)));
+            leaves.push((hinge, end));
+        }
+        lot.keep(kit);
+        for (hinge, end) in leaves {
+            let (y0, y1) = (lot.ground_at(hinge), lot.ground_at(end));
+            let panel = [
+                (hinge, y0 + 0.1),
+                (end, y1 + 0.1),
+                (end, y1 + 2.1),
+                (hinge, y0 + 2.1),
+            ];
+            lot.net(panel, Color::WHITE);
+        }
+    }
+}
+
+/// The point `s` m along `path`.
+fn point_at(path: &[DVec2], s: f64) -> DVec2 {
+    let mut left = s;
+    for w in path.windows(2) {
+        let length = w[0].distance(w[1]);
+        if left <= length {
+            return w[0].lerp(w[1], left / length.max(1e-9));
+        }
+        left -= length;
+    }
+    path[path.len() - 1]
 }
 
 /// The stretches of `path`, as meters along it, left open: where a gate

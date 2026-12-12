@@ -12,6 +12,8 @@ use bevy::{math::DVec2, prelude::*};
 const WHITE: Finish = Finish::Paint(0xf0f0ec, 0.5, 0.0);
 const YELLOW: Finish = Finish::Paint(0xe8b923, 0.45, 0.0);
 const DARK: Finish = Finish::Paint(0x2a2c2e, 0.6, 0.3);
+/// Nets are dark cord: the chain link's grey darkened near to black.
+const CORD: Color = Color::srgb(0.16, 0.16, 0.16);
 
 pub fn build(lot: &mut Lot) {
     for area in lot.precinct().areas {
@@ -72,12 +74,13 @@ fn net(lot: &mut Lot, f: &Frame) {
         let (ya, yb) = (height(a), height(b));
         kit.fine.bar(local(a, ya), local(b, yb), 0.05, WHITE);
         let y = o.y;
-        lot.net([
+        let span = [
             (a, y + 0.05),
             (b, y + 0.05),
             (b, y + yb - 0.03),
             (a, y + ya - 0.03),
-        ]);
+        ];
+        lot.net(span, CORD);
     }
     kit.posts(&ends.map(|p| [p.x - o.x, p.y - o.z]), 0.05);
     lot.keep(kit);
@@ -105,10 +108,11 @@ fn soccer(lot: &mut Lot, f: &Frame) {
         for (p, q) in [(posts[0], back[0]), (posts[1], back[1])] {
             kit.fine.bar(local(p, high), local(q, 0.0), 0.04, WHITE);
             // The side: from the post down to the back's foot.
-            lot.net([(p, y), (q, y), (q, y + 0.01), (p, top)]);
+            lot.net([(p, y), (q, y), (q, y + 0.01), (p, top)], CORD);
         }
         // The back, sloping from the crossbar to the ground behind.
-        lot.net([(back[0], y), (back[1], y), (posts[1], top), (posts[0], top)]);
+        let back = [(back[0], y), (back[1], y), (posts[1], top), (posts[0], top)];
+        lot.net(back, CORD);
         kit.posts(&posts.map(|p| [p.x - o.x, p.y - o.z]), 0.08);
         lot.keep(kit);
     }
