@@ -529,29 +529,9 @@ mod tests {
     /// Landmarks that have parts too thin to draw, and how many: a list
     /// that may only shrink.
     const DROPPED: &[(&str, usize)] = &[
-        ("San Jose Diridon Station", 1),
-        ("MacQuarrie Hall", 8),
-        ("Interdisciplinary Science Building", 3),
-        ("Spartan Recreation and Aquatic Center", 8),
         ("Spartan Complex", 2),
-        ("Robert D. Clark Hall", 14),
-        ("Duncan Hall", 7),
-        ("Sweeney Hall", 5),
-        ("SJSU West Garage", 2),
-        ("South Parking Garage", 5),
-        ("Business Tower", 4),
-        ("Diaz Compean Student Union", 3),
-        ("Joe West Hall", 1),
+        ("Robert D. Clark Hall", 12),
         ("Central Classroom Building", 2),
-        ("Student Wellness Center", 4),
-        ("Administration Building", 1),
-        ("Yoshihiro Uchida Hall", 3),
-        ("Charles W. Davidson College of Engineering", 2),
-        ("Industrial Studies Building", 1),
-        ("Music Building", 3),
-        ("Art Building", 1),
-        ("Student Health Center", 2),
-        ("Student Union West", 3),
     ];
 
     #[test]
