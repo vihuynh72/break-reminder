@@ -37,6 +37,10 @@ struct Revs;
 #[derive(Component)]
 pub struct Fade;
 
+/// The panel the message and its keys sit on.
+#[derive(Component)]
+struct Banner;
+
 const PARK: &str = "Break's over. Time to park.";
 const PARK_KEYS: &str =
     "Stop anywhere and pull the handbrake (Space)   ·   Return parks for you   ·   Esc menu";
@@ -191,17 +195,26 @@ fn spawn(mut commands: Commands) {
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: px(90.0),
+            top: px(80.0),
             width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: px(8.0),
+            justify_content: JustifyContent::Center,
             ..default()
         })
-        .with_children(|column| {
-            column.spawn(text(Hud::Message, 34.0, true));
-            column.spawn(text(Hud::Hint, 21.0, false));
-        });
+        .with_child((
+            Banner,
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(6.0),
+                padding: UiRect::axes(px(28.0), px(12.0)),
+                border_radius: BorderRadius::all(px(12.0)),
+                ..default()
+            },
+            // Readable over a bright sky.
+            BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.6)),
+            Visibility::Hidden,
+            children![text(Hud::Message, 34.0, true), text(Hud::Hint, 21.0, false)],
+        ));
     commands.spawn((
         Fade,
         Node {
@@ -222,11 +235,13 @@ fn update(
     cockpit: Res<crate::car::CockpitView>,
     time: Res<Time<Real>>,
     mut texts: Query<(&Hud, &mut Text)>,
-    mut gauges: Single<&mut Visibility, With<Gauges>>,
+    mut gauges: Single<&mut Visibility, (With<Gauges>, Without<Banner>)>,
+    mut banner: Single<&mut Visibility, With<Banner>>,
     mut revs: Single<(&mut Node, &mut BackgroundColor), (With<Revs>, Without<Fade>)>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
 ) {
-    let now = time.elapsed_secs_f64();
+    // The session's clock, which the break's times are on.
+    let now = crate::session::now(&time);
     let t = &player.now;
     for (hud, mut text) in &mut texts {
         let wanted = match (hud, session.phase) {
@@ -253,6 +268,10 @@ fn update(
         Visibility::Hidden
     } else {
         Visibility::Inherited
+    });
+    banner.set_if_neq(match session.phase {
+        Phase::Parking { .. } | Phase::Fading { .. } => Visibility::Inherited,
+        _ => Visibility::Hidden,
     });
     let engine = &player.spec.engine;
     let share = (t.rpm / engine.redline_rpm).clamp(0.0, 1.0) as f32;
