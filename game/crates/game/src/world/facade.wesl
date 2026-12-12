@@ -86,6 +86,8 @@ const FACADE: u32 = 100u;
 // A wall's number holds the building's below this, and its bays' width in
 // eighths of a meter times this.
 const BAYS: u32 = 4096u;
+// The bit a wall's landmark render starts at in its number (facade.rs).
+const RENDER: u32 = 20u;
 
 struct Look {
     color: vec3<f32>,
@@ -295,9 +297,23 @@ fn is_brick(id: u32, kind: u32) -> bool {
     return ((kind == MIXED || kind == SHOP) && pick < 0.4) || (kind == OFFICE && pick < 0.3);
 }
 
+// A landmark's own render under its windows, where its wall's tag names
+// one (facade.rs, Render): 0 for none, the palettes' pick instead.
+var<private> wall_render: u32 = 0u;
+
+fn render_paint(k: u32) -> vec3<f32> {
+    var c = array<vec3<f32>, 3>(
+        vec3(0.0), vec3(0.90, 0.85, 0.75), vec3(0.84, 0.66, 0.60),
+    );
+    return srgb(c[min(k, 2u)]);
+}
+
 // The wall itself before any opening: siding, stucco, brick, concrete or
 // panels. p is in meters across and up the wall; dv is meters per pixel.
 fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Shade {
+    if wall_render > 0u {
+        return solid(stucco(render_paint(wall_render), p, id, dv));
+    }
     let pick = rnd(id * 3u + 1u);
     let paint = rnd(id * 5u + 2u);
     let fine = 1.0 - smoothstep(0.015, 0.05, dv);
@@ -349,6 +365,9 @@ fn wall_material(id: u32, kind: u32, p: vec2<f32>, dv: f32) -> Shade {
 // brick, a shade off stucco and concrete.
 fn trim_color(id: u32, kind: u32) -> vec3<f32> {
     let paint = rnd(id * 5u + 2u);
+    if wall_render > 0u {
+        return render_paint(1u) * 1.04;
+    }
     if is_brick(id, kind) {
         return srgb(vec3(0.84, 0.80, 0.72));
     }
@@ -1752,11 +1771,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let kind = id / 256u;
         look = matte(trim_color(id, kind), 0.7);
     } else if surface == PLAIN {
+        wall_render = id >> RENDER;
+        id = id & ((1u << RENDER) - 1u);
         let kind = id / 256u;
         let s = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
         look = s.look;
         shade_n = s.n;
     } else {
+        // A landmark's render in the bits over the bay (facade.rs).
+        wall_render = id >> RENDER;
+        id = id & ((1u << RENDER) - 1u);
         // Meters per bay on this facade, given with the building's number.
         var bay_m = bay_meters((id % BAYS) / 256u);
         if id >= BAYS {
