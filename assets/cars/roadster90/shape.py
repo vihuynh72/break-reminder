@@ -121,11 +121,21 @@ def ramp(x, a, b):
     return t * t * (3 - 2 * t)
 
 
+def run_long(y):
+    """How much longer than the car the drawings run at y: where two of them meet at the nose
+    or the tail, the fillet takes up to a sixth of its width off the end."""
+    return 0.04 * ramp(y, 1.60, Y_NOSE) - 0.02 * ramp(-y, 1.88, -Y_TAIL)
+
+
+# Likewise the plan and the section meet at the widest point, under a 0.1 m fillet.
+RUN_WIDE = 1 + 0.018 / HALF_WIDTH
+
+
 class Body:
     def __init__(self):
-        self.side = Grid(spline(PROFILE, closed=True), (-2.15, 0.0), (2.10, 1.15))
-        self.plan = Grid(symmetric(PLAN), (0.0, -2.15), (1.0, 2.10))
-        self.section = Grid(symmetric(SECTION), (0.0, 0.0), (1.0, 1.15))
+        self.side = Grid(spline([(y + run_long(y), z) for y, z in PROFILE], closed=True), (-2.15, 0.0), (2.10, 1.15))
+        self.plan = Grid(symmetric([(x * RUN_WIDE, y + run_long(y)) for x, y in PLAN]), (0.0, -2.15), (1.0, 2.10))
+        self.section = Grid(symmetric([(x * RUN_WIDE, z) for x, z in SECTION]), (0.0, 0.0), (1.0, 1.15))
 
     def crown(self, x, y):
         """How far the top falls from the centre line out to x: the hood and deck are domed."""
@@ -138,7 +148,7 @@ class Body:
         plan = self.plan(x, y)
         side = self.side(y, z + self.crown(x, y))
         # Fillet widths: a soft nose, round shoulders, a crisper tail top edge.
-        k2 = 0.20 + 0.18 * ramp(y, 1.45, 1.80) - 0.10 * ramp(-y, 1.70, 1.90) * ramp(z, 0.55, 0.75)
+        k2 = 0.20 + 0.06 * ramp(y, 1.45, 1.80) - 0.10 * ramp(-y, 1.70, 1.90) * ramp(z, 0.55, 0.75)
         k2 = k2 - 0.08 * ramp(0.40 - z, 0.0, 0.15)
         return smax(smax(sec, plan, 0.10), side, k2)
 
@@ -230,6 +240,7 @@ def shell(M, field, spacing=0.04):
     under = [f for f in bm.faces if f.normal.z < -0.97 and f.calc_center_median().z < 0.25]
     bmesh.ops.dissolve_limit(bm, angle_limit=0.05, verts=list({v for f in under for v in f.verts}),
                              edges=list({e for f in under for e in f.edges}))
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
     bm.to_mesh(ob.data)
     bm.free()
     shade(ob, 50)

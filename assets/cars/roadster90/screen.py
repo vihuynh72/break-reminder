@@ -123,14 +123,17 @@ def mirrors(sc, M):
     """(mirror quads by node name, housings for the body, housing for the interior)"""
     quads, outside, inside = {}, [], []
     for side, sx in (("left", -1), ("right", 1)):
-        c = Vector((sx * 0.848, 0.350, 0.950))
+        # The right one sits further back, where the eye sees it clear of the pillar; the left
+        # one is clear of its pillar further forward, inside the view ahead.
+        c = Vector((sx * 0.848, 0.262 if sx > 0 else 0.33, 0.950))
         n, u, v = aim(c, (sx * 0.10, -1, -0.02))
         quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.135, 0.085, M["mirror"])
         outside.append(pod("mirror_pod", c, n, u, v, 0.135, 0.085, 0.07, M["paint"], r=0.028))
-        # A short base from the door's front corner into the housing's front, behind the glass from the eye.
-        inboard = Vector((-sx, 0, 0))
-        outside.append(arm((sx * 0.73, 0.40, 0.852), c - n * 0.045 + inboard * 0.035 - v * 0.012, 0.07, 0.03,
-                           M["paint"], "mirror_base"))
+        # A short black bracket from the door top into the housing's inner end, beside the glass
+        # as the eye sees it rather than across it.
+        inner = u * -sx
+        outside.append(arm((sx * 0.735, c.y + 0.008, 0.858), c - n * 0.03 + inner * 0.055 - v * 0.01, 0.045, 0.022,
+                           M["trim"], "mirror_base"))
     # High on the glass, so it hangs above the road ahead rather than over it.
     c = sc.at(0, 0.93) - sc.normal * 0.05
     n, u, v = aim(c, (0, -1, -0.03))
