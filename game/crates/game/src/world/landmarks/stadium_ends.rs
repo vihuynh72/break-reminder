@@ -14,7 +14,7 @@
 //! and colors by eye from photographs and the university's renderings of
 //! the athletics center. See `stadium.rs` for the rest.
 
-use super::kit::{band, rect, stations, Finish, Kit};
+use super::kit::{band, inset, rect, stations, Finish, Kit};
 use super::stadium::{
     at, block, path, rows, AXIS, BENCH, BLUE, CONCRETE, FIELD, GRANDSTAND, STEEL, WHITE,
 };
@@ -38,8 +38,15 @@ pub const NORTH_END: Landmark = Landmark {
 
 /// Black steel.
 const IRON: Finish = Finish::Paint(0x24272A, 0.5, 0.5);
-/// A screen's black.
+/// A screen's black, and the grey metal panels the boards are clad in
+/// round its back.
 const SCREEN: Finish = Finish::Paint(0x111418, 0.35, 0.1);
+const CLADDING: Finish = Finish::Panels {
+    rgb: 0x5A6068,
+    size: [2.4, 1.2],
+    joint: 0.03,
+    tone: 0.35,
+};
 const GOLD: Finish = Finish::Paint(0xE2A72A, 0.5, 0.0);
 
 /// The south end's front, along the end of the turf.
@@ -182,10 +189,15 @@ fn gate(kit: &mut Kit) {
 
 /// A video board from `u[0]` to `u[1]` across the field at `v` down it,
 /// from `y[0]` to `y[1]` m up on two white legs, its screen on the side
-/// `toward` the field: -1 up the field, 1 down it.
+/// `toward` the field: -1 up the field, 1 down it. Its back and ends are
+/// grey metal panels, trimmed white at the top and the foot.
 fn board_on_legs(kit: &mut Kit, u: [f64; 2], v: f64, y: [f64; 2], toward: f64) {
-    kit.body
-        .extrude(&block(u, [v - 0.6, v + 0.6]), y[0], y[1], WHITE, WHITE);
+    let case = block(u, [v - 0.6, v + 0.6]);
+    kit.body.extrude(&case, y[0], y[1], CLADDING, WHITE);
+    for (from, to) in [(y[0], y[0] + 0.35), (y[1] - 0.35, y[1])] {
+        kit.fine
+            .extrude(&inset(&case, -0.06), from, to, WHITE, WHITE);
+    }
     let face = v + toward * 0.6;
     kit.fine.extrude(
         &block([u[0] + 0.4, u[1] - 0.4], [face, face + toward * 0.1]),

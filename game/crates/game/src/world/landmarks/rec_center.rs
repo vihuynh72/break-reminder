@@ -64,9 +64,18 @@ const OFFICES: Finish = Finish::Glass {
 const GREY: Finish = Finish::Paint(0xA9ADB2, 0.5, 0.3);
 const DARK: Finish = Finish::Paint(0x45474F, 0.55, 0.3);
 const METAL: Finish = Finish::Paint(0x6D7075, 0.4, 0.6);
-/// The pool house's coping and louvres.
+/// The pool deck's end blocks: their white panels, plinth, coping,
+/// louvres and the lamp's glass.
+const PANELS: Finish = Finish::Panels {
+    rgb: 0xE8E8E3,
+    size: [1.5, 1.2],
+    joint: 0.02,
+    tone: 0.3,
+};
+const PLINTH: Finish = Finish::Paint(0x8E8E8A, 0.85, 0.0);
 const COPING: Finish = Finish::Paint(0xF2F2EE, 0.6, 0.0);
 const LOUVRE: Finish = Finish::Slats(0x9EA3A8, 0.5, 0.4);
+const LAMP: Finish = Finish::Paint(0xF4F1E2, 0.3, 0.0);
 /// The name's cast letters.
 const BRONZE: Finish = Finish::Paint(0x3B342C, 0.5, 0.4);
 /// Doors and shopfront glass in the white ground floor, onto the lobby.
@@ -114,7 +123,15 @@ fn build(kit: &mut Kit) {
     for end in [&NORTH_END, &SOUTH_END] {
         let outline = plan(end);
         kit.solid(&outline);
-        kit.body.extrude(&outline, 0.0, GROUND, WHITE, ROOF);
+        kit.body.extrude(&outline, 0.0, GROUND, PANELS, ROOF);
+        // A grey plinth along the foot.
+        kit.fine.extrude(
+            &super::kit::inset(&outline, -0.04),
+            0.0,
+            0.35,
+            PLINTH,
+            PLINTH,
+        );
     }
     entrance(kit);
     pool_side(kit);
@@ -172,6 +189,8 @@ fn chavez(kit: &mut Kit) {
             );
             f.extrude(&jamb, 0.4, 3.7, TEAL, TEAL);
         }
+        let [x, z] = at(u - 0.12, v);
+        f.strokes([x, 0.5, z], west, &frame(width, 3.1, 2), 0.07, TEAL);
         for (from, to) in [(0.4, 0.52), (3.58, 3.7)] {
             let bar = rect(at(u - 0.12, v), [0.24, width + 0.24], west);
             f.extrude(&bar, from, to, TEAL, TEAL);
@@ -202,6 +221,11 @@ fn pool_house(kit: &mut Kit) {
     }
     let frame = rect(at(72.0, v - 0.03), [0.06, 2.6], north);
     kit.fine.extrude(&frame, 0.0, 2.55, INK, INK);
+    // A lamp over the door.
+    let lamp = rect(at(72.0, v - 0.15), [0.3, 0.45], north);
+    kit.fine.extrude(&lamp, 2.75, 3.0, INK, INK);
+    let glass = rect(at(72.0, v - 0.15), [0.32, 0.36], north);
+    kit.fine.extrude(&glass, 2.68, 2.75, LAMP, LAMP);
 }
 
 /// The point `u` m toward the pool deck and `v` m along Paseo de César
@@ -258,7 +282,32 @@ fn storefronts(kit: &mut Kit) {
         let v = -40.75 - 0.011 * (u + 46.8);
         let pane = rect(at(u, v), [0.2, 5.5], north);
         kit.fine.extrude(&pane, 0.5, 3.6, DOORS, DOORS);
+        // A dark frame round the glass, mullions about 1.4 m apart and a
+        // transom, drawn flat on its face.
+        let [x, z] = at(u, v - 0.12);
+        kit.fine
+            .strokes([x, 0.5, z], north, &frame(5.5, 3.1, 4), 0.08, METAL);
     }
+}
+
+/// The lines of a window frame `width` m by `height` m about the middle of
+/// its foot, in `[u, v]`: its edges, `lights` lights across and a transom
+/// a third of the way down.
+fn frame(width: f64, height: f64, lights: u32) -> Vec<[[f64; 2]; 2]> {
+    let (l, r) = (-width / 2.0, width / 2.0);
+    let transom = height * 2.0 / 3.0;
+    let mut lines = vec![
+        [[l, 0.0], [r, 0.0]],
+        [[r, 0.0], [r, height]],
+        [[r, height], [l, height]],
+        [[l, height], [l, 0.0]],
+        [[l, transom], [r, transom]],
+    ];
+    for k in 1..lights {
+        let u = l + width * f64::from(k) / f64::from(lights);
+        lines.push([[u, 0.0], [u, height]]);
+    }
+    lines
 }
 
 /// The dark panels on the grey walls at the east end of the gym's face to
