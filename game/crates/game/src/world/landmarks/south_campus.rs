@@ -4,16 +4,22 @@
 //! - the athletic training center (2001), a weight room and training rooms
 //!   in one tall hall of tan block under a low blue metal gable, high
 //!   windows along both sides, glass doors onto the turf to the east and a
-//!   glass lobby toward the stadium.
+//!   glass lobby toward the stadium;
+//! - the Simpkins Stadium Center (1990s), the football team's offices and
+//!   locker rooms: two flat-roofed storeys of beige stucco either side of a
+//!   hall under a blue metal gable, a porch under a blue hipped roof toward
+//!   Seventh Street and the Hall of Champions' glass entrance under a blue
+//!   steel canopy toward the stadium.
 //!
 //! Sources: the outlines and heights are the county's, as the pack has them
-//! (OpenStreetMap way 32828201 gives the name; ©
+//! (OpenStreetMap ways 32828201 and 32828228 give the names; ©
 //! OpenStreetMap contributors, ODbL). The roofs, their colors and the
 //! parts' extents are from USGS aerial imagery (NAIP, public domain) and
 //! the photograph "Aerial view of the southern half of Spartan Keyes" on
 //! Wikimedia Commons. The university's athletics pages give the dates and
-//! uses, and their photographs the training center's high-windowed hall
-//! and the 2020 glass doors onto the turf, for shape and color only. Where no photograph shows a face, it is drawn
+//! uses, and their photographs the training center's high-windowed hall,
+//! the 2020 glass doors onto the turf and the Hall of Champions' entrance,
+//! for shape and color only. Where no photograph shows a face, it is drawn
 //! as its neighbours are.
 
 use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
@@ -30,6 +36,14 @@ pub const TRAINING_CENTER: Landmark = Landmark {
     build: training_center,
 };
 
+pub const STADIUM_CENTER: Landmark = Landmark {
+    name: "Simpkins Stadium Center",
+    at: (37.3203923, -121.8696022),
+    replaces: &[Replace::Named("Simpkins Stadium Center")],
+    bounds: [[-28.0, -1.5, -36.0], [45.0, 12.0, 33.0]],
+    build: stadium_center,
+};
+
 /// Split-face block in a warm tan, its base course darker.
 const BLOCK: Finish = Finish::Panels {
     rgb: 0xB5A794,
@@ -43,7 +57,8 @@ const BASE_BLOCK: Finish = Finish::Panels {
     joint: 0.012,
     tone: 0.3,
 };
-/// The grey concrete of sills.
+/// Beige stucco, and the grey concrete of piers and sills.
+const STUCCO: Finish = Finish::Stucco(0xC2B7A8);
 const CONCRETE: Finish = Finish::Paint(0xB9B4AA, 0.9, 0.0);
 /// The university's blue on standing-seam roofs, fascias and steel.
 const BLUE_ROOF: Finish = Finish::Paint(0x3D6EA8, 0.45, 0.35);
@@ -61,7 +76,13 @@ const MULLIONS: Finish = Finish::Ink {
     rough: 0.4,
     metal: 0.6,
 };
-/// Glass onto a weight room, a gym's high windows and a lobby.
+const GOLD_LETTERS: Finish = Finish::Ink {
+    rgb: 0xC9A24A,
+    under: 0x2A343C,
+    rough: 0.4,
+    metal: 0.5,
+};
+/// Glass onto a weight room, a gym's high windows, offices and a lobby.
 const FITNESS: Finish = Finish::Glass {
     room: Room::Fitness,
     tint: 0x2A343C,
@@ -73,6 +94,12 @@ const HIGH: Finish = Finish::Glass {
     tint: 0x2A343C,
     floor: 4.0,
     ground: 7.0,
+};
+const OFFICE: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2A343C,
+    floor: 3.7,
+    ground: 4.1,
 };
 const LOBBY: Finish = Finish::Glass {
     room: Room::Lobby,
@@ -363,4 +390,210 @@ fn lobby_front(kit: &mut Kit, f: Frame, b1: f64) {
     let [x, _, z] = f.on([middle, front], out, 1.0, 0.0);
     kit.body
         .extrude(&rect([x, z], [4.0, 2.0], f.face(0)), 3.3, 3.5, BLUE, BLUE);
+}
+
+/// The Simpkins Stadium Center: flat-roofed blocks of beige stucco either
+/// side of a hall under a blue gable, a low wing to the north-west, the
+/// porch toward Seventh Street and the Hall of Champions' entrance toward
+/// the stadium.
+fn stadium_center(kit: &mut Kit) {
+    const TOP: f64 = 7.8;
+    const RIDGE: f64 = 9.4;
+    let f = Frame(59.3);
+    let west = f.block([-15.6, 0.4], [-16.6, 23.8]);
+    let east = f.block([16.0, 34.0], [-16.6, 23.8]);
+    let [h0, h1, n, s0] = [0.4, 16.0, -19.0, 26.7];
+    let hall = f.block([h0, h1], [n, s0]);
+    let wing = f.block([-13.9, -1.0], [-23.2, -16.6]);
+    for outline in [&west, &east, &hall, &wing] {
+        kit.solid(outline);
+    }
+    let b = &mut kit.body;
+    for block in [&west, &east] {
+        b.extrude(block, 0.0, TOP, STUCCO, DECK);
+        b.extrude(&inset(block, -0.04), 0.0, 0.9, CONCRETE, CONCRETE);
+        bands(b, block, [TOP - 0.3, TOP], 0.3, -0.15, CONCRETE);
+    }
+    b.extrude(&hall, 0.0, TOP - 0.6, STUCCO, DECK);
+    b.extrude(&inset(&hall, -0.04), 0.0, 0.9, CONCRETE, CONCRETE);
+    b.roof(
+        f.p((h0 + h1) / 2.0, (n + s0) / 2.0),
+        [s0 - n, h1 - h0 + 1.0],
+        f.face(1),
+        [TOP - 0.6, RIDGE],
+        false,
+        [BLUE_ROOF, STUCCO],
+    );
+    b.extrude(&wing, 0.0, 4.6, STUCCO, DECK);
+    b.extrude(&inset(&wing, -0.04), 0.0, 0.9, CONCRETE, CONCRETE);
+    bands(b, &wing, [4.3, 4.6], 0.3, -0.15, CONCRETE);
+    // Air handlers on the flat roofs.
+    for (a, bb) in [(-9.0, -8.0), (-6.0, 10.0), (24.0, -6.0), (27.0, 12.0)] {
+        b.extrude(
+            &f.block([a, a + 2.6], [bb, bb + 3.6]),
+            TOP,
+            TOP + 1.4,
+            STEEL,
+            STEEL,
+        );
+    }
+    let s = &mut kit.fine;
+    // Two rows of windows on the faces toward Seventh Street, the north and
+    // the stadium; offices over locker rooms.
+    let rows = [[1.2, 2.7], [4.6, 6.4]];
+    for bb in [-13.0, -8.5, 8.5, 13.0, 17.5, 21.5] {
+        for row in rows {
+            window(
+                s,
+                f,
+                [-15.6, bb],
+                f.face(2),
+                2.2,
+                row,
+                [OFFICE, MULLIONS],
+                2,
+                true,
+            );
+        }
+    }
+    for (a, faces) in [
+        (-10.0, [3, 1]),
+        (-4.0, [3, 1]),
+        (22.0, [3, 1]),
+        (28.0, [3, 1]),
+    ] {
+        for k in faces {
+            let bb = if k == 3 { -16.6 } else { 23.8 };
+            // The north-west wing covers the west block's north face.
+            let upper_only = k == 3 && a < 0.0;
+            for row in rows {
+                if upper_only && row[0] < 4.0 {
+                    continue;
+                }
+                window(
+                    s,
+                    f,
+                    [a, bb],
+                    f.face(k),
+                    2.2,
+                    row,
+                    [OFFICE, MULLIONS],
+                    2,
+                    true,
+                );
+            }
+        }
+    }
+    for bb in [-12.0, -4.0, 4.0, 12.0, 20.0] {
+        window(
+            s,
+            f,
+            [34.0, bb],
+            f.face(0),
+            2.2,
+            rows[1],
+            [OFFICE, MULLIONS],
+            2,
+            true,
+        );
+    }
+    door(s, f, [34.0, -8.0], f.face(0), 1.8, STEEL);
+    door(s, f, [-7.5, -23.2], f.face(3), 1.0, STEEL);
+    porch(kit, f);
+    hall_of_champions(kit, f, [h0, h1], s0);
+}
+
+/// The porch toward Seventh Street: a blue hipped roof on four stucco piers
+/// over glass doors.
+fn porch(kit: &mut Kit, f: Frame) {
+    let [a0, a1, b0, b1] = [-19.0, -15.6, -4.9, 5.5];
+    let out = f.face(2);
+    kit.body.roof(
+        f.p((a0 + a1) / 2.0, (b0 + b1) / 2.0),
+        [b1 - b0 + 0.8, a1 - a0 + 0.8],
+        f.face(1),
+        [4.2, 5.9],
+        true,
+        [BLUE_ROOF, STUCCO],
+    );
+    let mut posts = Vec::new();
+    for bb in [b0 + 0.35, b1 - 0.35] {
+        for a in [a0 + 0.35, a1 - 0.1] {
+            let pier = f.block([a - 0.35, a + 0.35], [bb - 0.35, bb + 0.35]);
+            kit.body.extrude(&pier, 0.0, 4.2, STUCCO, STUCCO);
+            posts.push(f.p(a, bb));
+        }
+    }
+    let beam = inset(&f.block([a0, a1], [b0, b1]), 0.0);
+    bands(&mut kit.body, &beam, [3.6, 4.2], 0.5, -0.25, STUCCO);
+    kit.posts(&posts, 0.5);
+    let s = &mut kit.fine;
+    let glass = rect([0.0, 1.6], [6.4, 3.0], 90.0);
+    s.upright(&glass, f.on([a1, 0.3], out, 0.0, 0.0), out, 0.12, LOBBY);
+    glazing(s, f, [[a1, 3.5], [a1, -2.9]], out, [0.1, 3.1], [1.6, 3.0]);
+    door(s, f, [a1, 0.3], out, 1.8, LOBBY);
+}
+
+/// The Hall of Champions' entrance at the hall's end toward the stadium: a
+/// glass front with a pair of doors under the hall's name in gold, under a
+/// flat canopy on blue steel beams carried by blue posts on concrete piers.
+fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
+    let out = f.face(1);
+    let middle = (h0 + h1) / 2.0;
+    let s = &mut kit.fine;
+    let glass = rect([0.0, 1.9], [h1 - h0 - 1.6, 3.6], 90.0);
+    s.upright(
+        &glass,
+        f.on([middle, front], out, 0.0, 0.0),
+        out,
+        0.12,
+        LOBBY,
+    );
+    glazing(
+        s,
+        f,
+        [[h0 + 0.8, front], [h1 - 0.8, front]],
+        out,
+        [0.1, 3.7],
+        [1.55, 2.5],
+    );
+    door(s, f, [middle, front], out, 1.9, LOBBY);
+    let sign = f.on([middle, front], out, 0.1, 0.0);
+    s.letters(
+        [sign[0], 2.95, sign[2]],
+        out,
+        "JEFF GARCIA",
+        0.2,
+        GOLD_LETTERS,
+    );
+    s.letters(
+        [sign[0], 2.6, sign[2]],
+        out,
+        "HALL OF CHAMPIONS",
+        0.17,
+        GOLD_LETTERS,
+    );
+    // The canopy: a deck on beams out from the wall, posts on piers at its
+    // outer edge.
+    let reach = 3.4;
+    let deck = f.block([h0 + 0.5, h1 - 0.5], [front, front + reach]);
+    kit.body.extrude(&deck, 3.75, 3.9, CONCRETE, BLUE);
+    let mut posts = Vec::new();
+    for k in 0..4 {
+        let a = h0 + 1.2 + (h1 - h0 - 2.4) * f64::from(k) / 3.0;
+        let s = &mut kit.fine;
+        s.bar(
+            f.on([a, front], out, 0.0, 3.65),
+            f.on([a, front], out, reach, 3.65),
+            0.22,
+            BLUE,
+        );
+        let edge = f.on([a, front], out, reach - 0.3, 0.0);
+        let pier = rect([edge[0], edge[2]], [0.6, 0.6], f.face(0));
+        kit.body.extrude(&pier, 0.0, 1.0, CONCRETE, CONCRETE);
+        kit.fine
+            .bar([edge[0], 1.0, edge[2]], [edge[0], 3.55, edge[2]], 0.2, BLUE);
+        posts.push([edge[0], edge[2]]);
+    }
+    kit.posts(&posts, 0.35);
 }
