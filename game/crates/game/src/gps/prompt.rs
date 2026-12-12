@@ -1,7 +1,8 @@
 //! The next turn across the top of the view as it comes up, large enough to
 //! read in a glance off the road: its arrow, the distance counting down, the
-//! street, the lanes that make it, and a bar that runs out at the turn. It
-//! shows early enough to change lanes and stays out of the way between turns.
+//! street, the lanes that make it, and a bar that runs out at the turn,
+//! with a soft chime from the dashboard. It shows early enough to change
+//! lanes and stays out of the way between turns.
 
 use super::guide::{instruction, Move};
 use super::panel::{lane_row, Arrows, LANE};
@@ -9,8 +10,9 @@ use super::{Nav, ROUTE};
 use crate::car::Player;
 use crate::hud::{tabular, BOLD};
 use crate::session::{Phase, Session};
+use crate::sound::{CueKind, SoundCue};
 use crate::street_names::distance;
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 
 /// The prompt shows this far before a turn, m, or this many seconds before
 /// it at the car's speed when that is further.
@@ -19,6 +21,9 @@ const FROM_SECONDS: f64 = 14.0;
 /// The arrow's box and the arrow in it, points.
 const BOX: f32 = 100.0;
 const ARROW: f32 = 76.0;
+/// How loud the chime is, 0 to 1, and how far apart two turns must be, m,
+/// for each to have one: a route planned again keeps its turns' places.
+const CHIME: (f32, f64) = (0.7, 15.0);
 
 #[derive(Component)]
 pub(super) struct Prompt;
@@ -158,6 +163,8 @@ pub(super) fn show(
     session: Res<Session>,
     arrows: Res<Arrows>,
     mut showing: Local<Showing>,
+    mut chimed: Local<Option<DVec3>>,
+    mut cues: MessageWriter<SoundCue>,
     mut lanes_shown: Local<Vec<(Move, bool)>>,
     mut root: Single<&mut Node, With<Prompt>>,
     mut parts: Query<
@@ -181,9 +188,9 @@ pub(super) fn show(
             Some((v, at, from)) if (v, at) == (nav.version, next.at) => from,
             _ => FROM.max(FROM_SECONDS * player.now.speed),
         };
-        (left <= from).then_some((next, left, from))
+        (left <= from).then_some((next, left, from, p.line.at(next.at)))
     });
-    let Some((next, left, from)) = due else {
+    let Some((next, left, from, place)) = due else {
         if showing.0.take().is_some() {
             root.display = Display::None;
         }
@@ -191,6 +198,14 @@ pub(super) fn show(
     };
     if showing.0.is_none() {
         root.display = Display::Flex;
+    }
+    if chimed.is_none_or(|p| p.distance(place) > CHIME.1) {
+        *chimed = Some(place);
+        cues.write(SoundCue {
+            at: player.now.pos,
+            kind: CueKind::Chime,
+            strength: CHIME.0,
+        });
     }
     showing.0 = Some((nav.version, next.at, from));
     let trip = nav.trip.as_ref().expect("a plan has a trip");

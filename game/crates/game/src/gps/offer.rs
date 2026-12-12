@@ -1,13 +1,14 @@
 //! A reason to drive. As each drive starts, a card across the top offers
 //! one place a few minutes away, a landmark if one is, chosen afresh each
 //! time: Return sets out for it, and driving on lets it go. Arriving
-//! anywhere is met with a card of its own.
+//! anywhere is met with a card of its own and a chime.
 
 use super::guide::minutes;
 use super::places::Kind;
 use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
+use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
 use crate::{ipc, Args};
 use bevy::{math::DVec2, prelude::*};
@@ -20,8 +21,11 @@ const NEAREST: f64 = 600.0;
 /// Places weighed for the offer, at most, and how long it shows, s.
 const WEIGHED: usize = 16;
 const OFFER_FOR: f64 = 20.0;
-/// How long the arrival shows, s.
+/// How long the arrival shows, s, what it says over the place, and how
+/// loud its chime is, 0 to 1.
 const ARRIVED_FOR: f64 = 7.0;
+const ARRIVED: &str = "YOU'VE ARRIVED";
+const CHIME: f32 = 0.8;
 
 #[derive(Resource, Default)]
 pub(super) struct Offer {
@@ -218,6 +222,8 @@ pub(super) fn take(
 pub(super) fn show(
     nav: Res<Nav>,
     offer: Res<Offer>,
+    player: Res<Player>,
+    mut cues: MessageWriter<SoundCue>,
     time: Res<Time<Real>>,
     mut card: Single<&mut Node, With<Card>>,
     mut keys: Single<&mut Node, (With<Keys>, Without<Card>)>,
@@ -236,7 +242,7 @@ pub(super) fn show(
             ])
         }
         (None, Some((name, side, at)), _) if now - at < ARRIVED_FOR => Some([
-            "YOU'VE ARRIVED".to_string(),
+            ARRIVED.to_string(),
             name.clone(),
             if side.is_empty() {
                 "Press M for somewhere else".to_string()
@@ -248,6 +254,13 @@ pub(super) fn show(
     };
     if *shown == words {
         return;
+    }
+    if words.as_ref().is_some_and(|w| w[0] == ARRIVED) {
+        cues.write(SoundCue {
+            at: player.now.pos,
+            kind: CueKind::Chime,
+            strength: CHIME,
+        });
     }
     card.display = if words.is_some() {
         Display::Flex
