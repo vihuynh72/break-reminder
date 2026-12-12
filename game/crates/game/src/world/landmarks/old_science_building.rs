@@ -33,6 +33,14 @@ const GLASS: Finish = Finish::Glass {
     ground: 4.4,
 };
 const FRAME: Finish = Finish::Paint(0x6C7177, 0.5, 0.4);
+/// The entrances' glass onto their lobbies, and their aluminium.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E373C,
+    floor: 4.4,
+    ground: 4.4,
+};
+const METAL: Finish = Finish::Paint(0xB4B8BA, 0.4, 0.6);
 const ROOF: Finish = Finish::Paint(0xC4C5C1, 0.9, 0.0);
 
 /// The bearing of the east wing, toward 10th Street.
@@ -96,7 +104,21 @@ fn p(a: f64, b: f64) -> [f64; 2] {
     [v.x, v.y]
 }
 
+/// Pairs of glass doors under thin canopies where the university's campus
+/// map marks the entrances, each [a, b] on its face and the way it looks.
+fn entrances(kit: &mut Kit) {
+    for ([a, b], facing) in [([-28.1, 27.3], WEST), ([34.6, -9.1], EAST)] {
+        let on = DVec2::from(p(a, b));
+        let at = on + dir(facing) * 0.1;
+        kit.fine
+            .doors([at.x, 0.0, at.y], facing, [1.8, 2.4], [METAL, DOORS]);
+        let canopy = rect((on + dir(facing) * 0.8).to_array(), [1.6, 3.0], facing);
+        kit.fine.extrude(&canopy, 2.75, 2.95, METAL, METAL);
+    }
+}
+
 fn build(kit: &mut Kit) {
+    entrances(kit);
     let outline: Vec<[f64; 2]> = OUTLINE.iter().map(|&[a, b]| p(a, b)).collect();
     kit.body.extrude(&outline, 0.0, TOP, WALL, ROOF);
     kit.solid(&outline);
