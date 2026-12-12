@@ -108,6 +108,7 @@ mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
 mod dwight_bentel;
+mod east_buildings;
 mod engineering;
 mod event_center;
 mod hotel_de_anza;
@@ -218,6 +219,13 @@ const LANDMARKS: &[Landmark] = &[
     industrial_studies::INDUSTRIAL_STUDIES,
     music::MUSIC,
     art_building::ART_BUILDING,
+    east_buildings::HEALTH_CENTER,
+    east_buildings::COGENERATION,
+    east_buildings::CORPORATION_YARD,
+    east_buildings::STUDENTS_HOUSE,
+    east_buildings::SERVICE_BUILDING,
+    east_buildings::PLANT_SHED,
+    student_union::STUDENT_UNION_WEST,
 ];
 
 pub struct Landmark {
