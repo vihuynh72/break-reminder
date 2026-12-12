@@ -147,6 +147,11 @@ impl Synth {
         }
     }
 
+    /// The engine speed being played, rpm.
+    pub fn rpm(&self) -> f32 {
+        self.rpm
+    }
+
     pub fn set(&mut self, frame: Frame) {
         self.frame = frame;
         self.since = 0.0;

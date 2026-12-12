@@ -9,6 +9,7 @@ mod knock;
 #[cfg(test)]
 mod render;
 mod synth;
+mod tap;
 mod traffic;
 mod watch;
 
@@ -65,6 +66,7 @@ pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SoundCue>()
+            .add_plugins(tap::TapPlugin)
             .add_systems(Startup, start)
             .add_systems(Update, feed.run_if(resource_exists::<Feed>));
     }
@@ -81,14 +83,16 @@ struct Feed {
     tx: SyncSender<Packet>,
     volume: f32,
     watch: Watch,
+    /// Plays out of sight, for the tap.
+    tapping: bool,
     /// The traffic car each voice follows.
     voices: [Option<u32>; traffic::VOICES],
 }
 
-/// Opens the sound device and starts the stream on it. Runs that only take
-/// a picture stay silent.
+/// Opens the sound device and starts the stream on it. Runs drawn off
+/// screen stay silent unless the tap is on.
 fn start(world: &mut World) {
-    if world.resource::<Args>().offscreen() {
+    if world.resource::<Args>().offscreen() && tap::dir().is_none() {
         return;
     }
     let (tx, rx) = sync_channel(64);
@@ -97,7 +101,9 @@ fn start(world: &mut World) {
         rx,
         count: 0,
         right: None,
+        tap: tap::dir().map(|dir| tap::Tap::open(&dir)),
     };
+    let tapping = voice.tap.is_some();
     let short = DeviceSinkBuilder::from_default_device().and_then(|b| {
         b.with_buffer_size(BufferSize::Fixed(DEVICE_BUFFER))
             .open_stream()
@@ -117,6 +123,7 @@ fn start(world: &mut World) {
         tx,
         volume: 1.0,
         watch: Watch::default(),
+        tapping,
         voices: [None; traffic::VOICES],
     });
 }
@@ -150,7 +157,7 @@ fn feed(
             feed.volume = s.volume.clamp(0.0, 1.0);
         }
     }
-    let shown = window.is_some_and(|w| w.visible);
+    let shown = window.is_some_and(|w| w.visible) || feed.tapping;
     let fade = match session.phase {
         Phase::Fading { done, .. } => ((done - time.elapsed_secs_f64()) / FADE).clamp(0.0, 1.0),
         Phase::Over(_) => 0.0,
@@ -284,6 +291,8 @@ struct Voice {
     rx: Receiver<Packet>,
     count: u32,
     right: Option<Sample>,
+    /// Takes what would go to the device and sends it silence instead.
+    tap: Option<tap::Tap>,
 }
 
 impl Iterator for Voice {
@@ -296,13 +305,27 @@ impl Iterator for Voice {
         if self.count.is_multiple_of(dsp::BLOCK) {
             for message in self.rx.try_iter() {
                 match message {
-                    Packet::Frame(f) => self.synth.set(f),
+                    Packet::Frame(f) => {
+                        if let Some(tap) = &mut self.tap {
+                            tap.frame(u64::from(self.count), &f);
+                        }
+                        self.synth.set(f)
+                    }
                     Packet::Cue(c) => self.synth.cue(c),
                 }
             }
+            if let Some(tap) = &mut self.tap {
+                tap.block(u64::from(self.count), self.synth.rpm());
+            }
         }
         self.count = self.count.wrapping_add(1);
-        let [left, right] = self.synth.next();
+        let [left, right] = match &mut self.tap {
+            Some(tap) => {
+                tap.sample(self.synth.next());
+                [0.0; 2]
+            }
+            None => self.synth.next(),
+        };
         self.right = Some(right);
         Some(left)
     }
