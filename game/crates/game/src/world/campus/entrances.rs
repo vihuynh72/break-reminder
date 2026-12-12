@@ -504,15 +504,17 @@ mod tests {
     }
 
     /// On the map at `PITSTOP_PACK`, no open ground on the main campus's
-    /// grounds (outside the walls drawn, and away from the mapped service
-    /// drives, whose ramps down to loading docks keep their hollows) lies
-    /// in a hollow of 100 m² or more, 0.5 m below the open ground within
-    /// 8 m of it.
+    /// grounds (outside the walls drawn, the campus's own solids, such as
+    /// the banks beside the ramps, and the mapped drives) lies in a hollow
+    /// of 100 m² or more, 0.5 m below the open ground within 8 m of it, but
+    /// for the low ground at a ramp's foot that its dock opens onto.
     #[test]
     #[ignore = "needs the downtown pack"]
     fn no_hollow_is_left_in_the_open_grounds() {
-        // How far past a drive's edge its ramp's hollow reaches, m.
-        const DRIVE: f64 = 6.0;
+        // The low ground at the foot of a ramp: [x0, z0, x1, z1]. The apron
+        // before the business center's dock, where the drive down to it
+        // (way 1005086861) ends at its east wall.
+        const DOCKS: &[[f64; 4]] = &[[1010.0, -174.0, 1030.0, -154.0]];
         use super::super::plan::{Cover, Stroke};
         use crate::world::WorldSource;
         use pitstop_map::tile::inside;
@@ -531,10 +533,14 @@ mod tests {
                 l.path.windows(2).any(|w| {
                     let (a, d) = (point(w[0]), point(w[1]) - point(w[0]));
                     let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-                    p.distance(a + d * t) < f64::from(l.width) / 2.0 + DRIVE
+                    p.distance(a + d * t) < f64::from(l.width) / 2.0
                 })
             });
+            let dock = DOCKS
+                .iter()
+                .any(|&[x0, z0, x1, z1]| (x0..=x1).contains(&p.x) && (z0..=z1).contains(&p.y));
             on_line
+                || dock
                 || plan.areas.iter().any(|a| {
                     drive(a.cover) && inside(&[a.outline.iter().map(|&q| point(q)).collect()], p)
                 })
@@ -551,7 +557,13 @@ mod tests {
         // A building on a tile's edge is one tile's: read every tile's walls.
         let walls: Vec<Vec<DVec2>> = tiles
             .iter()
-            .flat_map(|tile| crate::world::landmarks::solids(tile).0)
+            .flat_map(|tile| {
+                let campus = super::super::solids(tile).0;
+                crate::world::landmarks::solids(tile)
+                    .0
+                    .into_iter()
+                    .chain(campus)
+            })
             .collect();
         let mut open: HashMap<[i64; 2], f64> = HashMap::new();
         for tile in &tiles {
