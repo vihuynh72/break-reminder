@@ -46,8 +46,9 @@ WALL, RING = 2.0, (1.0, 2.5)
 # stays, m; an edge this near a walk, an area or a wall runs flush with
 # it, m. Smaller pieces are dropped, m².
 SMOOTH, NARROWEST, REACH = 0.5, 1.5, 1.5
-# Ground narrower than this between walls and walks is a strip, m.
-STRIP = 6.0
+# Ground narrower than this between walls and walks is a strip, m. What
+# lies beyond the ground along a wall is read this far past it, m.
+STRIP, BEYOND = 6.0, 2.0
 SMALLEST = 12.0
 
 
@@ -181,8 +182,8 @@ def main():
     ways = [e for e in els if e["type"] == "way"]
     green = greenness(args.red, args.nir) > GREEN
 
-    grounds, mapped, buildings, crowns = canvas(), canvas(), canvas(), canvas()
-    g, m, b, c = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns))
+    grounds, mapped, buildings, crowns, lawns = canvas(), canvas(), canvas(), canvas(), canvas()
+    g, m, b, c, ln = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns, lawns))
     precinct = [nodes[n] for n in next(w for w in ways if w["id"] == osm.PRECINCT)["nodes"]]
     fill(g, precinct)
     # The walls drawn, not OpenStreetMap's outlines, which miss them by meters.
@@ -195,6 +196,8 @@ def main():
             continue
         if e["nodes"][0] == e["nodes"][-1] and osm.area_kind(tags):
             fill(m, pts)
+            if osm.area_kind(tags) in ("Lawn", "Bed", "Field", "Turf"):
+                fill(ln, pts)
         kind = osm.line_kind(tags)
         if kind in ("Path", "Steps"):
             stroke(m, pts, osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0)) + 2 * CLEAR)
@@ -211,7 +214,7 @@ def main():
                 doors.append(nodes[e["id"]])
     for p, crown in trees():
         disk(c, p, crown / 2)
-    grounds, mapped, buildings, crowns = map(mask, (grounds, mapped, buildings, crowns))
+    grounds, mapped, buildings, crowns, lawns = map(mask, (grounds, mapped, buildings, crowns, lawns))
 
     # A tree stands in planting where the ground just outside its crown,
     # and under no other's, is mostly green.
@@ -233,28 +236,48 @@ def main():
     traced = ((green & ~crowns) | planted_crowns) & allowed
     # Smoothed, so no pixel steps show where a piece stands free.
     traced = ndimage.gaussian_filter(traced.astype(float), SMOOTH / R) > 0.5
-    # The ground along each side of a wall, and a strip between two walks
-    # or beyond that ground, ended by a crossing walk, a door or the open
-    # ground it meets, is planted whole where the imagery shows green
-    # along most of it, and not at all where less.
+    # A strip between two walks, or between a wall's ground and a walk,
+    # ended by a crossing walk, a door or the open ground it meets, is
+    # planted whole where the imagery shows green along most of it, and not
+    # at all where less.
     along = allowed & (metres(~buildings) <= WALL)
     strips, n = ndimage.label(allowed & ~opening(allowed, STRIP / 2) & ~along)
-    sides, m = along_walls(along, buildings)
-    strips[sides > 0] = sides[sides > 0] + n
-    share = ndimage.mean(traced, strips, np.arange(1, n + m + 1))
+    share = ndimage.mean(traced, strips, np.arange(1, n + 1))
     whole = np.concatenate([[False], share >= 0.5])[strips]
     none = np.concatenate([[False], share < 0.5])[strips]
-    print(f"{n} strips and {m} sides of walls: {int((share >= 0.5).sum())} planted whole, "
-          f"{int((share < 0.5).sum())} cleared", file=sys.stderr)
     traced = (traced | whole) & ~none
-    # Pieces and necks narrower than a mower's pass are dropped.
-    planted = opening(traced, NARROWEST / 2)
+    # The ground along each side of a wall, ended likewise, is planted whole
+    # where the imagery shows green along most of it; where less, it is
+    # lawn running to the wall if planting lies beyond it, and paved only
+    # if paving does: no paving between a wall and a lawn but a walk.
+    sides, m = along_walls(along, buildings)
+    green_along = ndimage.mean(traced, sides, np.arange(1, m + 1)) >= 0.5
+    _, (iz, ix) = ndimage.distance_transform_edt(sides == 0, return_indices=True)
+    out = grounds & ~buildings & (metres(~buildings) > WALL) & (metres(~buildings) <= WALL + BEYOND)
+    beyond = ndimage.mean(traced | lawns, np.where(out, sides[iz, ix], 0), np.arange(1, m + 1))
+    lawn_to_wall = ~green_along & (np.nan_to_num(beyond) >= 0.5)
+    planted_side = np.concatenate([[False], green_along | lawn_to_wall])[sides]
+    paved_side = np.concatenate([[False], ~green_along & ~lawn_to_wall])[sides]
+    lawned = np.concatenate([[False], lawn_to_wall])[sides]
+    print(f"{n} strips: {int((share >= 0.5).sum())} planted whole, {int((share < 0.5).sum())} cleared; "
+          f"{m} sides of walls: {int(green_along.sum())} planted as the imagery shows, "
+          f"{int(lawn_to_wall.sum())} lawn to the wall, {int(m - green_along.sum() - lawn_to_wall.sum())} paved",
+          file=sys.stderr)
+    traced = (traced | planted_side) & ~paved_side
+    none |= paved_side
+    # Pieces and necks narrower than a mower's pass are dropped, but for
+    # those beside a lawn the map has.
+    planted = opening(traced | lawns, NARROWEST / 2) & allowed
     # Within reach of a walk, an area, a wall or the grounds' edge, an
-    # edge runs flush with it, square at the corners; never back into
-    # ground left bare whole.
-    near = metres(allowed) <= REACH
-    planted = (planted | ((metres(~planted) <= REACH) & near)) & allowed & ~none
-    beds = planted & (planted_crowns | (metres(~buildings) <= WALL))
+    # edge runs flush with it, square at the corners, and so does a mapped
+    # lawn's with a walk or wall; never back into ground left bare whole.
+    near = (metres(~planted) <= REACH) & (metres(allowed) <= REACH)
+    near |= (metres(~lawns) <= REACH) & (metres(allowed | lawns) <= REACH)
+    planted = (planted | near) & allowed & ~none
+    # Where planting meets a mapped lawn it runs half a meter under it, so
+    # no seam opens between them when their edges are simplified.
+    planted |= lawns & (metres(lawns) <= 0.5) & (metres(~planted) <= 0.6)
+    beds = planted & (planted_crowns | ((metres(~buildings) <= WALL) & ~lawned))
     beds = opening(beds, NARROWEST / 2)
     before, n = ndimage.label(traced)
     kept = np.unique(before[planted & traced])
