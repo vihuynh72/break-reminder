@@ -52,6 +52,7 @@
 //! here), along the malls: Paseo de San Carlos looking east from Boccardo
 //! Gate, `--fly --at 552,28.2,198,-60,0`.
 
+mod gates;
 mod ground;
 mod objects;
 // Generated: one feature a line.
@@ -75,7 +76,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Every layer, in the order they draw.
-const LAYERS: &[fn(&mut Lot)] = &[ground::build, plants::build, objects::build];
+const LAYERS: &[fn(&mut Lot)] = &[ground::build, plants::build, objects::build, gates::build];
 
 /// A map with the campus on it.
 pub struct Grounds<S>(pub S);
