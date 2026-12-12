@@ -60,8 +60,10 @@ const ARROW: f32 = 15.0;
 /// dropped, m.
 const LOAD: f64 = 800.0;
 const UNLOAD: f64 = 1_200.0;
-/// Minimap shapes live on their own render layer.
-const LAYER: usize = 1;
+/// The roads are drawn on a layer of their own, which the map of the whole
+/// area shares, and the rest of the mini-map on another.
+pub const ROADS: usize = 1;
+const OWN: usize = 4;
 
 /// Depth of each kind of shape: higher draws on top. Ground cover lies
 /// under the buildings, railways under the roads and light rail, which runs
@@ -230,7 +232,7 @@ pub fn spawn(
             viewport_origin: Vec2::new(0.5, CAR_AT),
             ..OrthographicProjection::default_2d()
         }),
-        RenderLayers::layer(LAYER),
+        RenderLayers::from_layers(&[ROADS, OWN]),
     ));
 
     // The car: a white arrow on a dark one a little larger.
@@ -244,7 +246,7 @@ pub fn spawn(
             Mesh2d(arrow.clone()),
             MeshMaterial2d(materials.add(color)),
             Transform::from_xyz(0.0, 0.0, Z_ARROW + z),
-            RenderLayers::layer(LAYER),
+            RenderLayers::layer(OWN),
         ));
     }
 
@@ -255,7 +257,7 @@ pub fn spawn(
         MeshMaterial2d(materials.add(Color::WHITE)),
         Transform::default(),
         Visibility::Hidden,
-        RenderLayers::layer(LAYER),
+        RenderLayers::layer(OWN),
     ));
     for (color, scale, z) in [
         (Color::srgb(0.05, 0.05, 0.06), 1.0, 0.0),
@@ -270,7 +272,7 @@ pub fn spawn(
             MeshMaterial2d(materials.add(Color::WHITE)),
             Transform::from_xyz(0.0, 0.0, Z_GOAL + z),
             Visibility::Hidden,
-            RenderLayers::layer(LAYER),
+            RenderLayers::layer(OWN),
         ));
     }
 
@@ -287,7 +289,7 @@ pub fn spawn(
             Mesh2d(dot.clone()),
             MeshMaterial2d(white.clone()),
             Transform::from_xyz(at.x as f32, -at.y as f32, Z_SIGHT),
-            RenderLayers::layer(LAYER),
+            RenderLayers::layer(OWN),
         ));
     }
 
@@ -405,7 +407,7 @@ fn roads(
             commands.spawn((
                 Mesh2d(meshes.add(mesh)),
                 MeshMaterial2d(white.clone()),
-                RenderLayers::layer(LAYER),
+                RenderLayers::layer(ROADS),
             ));
         }
         if let Some(mesh) = signals.into_mesh() {
@@ -413,7 +415,7 @@ fn roads(
                 SignalLayer,
                 Mesh2d(meshes.add(mesh)),
                 MeshMaterial2d(white.clone()),
-                RenderLayers::layer(LAYER),
+                RenderLayers::layer(OWN),
             ));
         }
     }
@@ -587,13 +589,13 @@ fn edge(dir: Vec2, size: f32) -> [f32; 2] {
 }
 
 /// A world point on the map plane: east is +X, north is +Y.
-fn flat(p: DVec3) -> Vec2 {
+pub(crate) fn flat(p: DVec3) -> Vec2 {
     Vec2::new(p.x as f32, -p.z as f32)
 }
 
 /// Flat triangles with a color per vertex, on the map plane.
 #[derive(Default)]
-struct Shapes {
+pub(crate) struct Shapes {
     positions: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
@@ -632,7 +634,7 @@ impl Shapes {
     }
 
     /// A band `half` wide on each side of `line`, with mitred bends.
-    fn band(&mut self, line: &[Vec2], half: f32, z: f32, color: Color) {
+    pub(crate) fn band(&mut self, line: &[Vec2], half: f32, z: f32, color: Color) {
         let mut points: Vec<Vec2> = Vec::with_capacity(line.len());
         for &p in line {
             if points.last().is_none_or(|q| q.distance(p) > 0.05) {
@@ -661,7 +663,7 @@ impl Shapes {
         }
     }
 
-    fn into_mesh(self) -> Option<Mesh> {
+    pub(crate) fn into_mesh(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
             Mesh::new(
                 PrimitiveTopology::TriangleList,
@@ -747,7 +749,7 @@ fn signal(shapes: &mut Shapes, at: Vec2) {
 }
 
 /// An arrow one unit tall pointing up the map, its middle at the origin.
-fn arrow_mesh() -> Mesh {
+pub(crate) fn arrow_mesh() -> Mesh {
     let mut shapes = Shapes::default();
     let tip = [(0.0, 0.5), (0.38, -0.5), (0.0, -0.26), (-0.38, -0.5)].map(Vec2::from);
     for p in tip {
@@ -856,7 +858,7 @@ fn load_tiles(
                 .spawn((
                     Mesh2d(meshes.add(mesh)),
                     MeshMaterial2d(material.clone()),
-                    RenderLayers::layer(LAYER),
+                    RenderLayers::layer(OWN),
                 ))
                 .id();
             spawned.insert(id, entity);
