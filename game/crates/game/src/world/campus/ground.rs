@@ -1,13 +1,15 @@
 //! The campus ground: paving over the whole of a precinct's grounds where
 //! it is paved, and on it the lawns, beds, fields, courts, water and paths
-//! of its ground plan, each in the ground shader's photographed surfaces.
+//! of its ground plan, and a well round each tree that stands in paving,
+//! each in the ground shader's photographed surfaces.
 
 use super::plan::{Cover, Stroke};
-use super::{point, Finish, Lot, Paving, PRECINCTS};
+use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
 use crate::world::landmarks::kit::inset;
 use bevy::math::DVec2;
 use pitstop_map::tile::inside;
 use std::f64::consts::TAU;
+use std::sync::OnceLock;
 
 /// Heights over the ground, so each surface covers those laid before it.
 const BASE: f64 = 0.02;
@@ -72,6 +74,80 @@ pub fn build(lot: &mut Lot) {
         let finish = finish(cover, f64::from(along), outline[0], None);
         lot.lay(&outline, PATH + 0.01, finish);
     }
+    for &(trunk, along, grate) in wells().iter().filter(|w| ours(w.0)) {
+        let b = along.to_radians();
+        let (l, w) = (
+            DVec2::new(b.sin(), -b.cos()) * WELL / 2.0,
+            DVec2::new(b.cos(), b.sin()) * WELL / 2.0,
+        );
+        let square = [trunk - l - w, trunk + l - w, trunk + l + w, trunk - l + w];
+        let finish = Finish {
+            paving: if grate { Paving::Grate } else { Paving::Well },
+            bearing: along,
+            origin: trunk,
+            size: [0.0; 2],
+        };
+        lot.lay(&square, PATH + 0.02, finish);
+    }
+}
+
+/// A tree well's side, m: mulch, or an iron grate on a mall, in a
+/// concrete curb, round a trunk that stands in paving.
+const WELL: f64 = 1.5;
+
+/// The trunks of each precinct's planting that stand in its paving, each
+/// with the bearing its well is squared to and whether it wears a grate.
+fn wells() -> &'static [(DVec2, f64, bool)] {
+    static WELLS: OnceLock<Vec<(DVec2, f64, bool)>> = OnceLock::new();
+    WELLS.get_or_init(|| {
+        PRECINCTS
+            .iter()
+            .flat_map(|plan| {
+                plan.trees.iter().filter_map(|tree| {
+                    let p = point(tree.1);
+                    let (along, grate) = paved(plan, p)?;
+                    Some((p, along, grate))
+                })
+            })
+            .collect()
+    })
+}
+
+/// Whether `p` lies on `plan`'s paving: on a paved path (its bearing, and
+/// whether it is a mall), or within the grounds where the topmost area
+/// is paving, or none is and the grounds are paved (the grounds' bearing).
+fn paved(plan: &Precinct, p: DVec2) -> Option<(f64, bool)> {
+    let outline: Vec<DVec2> = plan.outline.iter().map(|&q| point(q)).collect();
+    if !inside(std::slice::from_ref(&outline), p) {
+        return None;
+    }
+    let hard = |cover| matches!(cover, Cover::Concrete | Cover::Pavers | Cover::Brick);
+    for line in plan
+        .lines
+        .iter()
+        .filter(|l| l.stroke == Stroke::Path && hard(l.cover))
+    {
+        let half = f64::from(line.width) / 2.0;
+        for w in line.path.windows(2) {
+            let (a, d) = (point(w[0]), point(w[1]) - point(w[0]));
+            let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            if p.distance(a + d * t) < half {
+                return Some((d.x.atan2(-d.y).to_degrees(), line.width >= 5.0));
+            }
+        }
+    }
+    let on = plan
+        .areas
+        .iter()
+        .filter(|a| {
+            let ring: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
+            inside(&[ring], p)
+        })
+        .max_by(|a, b| lift(a.cover).total_cmp(&lift(b.cover)))
+        .map(|a| a.cover)
+        .or(plan.base);
+    on.filter(|&cover| hard(cover))
+        .map(|_| (bearing(&outline), false))
 }
 
 /// How each cover is finished, laid along `bearing` from `origin`: concrete
@@ -257,6 +333,41 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn every_tree_well_lies_under_a_planted_tree_on_paving() {
+        let wells = wells();
+        println!("{} tree wells", wells.len());
+        assert!(wells.len() > 20);
+        let ring = |o: &[[f32; 2]]| vec![o.iter().map(|&q| point(q)).collect::<Vec<_>>()];
+        for &(p, _, _) in wells {
+            let plan = PRECINCTS
+                .iter()
+                .find(|plan| plan.trees.iter().any(|t| point(t.1) == p))
+                .expect("a well with no tree");
+            assert!(inside(&ring(plan.outline), p), "{p}");
+            let on_path = plan.lines.iter().any(|l| {
+                l.stroke == Stroke::Path
+                    && l.path.windows(2).any(|w| {
+                        let (a, d) = (point(w[0]), point(w[1]) - point(w[0]));
+                        let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                        p.distance(a + d * t) < f64::from(l.width) / 2.0
+                    })
+            });
+            let under = |covers: &[Cover]| {
+                plan.areas
+                    .iter()
+                    .any(|a| covers.contains(&a.cover) && inside(&ring(a.outline), p))
+            };
+            // A lawn or bed may lie under a terrace or plaza paved over it.
+            let planted = under(&[Cover::Lawn, Cover::Bed, Cover::Pool, Cover::Fountain]);
+            let paved = under(&[Cover::Concrete, Cover::Pavers, Cover::Brick]);
+            assert!(
+                on_path || paved || !planted,
+                "a well in a lawn or bed at {p}"
+            );
+        }
     }
 
     #[test]

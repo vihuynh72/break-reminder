@@ -102,6 +102,8 @@ pub struct Precinct {
     pub areas: &'static [Area],
     pub lines: &'static [Line],
     pub points: &'static [Point],
+    /// The trees the planting plants there.
+    pub trees: &'static [plants::Plant],
     /// What covers the grounds between the plan's areas, if not the map's
     /// own ground cover.
     pub base: Option<Cover>,
@@ -115,6 +117,7 @@ const PRECINCTS: &[Precinct] = &[
         areas: osm::AREAS,
         lines: osm::LINES,
         points: osm::POINTS,
+        trees: plants::data::TREES,
         base: Some(Cover::Concrete),
         layers: &[
             ground::build,
@@ -133,6 +136,7 @@ const PRECINCTS: &[Precinct] = &[
         areas: south::AREAS,
         lines: south::LINES,
         points: south::POINTS,
+        trees: &[],
         base: None,
         layers: &[ground::build, steps::build, fences::build],
     },

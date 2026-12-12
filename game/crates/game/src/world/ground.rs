@@ -135,6 +135,10 @@ pub enum Paving {
     /// A car park, its stalls in rows along its frame's length on the side
     /// the frame starts from.
     Lot = 14,
+    /// A tree well of mulch with a concrete curb, square in its frame
+    /// round the trunk at its origin; and one covered by an iron grate.
+    Well = 15,
+    Grate = 16,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.
