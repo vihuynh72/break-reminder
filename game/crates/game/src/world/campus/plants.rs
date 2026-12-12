@@ -103,4 +103,43 @@ mod tests {
         assert!(count(Kind::FanPalm) + count(Kind::DatePalm) > 100);
         assert!(count(Kind::Cypress) > 0 && count(Kind::Conifer) > 20 && count(Kind::Pepper) > 3);
     }
+
+    /// Every tree and shrub the data lists is planted: run over the real
+    /// map, the street module's building check leaves none out, as the
+    /// script leaves out those it would. `PITSTOP_PACK=<pack> cargo test
+    /// -p pitstop-game every_listed_plant -- --ignored`.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn every_listed_plant_is_planted() {
+        use crate::world::WorldSource;
+        use bevy::math::{DVec2, DVec3};
+        use std::collections::BTreeSet;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = super::super::Grounds::new(pack);
+        let listed: Vec<[f32; 2]> = data::TREES
+            .iter()
+            .map(|t| t.1)
+            .chain(
+                data::SHRUBS
+                    .iter()
+                    .chain(data::ROSES)
+                    .map(|&[x, z, ..]| [x, z]),
+            )
+            .collect();
+        let tiles: BTreeSet<_> = listed
+            .iter()
+            .map(|&[x, z]| pitstop_map::tile::tile_of(f64::from(x), f64::from(z)))
+            .collect();
+        let planted: Vec<DVec2> = tiles
+            .into_iter()
+            .filter_map(|(tx, tz)| grounds.tile(tx, tz))
+            .flat_map(|tile| crate::world::trees::plants(&tile, DVec3::ZERO))
+            .map(|p| DVec2::new(f64::from(p.base.x), f64::from(p.base.z)))
+            .collect();
+        let missing: Vec<_> = listed
+            .into_iter()
+            .filter(|&at| !planted.iter().any(|p| p.distance(point(at)) < 0.01))
+            .collect();
+        assert!(missing.is_empty(), "left out: {missing:?}");
+    }
 }
