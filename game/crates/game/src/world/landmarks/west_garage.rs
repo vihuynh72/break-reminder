@@ -1,14 +1,17 @@
 //! The West Garage of San José State University, on 4th Street north of
 //! San Salvador Street: a long concrete parking garage of open floors,
-//! its stair towers rising past the roof at the corners.
+//! its stair towers rising past the roof at the corners in precast panels,
+//! each with a glass door under a hood, a slot of glass up over the
+//! stair's flights, louvres high on its side and a coping.
 //!
 //! Sources: the outline and height are OpenStreetMap's (way 25774765,
 //! 13.7 m; © OpenStreetMap contributors, ODbL), simplified to half a
 //! meter; the stair towers are the outline's bumps, and the entrance is
 //! where its driveway (way 749675338) meets the face. No photograph of its
-//! name sign was found, so it carries none.
+//! name sign or its stair towers was found: it carries no sign, and the
+//! towers are dressed as such towers commonly are.
 
-use super::kit::{bearing, dir, rect, Finish, Kit, Room};
+use super::kit::{bearing, dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -29,8 +32,17 @@ const DECKS: Finish = Finish::Windows {
     floor: 3.05,
     ground: 3.5,
 };
-/// The stair towers' concrete.
+/// The stair towers' concrete: the hoods and copings, and the precast
+/// panels of their walls.
 const CONCRETE: Finish = Finish::Paint(0xCFCBC0, 0.85, 0.0);
+const PRECAST: Finish = Finish::Panels {
+    rgb: 0xCFCBC0,
+    size: [1.5, 1.5],
+    joint: 0.03,
+    tone: 0.4,
+};
+/// The louvres high on the stair towers.
+const LOUVRES: Finish = Finish::Slats(0x8E9396, 0.5, 0.4);
 const ROOF: Finish = Finish::Deck(1);
 /// The dark of the entrance and the yellow of its clearance bar.
 const DARK: Finish = Finish::Paint(0x161616, 0.9, 0.0);
@@ -47,34 +59,66 @@ const GLASS: Finish = Finish::Glass {
 fn build(kit: &mut Kit) {
     kit.body.extrude(&OUTLINE, 0.0, 13.7, DECKS, ROOF);
     kit.solid(&OUTLINE);
-    for tower in [&SOUTH_STAIR, &NORTH_STAIR] {
-        kit.body.extrude(tower, 0.0, 16.6, CONCRETE, ROOF);
-        kit.solid(tower);
-    }
     // The ramp from 4th Street, where the driveway meets the face.
     entrance(kit, DVec2::new(-6.6, 17.0), DVec2::new(-0.860, 0.511), 7.0);
-    // The stairs' doors: onto 4th Street, and toward the paseo's gate, where
-    // the university's access map marks a door.
-    stair_door(kit, &SOUTH_STAIR, 240.0);
-    stair_door(kit, &NORTH_STAIR, 329.0);
+    // The stairs, their doors onto 4th Street and toward the paseo's gate,
+    // where the university's access map marks a door.
+    stair_tower(kit, &SOUTH_STAIR, 16.6, 240.0);
+    stair_tower(kit, &NORTH_STAIR, 16.6, 329.0);
+}
+
+/// A stair tower over `tower` to `top` m in precast panels: its door under
+/// a hood in the face nearest `facing`, a slot of glass up that face over
+/// the stair's flights, louvres high on the face next round, and a coping.
+/// The South Garage's stairs are these too.
+pub(super) fn stair_tower(kit: &mut Kit, tower: &[[f64; 2]; 4], top: f64, facing: f64) {
+    kit.body.extrude(tower, 0.0, top, PRECAST, ROOF);
+    kit.solid(tower);
+    stair_door(kit, tower, facing);
+    let k = nearest_face(tower, facing);
+    let f = &mut kit.fine;
+    let (on, out) = face(tower, k);
+    let slot = rect(
+        (on + out * 0.04).to_array(),
+        [0.12, 1.2],
+        bearing([0.0, 0.0], out.to_array()),
+    );
+    f.extrude(&slot, 3.3, top - 1.2, GLASS, GLASS);
+    let (on, out) = face(tower, (k + 1) % 4);
+    let louvre = rect(
+        (on + out * 0.04).to_array(),
+        [0.12, 1.6],
+        bearing([0.0, 0.0], out.to_array()),
+    );
+    f.extrude(&louvre, top - 2.6, top - 1.4, LOUVRES, LOUVRES);
+    f.extrude(&inset(tower, -0.08), top - 0.3, top, CONCRETE, CONCRETE);
+}
+
+/// The middle of face `k` of a stair `tower` and its way out.
+fn face(tower: &[[f64; 2]; 4], k: usize) -> (DVec2, DVec2) {
+    let middle = tower.iter().map(|&p| DVec2::from(p)).sum::<DVec2>() / 4.0;
+    let (a, b) = (DVec2::from(tower[k]), DVec2::from(tower[(k + 1) % 4]));
+    let mut out = (b - a).normalize().perp();
+    if out.dot((a + b) / 2.0 - middle) < 0.0 {
+        out = -out;
+    }
+    ((a + b) / 2.0, out)
+}
+
+/// The face of a stair `tower` that faces nearest `facing`.
+fn nearest_face(tower: &[[f64; 2]; 4], facing: f64) -> usize {
+    (0..4)
+        .max_by(|&x, &y| {
+            let toward = |k| face(tower, k).1.dot(dir(facing));
+            toward(x).total_cmp(&toward(y))
+        })
+        .expect("four faces")
 }
 
 /// A pair of glass doors in a dark frame under a concrete hood, in the
 /// middle of the face of a stair `tower` that faces nearest `facing`.
-/// The South Garage's stairs have these too.
 pub(super) fn stair_door(kit: &mut Kit, tower: &[[f64; 2]; 4], facing: f64) {
-    let middle = tower.iter().map(|&p| DVec2::from(p)).sum::<DVec2>() / 4.0;
-    let (on, out) = (0..4)
-        .map(|k| {
-            let (a, b) = (DVec2::from(tower[k]), DVec2::from(tower[(k + 1) % 4]));
-            let mut out = (b - a).normalize().perp();
-            if out.dot((a + b) / 2.0 - middle) < 0.0 {
-                out = -out;
-            }
-            ((a + b) / 2.0, out)
-        })
-        .max_by(|x, y| x.1.dot(dir(facing)).total_cmp(&y.1.dot(dir(facing))))
-        .expect("four faces");
+    let (on, out) = face(tower, nearest_face(tower, facing));
     let facing = bearing([0.0, 0.0], out.to_array());
     let at = |d: f64| (on + out * d).to_array();
     let f = &mut kit.fine;
