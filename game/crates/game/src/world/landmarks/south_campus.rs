@@ -15,18 +15,21 @@
 //!   stucco under a blue coping, its face stepping back along Seventh
 //!   Street, glass entrances under blue canopies;
 //! - the East Fieldhouse, a long, low block of painted masonry between
-//!   Tenth Street and the softball field.
+//!   Tenth Street and the softball field;
+//! - the Stephens Family Pitching and Hitting Facility, batting cages under
+//!   an open-sided shed with a blue metal gable beside Tenth Street.
 //!
 //! Sources: the outlines and heights are the county's, as the pack has them
-//! (OpenStreetMap ways 32828201, 32828228, 32828237 and 32828249 give the
-//! names; © OpenStreetMap contributors, ODbL). The roofs, their colors and
-//! the parts' extents are from USGS aerial imagery (NAIP, public domain)
-//! and the photograph "Aerial view of the southern half of Spartan Keyes"
-//! on Wikimedia Commons. The university's athletics pages give the dates
-//! and uses, and their photographs the training center's high-windowed
-//! hall, the 2020 glass doors onto the turf and the Hall of Champions'
-//! entrance, for shape and color only. Where no photograph shows a face,
-//! it is drawn as its neighbours are.
+//! (OpenStreetMap ways 32828201, 32828228, 32828237, 32828249 and 839717524
+//! give the names; © OpenStreetMap contributors, ODbL). The roofs, their
+//! colors and the parts' extents are from USGS aerial imagery (NAIP, public
+//! domain) and the photograph "Aerial view of the southern half of Spartan
+//! Keyes" on Wikimedia Commons. The university's athletics pages give the
+//! dates and uses, and their photographs the training center's
+//! high-windowed hall, the 2020 glass doors onto the turf, the Hall of
+//! Champions' entrance and the pitching facility's open steel shed, for
+//! shape and color only. Where no photograph shows a face, it is drawn as
+//! its neighbours are.
 
 use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::trim::{bands, curtain};
@@ -64,6 +67,16 @@ pub const EAST_FIELDHOUSE: Landmark = Landmark {
     replaces: &[Replace::Named("East Fieldhouse")],
     bounds: [[-20.0, -1.5, -26.0], [38.0, 7.0, 51.0]],
     build: east_fieldhouse,
+};
+
+pub const PITCHING_FACILITY: Landmark = Landmark {
+    name: "Stephens Family Pitching and Hitting Facility",
+    at: (37.3224527, -121.8678660),
+    replaces: &[Replace::Named(
+        "Stephens Family Pitching & Hitting Facility",
+    )],
+    bounds: [[-23.0, -1.5, -24.0], [23.0, 8.0, 24.0]],
+    build: pitching_facility,
 };
 
 /// Split-face block in a warm tan, its base course darker.
@@ -139,6 +152,9 @@ const PAINTED_BLOCK: Finish = Finish::Panels {
 /// The athletic building's warmer beige stucco.
 const ADMIN_STUCCO: Finish = Finish::Stucco(0xB9AB94);
 const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
+const TURF: Finish = Finish::Paint(0x3E7A3A, 0.95, 0.0);
+/// Dark green windscreen on a fence.
+const SCREEN: Finish = Finish::Paint(0x24342A, 0.9, 0.0);
 
 /// A building's own frame, square to its walls: `a` m along the bearing it
 /// holds and `b` m along the bearing a quarter turn right of it, from its
@@ -836,4 +852,61 @@ fn east_fieldhouse(kit: &mut Kit) {
     }
     door(s, f, [1.0, -20.3], f.face(3), 1.0, BLUE_DOOR);
     door(s, f, [-14.8, 44.0], f.face(2), 1.0, BLUE_DOOR);
+}
+
+/// The Stephens Family Pitching and Hitting Facility: batting cages on a
+/// turf floor under an open-sided shed: a blue metal gable on steel posts,
+/// windscreen on the fence between them.
+fn pitching_facility(kit: &mut Kit) {
+    const EAVE: f64 = 4.6;
+    const RIDGE: f64 = 6.0;
+    let f = Frame(59.0);
+    let [a0, a1, b0, b1] = [-13.2, 13.2, -16.1, 16.1];
+    kit.body.roof(
+        f.p(0.0, 0.0),
+        [b1 - b0 + 0.6, a1 - a0 + 1.0],
+        f.face(1),
+        [EAVE, RIDGE],
+        false,
+        [BLUE_ROOF, BLUE],
+    );
+    let s = &mut kit.body;
+    s.extrude(&f.block([a0, a1], [b0, b1]), 0.0, 0.06, TURF, TURF);
+    let mut posts = Vec::new();
+    for k in 0..=6 {
+        let bb = b0 + 0.2 + (b1 - b0 - 0.4) * f64::from(k) / 6.0;
+        for a in [a0 + 0.2, a1 - 0.2] {
+            let q = f.p(a, bb);
+            kit.fine
+                .extrude(&rect(q, [0.3, 0.3], f.0), 0.0, EAVE, BLUE, BLUE);
+            posts.push(q);
+        }
+    }
+    kit.posts(&posts, 0.25);
+    // Windscreen on the fence round all four sides but the gate.
+    let s = &mut kit.fine;
+    for (from, to, facing) in [
+        ([a0, b0], [a1, b0], f.face(3)),
+        ([a1, b0], [a1, b1], f.face(0)),
+        ([a1, b1], [a0, b1], f.face(1)),
+        ([a0, b1], [a0, b0], f.face(2)),
+    ] {
+        let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+        let length = (to[0] - from[0]).abs() + (to[1] - from[1]).abs();
+        let screen = rect([0.0, 1.25], [length - 0.4, 2.3], 90.0);
+        s.upright(&screen, f.on(mid, facing, 0.0, 0.1), facing, 0.06, SCREEN);
+    }
+    // Four cages down the length, their frames over the turf.
+    for k in 0..4 {
+        let a = a0 + 3.3 + 6.6 * f64::from(k);
+        for bb in [b0 + 1.2, b1 - 1.2] {
+            let q = f.on([a, bb], f.face(0), 0.0, 0.0);
+            s.bar([q[0], 0.0, q[2]], [q[0], 3.8, q[2]], 0.08, STEEL);
+        }
+        for side in [-2.4, 2.4] {
+            let from = f.on([a + side, b0 + 1.2], f.face(0), 0.0, 3.8);
+            let to = f.on([a + side, b1 - 1.2], f.face(0), 0.0, 3.8);
+            s.bar(from, to, 0.08, STEEL);
+        }
+    }
 }
