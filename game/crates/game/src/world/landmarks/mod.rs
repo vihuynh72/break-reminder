@@ -100,9 +100,11 @@ mod campus_village_c;
 mod cathedral_basilica;
 mod city_hall;
 mod clark_hall;
+mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
 mod hotel_de_anza;
+mod joe_west_hall;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
@@ -121,6 +123,7 @@ mod sweeney_hall;
 mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
+mod washburn_hall;
 mod west_garage;
 
 use super::{corner, Geometry, Part};
@@ -176,6 +179,9 @@ const LANDMARKS: &[Landmark] = &[
     campus_village_2::CAMPUS_VILLAGE_2,
     campus_village_c::CAMPUS_VILLAGE_C,
     campus_village_a::CAMPUS_VILLAGE_A,
+    joe_west_hall::JOE_WEST_HALL,
+    dining_commons::DINING_COMMONS,
+    washburn_hall::WASHBURN_HALL,
 ];
 
 pub struct Landmark {
