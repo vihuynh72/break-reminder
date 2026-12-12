@@ -105,6 +105,7 @@ mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
 mod tech_museum;
+mod ten_almaden;
 mod tower_hall;
 
 use super::{corner, Geometry, Part};
@@ -144,6 +145,7 @@ const LANDMARKS: &[Landmark] = &[
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
     old_courthouse::OLD_COURTHOUSE,
+    ten_almaden::TEN_ALMADEN,
 ];
 
 pub struct Landmark {
