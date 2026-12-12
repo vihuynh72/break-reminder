@@ -61,6 +61,7 @@ mod objects;
 // Generated: one feature a line.
 #[rustfmt::skip]
 mod osm;
+pub mod people;
 mod plan;
 mod plants;
 mod steps;
