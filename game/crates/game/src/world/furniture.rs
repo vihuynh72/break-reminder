@@ -137,13 +137,14 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
                 && inside(std::slice::from_ref(&b.footprint), at)
         })
     };
-    // Ground a map area says is open. A building belongs to the tile its
-    // middle is in, so this tile may not hold one that stands here, but
-    // its areas are cut to it whole.
+    // Ground a map area says is open, or the university's grounds, which
+    // the campus plan lays. A building belongs to the tile its middle is
+    // in, so this tile may not hold one that stands here, but its areas
+    // are cut to it whole.
     let open = |at: DVec2| {
         let area =
             |a: &Area| a.kind != AreaKind::Water && inside(std::slice::from_ref(&a.outline), at);
-        tile.areas.iter().any(area)
+        tile.areas.iter().any(area) || super::campus::on_grounds(at)
     };
     cabinets(graph, nodes, &stems, &built, &open, &mut out);
     out.retain(|p| {
