@@ -55,6 +55,10 @@ pub(super) const BLUE_SEATS: Finish = Finish::Paint(0x1D4C8E, 0.6, 0.0);
 pub(super) const BLUE: Finish = Finish::Paint(0x0B4F9A, 0.5, 0.1);
 /// Painted steel.
 pub(super) const STEEL: Finish = Finish::Paint(0x7A8288, 0.55, 0.4);
+/// The upper deck's frame, painted a dark oxide red, and the weathered
+/// concrete of its precast steps, which the street sees from below.
+const FRAME: Finish = Finish::Paint(0x42191D, 0.6, 0.3);
+const SOFFIT: Finish = Finish::Paint(0x857F76, 0.9, 0.0);
 pub(super) const WHITE: Finish = Finish::Paint(0xEDEDE8, 0.6, 0.0);
 /// The light towers' frames and their lamps' rims.
 const LAMP_BACK: Finish = Finish::Paint(0x4E555A, 0.6, 0.4);
@@ -317,7 +321,7 @@ fn upper_deck(kit: &mut Kit) {
         DECK_RISE,
         25,
         Some(STEP),
-        [CONCRETE, GOLD_BENCH],
+        [SOFFIT, GOLD_BENCH],
     );
     // The front edge and its rail.
     kit.body.extrude(
@@ -347,8 +351,9 @@ fn upper_deck(kit: &mut Kit) {
     }
 }
 
-/// The open steel frame under the upper deck: a bent of two columns and a
-/// raking girder every 8.7 m or so, braced crosswise in the back.
+/// The open steel frame under the upper deck: a bent of a column and a
+/// raking girder every 8.7 m or so, and along the back a row of V legs, two
+/// to a foot on the concourse, carrying the back of the deck.
 fn frame(kit: &mut Kit) {
     let [front, back] = DECK;
     let [north, south] = DECK_ENDS;
@@ -356,29 +361,30 @@ fn frame(kit: &mut Kit) {
     let under = |u: f64| tread(front - u, out, DECK_RISE, 25) - STEP;
     let (inner, outer) = (front - 6.5, back + 0.6);
     let bays = 13;
-    let mut tops = Vec::new();
+    let bent = |k: u32| north + 1.0 + (south - north - 2.0) * f64::from(k) / f64::from(bays);
+    let top = under(outer) - 0.3;
     for k in 0..=bays {
-        let v = north + 1.0 + (south - north - 2.0) * f64::from(k) / f64::from(bays);
-        for u in [inner, outer] {
-            let [x, z] = at(u, v);
-            kit.fine
-                .extrude(&rect([x, z], [0.7, 0.7], AXIS), 0.0, under(u), STEEL, STEEL);
-        }
+        let v = bent(k);
+        let [x, z] = at(inner, v);
+        kit.fine.extrude(
+            &rect([x, z], [0.7, 0.7], AXIS),
+            0.0,
+            under(inner),
+            FRAME,
+            FRAME,
+        );
         // Under the front corners of the steps, from the first to the last.
         let last = front - (out[1] - out[0]) * 24.0 / 25.0;
         let ([xa, za], [xb, zb]) = (at(front, v), at(last, v));
-        kit.fine.bar(
-            [xa, under(front) - 0.3, za],
-            [xb, under(last) - 0.3, zb],
-            0.6,
-            STEEL,
-        );
-        tops.push(at(outer, v));
-    }
-    let (low, high) = (CONCOURSE + 0.5, under(outer) - 0.6);
-    for w in tops.windows(2) {
-        let ([xa, za], [xb, zb]) = (w[0], w[1]);
-        kit.fine.bar([xa, low, za], [xb, high, zb], 0.3, STEEL);
-        kit.fine.bar([xa, high, za], [xb, low, zb], 0.3, STEEL);
+        kit.fine
+            .bar([xa, under(front) - 0.3, za], [xb, top, zb], 0.6, FRAME);
+        if k < bays {
+            let foot = at(outer, (v + bent(k + 1)) / 2.0);
+            for w in [v, bent(k + 1)] {
+                let [xb, zb] = at(outer, w);
+                kit.fine
+                    .bar([foot[0], CONCOURSE, foot[1]], [xb, top, zb], 0.5, FRAME);
+            }
+        }
     }
 }
