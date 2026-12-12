@@ -107,9 +107,10 @@ pub enum Paving {
     /// Concrete, poured in slabs with tooled joints between if they have a
     /// size.
     Concrete = 0,
-    /// Concrete pavers in running bond, their length the slabs'.
+    /// Concrete pavers in running bond, as long as the slabs; the
+    /// photograph they are drawn from sets the courses' width.
     Pavers = 1,
-    /// Clay brick in running bond, its length the slabs'.
+    /// Clay brick as pavers are.
     Brick = 2,
     Asphalt = 3,
     /// Mown lawn, striped along its frame.
