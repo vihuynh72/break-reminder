@@ -90,6 +90,12 @@ pub enum TreeKind {
     /// A palm of several short trunks from one root, such as a Mediterranean
     /// fan palm.
     ClumpPalm,
+    /// A shrub: leaves to the ground and no trunk to speak of.
+    Shrub,
+    /// A shrub in flower, such as a rose.
+    FloweringShrub,
+    /// A length of clipped hedge: a row of them makes a hedge.
+    Hedge,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,22 +1,18 @@
 //! The campus planting: every tree on the grounds where it stands, as tall
-//! and as wide as it is, and the shrubs and hedges between them, from the
-//! lidar survey and aerial imagery (`plants.py` writes `plants/data.rs`;
-//! its header says how), and the hedges OpenStreetMap maps.
+//! and as wide as it is, and the shrubs, roses and hedges between them,
+//! from the lidar survey and aerial imagery (`plants.py` writes
+//! `plants/data.rs`; its header says how), and the hedges OpenStreetMap
+//! maps.
 //!
-//! The trees join the map's, so they are drawn as the city's are (see
-//! `world::trees`) and their trunks stop the car while their crowns do not.
-//! The shrubs, roses and hedges are built into the tile's detail mesh
-//! (`forms`), and stop nothing.
+//! All of it joins the map's trees, so it is drawn as the city's is (see
+//! `world::trees`): trunks stop the car, while crowns and shrubs do not.
 
 #[rustfmt::skip]
 mod data;
-mod forms;
 
 use super::osm::LINES;
 use super::plan::Stroke;
-use super::{point, Lot, Want};
-use crate::world::Geometry;
-use bevy::math::DVec3;
+use super::{point, Lot};
 use pitstop_map::tile::TreeKind;
 
 /// What a tree is, as far as its drawing goes.
@@ -42,6 +38,10 @@ pub enum Kind {
 /// its crown's width in meters.
 pub struct Plant(pub Kind, pub [f32; 2], pub f32, pub f32);
 
+/// A clipped hedge's height and width, and how far apart the shrubs that
+/// make it stand, m.
+const HEDGE: [f32; 3] = [1.2, 1.0, 0.5];
+
 pub fn build(lot: &mut Lot) {
     for &Plant(kind, at, height, crown) in data::TREES {
         let (kind, crown) = match kind {
@@ -56,36 +56,25 @@ pub fn build(lot: &mut Lot) {
         };
         lot.tree(at, height, crown, kind);
     }
-    if !matches!(lot.want, Want::Meshes(_)) {
-        return;
-    }
-    let mut kit = lot.kit([lot.corner.x as f32, lot.corner.z as f32]);
-    let ground = |lot: &Lot, at: [f32; 2]| {
-        let p = point(at);
-        DVec3::new(p.x, lot.ground_at(p), p.y)
-    };
-    type Draw = fn(&mut Geometry, DVec3, f64, f64);
-    let beds = [
-        (data::SHRUBS, forms::mound as Draw),
-        (data::ROSES, forms::roses),
-    ];
-    for (bed, draw) in beds {
+    for (bed, kind) in [
+        (data::SHRUBS, TreeKind::Shrub),
+        (data::ROSES, TreeKind::FloweringShrub),
+    ] {
         for &[x, z, radius, height] in bed {
-            if lot.owns([x, z]) {
-                let base = ground(lot, [x, z]);
-                draw(&mut kit.fine.geometry, base, radius.into(), height.into());
-            }
+            lot.tree([x, z], height, 2.0 * radius, kind);
         }
     }
+    let [tall, wide, apart] = HEDGE;
     for line in LINES.iter().filter(|l| l.stroke == Stroke::Hedge) {
-        if lot.owns(line.path[0]) {
-            for w in line.path.windows(2) {
-                let (a, b) = (ground(lot, w[0]), ground(lot, w[1]));
-                forms::hedge(&mut kit.fine.geometry, a, b, 0.9, 1.2);
+        for w in line.path.windows(2) {
+            let (a, b) = (point(w[0]), point(w[1]));
+            let steps = (a.distance(b) / f64::from(apart)).ceil().max(1.0) as usize;
+            for k in 0..steps {
+                let p = a.lerp(b, (k as f64 + 0.5) / steps as f64);
+                lot.tree([p.x as f32, p.y as f32], tall, wide, TreeKind::Hedge);
             }
         }
     }
-    lot.keep(kit);
 }
 
 #[cfg(test)]
@@ -105,7 +94,7 @@ mod tests {
             assert!((0.5..30.0).contains(&crown), "{kind:?} at {at:?}");
         }
         for &[x, z, radius, height] in data::SHRUBS {
-            assert!(on_campus([x, z]) && radius < 2.0 && height <= 2.5);
+            assert!(on_campus([x, z]) && radius < 2.0 && height <= 2.0);
         }
         let count = |k| data::TREES.iter().filter(|t| t.0 == k).count();
         // The campus's character: hundreds of trees, rows of palms, a few

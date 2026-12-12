@@ -250,6 +250,7 @@ pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let trees = trees::plants(tile, DVec3::ZERO)
         .into_iter()
+        .filter(|p| p.trunk() > 0.0)
         .map(|p| (flat(p.base.as_dvec3()), p.trunk()));
     let poles = tile.lights.iter().map(|l| (flat(l.pos), 0.12));
     trees.chain(poles).collect()
