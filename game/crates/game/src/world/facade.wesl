@@ -74,6 +74,7 @@ const DINING: u32 = 8u;
 const GYM: u32 = 9u;
 const STAIR: u32 = 10u;
 const SERVICE: u32 = 11u;
+const FITNESS: u32 = 12u;
 
 // The building kind a wall's number marks landmarks' glass by.
 const GLASS: u32 = 15u;
@@ -675,6 +676,13 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
         floor_c = srgb(vec3(0.25, 0.25, 0.26));
         ceiling = srgb(vec3(0.35, 0.35, 0.35));
         light = 0.35;
+    } else if kind == FITNESS {
+        // Pale walls, some painted a strong blue, a dark rubber floor and
+        // a dark open ceiling.
+        walls = srgb(mix(vec3(0.86, 0.86, 0.84), vec3(0.18, 0.36, 0.62), step(0.65, r)));
+        floor_c = srgb(vec3(0.09, 0.09, 0.10));
+        ceiling = srgb(vec3(0.24, 0.25, 0.26));
+        light = 1.5;
     }
     var c = walls;
     var t = tr.t;
@@ -750,6 +758,13 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
             c = flights(a, hi.y - lo.y, width, c, w);
         } else if kind == SERVICE && a.y < 1.8 && fract(a.x / 2.5 + r) < 0.6 {
             c = goods(cell(vec2(a.x / 0.6, floor(a.y / 0.6)), seed)) * 0.4;
+        } else if kind == FITNESS {
+            // Screens high on the wall every 4 m, most of them on.
+            let u = vec2(fract(a.x / 4.0 + r) * 4.0, a.y);
+            let on = step(0.25, cell(vec2(a.x / 4.0 + r, 0.0), seed));
+            c = mix(c, srgb(vec3(0.04)), inbox(u, vec2(1.3, 2.1), vec2(2.7, 2.9), vec2(w)));
+            let picture = srgb(mix(vec3(0.20, 0.45, 0.75), vec3(0.75, 0.55, 0.30), cell(u * 3.0, seed)));
+            c = mix(c, picture * LAMPS * 0.6, on * inbox(u, vec2(1.36, 2.16), vec2(2.64, 2.84), vec2(w)));
         }
     } else if tr.side == 1u || tr.side == 2u {
         c = walls * 0.8;
@@ -791,7 +806,7 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
             let panel = span(fract(a.x / 1.5), 0.26, 0.74, w / 1.5) * span(fract(t / 2.4), 0.4, 0.6, w / 2.4);
             c = mix(c * 0.7, vec3(2.2 * LAMPS), mix(panel, 0.1, smoothstep(5.0, 12.0, t)));
         }
-        if kind == WORK || kind == STORE || kind == LOBBY || kind == PARKING {
+        if kind == WORK || kind == STORE || kind == LOBBY || kind == PARKING || kind == FITNESS {
             // Light panels in rows, a lamp every few bays in a garage;
             // deep in, too fine to draw, their average.
             var pitch = vec2(1.5, 2.4);
@@ -832,6 +847,9 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
         row = Rows(4.0, 99.0, 0.8, 1.05, 0.0, vec3(99.0, 99.0 - 0.3 * width, -0.35 * width));
     } else if kind == WORK {
         row = Rows(1.3, 2.4, 0.75, 0.74, 0.0, vec3(1.6, 0.2, r));
+    } else if kind == FITNESS {
+        // Treadmills and bikes facing the glass: a console on two uprights.
+        row = Rows(1.2, 2.3, 1.8, 1.35, 1.05, vec3(1.1, 0.45, r));
     }
     if row.height > 0.0 {
         let hit = rows(q - lo, drift, row, chairs, t);
@@ -854,6 +872,10 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
                 c = srgb(mix(vec3(0.55, 0.40, 0.28), vec3(0.25, 0.20, 0.16), front));
             } else if kind == WORK {
                 c = srgb(mix(vec3(0.75, 0.74, 0.70), vec3(0.42, 0.43, 0.45), front));
+            } else if kind == FITNESS {
+                // Black frames, the consoles' screens lit.
+                let screen = front * span(hit.at.y, 1.12, 1.3, w) * span(fract((hit.at.x + r) / 1.1), 0.1, 0.5, w);
+                c = mix(srgb(vec3(0.07, 0.07, 0.08)), srgb(vec3(0.30, 0.55, 0.80)) * LAMPS * 0.5, screen);
             } else {
                 c = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.45, 0.30, 0.20), front));
             }
@@ -993,12 +1015,12 @@ fn far_glass(rough: f32) -> Look {
 
 // The width and depth of a room of a kind behind landmarks' glass, meters.
 fn room_size(kind: u32) -> vec2<f32> {
-    var s = array<vec2<f32>, 12>(
+    var s = array<vec2<f32>, 13>(
         vec2(3.6, 4.5), vec2(3.6, 6.0), vec2(6.0, 8.0), vec2(12.0, 10.0), vec2(6.0, 12.0),
         vec2(9.0, 8.0), vec2(7.5, 7.0), vec2(9.0, 10.0), vec2(12.0, 10.0), vec2(24.0, 20.0),
-        vec2(5.0, 3.5), vec2(4.0, 4.0),
+        vec2(5.0, 3.5), vec2(4.0, 4.0), vec2(10.0, 10.0),
     );
-    return s[min(kind, 11u)];
+    return s[min(kind, 12u)];
 }
 
 // A landmark's glass at p, meters along the wall and up from the
@@ -1039,8 +1061,8 @@ fn glass(
     // Through tinted glass a room takes the tint's hue, not its darkness.
     let hue = tint / max(max(tint.r, tint.g), max(tint.b, 1e-3));
     // A room's average light where it is too small or far to draw.
-    var light = array<f32, 12>(0.9, 1.2, 1.3, 1.6, 1.0, 1.1, 1.5, 1.0, 1.3, 1.4, 1.0, 0.3);
-    var lit = srgb(vec3(0.6)) * light[min(k, 11u)] * 0.6 * INDOOR;
+    var light = array<f32, 13>(0.9, 1.2, 1.3, 1.6, 1.0, 1.1, 1.5, 1.0, 1.3, 1.4, 1.0, 0.3, 1.1);
+    var lit = srgb(vec3(0.6)) * light[min(k, 12u)] * 0.6 * INDOOR;
     if room_detail > 0.01 {
         lit = mix(lit, interior(c, vec2(0.0), vec2(size.x, ceiling), size.y, drift, k, seed), room_detail);
     }

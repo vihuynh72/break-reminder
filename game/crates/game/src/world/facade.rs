@@ -177,6 +177,9 @@ pub enum Room {
     Stair = 10,
     /// A plain dark room.
     Service = 11,
+    /// Rows of exercise machines facing the glass on a dark rubber floor,
+    /// screens high on the far wall.
+    Fitness = 12,
 }
 
 /// The building kind the shader reads a wall's number as glass by.

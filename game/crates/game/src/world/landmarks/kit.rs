@@ -1685,6 +1685,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn fitness_rooms_have_their_own_number() {
+        let room = |room| {
+            let glass = Finish::Glass {
+                room,
+                tint: 0x5D7F99,
+                floor: 4.0,
+                ground: 5.0,
+            };
+            glass.tag(10.0).to_linear().red
+        };
+        assert_eq!(room(Room::Fitness), (15 * 256 + 12) as f32);
+        assert_ne!(room(Room::Fitness), room(Room::Gym));
+    }
+
+    #[test]
     fn windows_stop_at_the_last_whole_floor() {
         let top = |height| WINDOWS.tag(height).to_linear().alpha;
         assert_eq!(top(30.0), 4.5 + 7.0 * 3.5);
