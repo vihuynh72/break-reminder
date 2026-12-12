@@ -19,6 +19,10 @@ pub const REACH: f64 = 10.0;
 const PROBE: f64 = 0.5;
 /// Road surfaces closer in height than this are one level, not stacked roads.
 const SAME_LEVEL: f64 = 1.0;
+/// A level up to this far above the height asked about is still the one
+/// under a wheel: a tire that has dipped a few centimeters into a deck at a
+/// seam keeps it rather than dropping to the ground just under it, m.
+const CLIMB: f64 = 0.5;
 
 pub struct MapGround {
     graph: Arc<RoadGraph>,
@@ -351,7 +355,14 @@ impl Ground for MapGround {
         if let Some(paving) = &self.paving {
             best = paving.felt(p, best, SAME_LEVEL);
         }
-        let mut gap = (best.height - near_y).abs();
+        // The highest level no more than `CLIMB` above `near_y`; with none
+        // that low, the nearest.
+        let better =
+            |height: f64, best: f64| match (height <= near_y + CLIMB, best <= near_y + CLIMB) {
+                (true, true) => height > best,
+                (ok, best_ok) if ok != best_ok => ok,
+                _ => (height - near_y).abs() < (best - near_y).abs(),
+            };
         for &i in self.roads.at(x, z) {
             let piece = &self.pieces[i as usize];
             if !piece.bridge {
@@ -359,8 +370,7 @@ impl Ground for MapGround {
             }
             let (height, center) = piece.at(p);
             let height = height + lift;
-            if center <= piece.half && (height - near_y).abs() < gap {
-                gap = (height - near_y).abs();
+            if center <= piece.half && better(height, best.height) {
                 best = Contact {
                     height,
                     normal: piece.normal(),
@@ -375,8 +385,7 @@ impl Ground for MapGround {
                 continue;
             }
             let height = self.junction_height(n, p) + lift;
-            if (height - near_y).abs() < gap {
-                gap = (height - near_y).abs();
+            if better(height, best.height) {
                 best = Contact {
                     height,
                     normal: slope_normal(|dx, dz| self.junction_height(n, p + DVec2::new(dx, dz))),
@@ -457,6 +466,23 @@ mod tests {
         assert_eq!(terrain.height, 0.0);
         assert_eq!(terrain.normal, DVec3::Y);
         assert_eq!(terrain.surface, Surface::Grass);
+    }
+
+    #[test]
+    fn a_wheel_dipped_into_a_low_deck_keeps_it() {
+        // The deck 37 cm over the ground, as where a ramp's bridge starts
+        // on its embankment. A wheel's bottom read 20 cm under the deck lies
+        // nearer the ground, but the deck is what it rolls on.
+        let mut graph = grid_city(1);
+        graph.segments[0].bridge = true;
+        for p in &mut graph.segments[0].centerline {
+            p.y = 0.37;
+        }
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        assert_eq!(ground.contact(10.0, -60.0, 0.17).unwrap().height, 0.37);
+        // Well under it, the ground.
+        assert_eq!(ground.contact(10.0, -60.0, -0.4).unwrap().height, 0.0);
     }
 
     #[test]
