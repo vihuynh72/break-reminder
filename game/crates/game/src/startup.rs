@@ -130,8 +130,12 @@ fn first_frame(mut done: Local<bool>) {
     }
 }
 
-/// Logs each render frame that made pipelines; after `ready`, with their
-/// names, as such a frame is a hitch.
+/// Pipelines made after `ready`: each one froze the frame that made it,
+/// as the engine makes them in the frame on macOS.
+pub static LATE_PIPELINES: AtomicU32 = AtomicU32::new(0);
+
+/// Logs each render frame that made pipelines; after `ready`, warns of each
+/// with its name and shader definitions, as such a frame is a hitch.
 fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)>) {
     let (made, at) = &mut *last;
     let now = Instant::now();
@@ -145,24 +149,34 @@ fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)
         return;
     }
     *made += new.len();
-    let names = if READY.load(Relaxed) {
-        let names: Vec<_> = new.iter().map(|p| name(&p.descriptor)).collect();
-        format!(": {}", names.join(", "))
-    } else {
-        String::new()
-    };
     mark(&format!(
-        "{} pipelines made ({} shaders so far), render frame {took:.0} ms{names}",
+        "{} pipelines made ({} shaders so far), render frame {took:.0} ms",
         new.len(),
         SHADERS_DONE.load(Relaxed)
     ));
+    if READY.load(Relaxed) {
+        LATE_PIPELINES.fetch_add(new.len() as u32, Relaxed);
+        for pipeline in new {
+            warn!(
+                "a pipeline was made after ready: {}",
+                name(&pipeline.descriptor)
+            );
+        }
+    }
 }
 
+/// A pipeline's label, and for a render pipeline the shader definitions
+/// that set it apart, which say what kind of mesh and material it draws.
 fn name(pipeline: &PipelineDescriptor) -> String {
-    let label = match pipeline {
-        PipelineDescriptor::RenderPipelineDescriptor(d) => &d.label,
-        PipelineDescriptor::ComputePipelineDescriptor(d) => &d.label,
-        PipelineDescriptor::MeshPipelineDescriptor(d) => &d.label,
+    let (label, defs) = match pipeline {
+        PipelineDescriptor::RenderPipelineDescriptor(d) => (&d.label, &d.vertex.shader_defs[..]),
+        PipelineDescriptor::ComputePipelineDescriptor(d) => (&d.label, &d.shader_defs[..]),
+        PipelineDescriptor::MeshPipelineDescriptor(d) => (&d.label, &[][..]),
     };
-    label.as_deref().unwrap_or("unnamed").to_string()
+    let defs: Vec<String> = defs.iter().map(|d| format!("{d:?}")).collect();
+    format!(
+        "{} [{}]",
+        label.as_deref().unwrap_or("unnamed"),
+        defs.join(" ")
+    )
 }
