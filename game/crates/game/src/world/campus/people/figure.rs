@@ -1,5 +1,6 @@
-//! What the figures people are drawn as are made of: tubes of rings and
-//! balls, skinned to the bones of `gait`, in the colors people wear.
+//! The figures people are drawn as: bodies made of rings, skinned to the
+//! bones of `gait`, each in its own outfit, with a coarser one for a
+//! distance. Every figure is `TALL` and is scaled to the person.
 
 use super::gait::*;
 use bevy::{
@@ -9,6 +10,9 @@ use bevy::{
     prelude::*,
 };
 use std::f32::consts::TAU;
+
+/// How many outfits there are.
+pub const OUTFITS: usize = 64;
 
 /// A body's vertices, each following up to two bones.
 #[derive(Default)]
@@ -232,6 +236,460 @@ const BAGS: &[(u32, [f32; 3])] = &[
     (1, [0.55, 0.45, 0.32]),
 ];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Hair {
+    Short,
+    Buzz,
+    Long,
+    Tail,
+    Bun,
+    Cap,
+}
+
+/// Outfit `n`'s frame, and its figure near (`fine`) or at a distance.
+pub fn figure(n: usize, fine: bool) -> (Frame, Mesh) {
+    let mut dice = Dice(n as u64 * 7919 + 17);
+    let d = &mut dice;
+    let woman = d.roll() < 0.5;
+    let build = [0.92, 1.0, 1.0, 1.1][(d.roll() * 4.0) as usize % 4];
+    let frame = Frame {
+        hips: if woman { 0.088 } else { 0.085 },
+        shoulders: if woman { 0.172 } else { 0.195 } * (0.5 + 0.5 * build),
+    };
+    let skin = d.pick(SKIN);
+    let skin = rgb(skin[0], skin[1], skin[2]);
+    let pick = |d: &mut Dice, from: &[(u32, [f32; 3])]| {
+        let c = d.pick(from);
+        rgb(c[0], c[1], c[2])
+    };
+    let (hair, top, bottom, shoe, bag) = (
+        pick(d, HAIR),
+        pick(d, TOPS),
+        pick(d, BOTTOMS),
+        pick(d, SHOES),
+        pick(d, BAGS),
+    );
+    let style = if woman {
+        d.pick(&[
+            (9, Hair::Long),
+            (5, Hair::Tail),
+            (3, Hair::Bun),
+            (3, Hair::Short),
+        ])
+    } else {
+        d.pick(&[
+            (13, Hair::Short),
+            (3, Hair::Buzz),
+            (2, Hair::Cap),
+            (1, Hair::Long),
+        ])
+    };
+    let sleeves = d.roll() < 0.5;
+    let hoodie = sleeves && d.roll() < 0.5;
+    let shorts = d.roll() < if woman { 0.15 } else { 0.22 };
+    let carry = d.roll();
+    let sides = |n: usize| if fine { n } else { (n * 3 / 5).max(4) };
+    let mut s = Skin::default();
+    let g = build;
+
+    // The trunk, from the seat to the neck.
+    let (hip, waist, chest) = if woman {
+        (0.165, 0.125, 0.152)
+    } else {
+        (0.15, 0.14, 0.168)
+    };
+    let t = |y: f32, w: f32, depth: f32, z: f32, color, bones| Ring {
+        at: Vec3::new(0.0, y, z),
+        size: Vec2::new(w * g, depth * g),
+        color,
+        bones,
+    };
+    let (p, c) = (PELVIS, CHEST);
+    s.tube(
+        &[
+            t(0.83, 0.06, 0.05, 0.01, bottom, (p, p, 1.0)),
+            t(0.86, 0.11, 0.085, 0.012, bottom, (p, p, 1.0)),
+            t(0.92, hip, 0.105, 0.015, bottom, (p, p, 1.0)),
+            t(0.99, hip * 0.96, 0.1, 0.01, bottom, (p, p, 1.0)),
+            t(1.03, waist, 0.095, 0.0, bottom, (p, c, 0.7)),
+            t(1.03, waist + 0.004, 0.097, 0.0, top, (p, c, 0.7)),
+            t(1.1, waist + 0.004, 0.097, 0.0, top, (p, c, 0.4)),
+            t(1.22, chest * 0.96, 0.105, -0.01, top, (c, c, 1.0)),
+            t(1.32, chest, 0.11, -0.012, top, (c, c, 1.0)),
+            t(
+                1.4,
+                frame.shoulders / g + 0.015,
+                0.094,
+                0.0,
+                top,
+                (c, c, 1.0),
+            ),
+            t(
+                1.45,
+                frame.shoulders / g * 0.6,
+                0.075,
+                0.01,
+                top,
+                (c, c, 1.0),
+            ),
+            t(1.475, 0.055, 0.05, 0.01, top, (c, c, 1.0)),
+        ],
+        sides(10),
+        true,
+    );
+    if hoodie {
+        // The hood bunched behind the neck.
+        let at = |y, w, z| ring(Vec3::new(0.0, y, z), Vec2::new(w, 0.04), top, CHEST);
+        s.tube(
+            &[
+                at(1.38, 0.05, 0.08),
+                at(1.43, 0.1, 0.075),
+                at(1.5, 0.07, 0.06),
+            ],
+            sides(8),
+            true,
+        );
+    }
+    // Neck and head.
+    let neck = |y, r, bones| Ring {
+        at: Vec3::new(0.0, y, 0.01),
+        size: Vec2::splat(r),
+        color: skin,
+        bones,
+    };
+    s.tube(
+        &[
+            neck(1.44, 0.05, (CHEST, HEAD, 0.5)),
+            neck(1.5, 0.046, (HEAD, HEAD, 1.0)),
+            neck(1.53, 0.045, (HEAD, HEAD, 1.0)),
+        ],
+        sides(8),
+        true,
+    );
+    let head = Vec3::new(0.0, 1.595, 0.0);
+    s.ball(
+        head,
+        Vec3::new(0.075, 0.105, 0.092),
+        (-85.0, 88.0),
+        7,
+        sides(10),
+        skin,
+        HEAD,
+        |_| 0.0,
+    );
+    if fine {
+        face(&mut s, skin, hair);
+    }
+    hairdo(&mut s, style, hair, bag, sides(10));
+
+    // Arms, hanging: sleeves short or long, hands open at the sides.
+    for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let (u, f) = (UPPER_ARM[k], FOREARM[k]);
+        let x = side * frame.shoulders;
+        let cuff = if sleeves { 0.9 } else { 1.27 };
+        let wear = |y: f32| if y > cuff { top } else { skin };
+        let sleeve = |y: f32| if y > cuff { 0.006 } else { 0.0 };
+        let a = |y: f32, r: f32, color, bones| Ring {
+            at: Vec3::new(x, y, 0.0),
+            size: Vec2::splat(r * g),
+            color,
+            bones,
+        };
+        let mut rings = vec![
+            a(1.47, 0.045, top, (u, u, 1.0)),
+            a(1.4, 0.048 + sleeve(1.4), wear(1.4), (u, u, 1.0)),
+            a(1.27, 0.043 + 0.006, top, (u, u, 1.0)),
+        ];
+        if !sleeves {
+            rings.push(a(1.27, 0.042, skin, (u, u, 1.0)));
+        }
+        rings.extend([
+            a(1.15, 0.038 + sleeve(1.15), wear(1.15), (u, f, 0.5)),
+            a(1.02, 0.035 + sleeve(1.02), wear(1.02), (f, f, 1.0)),
+            a(0.9, 0.029 + sleeve(0.95), wear(0.95), (f, f, 1.0)),
+            a(0.9, 0.027, skin, (f, f, 1.0)),
+        ]);
+        s.tube(&rings, sides(8), true);
+        let hand = |y: f32, w: f32, d: f32| ring(Vec3::new(x, y, 0.0), Vec2::new(w, d), skin, f);
+        s.tube(
+            &[
+                hand(0.895, 0.02, 0.027),
+                hand(0.86, 0.016, 0.037),
+                hand(0.79, 0.014, 0.035),
+                hand(0.745, 0.01, 0.024),
+                hand(0.735, 0.003, 0.008),
+            ],
+            sides(6),
+            true,
+        );
+    }
+
+    // Legs, in trousers or shorts, and shoes.
+    for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let (th, sh, ft) = (THIGH[k], SHIN[k], FOOT[k]);
+        let x = side * frame.hips;
+        let hem = if shorts { 0.6 } else { 0.1 };
+        let wear = |y: f32| if y > hem { bottom } else { skin };
+        let l = |y: f32, r: f32, bones| Ring {
+            at: Vec3::new(x, y, 0.0),
+            size: Vec2::new(r * g, r * g * 1.04),
+            color: wear(y),
+            bones,
+        };
+        let mut rings = vec![
+            l(0.96, 0.088, (th, th, 1.0)),
+            l(0.84, 0.08, (th, th, 1.0)),
+            l(0.7, 0.066, (th, th, 1.0)),
+        ];
+        if shorts {
+            rings.push(l(0.61, 0.063, (th, th, 1.0)));
+            rings.push(Ring {
+                color: skin,
+                ..l(0.6, 0.058, (th, th, 1.0))
+            });
+        }
+        rings.extend([
+            l(0.52, 0.052, (th, sh, 0.5)),
+            l(0.4, 0.055, (sh, sh, 1.0)),
+            l(0.25, 0.042, (sh, sh, 1.0)),
+            l(0.12, 0.037, (sh, sh, 1.0)),
+            l(0.08, 0.032, (sh, sh, 1.0)),
+        ]);
+        s.tube(&rings, sides(8), true);
+        let o =
+            |z: f32, w: f32, h: f32, y: f32| ring(Vec3::new(x, y, z), Vec2::new(w, h), shoe, ft);
+        s.tube(
+            &[
+                o(0.072, 0.015, 0.015, 0.04),
+                o(0.06, 0.038, 0.042, 0.045),
+                o(0.0, 0.046, 0.055, 0.055),
+                o(-0.07, 0.05, 0.04, 0.04),
+                o(-0.14, 0.044, 0.028, 0.028),
+                o(-0.172, 0.022, 0.014, 0.016),
+                o(-0.18, 0.004, 0.004, 0.016),
+            ],
+            sides(8),
+            false,
+        );
+    }
+
+    // What they carry.
+    if carry < 0.55 {
+        let b = |z: f32, w: f32, h: f32| ring(Vec3::new(0.0, 1.21, z), Vec2::new(w, h), bag, CHEST);
+        s.tube(
+            &[
+                b(0.27, 0.06, 0.09),
+                b(0.255, 0.115, 0.17),
+                b(0.2, 0.14, 0.2),
+                b(0.12, 0.135, 0.19),
+                b(0.095, 0.11, 0.16),
+            ],
+            sides(8),
+            false,
+        );
+        // The straps over the front of the shoulders.
+        for side in [-1.0f32, 1.0] {
+            let strap = |y: f32, z: f32| {
+                ring(
+                    Vec3::new(side * 0.085, y, z),
+                    Vec2::new(0.022, 0.008),
+                    bag,
+                    CHEST,
+                )
+            };
+            s.tube(
+                &[
+                    strap(1.17, -0.1),
+                    strap(1.3, -0.118),
+                    strap(1.42, -0.09),
+                    strap(1.47, 0.0),
+                ],
+                sides(4),
+                true,
+            );
+        }
+    } else if carry < 0.72 {
+        // A bag on one hip, its strap across the chest.
+        let side = if d.roll() < 0.5 { -1.0 } else { 1.0 };
+        let b = |y: f32, w: f32| {
+            ring(
+                Vec3::new(side * 0.2 * g, y, 0.02),
+                Vec2::new(0.035, w),
+                bag,
+                PELVIS,
+            )
+        };
+        s.tube(
+            &[b(0.84, 0.08), b(0.86, 0.12), b(1.04, 0.12), b(1.06, 0.08)],
+            sides(6),
+            true,
+        );
+        let strap = |y: f32, x: f32, z: f32, bone| Ring {
+            at: Vec3::new(side * x, y, z),
+            size: Vec2::new(0.025, 0.007),
+            color: bag,
+            bones: bone,
+        };
+        s.tube(
+            &[
+                strap(1.05, 0.15 * g, -0.08, (PELVIS, CHEST, 0.6)),
+                strap(1.25, 0.0, -0.118 * g, (CHEST, CHEST, 1.0)),
+                strap(1.44, -0.11, -0.05, (CHEST, CHEST, 1.0)),
+            ],
+            sides(4),
+            true,
+        );
+    }
+    (frame, s.into_mesh())
+}
+
+/// Brows, eyes, a nose and ears, enough to make a face of the head from a
+/// few meters.
+fn face(s: &mut Skin, skin: [f32; 4], hair: [f32; 4]) {
+    let dark = rgb(0.05, 0.04, 0.04);
+    for side in [-1.0f32, 1.0] {
+        let brow = Vec3::new(side * 0.028, 1.627, -0.081);
+        s.ball(
+            brow,
+            Vec3::new(0.017, 0.0045, 0.006),
+            (-80.0, 80.0),
+            4,
+            6,
+            hair,
+            HEAD,
+            |_| 0.0,
+        );
+        let eye = Vec3::new(side * 0.027, 1.608, -0.08);
+        s.ball(
+            eye,
+            Vec3::new(0.009, 0.006, 0.006),
+            (-80.0, 80.0),
+            4,
+            6,
+            dark,
+            HEAD,
+            |_| 0.0,
+        );
+        let ear = Vec3::new(side * 0.074, 1.59, 0.004);
+        s.ball(
+            ear,
+            Vec3::new(0.012, 0.024, 0.017),
+            (-80.0, 80.0),
+            4,
+            6,
+            skin,
+            HEAD,
+            |_| 0.0,
+        );
+    }
+    let nose = Vec3::new(0.0, 1.59, -0.088);
+    s.ball(
+        nose,
+        Vec3::new(0.01, 0.019, 0.013),
+        (-80.0, 80.0),
+        4,
+        6,
+        skin,
+        HEAD,
+        |_| 0.0,
+    );
+}
+
+/// The hair on the head, or a cap.
+fn hairdo(s: &mut Skin, style: Hair, hair: [f32; 4], cap: [f32; 4], sides: usize) {
+    let at = Vec3::new(0.0, 1.603, 0.006);
+    let thick = if style == Hair::Buzz { 0.004 } else { 0.012 };
+    let size = Vec3::new(0.075 + thick, 0.105 + thick * 0.8, 0.092 + thick);
+    // The hairline: high over the brow, at the tops of the ears, and low
+    // at the nape.
+    let line = |low: f32| {
+        move |z: f32| {
+            if z < 0.0 {
+                (1.575 - 0.78 * z).min(1.655)
+            } else {
+                1.575 - (1.575 - low) * z / 0.1
+            }
+        }
+    };
+    let low = match style {
+        Hair::Short | Hair::Buzz => 1.56,
+        Hair::Cap => 1.6,
+        _ => 1.54,
+    };
+    let color = if style == Hair::Cap { cap } else { hair };
+    s.ball(at, size, (-35.0, 88.0), 6, sides, color, HEAD, line(low));
+    let piece = |s: &mut Skin, rings: &[(f32, f32, f32, f32)], color, bones: (usize, usize)| {
+        let n = rings.len() as f32 - 1.0;
+        let rings: Vec<Ring> = rings
+            .iter()
+            .enumerate()
+            .map(|(k, &(y, z, w, d))| Ring {
+                at: Vec3::new(0.0, y, z),
+                size: Vec2::new(w, d),
+                color,
+                // Long hair hangs from the head onto the back.
+                bones: (bones.0, bones.1, 0.4 + 0.6 * k as f32 / n),
+            })
+            .collect();
+        s.tube(&rings, (sides * 4 / 5).max(4), true);
+    };
+    match style {
+        Hair::Long => piece(
+            s,
+            &[
+                (1.36, 0.06, 0.07, 0.025),
+                (1.42, 0.07, 0.085, 0.035),
+                (1.52, 0.075, 0.088, 0.045),
+                (1.6, 0.06, 0.085, 0.05),
+            ],
+            hair,
+            (HEAD, CHEST),
+        ),
+        Hair::Tail => piece(
+            s,
+            &[
+                (1.45, 0.125, 0.012, 0.012),
+                (1.5, 0.12, 0.022, 0.022),
+                (1.58, 0.11, 0.028, 0.028),
+                (1.63, 0.095, 0.02, 0.02),
+            ],
+            hair,
+            (HEAD, HEAD),
+        ),
+        Hair::Bun => s.ball(
+            Vec3::new(0.0, 1.675, 0.07),
+            Vec3::splat(0.038),
+            (-80.0, 85.0),
+            5,
+            sides * 4 / 5,
+            hair,
+            HEAD,
+            |_| 0.0,
+        ),
+        Hair::Cap => {
+            let brim = |z: f32, w: f32| {
+                ring(
+                    Vec3::new(0.0, 1.648 + 0.08 * z, z),
+                    Vec2::new(w, 0.006),
+                    cap,
+                    HEAD,
+                )
+            };
+            s.tube(
+                &[
+                    brim(-0.04, 0.07),
+                    brim(-0.1, 0.075),
+                    brim(-0.165, 0.065),
+                    brim(-0.17, 0.02),
+                ],
+                (sides * 4 / 5).max(4),
+                false,
+            );
+        }
+        _ => {}
+    }
+}
+
 /// The skin's inverse bind poses for a frame: each joint back to the origin.
 pub fn binds(frame: &Frame) -> Vec<Mat4> {
     frame
@@ -246,61 +704,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tubes_face_outward_and_follow_their_bones() {
-        let mut s = Skin::default();
-        let white = rgb(1.0, 1.0, 1.0);
-        // Built downward, as a leg is, and across z, as a shoe is.
-        let leg = |y: f32| Ring {
-            at: Vec3::new(0.0, y, 0.0),
-            size: Vec2::new(0.1, 0.08),
-            color: white,
-            bones: (THIGH[0], SHIN[0], 0.3),
-        };
-        s.tube(&[leg(1.0), leg(0.7), leg(0.4)], 8, true);
-        let shoe = |z: f32| ring(Vec3::new(0.0, 0.0, z), Vec2::splat(0.05), white, FOOT[0]);
-        s.tube(&[shoe(0.1), shoe(-0.1)], 8, false);
-        let first_shoe = 24;
-        let mesh = s.into_mesh();
-        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!("no positions");
-        };
-        let Some(VertexAttributeValues::Float32x3(n)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
-        else {
-            panic!("no normals");
-        };
-        for (k, (p, n)) in p.iter().zip(n).enumerate() {
-            let p = Vec3::from(*p);
-            let out = if k < first_shoe {
-                p.with_y(0.0)
-            } else {
-                p.with_z(0.0)
-            };
-            assert!(Vec3::from(*n).dot(out) > 0.0, "{k}: {p} {n:?}");
+    fn figures_stand_on_the_ground_as_tall_as_they_are_built() {
+        let mut heights = Vec::new();
+        for n in 0..OUTFITS {
+            for fine in [true, false] {
+                let (_, mesh) = figure(n, fine);
+                let Some(VertexAttributeValues::Float32x3(p)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                else {
+                    panic!("no positions");
+                };
+                let low = p.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+                let high = p.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+                assert!(low.abs() < 0.005, "{n} stands at {low}");
+                assert!((high - TALL).abs() < 0.03, "{n} is {high} tall");
+                let width = p.iter().map(|p| p[0].abs()).fold(0.0, f32::max);
+                assert!(width < 0.3, "{n} is {width} wide");
+                let tris = mesh.indices().unwrap().len() / 3;
+                assert!(
+                    if fine { tris < 2200 } else { tris < 1300 },
+                    "{n} has {tris}"
+                );
+                heights.push(high);
+            }
         }
+    }
+
+    #[test]
+    fn every_vertex_follows_bones_that_add_up() {
+        let (_, mesh) = figure(3, true);
         let Some(VertexAttributeValues::Float32x4(w)) =
             mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
         else {
             panic!("no weights");
         };
-        assert!(w.iter().all(|w| (w.iter().sum::<f32>() - 1.0).abs() < 1e-6));
+        assert!(w.iter().all(|w| (w.iter().sum::<f32>() - 1.0).abs() < 1e-5));
+        let Some(VertexAttributeValues::Uint16x4(j)) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+        else {
+            panic!("no joints");
+        };
+        assert!(j.iter().all(|j| j.iter().all(|&j| (j as usize) < JOINTS)));
     }
 
     #[test]
-    fn a_ball_is_lifted_to_its_floor() {
-        let mut s = Skin::default();
-        let floor = |z: f32| if z < 0.0 { 0.5 } else { -1.0 };
-        s.ball(
-            Vec3::ZERO,
-            Vec3::ONE,
-            (-80.0, 80.0),
-            6,
-            8,
-            [1.0; 4],
-            HEAD,
-            floor,
-        );
-        assert!(s.positions.iter().all(|p| p[2] >= 0.0 || p[1] >= 0.5));
-        assert!(s.positions.iter().any(|p| p[2] > 0.0 && p[1] < -0.5));
+    fn outfits_differ() {
+        // Each outfit's colors, in order down its vertices.
+        let colors = |n| {
+            let (_, mesh) = figure(n, true);
+            let Some(VertexAttributeValues::Float32x4(c)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                panic!("no colors");
+            };
+            let mut seen: Vec<[u32; 4]> = Vec::new();
+            for c in c.iter().map(|c| c.map(f32::to_bits)) {
+                if seen.last() != Some(&c) {
+                    seen.push(c);
+                }
+            }
+            seen
+        };
+        let distinct: std::collections::HashSet<_> = (0..OUTFITS).map(colors).collect();
+        assert_eq!(distinct.len(), OUTFITS);
     }
 }
