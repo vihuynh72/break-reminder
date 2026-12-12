@@ -38,7 +38,7 @@ pub const WELLNESS_CENTER: Landmark = Landmark {
 
 /// The grey metal panels, and the darker blocks and bands among them.
 const PANEL: Finish = Finish::Panels {
-    rgb: 0xA4AAB0,
+    rgb: 0x8A929C,
     size: [1.5, 0.8],
     joint: 0.015,
     tone: 0.3,
@@ -67,9 +67,8 @@ const DOOR: Finish = Finish::Glass {
     floor: 4.8,
     ground: 4.6,
 };
-/// The maroon brick-red walls and bands, greyer than they look because
-/// the sun here warms them.
-const MAROON: Finish = Finish::Paint(0x965C50, 0.75, 0.0);
+/// The deep crimson walls and bands.
+const MAROON: Finish = Finish::Paint(0x78322E, 0.75, 0.0);
 /// Clear aluminium frames and mullions.
 const METAL: Finish = Finish::Paint(0xB9BEC2, 0.35, 0.7);
 const RAIL: Finish = Finish::Paint(0x9FB4BF, 0.05, 0.6);
