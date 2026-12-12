@@ -9,8 +9,8 @@
 //! meter and squared to the campus grid. The rest is by eye from an aerial
 //! photograph on the university's events pages, for shape and colour only.
 
-use super::kit::{dir, rect, Finish, Kit};
-use super::trim::{bands, door, mullions};
+use super::kit::{dir, rect, Finish, Kit, Room};
+use super::trim::{bands, mullions};
 use super::{Landmark, Replace};
 
 pub const INDUSTRIAL_STUDIES: Landmark = Landmark {
@@ -25,7 +25,20 @@ pub const INDUSTRIAL_STUDIES: Landmark = Landmark {
 /// Cream plaster, painted cooler than it is because the sun warms it.
 const PLASTER: Finish = Finish::Stucco(0xDDD4BE);
 const BRICK: Finish = Finish::Paint(0x8E4A3A, 0.9, 0.0);
-const GLASS: Finish = Finish::Paint(0x2E363A, 0.15, 0.6);
+/// The window bands' glass, onto workshops and labs.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lab,
+    tint: 0x2E363A,
+    floor: 4.4,
+    ground: 4.4,
+};
+/// The plaza door's glass, onto the lobby.
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E363A,
+    floor: 4.4,
+    ground: 4.4,
+};
 const FRAME: Finish = Finish::Paint(0xD8D6CE, 0.6, 0.2);
 const PLANT: Finish = Finish::Paint(0xB8BAB6, 0.6, 0.3);
 const ROOF: Finish = Finish::Deck(5);
@@ -82,7 +95,14 @@ fn build(kit: &mut Kit) {
             mullions(&mut kit.fine, side.map(g), band, 1.6, FRAME);
         }
     }
-    door(&mut kit.fine, g([29.0, -40.0]), GRID, 3.0, FRAME);
+    let at = g([29.0, -40.0]);
+    let out = dir(GRID) * 0.06;
+    kit.fine.doors(
+        [at[0] + out.x, 0.0, at[1] + out.y],
+        GRID,
+        [3.0, 2.6],
+        [FRAME, DOORS],
+    );
     let canopy = rect(g([30.6, -40.0]), [3.2, 6.0], GRID);
     kit.body.extrude(&canopy, 3.5, 3.8, PLASTER, PLASTER);
     // Plant on the roof.

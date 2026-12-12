@@ -10,7 +10,7 @@
 //! the university's housing page for the hall, for shape and color only;
 //! where its doors are is not known, so none are drawn.
 
-use super::kit::{bearing, dir, inset, rect, Finish, Kit};
+use super::kit::{bearing, dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -27,8 +27,13 @@ pub const WASHBURN_HALL: Landmark = Landmark {
 
 /// Red brick; the windows are drawn.
 const BRICK: Finish = Finish::Wall(Kind::Office, 24);
-/// The windows: pale glass in white frames.
-const WINDOW: Finish = Finish::Paint(0xD5DADB, 0.3, 0.3);
+/// The windows: pale glass in white frames, onto the residents' rooms.
+const WINDOW: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0xD5DADB,
+    floor: 3.2,
+    ground: 3.6,
+};
 const COPING: Finish = Finish::Paint(0xD9D4C8, 0.8, 0.0);
 const ROOF: Finish = Finish::Deck(4);
 

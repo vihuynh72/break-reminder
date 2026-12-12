@@ -13,8 +13,8 @@
 //! yard's brick is OpenStreetMap's; the rest is by eye from an aerial
 //! photograph on the university's pages.
 
-use super::kit::{dir, rect, Finish, Kit};
-use super::trim::{bands, bold, door, mullions};
+use super::kit::{dir, rect, Finish, Kit, Room};
+use super::trim::{bands, bold, mullions};
 use super::{Landmark, Replace};
 
 pub const HEALTH_CENTER: Landmark = Landmark {
@@ -86,7 +86,42 @@ const FRAME: Finish = Finish::Paint(0xB8BCBE, 0.4, 0.6);
 const BRICK: Finish = Finish::Paint(0x9C5440, 0.9, 0.0);
 const TAN_BRICK: Finish = Finish::Paint(0xB89A78, 0.9, 0.0);
 const WHITE: Finish = Finish::Stucco(0xE6E4DE);
-const GLASS: Finish = Finish::Paint(0x2E363A, 0.15, 0.6);
+/// The Health Building's windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2E363A,
+    floor: 4.8,
+    ground: 4.8,
+};
+/// Its entrance's glass, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2E363A,
+    floor: 4.8,
+    ground: 4.8,
+};
+/// The cogeneration plant's high windows' glass, onto the plant.
+const PLANT_GLASS: Finish = Finish::Glass {
+    room: Room::Service,
+    tint: 0x2E363A,
+    floor: 5.0,
+    ground: 5.0,
+};
+/// The yard buildings' and the service building's windows' glass, onto
+/// workshops.
+const YARD_GLASS: Finish = Finish::Glass {
+    room: Room::Service,
+    tint: 0x2E363A,
+    floor: 3.4,
+    ground: 3.6,
+};
+/// The students' house's windows' glass, onto offices.
+const HOUSE_GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2E363A,
+    floor: 3.3,
+    ground: 3.3,
+};
 const METAL: Finish = Finish::Paint(0xA8ACAE, 0.5, 0.4);
 const SHINGLE: Finish = Finish::Roof(2);
 const ROOF: Finish = Finish::Deck(7);
@@ -105,8 +140,14 @@ fn map(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
 }
 
 /// A block over `outline` to `top` with `walls`, a base course and bands
-/// of windows from each of `rows`' sill to head.
-fn block(kit: &mut Kit, outline: &[[f64; 2]], top: f64, walls: Finish, rows: &[[f64; 2]]) {
+/// of `glass` windows from each of `rows`' sill to head.
+fn block(
+    kit: &mut Kit,
+    outline: &[[f64; 2]],
+    top: f64,
+    [walls, glass]: [Finish; 2],
+    rows: &[[f64; 2]],
+) {
     kit.body.extrude(outline, 0.0, top, walls, ROOF);
     kit.solid(outline);
     bands(
@@ -118,7 +159,7 @@ fn block(kit: &mut Kit, outline: &[[f64; 2]], top: f64, walls: Finish, rows: &[[
         walls,
     );
     for &row in rows {
-        bands(&mut kit.body, outline, row, 0.16, 1.0, GLASS);
+        bands(&mut kit.body, outline, row, 0.16, 1.0, glass);
     }
 }
 
@@ -129,7 +170,7 @@ fn health_center(kit: &mut Kit) {
     let corners = [[-5.3, 21.9], [-5.2, -20.7], [16.0, -20.7], [15.9, 22.0]];
     let outline = map(&corners);
     let rows = [[1.2, 3.4], [6.0, 8.2], [10.8, 13.0], [15.6, 17.8]];
-    block(kit, &outline, 19.4, SALMON, &rows);
+    block(kit, &outline, 19.4, [SALMON, GLASS], &rows);
     for k in 0..4 {
         let side = [g(corners[k]), g(corners[(k + 1) % 4])];
         for row in &rows[1..] {
@@ -139,11 +180,18 @@ fn health_center(kit: &mut Kit) {
     // The entrance, two pairs of doors in a glass wall under a fascia.
     let b = &mut kit.body;
     let entry = rect(g([5.3, 22.0]), [9.0, 0.3], GRID);
-    b.extrude(&entry, 0.0, 3.6, GLASS, GLASS);
+    b.extrude(&entry, 0.0, 3.6, LOBBY, LOBBY);
     let fascia = rect(g([5.3, 22.4]), [10.0, 1.0], GRID);
     b.extrude(&fascia, 3.6, 4.6, CREAM, CREAM);
     for u in [3.1, 7.5] {
-        door(&mut kit.fine, g([u, 22.15]), GRID + 90.0, 2.4, FRAME);
+        let [x, z] = g([u, 22.15]);
+        let out = dir(GRID + 90.0) * 0.06;
+        kit.fine.doors(
+            [x + out.x, 0.0, z + out.y],
+            GRID + 90.0,
+            [2.4, 2.6],
+            [FRAME, LOBBY],
+        );
     }
     // On the brick between the ground floor's windows and the first
     // floor's.
@@ -161,7 +209,7 @@ fn health_center(kit: &mut Kit) {
 /// Brick walls with high windows and louvred plant on the roof.
 fn cogeneration(kit: &mut Kit) {
     let outline = map(&[[-37.9, 20.8], [-37.8, -23.6], [20.7, -23.5], [20.0, 20.4]]);
-    block(kit, &outline, 9.9, BRICK, &[[6.4, 8.4]]);
+    block(kit, &outline, 9.9, [BRICK, PLANT_GLASS], &[[6.4, 8.4]]);
     let unit = map(&[[-20.0, -8.0], [0.0, -8.0], [0.0, 6.0], [-20.0, 6.0]]);
     kit.body.extrude(&unit, 9.9, 12.4, METAL, METAL);
 }
@@ -183,7 +231,13 @@ fn corporation_yard(kit: &mut Kit) {
         [-46.4, 15.4],
         [-46.4, 1.5],
     ]);
-    block(kit, &b, 7.0, TAN_BRICK, &[[1.2, 3.2], [4.4, 6.0]]);
+    block(
+        kit,
+        &b,
+        7.0,
+        [TAN_BRICK, YARD_GLASS],
+        &[[1.2, 3.2], [4.4, 6.0]],
+    );
     // Yard A, 44 m west, measured from its own middle.
     let a: Vec<[f64; 2]> = [
         [0.3, 17.8],
@@ -197,12 +251,18 @@ fn corporation_yard(kit: &mut Kit) {
     .iter()
     .map(|&[u, v]| g([u - 32.9, v - 29.2]))
     .collect();
-    block(kit, &a, 6.9, TAN_BRICK, &[[1.2, 3.2], [4.4, 6.0]]);
+    block(
+        kit,
+        &a,
+        6.9,
+        [TAN_BRICK, YARD_GLASS],
+        &[[1.2, 3.2], [4.4, 6.0]],
+    );
     for shed in [
         [[7.9, 9.5], [4.4, 11.5], [-7.9, -9.6], [-4.5, -11.5]].map(|[x, z]| [x + 5.5, z - 55.1]),
         [[2.4, -4.2], [4.8, 0.1], [-2.4, 4.1], [-4.8, -0.2]].map(|[x, z]| [x - 9.1, z - 49.7]),
     ] {
-        block(kit, &shed, 3.3, METAL, &[]);
+        block(kit, &shed, 3.3, [METAL, YARD_GLASS], &[]);
     }
 }
 
@@ -211,8 +271,8 @@ fn students_house(kit: &mut Kit) {
     let walls = map(&[[-7.6, -13.4], [7.2, -13.4], [7.2, 11.9], [-7.6, 11.9]]);
     kit.body.extrude(&walls, 0.0, 6.6, WHITE, ROOF);
     kit.solid(&walls);
-    bands(&mut kit.body, &walls, [1.0, 2.6], 0.16, 2.0, GLASS);
-    bands(&mut kit.body, &walls, [4.0, 5.6], 0.16, 2.0, GLASS);
+    bands(&mut kit.body, &walls, [1.0, 2.6], 0.16, 2.0, HOUSE_GLASS);
+    bands(&mut kit.body, &walls, [4.0, 5.6], 0.16, 2.0, HOUSE_GLASS);
     let middle = g([-0.2, -0.75]);
     kit.body.roof(
         middle,
@@ -236,7 +296,7 @@ fn service_building(kit: &mut Kit) {
         [5.5, 1.9],
         [5.4, 9.1],
     ]);
-    block(kit, &outline, 4.3, BUFF, &[[1.2, 3.0]]);
+    block(kit, &outline, 4.3, [BUFF, YARD_GLASS], &[[1.2, 3.0]]);
     // The kiosk, 31 m south-west, measured from its own middle.
     let kiosk: Vec<[f64; 2]> = [
         [0.3, 6.7],
@@ -248,7 +308,7 @@ fn service_building(kit: &mut Kit) {
     .iter()
     .map(|&[u, v]| g([u - 7.3, v - 30.2]))
     .collect();
-    block(kit, &kiosk, 3.1, WHITE, &[]);
+    block(kit, &kiosk, 3.1, [WHITE, YARD_GLASS], &[]);
     // The sheds, from the landmark's point in meters east and south.
     for (shed, top) in [
         (
@@ -273,12 +333,12 @@ fn service_building(kit: &mut Kit) {
             2.8,
         ),
     ] {
-        block(kit, &shed, top, METAL, &[]);
+        block(kit, &shed, top, [METAL, YARD_GLASS], &[]);
     }
 }
 
 /// A metal shed.
 fn plant_shed(kit: &mut Kit) {
     let outline = [[-11.0, 12.6], [-16.2, 3.9], [11.0, -12.6], [16.2, -3.9]];
-    block(kit, &outline, 5.8, METAL, &[]);
+    block(kit, &outline, 5.8, [METAL, YARD_GLASS], &[]);
 }

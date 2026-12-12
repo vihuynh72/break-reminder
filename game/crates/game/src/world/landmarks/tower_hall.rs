@@ -14,7 +14,7 @@
 //! (San Jose State University)" gives the date and style. The rest is by
 //! eye from photographs on Wikimedia Commons, for shape and color only.
 
-use super::kit::{arch, dir, rect, Finish, Kit, Shapes};
+use super::kit::{arch, dir, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 
 pub const TOWER_HALL: Landmark = Landmark {
@@ -35,7 +35,13 @@ const HALL: Finish = Finish::Paint(0x949296, 0.9, 0.0);
 const TILE: Finish = Finish::Tile(0xA8604E);
 /// The dark red brick and tile of the trim, balconies and base.
 const BRICK: Finish = Finish::Paint(0x7A3E32, 0.85, 0.0);
-const GLASS: Finish = Finish::Paint(0x262B2E, 0.2, 0.6);
+/// The windows' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x3A4044,
+    floor: 3.7,
+    ground: 3.7,
+};
 const ROOF: Finish = Finish::Deck(0);
 
 /// The bearing of the campus grid, the length of the lawn front.

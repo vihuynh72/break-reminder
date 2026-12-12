@@ -11,7 +11,7 @@
 //! the recreation centre's pool deck on the university's newsroom, for
 //! shape and color only.
 
-use super::kit::{dir, Finish, Kit};
+use super::kit::{dir, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -38,10 +38,10 @@ const RED: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The glass ground floor between pale piers.
-const LOBBY: Finish = Finish::Windows {
-    kind: Kind::Office,
-    look: 3,
+/// The glass ground floor between pale piers, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2B3238,
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };

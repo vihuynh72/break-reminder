@@ -23,7 +23,7 @@
 //! grey (#B4B9BE) with darker blocks (#7F868D), crimson #8F1D2C, beige
 //! #CDBFA6, clear aluminium frames.
 
-use super::kit::{dir, rect, stations, Finish, Kit, Shapes};
+use super::kit::{dir, rect, stations, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -40,10 +40,28 @@ pub const WELLNESS_CENTER: Landmark = Landmark {
 const PANEL: Finish = Finish::Paint(0xA4AAB0, 0.5, 0.3);
 const BAND: Finish = Finish::Paint(0x7F868D, 0.5, 0.3);
 const BEIGE: Finish = Finish::Paint(0xCDBFA6, 0.7, 0.1);
-const GLASS: Finish = Finish::Paint(0x4F6474, 0.08, 0.8);
+/// The upper floors' glass, onto offices.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x4F6474,
+    floor: 4.8,
+    ground: 4.6,
+};
+/// The ground floor's glass and the entrance wall's, onto the lobby.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x4F6474,
+    floor: 4.8,
+    ground: 4.6,
+};
 /// The doors' glass, darker than the walls' because the lobby behind it
 /// is in shade.
-const DOOR: Finish = Finish::Paint(0x2F3A42, 0.1, 0.6);
+const DOOR: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2F3A42,
+    floor: 4.8,
+    ground: 4.6,
+};
 const CRIMSON: Finish = Finish::Paint(0x8F1D2C, 0.75, 0.0);
 /// Clear aluminium frames and mullions.
 const METAL: Finish = Finish::Paint(0xB9BEC2, 0.35, 0.7);
@@ -150,7 +168,7 @@ fn build(kit: &mut Kit) {
     ] {
         glass_box(kit, face, span, wraps);
         storefront(kit, face, span);
-        door(kit, face, entrance, 2.1, DOOR);
+        glass_doors(kit, face, entrance);
     }
     flush(kit, &e2);
     portal(kit, &e5);
@@ -268,15 +286,22 @@ fn mullions(f: &mut Shapes, face: &Face, [s0, s1]: [f64; 2], d: f64, [from, to]:
 fn storefront(kit: &mut Kit, face: &Face, span: [f64; 2]) {
     let f = &mut kit.fine;
     let top = GROUND - 0.15;
-    f.extrude(&face.strip(span, [-0.03, 0.05]), 0.0, top, GLASS, GLASS);
+    f.extrude(&face.strip(span, [-0.03, 0.05]), 0.0, top, LOBBY, LOBBY);
     mullions(f, face, span, 0.05, [0.0, top]);
     f.extrude(&face.strip(span, [0.05, 0.14]), 2.4, 2.6, CRIMSON, CRIMSON);
     f.extrude(&face.strip(span, [0.05, 0.12]), top, GROUND, METAL, METAL);
 }
 
-/// A door `width` m wide at `s` along `face`: a pair of glass leaves in an
-/// aluminium frame with a stile between, or a single solid leaf when
-/// narrow.
+/// A pair of glass doors at `s` along `face`, in an aluminium frame under
+/// the transom band.
+fn glass_doors(kit: &mut Kit, face: &Face, s: f64) {
+    let [x, z] = face.point(s, 0.1);
+    kit.fine
+        .doors([x, 0.0, z], face.facing(), [2.1, 2.3], [METAL, DOOR]);
+}
+
+/// A single solid leaf `width` m wide at `s` along `face`, in an aluminium
+/// frame.
 fn door(kit: &mut Kit, face: &Face, s: f64, width: f64, leaf: Finish) {
     let f = &mut kit.fine;
     let h = width / 2.0;
@@ -295,25 +320,6 @@ fn door(kit: &mut Kit, face: &Face, s: f64, width: f64, leaf: Finish) {
         leaf,
         leaf,
     );
-    if width > 1.5 {
-        f.extrude(
-            &face.strip([s - 0.04, s + 0.04], [0.2, 0.26]),
-            0.03,
-            2.32,
-            METAL,
-            METAL,
-        );
-        for side in [-1.0, 1.0] {
-            let pull = s + side * 0.18;
-            f.extrude(
-                &face.strip([pull - 0.03, pull + 0.03], [0.2, 0.3]),
-                0.8,
-                1.9,
-                METAL,
-                METAL,
-            );
-        }
-    }
 }
 
 /// The flush stretch on Paseo de César Chávez: the two floors above glazed
@@ -382,8 +388,8 @@ fn portal(kit: &mut Kit, face: &Face) {
         &face.strip(inside, [-0.03, 0.05]),
         GROUND,
         ROOF_TOP,
-        GLASS,
-        GLASS,
+        LOBBY,
+        LOBBY,
     );
     mullions(f, face, inside, 0.05, [GROUND, ROOF_TOP]);
     f.extrude(
@@ -420,7 +426,7 @@ fn portal(kit: &mut Kit, face: &Face) {
         }
     }
     storefront(kit, face, [LEGS[0] + 0.6, face.length - 0.8]);
-    door(kit, face, NAME, 2.1, DOOR);
+    glass_doors(kit, face, NAME);
     // The name, its strokes doubled to read from across the paseo.
     let facing = face.facing();
     for shift in [-0.015, 0.015] {
