@@ -107,6 +107,7 @@ mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
 mod dwight_bentel;
+mod event_center;
 mod hotel_de_anza;
 mod joe_west_hall;
 mod king_library;
@@ -132,6 +133,7 @@ mod sweeney_hall;
 mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
+mod trim;
 mod uchida_hall;
 mod washburn_hall;
 mod washington_square_hall;
@@ -207,6 +209,7 @@ const LANDMARKS: &[Landmark] = &[
     athletics_center::ATHLETICS_CENTER,
     washington_square_hall::WASHINGTON_SQUARE_HALL,
     old_science_building::OLD_SCIENCE_BUILDING,
+    event_center::EVENT_CENTER,
 ];
 
 pub struct Landmark {
