@@ -363,7 +363,12 @@ const CHROME: Skin = Skin(Part::Gloss, [0.45, 0.46, 0.47]);
 const BLACK: Skin = Skin(Part::Matte, [0.035, 0.035, 0.035]);
 /// Liners, wells and the gaps between spokes.
 const DARK: Skin = Skin(Part::Matte, [0.01, 0.01, 0.01]);
-const PLATE: Skin = Skin(Part::Matte, [0.8, 0.8, 0.76]);
+/// Seams and pockets in the paint: a shade of its own color, so a seam on a
+/// white car reads as a fine grey line rather than a black one that breaks
+/// up into specks further off.
+const SEAM: Skin = Skin(Part::Paint, [0.55, 0.55, 0.55]);
+const POCKET: Skin = Skin(Part::Paint, [0.42, 0.42, 0.42]);
+const PLATE: Skin = Skin(Part::Matte, [0.62, 0.64, 0.66]);
 const TIRE: Skin = Skin(Part::Matte, [0.045, 0.045, 0.045]);
 const SIDEWALL: Skin = Skin(Part::Matte, [0.07, 0.07, 0.07]);
 const RIM: Skin = Skin(Part::Matte, [0.6, 0.61, 0.62]);
@@ -977,14 +982,14 @@ fn build(style: Style, near: bool) -> Body {
                     p(x1, y1, 0.004),
                     p(x1, y1, -0.004),
                 ];
-                body.face(DARK, &quad, Vec3::X * sx);
+                body.face(SEAM, &quad, Vec3::X * sx);
             }
         }
         for &(_, to) in doors {
             let s = to - 0.24;
             let y = along(&deck, s) - 0.14;
             for (skin, lift, reach, lo, hi) in [
-                (DARK, 0.002, 0.11, y - 0.012, y + 0.037),
+                (POCKET, 0.002, 0.11, y - 0.012, y + 0.037),
                 (BODY, 0.007, 0.09, y, y + 0.025),
             ] {
                 let p = |ds: f32, y: f32| at(sx * (skin_x(s + ds, y) + lift), y, s + ds);
@@ -1022,7 +1027,7 @@ fn build(style: Style, near: bool) -> Body {
             );
         }
         let top = along(&deck, length);
-        body.face(DARK, &flat(0.004, rear_top, top, length + 0.004), Vec3::Z);
+        body.face(SEAM, &flat(0.004, rear_top, top, length + 0.004), Vec3::Z);
     }
     body
 }
@@ -1056,19 +1061,13 @@ fn cuboid(body: &mut Body, skin: Skin, lo: Vec3, hi: Vec3) {
     }
 }
 
-/// The meshes of one body style, by part: all but the paint colored by
-/// vertex.
+/// The meshes of one body style, by part, colored by vertex: the paint's
+/// colors shade its seams.
 pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
     PARTS
         .iter()
         .zip(build(style, true).0)
-        .filter_map(|(&part, builder)| {
-            let mut mesh = builder.into_mesh()?;
-            if part == Part::Paint {
-                mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
-            }
-            Some((part, mesh))
-        })
+        .filter_map(|(&part, builder)| builder.into_mesh().map(|mesh| (part, mesh)))
         .collect()
 }
 
