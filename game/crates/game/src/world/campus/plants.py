@@ -18,6 +18,9 @@ Sources:
   trees under a building put up since are left out.
 - City of San José street tree inventory: trees it records are drawn by the
   map already and are left out here.
+- Santa Clara County building outlines of 2020 (public domain), which the
+  map's buildings are: a tree inside one, or within reach of its wall, the
+  map leaves out (`world::trees::plants`), so it is left out here too.
 
 How: the returns give the ground and the top of the vegetation every half
 meter. Tree tops are the highest points within a reach that grows with
@@ -47,6 +50,7 @@ import osm  # noqa: E402  the plan's projection, outline and Overpass query
 UA = {"User-Agent": "map-data-client/1.0"}
 EPT = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/CA_SantaClaraCounty_2020/"
 NAIP = "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage"
+COUNTY = "https://maps.santaclaracounty.gov/server/rest/services/basic/SCCBuildings2020/MapServer/0/query"
 CITY = "https://geo.sanjoseca.gov/server/rest/services/OPN/OPN_OpenDataService/MapServer/510/query"
 R = 6378137.0  # the web Mercator sphere the lidar and imagery come in
 CELL = 0.5
@@ -182,6 +186,50 @@ def city_trees(cache, box):
         if g and (a.get("VACANTSITE") or "").lower() != "yes" and not name.startswith(("Stump", "Vacant")):
             keep.append(osm.local(g["y"], g["x"]))
     return np.array(keep)
+
+
+def county_buildings(cache, box):
+    """The county's building outlines over the box, as the map keeps them:
+    each one's first ring, from 4 m² up."""
+    (s, w), (n, e) = unlocal(box[0], box[3]), unlocal(box[2], box[1])
+    outlines, offset = [], 0
+    while True:
+        query = urllib.parse.urlencode({
+            "where": "1=1", "geometry": f"{w},{s},{e},{n}", "geometryType": "esriGeometryEnvelope",
+            "inSR": 4326, "outSR": 4326, "outFields": "OBJECTID", "orderByFields": "OBJECTID",
+            "resultOffset": offset, "resultRecordCount": 1000, "f": "json",
+        })
+        page = json.load(open(cached(cache, f"county-buildings-{offset}.json", lambda: get(f"{COUNTY}?{query}"))))
+        for f in page["features"]:
+            rings = (f.get("geometry") or {}).get("rings")
+            if not rings:
+                continue
+            ring = [osm.local(lat, lon) for lon, lat in rings[0]]
+            if ring[0] == ring[-1]:
+                ring.pop()
+            area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2
+            if len(ring) >= 3 and area >= 4.0:
+                outlines.append(ring)
+        if not page.get("exceededTransferLimit"):
+            return outlines
+        offset += len(page["features"])
+
+
+class Walls:
+    """The county's outlines, for the trees the map would leave out: inside
+    one, or nearer its wall than `world::trees::plants` allows, with a
+    little to spare."""
+
+    REACH = 0.6
+
+    def __init__(self, outlines):
+        self.outlines = [(o, min(p[0] for p in o), min(p[1] for p in o), max(p[0] for p in o), max(p[1] for p in o))
+                         for o in outlines]
+
+    def reach(self, p):
+        r = self.REACH
+        return any(x0 - r <= p[0] <= x1 + r and z0 - r <= p[1] <= z1 + r and (osm.inside(p, o) or osm.near(p, o, r))
+                   for o, x0, z0, x1, z1 in self.outlines)
 
 
 def rasterize(polygons, box, shape):
@@ -440,7 +488,8 @@ def main():
     hedged = ndimage.binary_dilation(rasterize_lines(hedges, box, shape), iterations=3)
     keep = rasterize([ring], box, shape) & ~built & ~hedged
     paths = Ways(data, nodes)
-    moved = dropped = 0
+    walls = Walls(county_buildings(cache, box))
+    moved = dropped = walled = 0
 
     found = []
     for t in trees(canopy, ground, x, z, h, veg, box):
@@ -472,6 +521,10 @@ def main():
         # Half a meter inside the outline, which the plan rounds.
         if placed is None or not osm.inside(placed, ring) or osm.near(placed, ring, 0.5):
             dropped += 1
+            continue
+        if walls.reach(placed):
+            print(f"by a wall: {k} at ({placed[0]:.1f}, {placed[1]:.1f}), {t['height']:.1f} m", file=sys.stderr)
+            walled += 1
             continue
         moved += placed != at
         found.append((k, placed, t["height"], crown))
@@ -507,7 +560,8 @@ def main():
     for f in found:
         counts[f[0]] = counts.get(f[0], 0) + 1
     print(f"{len(found)} trees: {counts}; {len(low)} shrubs", file=sys.stderr)
-    print(f"trunks moved off a path: {moved}; left out on a path, in a gate or on the edge: {dropped}", file=sys.stderr)
+    print(f"trunks moved off a path: {moved}; left out on a path, in a gate or on the edge: {dropped}; "
+          f"by a wall: {walled}", file=sys.stderr)
 
 
 if __name__ == "__main__":
