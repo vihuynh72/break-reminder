@@ -409,7 +409,7 @@ const GLASS: Rgb = [0.15, 0.19, 0.21];
 const PANE: Rgb = [0.42, 0.5, 0.54];
 
 /// A box of `size` centered on `at`.
-fn block(size: Vec3, at: Vec3, rgb: Rgb) -> Mesh {
+pub(super) fn block(size: Vec3, at: Vec3, rgb: Rgb) -> Mesh {
     let mesh = Cuboid::from_size(size).mesh().build().translated_by(at);
     paint_mesh(mesh, |_| Color::srgb(rgb[0], rgb[1], rgb[2]))
 }
@@ -424,7 +424,7 @@ fn post(r: f32, h: f32, at: Vec3, rgb: Rgb) -> Mesh {
     paint_mesh(mesh, |_| Color::srgb(rgb[0], rgb[1], rgb[2]))
 }
 
-fn join(parts: Vec<Mesh>) -> Mesh {
+pub(super) fn join(parts: Vec<Mesh>) -> Mesh {
     let mut parts = parts.into_iter();
     let mut mesh = parts.next().expect("a model has parts");
     for part in parts {

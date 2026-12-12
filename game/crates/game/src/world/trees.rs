@@ -11,8 +11,11 @@
 use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
 use super::props::{shown, Part};
 use super::roads::hash;
-use bevy::{math::DVec3, prelude::*};
-use pitstop_map::tile::{Tree, TreeKind};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
+use pitstop_map::tile::{inside, Tile, Tree, TreeKind};
 use std::f32::consts::{PI, TAU};
 
 /// The city's records list a few trees far taller than any street tree,
@@ -69,6 +72,39 @@ fn shape(tree: &Tree, seed: u64) -> Shape {
             _ => Shape::Spreading,
         },
     }
+}
+
+/// The tile's trees that stand clear of its buildings: the records put a
+/// few inside a building's outline or against its wall, where only a crown
+/// would show, sticking out of the wall.
+pub fn standing(tile: &Tile) -> impl Iterator<Item = &Tree> {
+    const WALL: f64 = 0.5;
+    let boxes: Vec<(DVec2, DVec2)> = tile
+        .buildings
+        .iter()
+        .map(|b| {
+            b.footprint
+                .iter()
+                .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(*p), hi.max(*p))
+                })
+        })
+        .collect();
+    tile.trees.iter().filter(move |t| {
+        let p = DVec2::new(t.pos.x, t.pos.z);
+        let against = |f: &[DVec2]| {
+            (0..f.len()).any(|k| {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+                p.distance(a + (b - a) * t) < WALL
+            })
+        };
+        !tile.buildings.iter().zip(&boxes).any(|(b, &(lo, hi))| {
+            p.cmpge(lo - WALL).all()
+                && p.cmple(hi + WALL).all()
+                && (inside(std::slice::from_ref(&b.footprint), p) || against(&b.footprint))
+        })
+    })
 }
 
 /// One tree as drawn, relative to the tile corner.
@@ -651,6 +687,38 @@ mod tests {
         );
         let small = Plant::new(&tree(8.0, 4.8, TreeKind::Broadleaf), DVec3::ZERO);
         assert!((small.height - 8.0).abs() <= 0.8 && (small.crown - 4.8).abs() <= 0.5);
+    }
+
+    #[test]
+    fn trees_inside_or_against_a_building_are_left_out() {
+        let at = |x: f64, z: f64| Tree {
+            pos: DVec3::new(x, 0.0, z),
+            ..tree(8.0, 4.0, TreeKind::Broadleaf)
+        };
+        let tile = Tile {
+            tx: 0,
+            tz: 0,
+            terrain: pitstop_map::tile::HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: vec![pitstop_map::tile::Building {
+                footprint: [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]
+                    .map(|(x, z)| DVec2::new(x, z))
+                    .to_vec(),
+                base_y: 0.0,
+                height: 12.0,
+                kind: Default::default(),
+                name: None,
+            }],
+            trees: vec![at(20.0, 20.0), at(30.2, 20.0), at(31.0, 20.0), at(5.0, 5.0)],
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        };
+        let kept: Vec<f64> = standing(&tile).map(|t| t.pos.x).collect();
+        assert_eq!(kept, [31.0, 5.0]);
     }
 
     #[test]

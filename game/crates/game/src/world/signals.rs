@@ -1,6 +1,10 @@
 //! Signal heads: one per signalized approach, on a mast arm across the
-//! intersection, lit from `Signal::light` at the current time.
+//! intersection, lit from `Signal::light` at the current time. Each head
+//! hangs in a backplate with a yellow border, its lamps under visors; the
+//! pole stands on a footing and carries a walk signal.
 
+use super::furniture::{block, join};
+use super::trees::paint_mesh;
 use super::{Palette, Roads};
 use bevy::{
     math::{DVec2, DVec3},
@@ -167,14 +171,17 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
 }
 
 pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &Palette) {
-    for head in heads {
-        let turn = Quat::from_rotation_y(head.toward.x.atan2(head.toward.z));
-        // The turned +X runs along the arm, from the head to the pole.
-        let along = turn * Vec3::X;
-        let face = head.base + Vec3::Y * HEAD - along * head.reach;
-        let mut part =
-            |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform: Transform| {
-                commands
+    let (lens, off) = (palette.sphere.clone(), palette.lamp_off.clone());
+    commands.queue(move |world: &mut World| {
+        let kit = SignalKit::get(world);
+        for head in heads {
+            let turn = Quat::from_rotation_y(head.toward.x.atan2(head.toward.z));
+            // The turned +X runs along the arm, from the head to the pole.
+            let along = turn * Vec3::X;
+            let face = head.base + Vec3::Y * HEAD - along * head.reach;
+            let at_pole = Transform::from_translation(head.base).with_rotation(turn);
+            let mut part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform| {
+                world
                     .spawn((
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(material.clone()),
@@ -183,47 +190,167 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
                     ))
                     .id()
             };
-        part(
-            &palette.cylinder,
-            &palette.metal,
-            Transform::from_translation(head.base + Vec3::Y * POLE / 2.0)
-                .with_scale(Vec3::new(0.25, POLE, 0.25)),
-        );
-        part(
-            &palette.cube,
-            &palette.metal,
-            Transform::from_translation(
-                head.base + Vec3::Y * (POLE - 0.2) - along * head.reach / 2.0,
-            )
-            .with_rotation(turn)
-            .with_scale(Vec3::new(head.reach + 0.2, 0.15, 0.15)),
-        );
-        part(
-            &palette.cube,
-            &palette.housing,
-            Transform::from_translation(face)
-                .with_rotation(turn)
-                .with_scale(Vec3::new(0.45, 1.2, 0.3)),
-        );
-        let lamps: Vec<(Entity, Light)> = [Light::Red, Light::Yellow, Light::Green]
-            .into_iter()
-            .enumerate()
-            .map(|(k, color)| {
-                let at = face + head.toward * 0.16 + Vec3::Y * LAMP_SPACING * (1.0 - k as f32);
-                let transform = Transform::from_translation(at).with_scale(Vec3::splat(0.26));
-                (part(&palette.sphere, &palette.lamp_off, transform), color)
-            })
-            .collect();
-        for (lamp, color) in lamps {
-            commands.entity(lamp).insert(Lamp {
-                signal: head.signal,
-                conn: head.conn,
-                color,
-            });
+            part(&kit.mast, &kit.painted, at_pole);
+            part(
+                &kit.arm,
+                &kit.painted,
+                at_pole.with_scale(Vec3::new(head.reach, 1.0, 1.0)),
+            );
+            part(
+                &kit.head,
+                &kit.painted,
+                Transform::from_translation(face).with_rotation(turn),
+            );
+            for (k, color) in [Light::Red, Light::Yellow, Light::Green]
+                .into_iter()
+                .enumerate()
+            {
+                let at = face + head.toward * 0.15 + Vec3::Y * LAMP_SPACING * (1.0 - k as f32);
+                // A lens, flat toward the drivers.
+                let transform = Transform::from_translation(at)
+                    .with_rotation(turn)
+                    .with_scale(Vec3::new(0.27, 0.27, 0.1));
+                world.spawn((
+                    Mesh3d(lens.clone()),
+                    MeshMaterial3d(off.clone()),
+                    transform,
+                    ChildOf(root),
+                    Lamp {
+                        signal: head.signal,
+                        conn: head.conn,
+                        color,
+                    },
+                ));
+            }
         }
+    });
+}
+
+/// The meshes signals share, colored by vertex, made on first use.
+#[derive(Resource, Clone)]
+struct SignalKit {
+    /// The pole on its footing, with a walk signal facing across the road.
+    mast: Handle<Mesh>,
+    /// The mast arm, a meter long along −x from the pole, stretched.
+    arm: Handle<Mesh>,
+    /// The housing with a visor over each lamp, on a backplate with a
+    /// yellow border.
+    head: Handle<Mesh>,
+    painted: Handle<StandardMaterial>,
+}
+
+impl SignalKit {
+    fn get(world: &mut World) -> SignalKit {
+        if let Some(kit) = world.get_resource::<SignalKit>() {
+            return kit.clone();
+        }
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let (mast, arm, head) = (
+            meshes.add(pole_model()),
+            meshes.add(arm_model()),
+            meshes.add(head_model()),
+        );
+        let painted = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: 0.55,
+                reflectance: 0.35,
+                ..default()
+            });
+        let kit = SignalKit {
+            mast,
+            arm,
+            head,
+            painted,
+        };
+        world.insert_resource(kit.clone());
+        kit
     }
 }
 
+const GALVANIZED: [f32; 3] = [0.36, 0.37, 0.38];
+const BLACK: [f32; 3] = [0.06, 0.06, 0.06];
+
+fn pole_model() -> Mesh {
+    let pole = ConicalFrustum {
+        radius_bottom: 0.16,
+        radius_top: 0.11,
+        height: POLE,
+    }
+    .mesh()
+    .resolution(8)
+    .build()
+    .translated_by(Vec3::Y * POLE / 2.0);
+    join(vec![
+        paint_mesh(pole, |_| {
+            Color::srgb(GALVANIZED[0], GALVANIZED[1], GALVANIZED[2])
+        }),
+        block(
+            Vec3::new(0.5, 0.25, 0.5),
+            Vec3::Y * 0.12,
+            [0.55, 0.55, 0.53],
+        ),
+        block(Vec3::new(0.24, 0.12, 0.24), Vec3::Y * POLE, GALVANIZED),
+        // The walk signal, facing people across the road the arm spans,
+        // its hand lit orange.
+        block(
+            Vec3::new(0.24, 0.4, 0.38),
+            Vec3::new(-0.27, 2.9, 0.0),
+            BLACK,
+        ),
+        block(
+            Vec3::new(0.02, 0.24, 0.24),
+            Vec3::new(-0.4, 2.9, 0.0),
+            [0.9, 0.45, 0.1],
+        ),
+    ])
+}
+
+fn arm_model() -> Mesh {
+    // Thick at the pole, thin at the tip, at the height it leaves the pole.
+    let mesh = ConicalFrustum {
+        radius_bottom: 0.1,
+        radius_top: 0.055,
+        height: 1.0,
+    }
+    .mesh()
+    .resolution(6)
+    .build()
+    .rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+    .translated_by(Vec3::new(-0.5, POLE - 0.2, 0.0));
+    paint_mesh(mesh, |_| {
+        Color::srgb(GALVANIZED[0], GALVANIZED[1], GALVANIZED[2])
+    })
+}
+
+fn head_model() -> Mesh {
+    let mut parts = vec![
+        block(Vec3::new(0.42, 1.18, 0.28), Vec3::ZERO, BLACK),
+        block(Vec3::new(0.76, 1.5, 0.03), Vec3::Z * -0.15, BLACK),
+        block(
+            Vec3::new(0.84, 1.58, 0.02),
+            Vec3::Z * -0.17,
+            [0.86, 0.7, 0.1],
+        ),
+    ];
+    for k in 0..3 {
+        let y = LAMP_SPACING * (1.0 - k as f32);
+        parts.push(block(
+            Vec3::new(0.32, 0.03, 0.24),
+            Vec3::new(0.0, y + 0.16, 0.26),
+            BLACK,
+        ));
+        for x in [-0.155f32, 0.155] {
+            parts.push(block(
+                Vec3::new(0.02, 0.2, 0.22),
+                Vec3::new(x, y + 0.06, 0.25),
+                BLACK,
+            ));
+        }
+    }
+    join(parts)
+}
 /// Lights each lamp whose color its signal shows now.
 pub fn light(
     clock: Res<crate::clock::WorldClock>,
