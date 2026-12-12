@@ -140,6 +140,17 @@ pub enum Surface {
         metal: f32,
         pattern: Pattern,
     },
+    /// Precast or stone panels of a color, sRGB `0xRRGGBB`, `size` =
+    /// [width, height] m (to 5 cm, up to 51 m), with joints both ways
+    /// `joint` m wide (to the millimeter, up to a meter) and `tone` (0 to
+    /// 1) darker; uv.x in 3 m bays and uv.y in meters up, as walls have
+    /// them. The kind and hash are not used.
+    Panels {
+        rgb: u32,
+        size: [f32; 2],
+        joint: f32,
+        tone: f32,
+    },
     /// Glass of a color, sRGB `0xRRGGBB`, with a `room` behind it on each
     /// floor: floors `floor` m apart over a ground floor `ground` m tall,
     /// up from the uv's v. The kind and hash are not used.
@@ -177,6 +188,9 @@ pub enum Room {
     Stair = 10,
     /// A plain dark room.
     Service = 11,
+    /// Rows of exercise machines facing the glass on a dark rubber floor,
+    /// screens high on the far wall.
+    Fitness = 12,
 }
 
 /// The building kind the shader reads a wall's number as glass by.
@@ -202,6 +216,9 @@ pub enum Pattern {
     Brick = 12,
     /// Solar panels' cells; uv in meters.
     Solar = 13,
+    /// Precast or stone panels with joints both ways; see
+    /// [`Surface::Panels`].
+    Panels = 14,
 }
 
 /// The vertex color that tells the shader about a surface of a building of
@@ -227,6 +244,21 @@ pub fn tag(kind: u32, hash: u32, surface: Surface) -> Color {
             metal,
             pattern,
         } => (packed(rgb), -(pattern as i32 as f32), rough, metal),
+        // Each pair of sizes in one number, ten bits apiece.
+        Surface::Panels {
+            rgb,
+            size: [width, height],
+            joint,
+            tone,
+        } => {
+            let ten = |x: f32| x.round().clamp(1.0, 1023.0);
+            (
+                packed(rgb),
+                -(Pattern::Panels as i32 as f32),
+                ten(width * 20.0) + 1024.0 * ten(height * 20.0),
+                ten(joint * 1000.0) + 1024.0 * (tone * 100.0).round().clamp(0.0, 100.0),
+            )
+        }
         // A wall's numbers, with the tint where its top would be.
         Surface::Glass {
             room,
