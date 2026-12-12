@@ -16,7 +16,7 @@
 //! Martin Luther King, Jr. Library, San Jose, California"), for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -53,8 +53,13 @@ const GLASS: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The glass of the ribbon windows.
-const RIBBON: Finish = Finish::Paint(0x3C4E62, 0.1, 0.6);
+/// The glass of the ribbon windows, onto the stacks.
+const RIBBON: Finish = Finish::Glass {
+    room: Room::Stacks,
+    tint: 0x3C4E62,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 /// Sunshades and the campus canopy.
 const BRONZE: Finish = Finish::Paint(0x4E463F, 0.5, 0.3);
 /// Precast without windows: the pier and the wall over the corner block.

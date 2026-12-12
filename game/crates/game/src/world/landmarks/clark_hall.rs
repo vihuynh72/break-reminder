@@ -16,7 +16,7 @@
 //! State University) - DSC03919.JPG" on Wikimedia Commons, for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const CLARK_HALL: Landmark = Landmark {
@@ -32,18 +32,37 @@ pub const CLARK_HALL: Landmark = Landmark {
 /// Painted cooler than it is, as the warm sun turns it beige.
 const CONCRETE: Finish = Finish::Paint(0xCACAC6, 0.9, 0.0);
 const LEDGE: Finish = Finish::Paint(0xC2C2BE, 0.9, 0.0);
-/// Glass that gives back the sky, in light aluminium frames.
-const GLASS: Finish = Finish::Paint(0x5E7384, 0.08, 0.8);
+/// Glass that gives back the sky, in light aluminium frames, onto the
+/// student services' offices, and on the towers onto their stairs.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x5E7384,
+    floor: FLOOR as f32,
+    ground: FLOOR as f32,
+};
+const STAIR_GLASS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x5E7384,
+    floor: FLOOR as f32,
+    ground: FLOOR as f32,
+};
 const FRAME: Finish = Finish::Paint(0xD6D8D8, 0.4, 0.6);
 /// The soffit under the eaves.
 const ORANGE: Finish = Finish::Paint(0xCC7444, 0.8, 0.0);
 const TILE: Finish = Finish::Tile(0xC0704E);
 const ROOF: Finish = Finish::Deck(0);
 /// The white steel of the exit stair and balcony, the dark bronze of the
-/// entrance doors' frames and lettering, and the doors' glass.
+/// entrance doors' frames and lettering, the entrance doors' glass onto
+/// the lobby, and the towers' painted steel doors.
 const WHITE: Finish = Finish::Paint(0xE6E8E6, 0.5, 0.2);
 const BRONZE: Finish = Finish::Paint(0x3A3632, 0.5, 0.4);
-const DOOR: Finish = Finish::Paint(0x2A3036, 0.1, 0.6);
+const DOORS: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: FLOOR as f32,
+    ground: FLOOR as f32,
+};
+const DOOR: Finish = Finish::Paint(0x5A5E60, 0.5, 0.4);
 
 /// The campus grid toward 10th Street, and toward San Salvador Street.
 const ALONG: f64 = 58.6;
@@ -135,7 +154,8 @@ fn towers(kit: &mut Kit) {
         let face = at(mu + out[0] * hu, mv + out[1] * hv);
         let facing = ALONG + 90.0 * out[1] - if out[0] < 0.0 { 180.0 } else { 0.0 };
         let pane = rect(face, [0.9, 0.08], facing + 90.0);
-        kit.fine.extrude(&pane, top - 4.2, top - 3.3, GLASS, GLASS);
+        kit.fine
+            .extrude(&pane, top - 4.2, top - 3.3, STAIR_GLASS, STAIR_GLASS);
         let cap = block([u[0] - 0.15, u[1] + 0.15], [v[0] - 0.15, v[1] + 0.15]);
         kit.fine.extrude(&cap, top - 0.35, top, CONCRETE, ROOF);
     }
@@ -247,27 +267,7 @@ fn arcade(kit: &mut Kit) {
         );
     }
     for u in [middle - 3.4, middle + 3.4] {
-        f.extrude(
-            &block([u - 1.2, u + 1.2], [FRONT, FRONT + 0.12]),
-            0.0,
-            2.55,
-            BRONZE,
-            BRONZE,
-        );
-        f.extrude(
-            &block([u - 1.05, u + 1.05], [FRONT + 0.12, FRONT + 0.18]),
-            0.03,
-            2.42,
-            DOOR,
-            DOOR,
-        );
-        f.extrude(
-            &block([u - 0.04, u + 0.04], [FRONT + 0.18, FRONT + 0.24]),
-            0.03,
-            2.42,
-            BRONZE,
-            BRONZE,
-        );
+        f.doors(on(u, 0.0, FRONT + 0.15), SOUTH, [2.1, 2.4], [BRONZE, DOORS]);
     }
 }
 

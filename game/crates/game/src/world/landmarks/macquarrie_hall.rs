@@ -17,7 +17,7 @@
 //! door, by OpenStreetMap's café terrace (way 762193694), and the south
 //! end's slots in the notches its outline has.
 
-use super::kit::{bearing, rect, stations, Finish, Kit};
+use super::kit::{bearing, rect, stations, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -41,8 +41,27 @@ pub const MACQUARRIE_HALL: Landmark = Landmark {
 /// The cream precast panels of the end towers, the floor edges and the
 /// parapet.
 const CREAM: Finish = Finish::Paint(0xDCD2C0, 0.8, 0.0);
-/// Blue-grey glass.
-const GLASS: Finish = Finish::Paint(0x4A5966, 0.1, 0.6);
+/// Blue-grey glass onto classrooms; on the ground floor onto the lobby
+/// toward the lawn and the café toward the terrace, and in the end slots
+/// onto the stairs.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Classroom,
+    tint: 0x4A5966,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const CAFE: Finish = Finish::Glass {
+    room: Room::Dining,
+    tint: 0x4A5966,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const STAIRS: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x4A5966,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 /// The rust-red piers between the bays and the red columns under them.
 const RUST: Finish = Finish::Paint(0xA65A3E, 0.7, 0.0);
 const RED: Finish = Finish::Paint(0xB8392C, 0.5, 0.1);
@@ -51,8 +70,13 @@ const SHADES: Finish = Finish::Slats(0x87A396, 0.5, 0.4);
 /// Mullions, door frames and the lettering's metal.
 const METAL: Finish = Finish::Paint(0x5E6266, 0.4, 0.6);
 const LETTERS: Finish = Finish::Paint(0x3A3632, 0.4, 0.5);
-/// The darker glass of the doors.
-const DOORS: Finish = Finish::Paint(0x2A3138, 0.1, 0.5);
+/// The clearer glass of the doors and of the lobby toward the lawn.
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x5A6670,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 /// The white canopy over the doors on the lawn.
 const CANOPY: Finish = Finish::Paint(0xECECE6, 0.6, 0.1);
 /// The dark brown concrete block screen at the paseo entrance.
@@ -137,7 +161,7 @@ fn stair_slot(kit: &mut Kit, [a, b]: [[f64; 2]; 2]) {
         .to_vec()
     };
     kit.body
-        .extrude(&strip(-0.05, 0.1), 4.0, 18.6, GLASS, GLASS);
+        .extrude(&strip(-0.05, 0.1), 4.0, 18.6, STAIRS, STAIRS);
     for k in 1..=4 {
         let y = GROUND + FLOOR * f64::from(k) - 1.85;
         kit.fine
@@ -183,32 +207,10 @@ fn lawn_entrance(kit: &mut Kit) {
 /// A pair of glass doors `width` m wide in a metal frame on the wall at
 /// `on`, facing `facing`.
 fn door(kit: &mut Kit, on: DVec2, facing: f64, width: f64) {
-    let f = &mut kit.fine;
-    let out = super::kit::dir(facing);
-    let frame = (on + out * 0.15).to_array();
-    f.extrude(
-        &rect(frame, [0.1, width + 0.3], facing),
-        0.0,
-        2.75,
-        METAL,
-        METAL,
-    );
-    let leaves = (on + out * 0.22).to_array();
-    f.extrude(
-        &rect(leaves, [0.06, width], facing),
-        0.05,
-        2.55,
-        DOORS,
-        DOORS,
-    );
-    let middle = (on + out * 0.27).to_array();
-    f.extrude(
-        &rect(middle, [0.06, 0.08], facing),
-        0.05,
-        2.55,
-        METAL,
-        METAL,
-    );
+    let at = on + super::kit::dir(facing) * 0.18;
+    let size = [width, 2.5];
+    kit.fine
+        .doors([at.x, 0.0, at.y], facing, size, [METAL, LOBBY]);
 }
 
 /// A long face from `a` to `b`: glass between floor edges from `ends` m in
@@ -235,7 +237,8 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], recess: f64) 
     // The ground floor's glass, then a band of glass on each floor above,
     // just proud of the cream, which shows between them as floor edges.
     let ground = strip(-recess - 0.1, -recess + 0.12);
-    b.extrude(&ground, 0.2, GROUND - 0.5, GLASS, GLASS);
+    let room = if recess > 0.0 { LOBBY } else { CAFE };
+    b.extrude(&ground, 0.2, GROUND - 0.5, room, room);
     for k in 0..4 {
         let sill = GROUND + FLOOR * f64::from(k) + 0.55;
         b.extrude(&strip(-0.1, 0.12), sill, sill + FLOOR - 0.55, GLASS, GLASS);

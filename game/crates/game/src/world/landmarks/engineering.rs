@@ -19,8 +19,8 @@
 //! Davidson College of Engineering.jpg") and the university's, for shape
 //! and colour only.
 
-use super::kit::{circle, dir, rect, stations, Finish, Kit};
-use super::trim::{bold, door, mullions};
+use super::kit::{circle, dir, rect, stations, Finish, Kit, Room};
+use super::trim::{bold, mullions};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -58,9 +58,27 @@ const CURTAIN: Finish = Finish::Windows {
     floor: 4.2,
     ground: 4.2,
 };
-/// The stair slot's green glass.
-const GREEN: Finish = Finish::Paint(0x5E8C84, 0.1, 0.6);
-const DARK_GLASS: Finish = Finish::Paint(0x2B3438, 0.1, 0.7);
+/// The stair slot's green glass onto its landings, the dark glass of the
+/// labs along San Fernando Street and of the drum's windows, and that of
+/// the lobbies under the south range and the drum.
+const GREEN: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x5E8C84,
+    floor: 4.2,
+    ground: 4.2,
+};
+const DARK_GLASS: Finish = Finish::Glass {
+    room: Room::Lab,
+    tint: 0x2B3438,
+    floor: 3.9,
+    ground: 4.1,
+};
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x2B3438,
+    floor: 4.2,
+    ground: COLONNADE as f32,
+};
 const WHITE: Finish = Finish::Paint(0xECECE8, 0.6, 0.0);
 const INK: Finish = Finish::Paint(0x55504C, 0.4, 0.3);
 /// The window frames.
@@ -171,7 +189,7 @@ fn south(kit: &mut Kit) {
     let across = [-11.6, 13.4];
     let b = &mut kit.body;
     let lobby = block([west[0] + 2.0, west[1]], [across[0], across[1] - 2.2]);
-    b.extrude(&lobby, 0.0, COLONNADE, DARK_GLASS, ROOF);
+    b.extrude(&lobby, 0.0, COLONNADE, LOBBY, ROOF);
     b.extrude(&block(west, across), COLONNADE, BAND, WHITE, ROOF);
     b.extrude(&block(west, across), BAND, PARAPET, CURTAIN, ROOF);
     b.extrude(&block(west, across), PARAPET, SOUTH_TOP, WHITE, ROOF);
@@ -214,7 +232,7 @@ fn drum(kit: &mut Kit) {
     // The block behind the drum, tying it to the range.
     let back = block([7.1, 26.2], [-9.4, DRUM[1]]);
     b.extrude(&back, 0.0, DRUM_TOP, TILE, ROOF);
-    b.cylinder(middle, DRUM_RADIUS - 1.2, 0.0, 4.8, DARK_GLASS, ROOF);
+    b.cylinder(middle, DRUM_RADIUS - 1.2, 0.0, 4.8, LOBBY, ROOF);
     b.cylinder(middle, DRUM_RADIUS, 4.8, DRUM_TOP, TILE, ROOF);
     b.ring(
         middle,
@@ -252,7 +270,9 @@ fn drum(kit: &mut Kit) {
     );
     for bearing in [GRID + 90.0 - 12.5, GRID + 90.0 + 12.5] {
         let at = centre + dir(bearing) * (DRUM_RADIUS - 1.2);
-        door(&mut kit.fine, at.to_array(), bearing, 3.0, INK);
+        let [x, z] = (at + dir(bearing) * 0.06).to_array();
+        kit.fine
+            .doors([x, 0.0, z], bearing, [3.0, 2.6], [INK, LOBBY]);
     }
 }
 

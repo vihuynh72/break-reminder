@@ -14,7 +14,7 @@
 //! clear, onto a lit lobby and café; it is painted dark here until the
 //! facade shader can show glass from outside.
 
-use super::kit::{bearing, inset, rect, stations, Finish, Kit};
+use super::kit::{bearing, inset, rect, stations, Finish, Kit, Room};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -27,15 +27,24 @@ pub const SCIENCE_BUILDING: Landmark = Landmark {
     build,
 };
 
-/// The curtain wall's blue glass, and the clearer glass of the ground
-/// floor.
-const GLASS: Finish = Finish::Paint(0x3C6A8A, 0.06, 0.7);
-const LOBBY: Finish = Finish::Paint(0x4A5E68, 0.08, 0.5);
+/// The curtain wall's blue glass onto the labs, and the clearer glass of
+/// the ground floor onto its lobby.
+const GLASS: Finish = Finish::Glass {
+    room: Room::Lab,
+    tint: 0x3C6A8A,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+const LOBBY: Finish = Finish::Glass {
+    room: Room::Lobby,
+    tint: 0x4A5E68,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
 /// Aluminium: the fins, the floor edges and the screen round the plant.
 const ALUMINIUM: Finish = Finish::Paint(0xC4CACE, 0.35, 0.7);
 const SCREEN: Finish = Finish::Slats(0xBFC5C8, 0.4, 0.6);
-/// The doors' darker glass and the plinth's concrete.
-const DOORS: Finish = Finish::Paint(0x26323A, 0.1, 0.5);
+/// The plinth's concrete.
 /// The white panels between the fins toward MacQuarrie Hall.
 const PANEL: Finish = Finish::Paint(0xE4E6E4, 0.5, 0.1);
 const CONCRETE: Finish = Finish::Paint(0xB8B6B0, 0.85, 0.0);
@@ -110,24 +119,8 @@ fn build(kit: &mut Kit) {
         let under = ARCADE.contains(&k);
         let at = if under { at - out * RECESS } else { at };
         let f = &mut kit.fine;
-        let frame = (at + out * 0.1).to_array();
-        f.extrude(
-            &rect(frame, [0.12, 3.4], facing),
-            0.0,
-            3.0,
-            ALUMINIUM,
-            ALUMINIUM,
-        );
-        let leaves = (at + out * 0.18).to_array();
-        f.extrude(&rect(leaves, [0.06, 3.0], facing), 0.05, 2.75, DOORS, DOORS);
-        let middle = (at + out * 0.23).to_array();
-        f.extrude(
-            &rect(middle, [0.06, 0.1], facing),
-            0.05,
-            2.75,
-            ALUMINIUM,
-            ALUMINIUM,
-        );
+        let [x, z] = (at + out * 0.16).to_array();
+        f.doors([x, 0.0, z], facing, [3.0, 2.7], [ALUMINIUM, LOBBY]);
         if !under {
             let canopy = (at + out * 1.1).to_array();
             f.extrude(
