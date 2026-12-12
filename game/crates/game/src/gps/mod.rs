@@ -39,9 +39,10 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use search::SearchBox;
 
-/// Off the route this far, m, for this long, s, plans a new one.
+/// Off the route this far, m, for this long, s, plans a new one; on a
+/// street the route does not take, half as far is off.
 const OFF_ROUTE: f64 = 12.0;
-const OFF_FOR: f64 = 0.6;
+const OFF_FOR: f64 = 0.4;
 /// Without a route, how often to try again, s.
 const RETRY: f64 = 2.0;
 /// This close to the end of the route counts as there, m.
@@ -239,8 +240,10 @@ impl Trip {
         let on = along.filter(|&(s, d)| {
             let dir = plan.line.at(s + 2.0) - plan.line.at(s - 2.0);
             let back = dir.dot(vel) < 0.0 && vel.length() > 2.0;
-            let beside = d < 2.0 * OFF_ROUTE && legs.iter().any(|l| Some(l.way) == way);
-            (d < OFF_ROUTE || beside) && !back
+            let on_way = legs.iter().any(|l| Some(l.way) == way);
+            let near = d < if on_way { OFF_ROUTE } else { OFF_ROUTE / 2.0 };
+            let beside = d < 2.0 * OFF_ROUTE && on_way;
+            (near || beside) && !back
         });
         match on {
             Some((s, _)) => {
@@ -454,6 +457,7 @@ fn navigate(
         Follow::Lost => {
             let at = (player.now.pos, player.yaw());
             trip.replan(&roads.0, &ways.0, &lanes.0, at, now);
+            info!("off the route: planned again to {}", trip.name);
             nav.version += 1;
         }
         Follow::Arrived => {
