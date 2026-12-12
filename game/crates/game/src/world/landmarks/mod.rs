@@ -102,7 +102,7 @@ mod duncan_hall;
 mod hotel_de_anza;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
-mod kit;
+pub(super) mod kit;
 mod macquarrie_hall;
 mod museum_of_art;
 mod old_courthouse;
@@ -307,7 +307,7 @@ pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
 }
 
 /// Adds `more`'s triangles to `into`, which measure from the same point.
-fn merge(into: &mut Geometry, more: Geometry) {
+pub(super) fn merge(into: &mut Geometry, more: Geometry) {
     let first = into.vertex_count();
     into.positions.extend(more.positions);
     into.normals.extend(more.normals);
