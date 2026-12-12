@@ -56,6 +56,7 @@
 mod entrances;
 mod gates;
 mod ground;
+mod monuments;
 mod objects;
 // Generated: one feature a line.
 #[rustfmt::skip]
@@ -88,6 +89,7 @@ const LAYERS: &[fn(&mut Lot)] = &[
     plants::build,
     objects::build,
     gates::build,
+    monuments::build,
 ];
 
 /// A map with the campus on it.

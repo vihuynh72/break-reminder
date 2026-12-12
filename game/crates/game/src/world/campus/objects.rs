@@ -261,6 +261,7 @@ pub fn seats() -> Vec<([f32; 2], f32)> {
             out.push(([p.x as f32, p.y as f32], yaw as f32));
         }
     });
+    out.extend(super::monuments::seats());
     out
 }
 
