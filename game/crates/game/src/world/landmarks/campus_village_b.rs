@@ -42,7 +42,7 @@ const ROSE: Finish = Finish::Rendered {
     render: Render::Rose,
 };
 /// Cream render: the top floors, the middle bay and the base of the tower.
-const CREAM: Finish = Finish::Rendered {
+pub(super) const CREAM: Finish = Finish::Rendered {
     kind: Kind::Apartment,
     look: 0,
     floor: FLOOR as f32,
@@ -104,6 +104,9 @@ const RAIL: Finish = Finish::Ink {
 };
 /// Cornices, bands and the pediment.
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
+/// The cream render of the pilasters at the blocks' corners, as the cream
+/// render under the windows.
+const PILASTER: Finish = Finish::Stucco(0xE6D9BF);
 /// The Resident Activity Center's cream render.
 const PAVILION: Finish = Finish::Stucco(0xE6D9C2);
 /// The roofs' dark red-brown metal.
@@ -120,7 +123,7 @@ const GROUND: f64 = 4.5;
 const FLOOR: f64 = 3.0;
 /// The tops of the brick, the end bays' walls, the wings' walls and the
 /// tower's walls.
-const BASE: f64 = GROUND + FLOOR;
+pub(super) const BASE: f64 = GROUND + FLOOR;
 const ENDS: f64 = GROUND + 6.0 * FLOOR;
 const WINGS: f64 = GROUND + 8.0 * FLOOR;
 const TOWER: f64 = GROUND + 14.0 * FLOOR;
@@ -346,6 +349,13 @@ pub(super) fn village(
     b.extrude(outline, BASE + 0.4, walls - FLOOR, ROSE, ROOF);
     b.extrude(outline, walls - FLOOR, walls, CREAM, ROOF);
     b.extrude(&inset(outline, -0.5), walls, walls + CORNICE, EAVE, EAVE);
+    corners(
+        b,
+        outline,
+        [BASE + 0.4, walls - FLOOR],
+        [1.6, 10.0],
+        PILASTER,
+    );
     let eave = walls + CORNICE;
     for &(middle, size, bearing) in roofs {
         b.roof(
@@ -358,6 +368,32 @@ pub(super) fn village(
         );
     }
     brick_floors(kit, outline, arches, stoops);
+}
+
+/// Cream corners standing a little out of the rose render at the outer
+/// corners of `outline` between walls at least `least` m long, from `from`
+/// to `to` m up, reaching `width` m along each wall: narrow pilasters of
+/// `finish`, or bays wide enough for windows.
+pub(super) fn corners(
+    s: &mut Shapes,
+    outline: &[[f64; 2]],
+    [from, to]: [f64; 2],
+    [width, least]: [f64; 2],
+    finish: Finish,
+) {
+    let p: Vec<DVec2> = outline.iter().map(|&q| DVec2::from(q)).collect();
+    let n = p.len();
+    let area: f64 = (0..n).map(|k| p[k].perp_dot(p[(k + 1) % n])).sum();
+    for k in 0..n {
+        let (a, c, b) = (p[(k + n - 1) % n], p[k], p[(k + 1) % n]);
+        let turn = (c - a).perp_dot(b - c) * area.signum();
+        if turn <= 0.0 || a.distance(c) < least || c.distance(b) < least {
+            continue;
+        }
+        let (back, on) = ((a - c).normalize() * width, (b - c).normalize() * width);
+        let square = [c, c + on, c + on + back, c + back].map(|q| q.to_array());
+        s.extrude(&inset(&square, -0.12), from, to, finish, finish);
+    }
 }
 
 /// The two brick floors on every wall of `outline` long enough for a
