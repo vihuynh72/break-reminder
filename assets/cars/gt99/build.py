@@ -23,6 +23,7 @@ import dash  # noqa: E402
 import front  # noqa: E402
 import lamps  # noqa: E402
 import rims  # noqa: E402
+import seats  # noqa: E402
 import shell  # noqa: E402
 import trim  # noqa: E402
 import views  # noqa: E402
@@ -42,8 +43,9 @@ def build():
     quads, mirror_out, mirror_in = views.build(ref, M)
     parts = front.build(ref, M) + trim.build(ref, M)
     dash_parts, needles, steering, lever = dash.build(M)
+    cabin = seats.build(ref, M)
     common.join("body", [body] + calipers + lamp_parts + exhaust + parts + mirror_out)
-    common.join("interior", mirror_in + dash_parts)
+    common.join("interior", mirror_in + dash_parts + cabin)
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))
     eye.location = layout.EYE
