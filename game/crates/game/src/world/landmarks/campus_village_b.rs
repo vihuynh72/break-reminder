@@ -1,9 +1,9 @@
 //! Campus Village Building B (2005), the tower of San José State
 //! University's student housing on South 10th Street north of East San
-//! Salvador: a U of fifteen floors in salmon render with cream bays and a
+//! Salvador: a U of fifteen floors in dusty rose render with cream bays and a
 //! cream top, opening onto 10th Street; in the middle of its face to the
 //! campus, a cream bay under a clock in a round pediment, and behind it a
-//! red tiled hip roof with a cupola and a spire. Wings of nine floors under
+//! dark red metal hip roof with a cupola and a spire. Wings of nine floors under
 //! red hip roofs run along 10th Street, their ends seven, over two floors
 //! of brick, with deep slots between the bays.
 //!
@@ -15,7 +15,7 @@
 //! from photographs on Wikimedia Commons (category "Campus Village Building
 //! B"), for shape and color only.
 
-use super::kit::{arch, arch_curve, dir, inset, rect, Finish, Kit, Room, Shapes};
+use super::kit::{arch, arch_curve, dir, inset, rect, Finish, Kit, Render, Room, Shapes};
 use super::trim::curtain;
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -32,21 +32,22 @@ pub const CAMPUS_VILLAGE_B: Landmark = Landmark {
     build,
 };
 
-/// Salmon render with a window to each bay, floors 3 m apart over a 4.5 m
-/// ground floor. The real render is a pinker salmon, near 0xD39C8A, which
-/// the facade palette has not got yet.
-const SALMON: Finish = Finish::Windows {
+/// Dusty rose render with a window to each bay, floors 3 m apart over a
+/// 4.5 m ground floor.
+const ROSE: Finish = Finish::Rendered {
     kind: Kind::Apartment,
     look: 82,
     floor: FLOOR as f32,
     ground: GROUND as f32,
+    render: Render::Rose,
 };
 /// Cream render: the top floors, the middle bay and the base of the tower.
-const CREAM: Finish = Finish::Windows {
+const CREAM: Finish = Finish::Rendered {
     kind: Kind::Apartment,
     look: 0,
     floor: FLOOR as f32,
     ground: GROUND as f32,
+    render: Render::Cream,
 };
 /// The wings' two floors of red brick, its courses drawn by the shader;
 /// their windows and doors are drawn.
@@ -103,7 +104,8 @@ const RAIL: Finish = Finish::Ink {
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
 /// The Resident Activity Center's cream render.
 const PAVILION: Finish = Finish::Stucco(0xE6D9C2);
-const TILES: Finish = Finish::Tile(0x9A4230);
+/// The roofs' dark red-brown metal.
+const TILES: Finish = Finish::Paint(0x6E3A36, 0.5, 0.2);
 /// The dark brown eaves of the blocks under their hip roofs.
 const EAVE: Finish = Finish::Paint(0x4D3B31, 0.7, 0.0);
 const ROOF: Finish = Finish::Deck(2);
@@ -159,7 +161,7 @@ fn proud(points: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
     super::kit::inset(&plan(points), -by)
 }
 
-/// The tower: cream to the second floor, salmon to the thirteenth, cream
+/// The tower: cream to the second floor, rose to the thirteenth, cream
 /// above under a cornice; the stair and lift cores standing higher at the
 /// ends of the U, and the cream middle bay with glass slots either side.
 fn tower(kit: &mut Kit) {
@@ -168,7 +170,7 @@ fn tower(kit: &mut Kit) {
     let b = &mut kit.body;
     b.extrude(&outline, 0.0, BASE, CREAM, ROOF);
     b.extrude(&proud(&TOWER_U, 0.15), BASE, BASE + 0.4, TRIM, TRIM);
-    b.extrude(&outline, BASE + 0.4, TOWER - 2.0 * FLOOR, SALMON, ROOF);
+    b.extrude(&outline, BASE + 0.4, TOWER - 2.0 * FLOOR, ROSE, ROOF);
     b.extrude(&outline, TOWER - 2.0 * FLOOR, TOWER, CREAM, ROOF);
     b.extrude(&proud(&TOWER_U, 0.4), TOWER, TOWER + CORNICE, TRIM, TRIM);
     b.extrude(&outline, TOWER + CORNICE, PARAPET, TRIM, ROOF);
@@ -191,7 +193,7 @@ fn tower(kit: &mut Kit) {
         ]);
         b.extrude(&slot, BASE + 0.4, TOWER, GLASS, ROOF);
     }
-    // The middle bay: cream, standing out of the salmon face.
+    // The middle bay: cream, standing out of the rose face.
     let bay = plan(&[[-20.2, -2.9], [-19.0, -2.9], [-19.0, 4.0], [-20.2, 4.0]]);
     b.extrude(&bay, 0.0, TOWER, CREAM, ROOF);
     kit.solid(&bay);
@@ -289,7 +291,8 @@ fn activity_center(kit: &mut Kit) {
 }
 
 /// A wing or an end bay along 10th Street: brick for two floors under a
-/// band, salmon, a cream top floor, a cornice and a red tile hip roof
+/// band, dusty rose render, a cream top floor, a cornice and a dark red
+/// metal hip roof
 /// `rise` m tall.
 fn block(kit: &mut Kit, points: &[[f64; 2]], walls: f64, rise: f64) {
     // The roof covers the block's box, its slots too.
@@ -319,10 +322,10 @@ pub(super) enum Arches {
 }
 
 /// A block of Campus Village, whose buildings A, B and C are dressed
-/// alike: on `outline`, two floors of brick under a band, salmon render, a
+/// alike: on `outline`, two floors of brick under a band, dusty rose render, a
 /// cream top floor under a dark eave whose top is `walls` m up, and over
 /// each of `roofs` (its middle, its [length along its bearing, width] and
-/// its bearing) a red tile hip roof `rise` m tall.
+/// its bearing) a dark red metal hip roof `rise` m tall.
 pub(super) fn village(
     kit: &mut Kit,
     outline: &[[f64; 2]],
@@ -335,7 +338,7 @@ pub(super) fn village(
     let b = &mut kit.body;
     b.extrude(outline, 0.0, BASE, BRICK, ROOF);
     b.extrude(&inset(outline, -0.15), BASE, BASE + 0.4, TRIM, TRIM);
-    b.extrude(outline, BASE + 0.4, walls - FLOOR, SALMON, ROOF);
+    b.extrude(outline, BASE + 0.4, walls - FLOOR, ROSE, ROOF);
     b.extrude(outline, walls - FLOOR, walls, CREAM, ROOF);
     b.extrude(&inset(outline, -0.5), walls, walls + CORNICE, EAVE, EAVE);
     let eave = walls + CORNICE;
