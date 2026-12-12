@@ -30,8 +30,8 @@ pub type GroundMaterial = ExtendedMaterial<StandardMaterial, Ground>;
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Ground {
     /// x and z: the render origin, wrapped to [`PERIOD`]; y: which mesh
-    /// (0 terrain, 1 road, 2 paint); w: 1 to break up tiling with a second
-    /// sample, 0 at Low quality.
+    /// (0 terrain, 1 road, 2 paint); w: 0 at Low quality, where the shader
+    /// draws less (see `ground.wesl`), 1 above.
     #[uniform(100)]
     settings: Vec4,
     #[texture(101, dimension = "2d_array")]
@@ -159,11 +159,11 @@ fn follow(
         return;
     }
     let wrap = |v: f64| v.rem_euclid(PERIOD) as f32;
-    let second = if graphics.0 == Quality::Low { 0.0 } else { 1.0 };
+    let level = if graphics.0 == Quality::Low { 0.0 } else { 1.0 };
     for handle in &grounds.0 {
         if let Some(mut material) = materials.get_mut(handle) {
             let s = &mut material.extension.settings;
-            (s.x, s.z, s.w) = (wrap(origin.0.x), wrap(origin.0.z), second);
+            (s.x, s.z, s.w) = (wrap(origin.0.x), wrap(origin.0.z), level);
         }
     }
 }
