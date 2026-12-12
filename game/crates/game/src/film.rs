@@ -11,7 +11,7 @@
 //! `PITSTOP_KEYS` entries `<from>-<to>:<key>` hold a key from `from` to `to`
 //! seconds after `ready`, counted in fixed steps, so a run drives the same
 //! at any frame rate: `0-4:w,1.5-2.2:a,6-6.1:v`. Keys: the letters, the
-//! digits, space, shift, esc, up, down, left and right. Entries with one time
+//! digits, space, shift, esc, return, up, down, left and right. Entries with one time
 //! are typed after `show` instead (see `place`).
 
 use crate::{camera::View, car::Player, ipc, screen::Offscreen, Args};
@@ -76,6 +76,7 @@ fn key(name: &str) -> Option<KeyCode> {
         "space" => Space,
         "shift" => ShiftLeft,
         "esc" => Escape,
+        "return" => Enter,
         "up" => ArrowUp,
         "down" => ArrowDown,
         "left" => ArrowLeft,
