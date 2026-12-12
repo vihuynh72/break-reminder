@@ -100,6 +100,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 mod kit;
 mod museum_of_art;
+mod old_courthouse;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
@@ -142,6 +143,7 @@ const LANDMARKS: &[Landmark] = &[
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
+    old_courthouse::OLD_COURTHOUSE,
 ];
 
 pub struct Landmark {
