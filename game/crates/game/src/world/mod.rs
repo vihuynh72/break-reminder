@@ -317,6 +317,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
     let (mut road, mut decks) = (Geometry::new(middle), Geometry::new(middle));
     roads::build(&mut road, &mut decks, graph, segments, nodes);
+    landcover::rails(&mut road, tile, corner, graph);
     add(Part::Road, road);
     add(Part::Deck, decks);
     let mut paint = Geometry::new(middle);

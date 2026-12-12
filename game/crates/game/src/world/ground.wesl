@@ -50,11 +50,16 @@ const S_CURB: u32 = 2u;
 const S_WALK: u32 = 3u;
 const S_STRIP: u32 = 4u;
 const S_DECK: u32 = 5u;
+const S_TRACK: u32 = 6u;
 
 // A drive lane's wheels run this far either side of its middle; a vertex
 // further than NO_LANE from any lane's middle has none.
 const WHEEL: f32 = 0.85;
 const NO_LANE: f32 = 50.0;
+// Half the gauge of standard track, and half the width of a street's
+// trackway (landcover.rs), m.
+const GAUGE: f32 = 0.7175;
+const TRACKWAY: f32 = 1.6;
 
 struct Look {
     albedo: vec3<f32>,
@@ -311,6 +316,34 @@ fn deck(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Look {
     return look;
 }
 
+// A track, `x` meters across from its middle and `s` along it, `w` how far
+// each changes across a pixel. In a street its two rails are set flush in
+// a concrete trackway, each with the groove its wheels' flanges run in;
+// elsewhere they lie on concrete ties in ballast. Their polished heads
+// catch the sun.
+fn track(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, street: bool, w: vec2<f32>) -> Look {
+    var look: Look;
+    let rail = abs(abs(x) - GAUGE);
+    if street {
+        look = tex(CONCRETE, p, dx, dy, CONCRETE_M);
+        look.albedo *= 0.62 + 0.25 * noise(p, 4.0, 101u);
+        // Panels cast between the rails and outside them, joined every 6 m.
+        let panel = max(line(abs(abs(x) - (TRACKWAY - 0.03)), 0.03, w.x), line(abs(fract(s / 6.0 + 0.5) - 0.5) * 6.0, 0.02, w.y));
+        look.albedo *= 1.0 - 0.6 * panel;
+        let groove = line(abs(abs(x) - (GAUGE - 0.06)), 0.045, w.x);
+        look.albedo = mix(look.albedo, vec3(0.015), groove);
+        look.n = mix(look.n, vec2(0.0), groove);
+    } else {
+        look = tex(GRAVEL, p, dx, dy, GRAVEL_M);
+        let tie = line(abs(fract(s / 0.6 + 0.5) - 0.5) * 0.6, 0.24, w.y) * (1.0 - smoothstep(1.25, 1.3, abs(x)));
+        look = blend(look, Look(vec3(0.36, 0.35, 0.33) * (0.85 + 0.3 * noise(p, 1.0, 102u)), vec2(0.0), 0.85, 0.0), tie);
+        // Rust and brake dust stain the bed along each rail.
+        look.albedo *= 1.0 - 0.35 * line(rail, 0.3, w.x);
+    }
+    let head = line(rail, 0.07, w.x);
+    return blend(look, Look(vec3(0.6, 0.59, 0.57), vec2(0.0), 0.22, 0.95), head);
+}
+
 // A walk's top, `x` meters out from the curb's face and `s` along it; `w`
 // is how far each of those changes across a pixel.
 fn walk(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, w: vec2<f32>) -> Look {
@@ -516,6 +549,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             walled = true;
         } else if surface == S_WALK {
             look = walk(flat, fdx, fdy, in.uv.x, in.uv.y, age, uvw);
+        } else if surface == S_TRACK {
+            look = track(flat, fdx, fdy, in.uv.x, in.uv.y, flags == 1u, uvw);
         } else if surface == S_DECK {
             walled = abs(N.y) < 0.5;
             if walled {

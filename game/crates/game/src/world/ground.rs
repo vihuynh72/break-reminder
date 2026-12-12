@@ -82,6 +82,9 @@ pub enum Surface {
     Strip = 4,
     /// A bridge deck's sides and underside; uv.y runs along it.
     Deck = 5,
+    /// A track's bed, uv.x running across it from its middle; the flag is 1
+    /// where it is set into a street.
+    Track = 6,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.
