@@ -137,7 +137,9 @@ def lidar(cache, box):
 
 
 def ndvi(cache, box, shape):
-    """The 2022 imagery's vegetation index on the raster's cells."""
+    """The 2022 imagery's vegetation index on the raster's cells, and where
+    it is green rather than blue: blue fabric, such as a café umbrella,
+    shines in the near-infrared as leaves do."""
     lo = mercator(*unlocal(box[0], box[3]))
     hi = mercator(*unlocal(box[2], box[1]))
     size = (int((box[2] - box[0]) / 0.5), int((box[3] - box[1]) / 0.5))
@@ -155,7 +157,7 @@ def ndvi(cache, box, shape):
     i = np.clip(((mx - lo[0]) / (hi[0] - lo[0]) * img.shape[1]).astype(int), 0, img.shape[1] - 1)
     j = np.clip(((hi[1] - my) / (hi[1] - lo[1]) * img.shape[0]).astype(int), 0, img.shape[0] - 1)
     px = img[j[:, None], i[None, :]]
-    return (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1e-6)
+    return (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1e-6), px[..., 2] < px[..., 1] + 12
 
 
 def city_trees(cache, box):
@@ -219,6 +221,13 @@ def ground_and_canopy(x, z, h, cls, box, shape):
     top = np.full(shape, -np.inf)
     np.maximum.at(top, (j[low], i[low]), h[low])
     above = np.clip(np.where(np.isfinite(top), top - ground, 0.0), 0, 60)
+    # Where returns come back from knee height too: leafy all the way
+    # down, as a shrub is and a café umbrella over its pole is not.
+    over = h[low] - ground[j[low], i[low]]
+    knee = (over > 0.25) & (over < 1.2)
+    leafy = np.zeros(shape, bool)
+    leafy[j[low][knee], i[low][knee]] = True
+    above[~ndimage.binary_dilation(leafy)] = 0.0
     return ground, canopy, above, veg
 
 
@@ -272,15 +281,25 @@ def trees(canopy, ground, x, z, h, veg, box):
     which, over = which[order], over[pick][order]
     px, pz = x[pick][order], z[pick][order]
     starts = np.searchsorted(which, np.arange(n + 2))
+    # Each crown's cells, sorted by crown, for how far it spreads.
+    cj, ci = np.nonzero(crowns > 0)
+    order = np.argsort(crowns[cj, ci])
+    cj, ci = cj[order], ci[order]
+    cells = np.searchsorted(crowns[cj, ci], np.arange(n + 2))
     for k in range(n):
         tj, ti = middles[k]
         top = (box[0] + (ti + 0.5) * CELL, box[1] + (tj + 0.5) * CELL)
         span = slice(starts[k + 1], starts[k + 2])
+        own = slice(cells[k + 1], cells[k + 2])
+        out = np.hypot(cj[own] - cz[k], ci[own] - cx[k]) * CELL + CELL / 2
         yield {
             "top": top,
             "middle": (box[0] + (cx[k] + 0.5) * CELL, box[1] + (cz[k] + 0.5) * CELL),
             "height": float(peak[int(round(tj)), int(round(ti))]),
             "crown": 2 * math.sqrt(areas[k] / math.pi),
+            # Across its widest, as crowns are measured: neighbors' crowns
+            # interlock, so each reaches past a circle of its own area.
+            "spread": 2 * float(np.percentile(out, 90)) if len(out) else 0.0,
             "returns": over[span],
             "reach": np.hypot(px[span] - top[0], pz[span] - top[1]),
             "label": k + 1,
@@ -395,7 +414,7 @@ def main():
 
     x, z, h, cls = lidar(cache, box)
     ground, canopy, above, veg = ground_and_canopy(x, z, h, cls, box, shape)
-    green = ndvi(cache, box, shape)
+    green, leafy = ndvi(cache, box, shape)
     built = rasterize([b for b in buildings if len(b) > 2], box, shape)
     recorded = city_trees(cache, box)
     # OpenStreetMap's hedges are drawn from the plan; no mounds over them.
@@ -428,6 +447,8 @@ def main():
             crown = max(crown * 1.25, 7.0)
         elif k == "FanPalm":
             crown = min(max(crown, 3.0), 4.5)
+        elif k in ("Broadleaf", "Conifer"):
+            crown = max(crown, t["spread"])
         # A trunk found from its crown's middle may stand anywhere under
         # the crown; one found at its top is within a meter.
         placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer") else 1.0)
@@ -455,7 +476,7 @@ def main():
     out.write("];\n")
     # Shrubs on a path or in a gate are left out; roses keep to a bush's
     # height.
-    low = [s for s in shrubs(canopy, above, green, keep, box) if paths.place(s[:2], 0.0) is not None]
+    low = [s for s in shrubs(canopy, above, green, keep & leafy, box) if paths.place(s[:2], 0.0) is not None]
     for name, what, keep_roses in (("SHRUBS", "Shrubs and hedges", False), ("ROSES", "Rose bushes", True)):
         out.write(f"\n/// {what} as mounds: [x, z], radius and height in meters.\n")
         out.write(f"pub const {name}: &[[f32; 4]] = &[\n")
