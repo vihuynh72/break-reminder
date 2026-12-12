@@ -111,8 +111,9 @@ const MULLIONS: Finish = Finish::Ink {
     rough: 0.4,
     metal: 0.6,
 };
-/// The dark glass of the transom the hall's name is lettered on.
-const TRANSOM: Finish = Finish::Glass {
+/// The Hall of Champions' dark glass: its front, its doors and the
+/// transom its name is lettered on.
+const HALL_GLASS: Finish = Finish::Glass {
     room: Room::Service,
     tint: 0x1E2428,
     floor: 3.7,
@@ -151,23 +152,23 @@ const LOBBY: Finish = Finish::Glass {
 };
 /// Painted block, smoother and paler than the split-face.
 const PAINTED_BLOCK: Finish = Finish::Panels {
-    rgb: 0xC9BFAE,
+    rgb: 0xBDB09A,
     size: [0.4, 0.2],
     joint: 0.01,
     tone: 0.1,
 };
 /// The athletic building's warmer beige stucco.
-const ADMIN_STUCCO: Finish = Finish::Stucco(0xB9AB94);
+const ADMIN_STUCCO: Finish = Finish::Stucco(0xAC9878);
 const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
 const TURF: Finish = Finish::Paint(0x2F6E45, 0.95, 0.0);
 /// The shed's rust-red steel frame inside, and the black netting of the
-/// cages, fading into the turf it hangs over.
+/// cages, fading into a dark haze where its strands grow too fine to draw.
 const RUST: Finish = Finish::Paint(0x7A3A2A, 0.6, 0.3);
 /// The underside of the roof's pale metal decking.
 const DECKING: Finish = Finish::Paint(0xC4C7C4, 0.5, 0.4);
 const NET: Finish = Finish::Ink {
     rgb: 0x1A1C1C,
-    under: 0x2F6E45,
+    under: 0x2A3330,
     rough: 0.8,
     metal: 0.0,
 };
@@ -614,7 +615,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         f.on([middle, front], out, 0.0, 0.0),
         out,
         0.12,
-        LOBBY,
+        HALL_GLASS,
     );
     glazing(
         s,
@@ -624,7 +625,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         [0.1, 3.7],
         [1.55, 2.5],
     );
-    door(s, f, [middle, front], out, 1.9, LOBBY);
+    door(s, f, [middle, front], out, 1.9, HALL_GLASS);
     // The name in gold on the dark transom over the doors.
     let transom = rect([0.0, 2.82], [2.3, 0.7], 90.0);
     s.upright(
@@ -632,7 +633,7 @@ fn hall_of_champions(kit: &mut Kit, f: Frame, [h0, h1]: [f64; 2], front: f64) {
         f.on([middle, front], out, 0.04, 0.0),
         out,
         0.06,
-        TRANSOM,
+        HALL_GLASS,
     );
     let sign = f.on([middle, front], out, 0.08, 0.0);
     s.weighted_letters(
@@ -945,14 +946,14 @@ fn pitching_facility(kit: &mut Kit) {
     // side, seen from both sides.
     let [n0, n1] = [b0 + 1.2, b1 - 1.2];
     let (length, high) = (n1 - n0, 3.8);
-    let mut mesh: Vec<[[f64; 2]; 2]> = (0..=(length / 0.35) as usize)
+    let mut mesh: Vec<[[f64; 2]; 2]> = (0..=(length / 0.2) as usize)
         .map(|k| {
-            let u = 0.35 * k as f64;
+            let u = 0.2 * k as f64;
             [[u, 0.0], [u, high]]
         })
         .collect();
-    mesh.extend((0..=10).map(|k| {
-        let v = high * f64::from(k) / 10.0;
+    mesh.extend((0..=19).map(|k| {
+        let v = high * f64::from(k) / 19.0;
         [[0.0, v], [length, v]]
     }));
     let back: Vec<[[f64; 2]; 2]> = mesh
@@ -964,8 +965,8 @@ fn pitching_facility(kit: &mut Kit) {
         for side in [-2.4, 2.4] {
             // Seen from +a, u runs toward -b; from -a, toward +b.
             let from = f.on([a + side, n1], f.face(0), 0.0, 0.0);
-            s.strokes(from, f.face(0), &mesh, 0.025, NET);
-            s.strokes(from, f.face(2), &back, 0.025, NET);
+            s.strokes(from, f.face(0), &mesh, 0.015, NET);
+            s.strokes(from, f.face(2), &back, 0.015, NET);
             let [top0, top1] = [n0, n1].map(|bb| f.on([a + side, bb], f.face(0), 0.0, high));
             s.bar(top0, top1, 0.05, STEEL);
         }
