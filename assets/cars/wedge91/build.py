@@ -3,7 +3,8 @@
     blender -b -P assets/cars/wedge91/build.py
 
 The general helpers (materials, meshes, curves, the ambient occlusion bake)
-are coupe90's; see assets/cars/README.md for what the game reads.
+are coupe90's; see assets/cars/README.md for what the game reads. The
+body and wing carry baked ambient occlusion as vertex colors.
 """
 import os
 import sys
@@ -14,9 +15,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "coupe90")]
 sys.dont_write_bytecode = True
 
+import ao  # noqa: E402
 import common  # noqa: E402
+import exterior  # noqa: E402
+import lamps  # noqa: E402
 import layout  # noqa: E402
+import rims  # noqa: E402
 import shell  # noqa: E402
+import views  # noqa: E402
 
 
 def build():
@@ -24,7 +30,14 @@ def build():
     common._mats.clear()
     common._cut = None
     M = layout.materials()
-    body, ref = shell.build(M)
+    body, ref = shell.build(M, exterior.cutters(M))
+    wheels, calipers = rims.build(M)
+    glass, lamp_nodes, lamp_parts = lamps.build(body, ref, M)
+    wing, stop, detail_parts = exterior.build(ref, M)
+    common.join("lights_brake", [lamp_nodes["lights_brake"]] + stop)
+    quads, mirror_out, mirror_in = views.build(M)
+    common.join("body", [body] + calipers + lamp_parts + detail_parts + mirror_out)
+    common.join("interior", mirror_in)
     bpy.data.objects.remove(ref)
     eye = common.link(bpy.data.objects.new("driver_eye", None))
     eye.location = layout.EYE
@@ -45,4 +58,5 @@ def export(path=os.path.join(HERE, "wedge91.glb")):
 
 if __name__ == "__main__":
     build()
+    ao.bake(["body", "wing"], distance=0.3, floor=0.3)
     export()
