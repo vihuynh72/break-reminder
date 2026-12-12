@@ -162,13 +162,13 @@ const ADMIN_STUCCO: Finish = Finish::Stucco(0xAC9878);
 const BLUE_DOOR: Finish = Finish::Paint(0x23548F, 0.5, 0.3);
 const TURF: Finish = Finish::Paint(0x2F6E45, 0.95, 0.0);
 /// The shed's rust-red steel frame inside, and the black netting of the
-/// cages, fading into the turf it hangs over.
+/// cages, fading into a dark haze where its strands grow too fine to draw.
 const RUST: Finish = Finish::Paint(0x7A3A2A, 0.6, 0.3);
 /// The underside of the roof's pale metal decking.
 const DECKING: Finish = Finish::Paint(0xC4C7C4, 0.5, 0.4);
 const NET: Finish = Finish::Ink {
     rgb: 0x1A1C1C,
-    under: 0x2F6E45,
+    under: 0x2A3330,
     rough: 0.8,
     metal: 0.0,
 };
@@ -946,14 +946,14 @@ fn pitching_facility(kit: &mut Kit) {
     // side, seen from both sides.
     let [n0, n1] = [b0 + 1.2, b1 - 1.2];
     let (length, high) = (n1 - n0, 3.8);
-    let mut mesh: Vec<[[f64; 2]; 2]> = (0..=(length / 0.35) as usize)
+    let mut mesh: Vec<[[f64; 2]; 2]> = (0..=(length / 0.2) as usize)
         .map(|k| {
-            let u = 0.35 * k as f64;
+            let u = 0.2 * k as f64;
             [[u, 0.0], [u, high]]
         })
         .collect();
-    mesh.extend((0..=10).map(|k| {
-        let v = high * f64::from(k) / 10.0;
+    mesh.extend((0..=19).map(|k| {
+        let v = high * f64::from(k) / 19.0;
         [[0.0, v], [length, v]]
     }));
     let back: Vec<[[f64; 2]; 2]> = mesh
@@ -965,8 +965,8 @@ fn pitching_facility(kit: &mut Kit) {
         for side in [-2.4, 2.4] {
             // Seen from +a, u runs toward -b; from -a, toward +b.
             let from = f.on([a + side, n1], f.face(0), 0.0, 0.0);
-            s.strokes(from, f.face(0), &mesh, 0.025, NET);
-            s.strokes(from, f.face(2), &back, 0.025, NET);
+            s.strokes(from, f.face(0), &mesh, 0.015, NET);
+            s.strokes(from, f.face(2), &back, 0.015, NET);
             let [top0, top1] = [n0, n1].map(|bb| f.on([a + side, bb], f.face(0), 0.0, high));
             s.bar(top0, top1, 0.05, STEEL);
         }
