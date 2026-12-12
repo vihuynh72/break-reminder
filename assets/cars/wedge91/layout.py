@@ -23,14 +23,15 @@ HEAD_ROOM = (Vector((-0.34, -0.25, 1.0)), Vector((0.12, 0.10, 0.04)))
 
 def materials():
     """Every material the car uses, by short name."""
-    return dict(
+    M = dict(
         paint=mat("paint", "#b00c0c", rough=0.3, coat=0.3),
-        canopy=mat("canopy_black", "#060607", rough=0.12, coat=0.5),
+        canopy=mat("canopy_black", "#060607", rough=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
         glass=mat("glass", "#0d1418", rough=0.03, alpha=0.32),
         rubber=mat("rubber", "#141414", rough=0.85),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
+        tip=mat("exhaust_tip", "#6b6d70", metallic=1.0, rough=0.3),
         alloy=mat("alloy", "#c4c7cb", metallic=1.0, rough=0.25),
         brake=mat("brake_disc", "#5d5f62", metallic=1.0, rough=0.45),
         caliper=mat("caliper", "#2a2b2d", metallic=0.5, rough=0.45),
@@ -38,7 +39,7 @@ def materials():
         tail=mat("lamp_tail", "#4a0508", rough=0.1),
         brake_lamp=mat("lamp_brake", "#5a0609", rough=0.1),
         turn=mat("lamp_turn", "#9a4a0c", rough=0.1),
-        reverse=mat("lamp_reverse", "#3a3536", rough=0.1),
+        reverse=mat("lamp_reverse", "#5a5456", rough=0.25),
         smoke=mat("lamp_smoke", "#24080a", rough=0.08),
         housing=mat("lamp_housing", "#2a2c2f", metallic=0.8, rough=0.3),
         mirror=mat("mirror_glass", "#c8ccd0", metallic=1.0, rough=0.02),
@@ -54,3 +55,8 @@ def materials():
         needle=mat("needle", "#ff4a10", rough=0.4, emit=("#ff4a10", 0.6)),
         metal=mat("metal", "#8a8c8f", metallic=1.0, rough=0.35),
     )
+    # A black that reflects as much as a plain dielectric shows the city's fill light as
+    # a pale veil; the paint gets the same cure in the game (paint.rs). The glTF export
+    # carries this as KHR_materials_specular, which the game reads as reflectance.
+    M["canopy"].node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.08
+    return M

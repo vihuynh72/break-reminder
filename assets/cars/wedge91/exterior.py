@@ -10,6 +10,8 @@ from mirrors import arm
 from rims import rounded
 
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+# Shut lines: width and lift off the paint, enough that they stay unbroken from the chase view.
+LINE, SHUT = 0.0045, 0.001
 
 
 def cutters(M):
@@ -50,7 +52,7 @@ def wing(M):
     return w, stop
 
 
-def ribbon(pts, normals, depth=0.015, w=0.0035):
+def ribbon(pts, normals, depth=0.015, w=0.0045):
     """Thin closed band along a polyline, across it in the plane normal to each point's normal,
     extruded +-depth along the normals."""
     pts, normals = [Vector(p) for p in pts], [Vector(n).normalized() for n in normals]
@@ -102,12 +104,12 @@ def ring(outline_out, outline_in, origin, u, v, n, depth, name="ring"):
     return closed_mesh(name, verts, faces, [])
 
 
-def outline_cut(ref, w, h, r, frame, M, name, lw=0.0035):
+def outline_cut(ref, w, h, r, frame, M, name, lw=0.0045):
     """A shut line round a rounded rectangle on the body; frame is (point, normal, u, v)."""
     p, n, u, v = frame
     c = ring(rounded_rect(w + lw, h + lw, r + lw / 2, 5), rounded_rect(w - lw, h - lw, r - lw / 2, 5), p, u, v, n,
              0.06)
-    return patch(ref, c, name, M["trim"], 0.0006)
+    return patch(ref, c, name, M["trim"], SHUT)
 
 
 def shut_lines(ref, M):
@@ -120,20 +122,19 @@ def shut_lines(ref, M):
     hits = [down(ref, x, y) for x, y in plan]
     front_lid = ribbon([h[0] for h in hits], [h[1] for h in hits])
     right = [
-        slab((1.0, 0.875, 0.23), (1.0, 0.835, 0.79), X, 0.22),     # door front
-        slab((1.0, -0.525, 0.23), (1.0, -0.545, 0.89), X, 0.22),   # door rear
-        slab((0.9, -0.525, 0.235), (0.9, 0.875, 0.235), X),         # door bottom
-        slab((0.64, -0.82, 1.0), (0.64, -2.2, 0.9), Z, 0.3),       # engine lid side
+        slab((1.0, 0.875, 0.23), (1.0, 0.835, 0.79), X, 0.22, LINE),    # door front
+        slab((1.0, -0.525, 0.23), (1.0, -0.545, 0.89), X, 0.22, LINE),  # door rear
+        slab((0.9, -0.525, 0.235), (0.9, 0.875, 0.235), X, 0.35, LINE),  # door bottom
+        slab((0.64, -0.82, 1.0), (0.64, -2.2, 0.9), Z, 0.3, LINE),      # engine lid side
     ]
     across = [
         front_lid,
-        slab((-0.64, -1.72, 0.95), (0.64, -1.72, 0.95), Z, 0.3),     # engine lid / boot lid
-        slab((-0.50, 2.3, 0.455), (0.50, 2.3, 0.455), Y, 0.5),      # bumper top, front
-        slab((-0.86, -2.6, 0.648), (0.86, -2.6, 0.648), Y, 0.5),    # bumper top, rear
+        slab((-0.50, 2.3, 0.455), (0.50, 2.3, 0.455), Y, 0.5, LINE),    # bumper top, front
+        slab((-0.86, -2.6, 0.648), (0.86, -2.6, 0.648), Y, 0.5, LINE),  # bumper top, rear
     ]
     out = []
     for i, c in enumerate(right + across):
-        p = patch(ref, c, f"shut_{i}", M["trim"], 0.0006)
+        p = patch(ref, c, f"shut_{i}", M["trim"], SHUT)
         out.append(p)
         if i < len(right):
             out.append(mirror_x(p, p.name + "_l"))
@@ -171,7 +172,7 @@ def slats(M):
 def exhaust(M):
     """Oval tips under the rear valance."""
     prof = [(0.034, -2.10), (0.034, -2.215), (0.037, -2.228), (0.042, -2.224), (0.043, -2.20), (0.043, -2.08)]
-    tip = lathe("exhaust", prof, 28, [M["chrome"]], axis="Y")
+    tip = lathe("exhaust", prof, 28, [M["tip"]], axis="Y")
     inner = lathe("exhaust_in", [(0.0, -2.14), (0.034, -2.14)], 28, [M["trim"]], axis="Y")
     for o in (tip, inner):
         o.data.transform(Matrix.Translation((0.60, 0, 0.215)) @ Matrix.Scale(0.62, 4, Z))
