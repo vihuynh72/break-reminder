@@ -947,6 +947,23 @@ impl Shapes {
         );
     }
 
+    /// A flat convex shape lying on a wall: `outline` of `[u, v]` about
+    /// `at` [x, y, z] as [`Shapes::upright`] takes it, seen from `facing`
+    /// only, a triangle per corner past two: glass and frames set flat on
+    /// a wall. Its uv is the wall's, so glass shows its rooms floor by floor.
+    pub fn pane(&mut self, outline: &[[f64; 2]], at: [f64; 3], facing: f64, finish: Finish) {
+        let (right, base) = (dir(facing - 90.0), self.world(at));
+        let mut points: Vec<DVec3> = outline
+            .iter()
+            .map(|&[u, v]| base + DVec3::new(right.x * u, v, right.y * u))
+            .collect();
+        if normal(&points).xz().dot(dir(facing)) < 0.0 {
+            points.reverse();
+        }
+        let top = at[1] + outline.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+        self.face(&points, finish.tag(top));
+    }
+
     /// A pair of glass doors `size` = [width, height] m standing on `at`
     /// [x, y, z], the middle of their sill, in a wall facing `facing`: a
     /// frame round them and down their middle in `frame`, leaves of

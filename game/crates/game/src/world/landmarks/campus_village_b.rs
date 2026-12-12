@@ -15,7 +15,8 @@
 //! from photographs on Wikimedia Commons (category "Campus Village Building
 //! B"), for shape and color only.
 
-use super::kit::{arch, dir, inset, rect, Finish, Kit, Room, Shapes};
+use super::kit::{arch, arch_curve, dir, inset, rect, Finish, Kit, Room, Shapes};
+use super::trim::curtain;
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 use bevy::math::DVec2;
@@ -47,8 +48,9 @@ const CREAM: Finish = Finish::Windows {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The wings' two floors of brick; their windows and doors are drawn.
-const BRICK: Finish = Finish::Wall(Kind::Office, 24);
+/// The wings' two floors of red brick, its courses drawn by the shader;
+/// their windows and doors are drawn.
+const BRICK: Finish = Finish::Brick(0x7A4842);
 /// The brick floors' windows about this far apart, and the length of wall
 /// that has a door in its middle.
 const BAY: f64 = 4.5;
@@ -74,10 +76,29 @@ const LOBBY: Finish = Finish::Glass {
     floor: FLOOR as f32,
     ground: GROUND as f32,
 };
-/// The brick floors' dark green window and door frames, and the shadow
-/// their reveals cast on the glass.
+/// The glazed stairs' glass, onto their flights.
+const STAIR: Finish = Finish::Glass {
+    room: Room::Stair,
+    tint: 0x3E4A52,
+    floor: FLOOR as f32,
+    ground: GROUND as f32,
+};
+/// The brick floors' dark green window and door frames, and their glazing
+/// bars over the glass.
 const FRAME: Finish = Finish::Paint(0x2E4A40, 0.5, 0.2);
-const REVEAL: Finish = Finish::Paint(0x24211F, 0.9, 0.0);
+const BARS: Finish = Finish::Ink {
+    rgb: 0x2E4A40,
+    under: 0x3E4A52,
+    rough: 0.5,
+    metal: 0.2,
+};
+/// The balconies' dark railings, over the glass behind them.
+const RAIL: Finish = Finish::Ink {
+    rgb: 0x1F2624,
+    under: 0x3E4A52,
+    rough: 0.5,
+    metal: 0.4,
+};
 /// Cornices, bands and the pediment.
 const TRIM: Finish = Finish::Paint(0xE8DCC6, 0.8, 0.0);
 const TILES: Finish = Finish::Tile(0x9A4230);
@@ -197,7 +218,22 @@ fn block(kit: &mut Kit, points: &[[f64; 2]], walls: f64, rise: f64) {
         });
     let middle = at((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
     let size = [hi[1] - lo[1], hi[0] - lo[0]];
-    village(kit, &plan(points), walls, &[(middle, size, ALONG)], rise);
+    village(
+        kit,
+        &plan(points),
+        walls,
+        &[(middle, size, ALONG)],
+        rise,
+        Arches::Second,
+    );
+}
+
+/// Which brick floor of a block has round-headed windows: the ground
+/// floor, as on Building A, or the second, as on B and C.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Arches {
+    Ground,
+    Second,
 }
 
 /// A block of Campus Village, whose buildings A, B and C are dressed
@@ -211,6 +247,7 @@ pub(super) fn village(
     walls: f64,
     roofs: &[([f64; 2], [f64; 2], f64)],
     rise: f64,
+    arches: Arches,
 ) {
     kit.solid(outline);
     let b = &mut kit.body;
@@ -230,14 +267,15 @@ pub(super) fn village(
             [TILES, EAVE],
         );
     }
-    brick_floors(kit, outline);
+    brick_floors(kit, outline, arches);
 }
 
-/// The windows of the two brick floors, about [`BAY`] m apart along every
-/// wall of `outline` long enough for one; in the middle of each wall over
-/// [`ENTRY`] m long a pair of glass doors in a dark green frame instead, in
-/// a cream surround under a canopy.
-fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
+/// The two brick floors on every wall of `outline` long enough for a
+/// window: a cream water table and a cream course at the second floor
+/// along the brick, windows about [`BAY`] m apart, round-headed on the
+/// floor `arches` names; in the middle of each wall over [`ENTRY`] m long
+/// an entrance instead.
+fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]], arches: Arches) {
     let ring: Vec<DVec2> = outline.iter().map(|&p| DVec2::from(p)).collect();
     let n = ring.len();
     for k in 0..n {
@@ -254,63 +292,159 @@ fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]]) {
             out = -out;
         }
         let facing = super::kit::bearing([0.0, 0.0], out.to_array());
+        // The courses, seen from in front: u runs to the right.
+        let right = super::kit::dir(facing - 90.0);
+        let (ua, ub) = ((a - b).dot(right) / 2.0, (b - a).dot(right) / 2.0);
+        let middle = (a + b) / 2.0 + out * 0.03;
+        let courses = [[[ua, 0.55], [ub, 0.55]], [[ua, GROUND], [ub, GROUND]]];
+        kit.fine
+            .strokes([middle.x, 0.0, middle.y], facing, &courses, 0.22, TRIM);
         let door = (length > ENTRY).then_some((count / 2.0).floor() as i32);
         for j in 0..=count as i32 {
             let s = 1.5 + (length - 3.0) * f64::from(j) / count;
             let at = |ahead: f64| (a + along * s + out * ahead).to_array();
+            let second = arches == Arches::Second;
+            // The second floor's windows: a round head springs lower.
+            let upper = [GROUND + 0.7, GROUND + if second { 2.0 } else { 2.6 }];
+            window(&mut kit.fine, at(0.0), facing, upper, second);
             if Some(j) == door {
-                let f = &mut kit.fine;
-                f.extrude(&rect(at(0.1), [0.3, 3.6], facing), 0.0, 3.7, TRIM, TRIM);
-                let [x, z] = at(0.32);
-                f.doors([x, 0.0, z], facing, [2.0, 2.8], [FRAME, LOBBY]);
-                f.extrude(&rect(at(1.0), [1.8, 3.9], facing), 3.8, 4.05, TRIM, TRIM);
-                continue;
+                entrance(&mut kit.fine, at(0.0), facing);
+            } else if second {
+                window(&mut kit.fine, at(0.0), facing, [0.8, 3.4], false);
+            } else {
+                window(&mut kit.fine, at(0.0), facing, [0.75, 2.75], true);
             }
-            window(&mut kit.fine, at(0.0), facing, [0.8, 3.4], true);
-            window(
-                &mut kit.fine,
-                at(0.0),
-                facing,
-                [GROUND + 0.8, GROUND + 2.4],
-                false,
-            );
         }
     }
 }
 
-/// A window 1.5 m wide from `sill` to `head` m up, in the wall at `on`
-/// facing `facing`, all flat on the brick: its glass, a dark green frame
-/// parted down the middle, a cream sill, and with `reveal` the shadow the
-/// reveal casts along its head and one side. Flat strokes rather than
-/// solids, as the village has some 200 of them a building.
-fn window(s: &mut Shapes, [x, z]: [f64; 2], facing: f64, [sill, head]: [f64; 2], reveal: bool) {
+/// An entrance in the brick at `on` facing `facing`: glass doors in a dark
+/// green frame under a glazed transom, in a cream surround under a canopy.
+fn entrance(s: &mut Shapes, on: [f64; 2], facing: f64) {
+    let out = dir(facing);
+    let at = |ahead: f64| (DVec2::from(on) + out * ahead).to_array();
+    s.extrude(&rect(at(0.1), [0.3, 3.4], facing), 0.0, 3.6, TRIM, TRIM);
+    let [x, z] = at(0.26);
+    s.doors([x, 0.0, z], facing, [2.0, 2.6], [FRAME, LOBBY]);
+    let transom = rect([0.0, 3.05], [2.2, 0.7], 90.0);
+    s.pane(&transom, [x, 0.0, z], facing, FRAME);
+    let [x, z] = at(0.27);
+    s.pane(
+        &rect([0.0, 3.05], [2.0, 0.5], 90.0),
+        [x, 0.0, z],
+        facing,
+        LOBBY,
+    );
+    s.extrude(&rect(at(0.9), [1.6, 3.8], facing), 3.7, 3.95, TRIM, TRIM);
+}
+
+/// A window 1.5 m wide from `sill` to `head` m up in the wall at `on`
+/// facing `facing`, flat on the brick: a dark green frame, the glass inside
+/// it, a bar down the middle and one across, and a cream sill; with
+/// `arched`, a round head springing from `head`, the bar across there.
+/// Flat panes rather than solids, as the village has some 200 of them a
+/// building.
+fn window(s: &mut Shapes, [x, z]: [f64; 2], facing: f64, [sill, head]: [f64; 2], arched: bool) {
     let (half, out) = (0.75, dir(facing));
     let place = |d: f64| [x + out.x * d, 0.0, z + out.y * d];
-    // The glass as one stroke as wide as the window, up its middle.
-    let glass = [[[0.0, sill + half], [0.0, head - half]]];
-    s.strokes(place(0.01), facing, &glass, 2.0 * half, PANE);
-    if reveal {
-        let shadow = [
-            [[-half, head - 0.08], [half, head - 0.08]],
-            [[-half + 0.08, sill], [-half + 0.08, head]],
-        ];
-        s.strokes(place(0.015), facing, &shadow, 0.14, REVEAL);
-    }
-    let frame = [
-        [[-half, sill], [half, sill]],
-        [[half, sill], [half, head]],
-        [[half, head], [-half, head]],
-        [[-half, head], [-half, sill]],
-        [[0.0, sill], [0.0, head]],
-    ];
-    s.strokes(place(0.02), facing, &frame, 0.07, FRAME);
-    s.strokes(
-        place(0.025),
+    let shape = |half: f64, sill: f64| {
+        if arched {
+            let mut o = vec![[half, sill]];
+            o.extend(arch_curve(2.0 * half, [head, half], 5).into_iter().rev());
+            o.push([-half, sill]);
+            o
+        } else {
+            rect([0.0, (sill + head) / 2.0], [2.0 * half, head - sill], 90.0)
+        }
+    };
+    let f = 0.07;
+    let frame = if arched {
+        shape(half + f, sill - f)
+    } else {
+        rect(
+            [0.0, (sill + head) / 2.0],
+            [2.0 * half + 2.0 * f, head - sill + 2.0 * f],
+            90.0,
+        )
+    };
+    s.pane(&frame, place(0.01), facing, FRAME);
+    s.pane(&shape(half, sill), place(0.02), facing, PANE);
+    let cross = if arched {
+        head
+    } else {
+        sill + 0.65 * (head - sill)
+    };
+    let bars = [[[0.0, sill], [0.0, cross]], [[-half, cross], [half, cross]]];
+    s.strokes(place(0.03), facing, &bars, 0.06, BARS);
+    let ledge = [[
+        [-half - 0.12, sill - f - 0.05],
+        [half + 0.12, sill - f - 0.05],
+    ]];
+    s.strokes(place(0.035), facing, &ledge, 0.12, TRIM);
+}
+
+/// A glazed stair `width` m wide standing a little out of the wall at `on`
+/// that faces `facing`, from the ground to `top`: glass onto its flights
+/// in a dark green grid.
+pub(super) fn stair_slot(kit: &mut Kit, on: [f64; 2], facing: f64, width: f64, top: f64) {
+    let (out, right) = (dir(facing), dir(facing - 90.0));
+    let front = DVec2::from(on) + out * 0.3;
+    let middle = DVec2::from(on) + out * 0.1;
+    let glass = rect(middle.to_array(), [0.4, width], facing);
+    kit.body.extrude(&glass, 0.0, top, STAIR, ROOF);
+    kit.solid(&glass);
+    let ends = [front - right * width / 2.0, front + right * width / 2.0].map(|p| p.to_array());
+    curtain(
+        &mut kit.fine,
+        ends,
         facing,
-        &[[[-half - 0.1, sill - 0.05], [half + 0.1, sill - 0.05]]],
-        0.1,
+        [0.0, top, top],
+        [1.3, 1.5, 0.09],
+        BARS,
+    );
+}
+
+/// A balcony on the floor `floor` m up in the wall at `on` facing
+/// `facing`: a glazed door behind it, a cream slab standing out half a
+/// meter and a dark railing of pickets round it.
+pub(super) fn balcony(s: &mut Shapes, on: [f64; 2], facing: f64, floor: f64) {
+    let out = dir(facing);
+    let at = |ahead: f64, y: f64| {
+        let p = DVec2::from(on) + out * ahead;
+        [p.x, y, p.y]
+    };
+    let door = rect([0.0, floor + 1.2], [1.4, 2.3], 90.0);
+    s.pane(&door, at(0.01, 0.0), facing, FRAME);
+    s.pane(
+        &rect([0.0, floor + 1.22], [1.26, 2.16], 90.0),
+        at(0.02, 0.0),
+        facing,
+        PANE,
+    );
+    let [x, _, z] = at(0.27, 0.0);
+    s.extrude(
+        &rect([x, z], [0.52, 1.9], facing),
+        floor - 0.22,
+        floor,
+        TRIM,
         TRIM,
     );
+    let (half, deep) = (0.88, 0.5);
+    let mut front = vec![[[-half, 1.05], [half, 1.05]], [[-half, 0.12], [half, 0.12]]];
+    front.extend((0..=16).map(|k| {
+        let u = -half + 0.04 + (2.0 * half - 0.08) * f64::from(k) / 16.0;
+        [[u, 0.12], [u, 1.05]]
+    }));
+    s.strokes(at(deep, floor), facing, &front, 0.035, RAIL);
+    for side in [1.0, -1.0] {
+        let p = DVec2::from(on) + dir(facing + 90.0) * half * side;
+        let lines: Vec<[[f64; 2]; 2]> = [[[0.0, 1.05], [deep, 1.05]], [[0.0, 0.12], [deep, 0.12]]]
+            .into_iter()
+            .chain([0.15, 0.3, 0.45].map(|t| [[t, 0.12], [t, 1.05]]))
+            .map(|l| l.map(|[u, v]| [u * side, v]))
+            .collect();
+        s.strokes([p.x, floor, p.y], facing + 90.0 * side, &lines, 0.035, RAIL);
+    }
 }
 
 /// The crown of the middle bay: a round pediment with the clock facing the
