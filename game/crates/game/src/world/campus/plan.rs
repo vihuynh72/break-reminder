@@ -29,6 +29,14 @@ pub enum Cover {
     Field,
     /// A sand court, as for beach volleyball.
     Sand,
+    /// Courts and pitches whose lines are painted.
+    Tennis,
+    Basketball,
+    Soccer,
+    /// American football.
+    Football,
+    /// A car park on the ground.
+    Lot,
     Pool,
     /// The basin of a fountain.
     Fountain,

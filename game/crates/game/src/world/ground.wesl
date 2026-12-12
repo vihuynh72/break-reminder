@@ -555,6 +555,71 @@ const C_BED: u32 = 5u;
 const C_COURT: u32 = 6u;
 const C_WATER: u32 = 7u;
 const C_SAND: u32 = 9u;
+const C_TENNIS: u32 = 10u;
+const C_BASKETBALL: u32 = 11u;
+const C_SOCCER: u32 = 12u;
+const C_FOOTBALL: u32 = 13u;
+const C_LOT: u32 = 14u;
+
+// How much of a pixel a line `width` wide along x at y = `at` covers, from
+// x = `lo` to `hi`; and the same across, along y at x = `at`.
+fn along_x(q: vec2<f32>, at: f32, lo: f32, hi: f32, width: f32, w: vec2<f32>) -> f32 {
+    return line(abs(q.y - at), width, w.y) * step(lo, q.x) * step(q.x, hi);
+}
+fn along_y(q: vec2<f32>, at: f32, lo: f32, hi: f32, width: f32, w: vec2<f32>) -> f32 {
+    return line(abs(q.x - at), width, w.x) * step(lo, q.y) * step(q.y, hi);
+}
+
+// A rectangle's outline `half` either way of the middle; and a circle's.
+fn boxed(q: vec2<f32>, half: vec2<f32>, width: f32, w: vec2<f32>) -> f32 {
+    let a = abs(q);
+    return max(along_x(a, half.y, 0.0, half.x, width, w), along_y(a, half.x, 0.0, half.y, width, w));
+}
+fn ring(q: vec2<f32>, middle: vec2<f32>, r: f32, width: f32, w: vec2<f32>) -> f32 {
+    return line(abs(length(q - middle) - r), width, length(w));
+}
+
+// The white lines of a court or pitch `size` either way of its middle,
+// `q` from its middle along its length: the rules' measures, a pitch's
+// lines a meter in from its edges, each fitted inside where it is small.
+fn markings(kind: u32, q: vec2<f32>, size: vec2<f32>, w: vec2<f32>) -> f32 {
+    let a = abs(q);
+    if kind == C_TENNIS {
+        // Doubles and singles sidelines, baselines, service lines and the
+        // center service line.
+        return max(max(boxed(q, vec2(11.885, 5.485), 0.05, w), along_x(a, 4.115, 0.0, 11.885, 0.05, w)),
+            max(along_y(a, 6.4, 0.0, 4.115, 0.05, w), along_x(a, 0.0, 0.0, 6.4, 0.05, w)));
+    }
+    if kind == C_BASKETBALL {
+        let h = min(vec2(14.325, 7.62), size - 0.3);
+        let basket = vec2(h.x - 1.575, 0.0);
+        let free = h.x - 5.79;
+        let three = ring(a, basket, 6.75, 0.05, w) * step(a.x, basket.x);
+        return max(max(max(boxed(q, h, 0.05, w), along_y(a, 0.0, 0.0, h.y, 0.05, w)), max(ring(q, vec2(0.0), 1.83, 0.05, w), three)),
+            max(max(along_y(a, free, 0.0, 2.44, 0.05, w), along_x(a, 2.44, free, h.x, 0.05, w)), ring(a, vec2(free, 0.0), 1.83, 0.05, w)));
+    }
+    if kind == C_SOCCER {
+        let h = size - 1.0;
+        let arc = ring(a, vec2(h.x - 11.0, 0.0), 9.15, 0.12, w) * step(a.x, h.x - 16.5);
+        return max(max(max(boxed(q, h, 0.12, w), along_y(a, 0.0, 0.0, h.y, 0.12, w)), max(ring(q, vec2(0.0), 9.15, 0.12, w), arc)),
+            max(max(along_y(a, h.x - 16.5, 0.0, 20.16, 0.12, w), along_x(a, 20.16, h.x - 16.5, h.x, 0.12, w)),
+                max(along_y(a, h.x - 5.5, 0.0, 9.16, 0.12, w), along_x(a, 9.16, h.x - 5.5, h.x, 0.12, w))));
+    }
+    // American football: sidelines and end lines, the goal lines, and a
+    // yard line every five yards between them.
+    let h = min(vec2(54.86, 24.38), size - 0.5);
+    let goal = min(45.72, h.x);
+    let yards = line(off_grid(q.x, 4.572), 0.1, w.x) * step(a.x, goal) * step(a.y, h.y);
+    return max(max(boxed(q, h, 0.1, w), along_y(a, goal, 0.0, h.y, 0.1, w)), yards);
+}
+
+// `look` with white paint over `paint` of it, a little worn.
+fn painted(look: Look, paint: f32) -> Look {
+    var out = look;
+    out.albedo = mix(out.albedo, vec3(0.75, 0.75, 0.72), paint * 0.9);
+    out.rough = mix(out.rough, 0.6, paint);
+    return out;
+}
 // The photographed brick floor's bond: 13 bricks along a tile in each of
 // 18 courses across it, every other course set half a brick along. Its
 // first course's joint lies this far across the tile, and that course's
@@ -618,12 +683,16 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         }
         return look;
     }
-    if kind == C_ASPHALT {
+    if kind == C_ASPHALT || kind == C_LOT {
         var a = tex(ASPHALT, p, dx, dy, ASPHALT_M);
         a.albedo = aged(a.albedo, 0.65) * (0.85 + 0.3 * noise(p, 12.0, 146u));
+        if kind == C_LOT && detail(pix * 0.25) > 0.0 {
+            // Its rows of stalls run along the side q is measured from.
+            a = stalls(a, p, vec2(q.x, abs(q.y)), w);
+        }
         return cracks(a, p, 0.6, pix);
     }
-    if kind == C_LAWN {
+    if kind == C_LAWN || kind == C_SOCCER || kind == C_FOOTBALL {
         var g = tex(GRASS, p, dx, dy, GRASS_M);
         // A watered, kept lawn: greener than the streets' grass, thicker
         // and thinner patches, and the mower's stripes, light and dark as
@@ -631,7 +700,20 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         g.albedo *= vec3(0.78, 1.0, 0.62) * (0.8 + 0.35 * noise(p, 9.0, 147u) * (0.7 + 0.3 * noise(p, 2.5, 148u)));
         let stripe = smoothstep(-0.4, 0.4, sin(q.y * 2.094));
         g.albedo *= 1.0 + 0.12 * (stripe - 0.5) * (1.0 - smoothstep(0.4, 1.2, max(w.x, w.y)));
+        if kind != C_LAWN {
+            return painted(g, markings(kind, q, size, w));
+        }
         return g;
+    }
+    if kind == C_TENNIS || kind == C_BASKETBALL {
+        var c = tex(ASPHALT, p, dx, dy, ASPHALT_M);
+        // Acrylic: blue in the court, green round it.
+        let court = select(vec2(14.4, 7.7), vec2(11.9, 5.5), kind == C_TENNIS);
+        let inside = step(abs(q.x), court.x) * step(abs(q.y), court.y);
+        let color = mix(vec3(0.13, 0.3, 0.18), vec3(0.12, 0.25, 0.36), inside);
+        c.albedo = color * (0.8 + 0.4 * luma(c.albedo) / 0.1) * (0.92 + 0.16 * noise(p, 6.0, 150u));
+        c.rough = 0.7;
+        return painted(c, markings(kind, q, size, w));
     }
     if kind == C_BED {
         var s = tex(SOIL, p, dx, dy, SOIL_M);
