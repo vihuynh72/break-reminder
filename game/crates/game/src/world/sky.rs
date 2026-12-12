@@ -1,6 +1,6 @@
 //! Afternoon light: a low, warm sun from the south-west with soft shadows, a
 //! physical sky that also lights the shade, sunlight thrown back from the
-//! ground, ambient occlusion, a little bloom, filmic tone mapping, an
+//! ground, ambient occlusion and contact shadows, a little bloom, filmic tone mapping, an
 //! exposure that follows the eye between shade and sun, and haze the color
 //! of the horizon that thickens with distance over plain ground. The
 //! quality level decides which of the costly parts are drawn.
@@ -21,7 +21,8 @@ use bevy::{
     },
     math::{vec2, DVec3},
     pbr::{
-        AtmosphereSettings, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+        AtmosphereSettings, ContactShadows, ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionQualityLevel,
     },
     post_process::{
         auto_exposure::{AutoExposure, AutoExposureCompensationCurve},
@@ -87,6 +88,8 @@ pub fn setup(
             // Unfiltered sunlight: the atmosphere dims and warms it.
             illuminance: lux::RAW_SUNLIGHT,
             shadow_maps_enabled: true,
+            // Where the camera traces them (Medium and High).
+            contact_shadows_enabled: true,
             ..default()
         },
         // Yaw 0 faces north (−Z) and turns toward the west; the light
@@ -325,6 +328,7 @@ pub fn apply(
                 camera.remove::<(
                     Bloom,
                     ScreenSpaceAmbientOcclusion,
+                    ContactShadows,
                     DepthPrepass,
                     NormalPrepass,
                 )>();
@@ -345,6 +349,13 @@ pub fn apply(
                 },
                 radius: 1.2,
                 ..default()
+            },
+            // The thin dark line where a car, a pole or a curb meets the
+            // ground, finer than the shadow map can draw.
+            ContactShadows {
+                linear_steps: 12,
+                thickness: 0.15,
+                length: 0.5,
             },
         ));
     }

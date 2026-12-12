@@ -7,12 +7,10 @@
 //! them share a few meshes and materials, so Bevy draws each kind as one
 //! instanced batch.
 
-use super::landcover;
 use super::roads::hash;
-use super::{Geometry, Palette, Roads};
+use super::{Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
-    light::NotShadowCaster,
     math::{DVec2, DVec3},
     mesh::VertexAttributeValues,
     prelude::*,
@@ -138,21 +136,16 @@ impl Plant {
     }
 }
 
-/// Trees, poles as (base, height), and the tracks, relative to the tile
-/// corner.
+/// Trees, and poles as (base, height), relative to the tile corner.
 pub struct Props {
     corner: DVec3,
     trees: Vec<Plant>,
     poles: Vec<(Vec3, f32)>,
-    rails: Option<Mesh>,
 }
 
 impl Props {
     pub fn new(tile: &Tile, corner: DVec3) -> Self {
-        let mut rails = Geometry::new(corner);
-        landcover::rails(&mut rails, tile, corner);
         Self {
-            rails: rails.into_mesh(),
             corner,
             trees: tile.trees.iter().map(|t| Plant::new(t, corner)).collect(),
             poles: tile
@@ -178,16 +171,6 @@ impl Props {
 
     fn place(self, world: &mut World, root: Entity, palette: &Shared) {
         let kit = Kit::get(world);
-        if let Some(rails) = self.rails {
-            let mesh = world.resource_mut::<Assets<Mesh>>().add(rails);
-            world.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(kit.painted.clone()),
-                Transform::default(),
-                NotShadowCaster,
-                ChildOf(root),
-            ));
-        }
         let arms: Vec<f32> = self
             .poles
             .iter()

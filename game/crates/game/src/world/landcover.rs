@@ -3,15 +3,18 @@
 //! `ground.rs`). The map's ground cover (parking, lawns, parks, pitches,
 //! water and plazas) goes over open ground, which is lawn, dry grass and
 //! soil where buildings are few and low, and paving where they are many and
-//! tall. Railway and light-rail tracks lie on top.
+//! tall. Railway and light-rail tracks lie on top, in the streets set into
+//! their pavement.
 
-use super::ground;
-use super::shape::{band, length};
+use super::ground::{self, Surface};
+use super::roads::{self, LIFT};
 use super::Geometry;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use pitstop_map::graph::RoadGraph;
+use pitstop_map::street::stations;
 use pitstop_map::tile::{inside, Area, AreaKind, Building, RailKind, Tile, TILE_SIZE};
 
 /// Weathered asphalt reflects about a tenth of the light.
@@ -218,20 +221,25 @@ impl<'a> Cover<'a> {
     }
 }
 
-/// Half the distance between the rails of standard-gauge track.
-const GAUGE: f64 = 0.7175;
-/// Meters between points where a track's height is taken from the ground.
+/// Half the width of a track's bed or a street's trackway, m.
+const TRACKWAY: f64 = 1.6;
+/// Meters between points where a track's height is taken.
 const RAIL_STEP: f64 = 4.0;
+/// How high open track's ballast stands above the ground, m.
+const BALLAST: f64 = 0.08;
+/// A street's trackway stands this proud of the asphalt beside it, so the
+/// asphalt never shows through, or of the ground where that is higher, m.
+const FLUSH: f64 = 0.005;
+/// Track within this far of a road's edge runs along the street, at its
+/// level, m.
+const BESIDE: f64 = 10.0;
 
-/// The tile's tracks: two steel rails on a bed, ballast for railways and
-/// dark concrete for light rail, laid over the ground.
-pub fn rails(geometry: &mut Geometry, tile: &Tile, corner: DVec3) {
-    let steel = Color::srgb(0.55, 0.55, 0.56);
-    for rail in &tile.rails {
-        let (bed, color) = match rail.kind {
-            RailKind::Railway => (3.4, Color::srgb(0.33, 0.3, 0.27)),
-            RailKind::LightRail => (2.8, Color::srgb(0.27, 0.27, 0.28)),
-        };
+/// The tile's tracks, as bands the ground shader draws them in (see
+/// `ground.wesl`): beside and in the streets a paved trackway with its
+/// rails set flush, at the street's level; elsewhere a ballast bed over
+/// the ground.
+pub fn rails(geometry: &mut Geometry, tile: &Tile, corner: DVec3, graph: &RoadGraph) {
+    for (k, rail) in tile.rails.iter().enumerate() {
         let mut line = Vec::new();
         for w in rail.path.windows(2) {
             let pieces = (w[0].distance(w[1]) / RAIL_STEP).ceil().max(1.0);
@@ -240,18 +248,80 @@ pub fn rails(geometry: &mut Geometry, tile: &Tile, corner: DVec3) {
             }
         }
         line.extend(rail.path.last());
-        let line: Vec<DVec3> = line
+        let roads = Roads::near(graph, &line);
+        // Each point at the height of the surface drawn there, less the
+        // pavement's lift, which the strip adds back.
+        let points: Vec<(DVec3, bool)> = line
             .iter()
-            .map(|p| {
-                let y = tile.terrain.sample(p.x - corner.x, p.y - corner.z);
-                DVec3::new(p.x, y, p.y)
+            .map(|&p| {
+                let ground = tile.terrain.sample(p.x - corner.x, p.y - corner.z) - LIFT;
+                match roads.height(p) {
+                    Some(road) => (DVec3::new(p.x, road.max(ground) + FLUSH, p.y), true),
+                    None => (DVec3::new(p.x, ground + BALLAST, p.y), false),
+                }
             })
             .collect();
-        let len = length(&line);
-        band(geometry, &line, 0.0, len, 0.0, bed, 0.08, color);
-        for side in [-1.0, 1.0] {
-            band(geometry, &line, 0.0, len, side * GAUGE, 0.08, 0.12, steel);
+        let Some(stations) = stations(&points.iter().map(|&(p, _)| p).collect::<Vec<_>>()) else {
+            continue;
+        };
+        let half = match rail.kind {
+            RailKind::Railway => 1.7,
+            RailKind::LightRail => TRACKWAY,
+        };
+        let age = super::roads::hash(k as u64 ^ (corner.x as i64 as u64) << 20);
+        // `stations` keeps the points, so each station has its own flag.
+        let mut flags = points.iter().map(|&(_, street)| u32::from(street));
+        let mut last = 0;
+        roads::strip(geometry, &stations, &[-half, half], |x, s| {
+            if x < 0.0 {
+                last = flags.next().unwrap_or(last);
+            }
+            (
+                Vec2::new(x as f32, s as f32),
+                ground::road(Surface::Track, last, age, 0.0, 0.0),
+            )
+        });
+    }
+}
+
+/// The pieces of ground-level road near a track, each from `a` to `b` and
+/// half its width across.
+struct Roads(Vec<(DVec3, DVec3, f64)>);
+
+impl Roads {
+    fn near(graph: &RoadGraph, line: &[DVec2]) -> Self {
+        let (lo, hi) = line
+            .iter()
+            .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &p| {
+                (lo.min(p), hi.max(p))
+            });
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        let mut pieces = Vec::new();
+        for segment in graph.segments.iter().filter(|s| !s.bridge) {
+            let half = f64::from(segment.width) / 2.0;
+            for w in segment.centerline.windows(2) {
+                let grow = half + BESIDE;
+                let (a, b) = (flat(w[0].min(w[1])) - grow, flat(w[0].max(w[1])) + grow);
+                if a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y {
+                    pieces.push((w[0], w[1], half));
+                }
+            }
         }
+        Self(pieces)
+    }
+
+    /// The height of the road whose edge is nearest `p`, if within `BESIDE`.
+    fn height(&self, p: DVec2) -> Option<f64> {
+        let mut best: Option<(f64, f64)> = None;
+        for &(a, b, half) in &self.0 {
+            let (fa, d) = (DVec2::new(a.x, a.z), DVec2::new(b.x - a.x, b.z - a.z));
+            let t = ((p - fa).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            let outside = (p.distance(fa + d * t) - half).max(0.0);
+            if outside < BESIDE && best.is_none_or(|(o, _)| outside < o) {
+                best = Some((outside, a.y + (b.y - a.y) * t));
+            }
+        }
+        best.map(|(_, y)| y)
     }
 }
 
@@ -366,27 +436,35 @@ mod tests {
     }
 
     #[test]
-    fn tracks_lie_on_the_ground_with_rails_a_gauge_apart() {
+    fn tracks_lie_in_the_street_or_on_ballast_over_the_ground() {
+        let graph = pitstop_map::fixtures::shaped_city(2);
+        let street = &graph.segments[0].centerline;
+        let (a, b) = (street[0], street[street.len() - 1]);
         let mut t = tile(Vec::new(), Vec::new());
-        t.terrain.heights = vec![10.0; 4];
-        t.rails = vec![pitstop_map::tile::Rail {
+        // The ground a meter under the street.
+        t.terrain.heights = vec![-1.0; 4];
+        let track = |p: DVec3, q: DVec3| pitstop_map::tile::Rail {
             kind: RailKind::LightRail,
-            path: vec![DVec2::new(100.0, 50.0), DVec2::new(100.0, 90.0)],
-        }];
+            path: vec![DVec2::new(p.x, p.z), DVec2::new(q.x, q.z)],
+        };
+        // One down the street, one far from any road.
+        let far = DVec3::new(5_000.0, 0.0, 5_000.0);
+        t.rails = vec![track(a, b), track(far, far + DVec3::X * 40.0)];
         let mut g = Geometry::new(DVec3::ZERO);
-        rails(&mut g, &t, DVec3::ZERO);
-        let rail_x: Vec<f32> = g
-            .positions
-            .iter()
-            .filter(|p| (p[1] - 10.12).abs() < 1e-4)
-            .map(|p| p[0])
-            .collect();
-        assert!(!rail_x.is_empty());
-        for x in rail_x {
-            let off = (x - 100.0).abs();
-            assert!((off - GAUGE as f32).abs() < 0.05, "a rail at {x}");
+        rails(&mut g, &t, DVec3::ZERO, &graph);
+        let flush = (street[0].y + LIFT + FLUSH) as f32;
+        for (p, (uv, c)) in g.positions.iter().zip(g.uvs.iter().zip(&g.colors)) {
+            assert!((uv[0].abs() - TRACKWAY as f32).abs() < 1e-4, "{uv:?}");
+            let (y, code) = (p[1], c[0].round() as u32);
+            if p[0] > 4_000.0 {
+                assert!(
+                    (y + 1.0 - BALLAST as f32).abs() < 1e-3 && code == 24,
+                    "{p:?} {code}"
+                );
+            } else {
+                assert!((y - flush).abs() < 1e-3 && code == 25, "{p:?} {code}");
+            }
         }
-        assert!(g.positions.iter().all(|p| p[1] >= 10.0 && p[1] < 10.2));
     }
 
     #[test]
