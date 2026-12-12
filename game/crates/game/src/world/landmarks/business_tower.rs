@@ -18,6 +18,7 @@
 //! color only.
 
 use super::kit::{dir, inset, rect, Finish, Kit, Shapes};
+use super::trim::door;
 use super::{Landmark, Replace};
 
 pub const BUSINESS_TOWER: Landmark = Landmark {
@@ -46,6 +47,8 @@ const GLASS: Finish = Finish::Paint(0x26303A, 0.1, 0.7);
 /// The Business Center's recessed ground floor, glass and teal panels.
 const TEAL: Finish = Finish::Paint(0x2F5A60, 0.6, 0.1);
 const ROOF: Finish = Finish::Deck(1);
+/// Door frames.
+const FRAME: Finish = Finish::Paint(0x3A3E42, 0.5, 0.4);
 
 /// The bearing of the street grid, along San Fernando Street.
 const GRID: f64 = 59.1;
@@ -122,6 +125,9 @@ fn tower(kit: &mut Kit) {
     b.extrude(&link, 0.0, BASE - 1.0, GLASS, ROOF);
     kit.solid(&lobby);
     kit.solid(&link);
+    // Doors into the lobby from the campus and from 10th Street.
+    door(&mut kit.fine, g(-14.3, 0.0), GRID + 180.0, 3.0, FRAME);
+    door(&mut kit.fine, g(14.4, 0.0), GRID, 3.0, FRAME);
 
     let b = &mut kit.body;
     let core = block(
@@ -210,6 +216,19 @@ fn center(kit: &mut Kit) {
         ROOF,
     );
     kit.solid(&ground);
+    // Square columns carrying the band along the recessed ground floor,
+    // and doors on the campus side and toward 10th Street.
+    for (from, to, v) in [(-41.0, -8.0, 45.0), (-41.0, 13.0, 68.1)] {
+        let mut u = from;
+        while u <= to {
+            let column = block([u - 0.25, u + 0.25], [v - 0.25, v + 0.25]);
+            kit.body.extrude(&column, 0.0, GROUND, CONCRETE, CONCRETE);
+            kit.posts(&[g((u - 0.25 + u + 0.25) / 2.0, v)], 0.3);
+            u += 6.6;
+        }
+    }
+    door(&mut kit.fine, g(-24.0, 46.7), GRID - 90.0, 3.0, FRAME);
+    door(&mut kit.fine, g(13.7, 32.0), GRID, 3.0, FRAME);
     // Brick ends: the bar's two and the wing's face toward the tower.
     for (u, v) in [
         ([-43.5, -43.5 + FIN[0] + 0.1], [44.7, 68.4]),
