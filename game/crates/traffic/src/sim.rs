@@ -68,6 +68,9 @@ pub struct TrafficSim {
     /// The oldest claim on each connection, as when and by which car.
     pub(crate) claimed: Vec<(f64, u32)>,
     claims: Vec<ConnId>,
+    /// Connections held as a red light holds them, and which they are.
+    pub(crate) held: Vec<bool>,
+    holding: Vec<ConnId>,
     pub(crate) spawn: Spawner,
     /// The player's car as of this step.
     pub(crate) player: PlayerObs,
@@ -90,9 +93,24 @@ impl TrafficSim {
             touched: Vec::new(),
             claimed: vec![NO_CLAIM; graph.connections.len()],
             claims: Vec::new(),
+            held: vec![false; graph.connections.len()],
+            holding: Vec::new(),
             spawn: Spawner::default(),
             player: PlayerObs::default(),
             steps: 0,
+        }
+    }
+
+    /// Holds `conns` at their stop lines as a red light would, such as
+    /// the turns across a crosswalk people are on, until the next call.
+    pub fn hold(&mut self, conns: &[ConnId]) {
+        for &c in &self.holding {
+            self.held[c as usize] = false;
+        }
+        self.holding.clear();
+        self.holding.extend(conns);
+        for &c in conns {
+            self.held[c as usize] = true;
         }
     }
 

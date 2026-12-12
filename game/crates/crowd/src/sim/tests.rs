@@ -10,6 +10,7 @@ fn campus() -> Walkways {
         points: points.iter().map(|&(x, z)| DVec2::new(x, z)).collect(),
         width,
         busy,
+        crossing: None,
     };
     let edge = [
         (-200.0, -200.0),
@@ -304,4 +305,44 @@ fn riders_pass_people_and_the_car_with_room_and_keep_time_with_the_ground() {
         }
         assert!(most > 0 && most <= 8, "seed {seed}: {most} riders");
     }
+}
+
+#[test]
+fn people_cross_a_street_only_while_its_crosswalk_is_open() {
+    let way = |points: &[(f64, f64)], crossing| Way {
+        points: points.iter().map(|&(x, z)| DVec2::new(x, z)).collect(),
+        width: 3.0,
+        busy: 1.0,
+        crossing,
+    };
+    // A walk either side of a street, a crosswalk between them.
+    let net = Walkways::new(&[
+        way(&[(-60.0, -6.0), (60.0, -6.0)], None),
+        way(&[(-60.0, 6.0), (60.0, 6.0)], None),
+        way(&[(0.0, -6.0), (0.0, 6.0)], Some(0)),
+    ]);
+    let cfg = Config {
+        most: 60,
+        riders: 0,
+        radius: 160.0,
+        seed: 5,
+    };
+    let mut c = Crowd::new(net, Vec::new(), cfg);
+    let parked = Car {
+        pos: DVec2::new(0.0, 40.0),
+        ..car(0.0, 0.0)
+    };
+    let mut crossed = 0;
+    for k in 0..7200 {
+        let open = k >= 3600;
+        c.open(0, open);
+        c.step(1.0 / 60.0, &parked);
+        let used = !c.crossings_in_use().is_empty();
+        assert!(
+            open || !used,
+            "someone stepped out at {k} while it was shut"
+        );
+        crossed += usize::from(used);
+    }
+    assert!(crossed > 60, "nobody crossed once it opened: {crossed}");
 }

@@ -18,6 +18,8 @@ const FRIENDS: f64 = 0.55;
 /// Within this share of the radius people are in sight of the car: nobody
 /// comes or goes there but at a door.
 pub(crate) const SIGHT: f64 = 0.6;
+/// How far along a crosswalk from each end its curbs are, m.
+const CURB: f64 = 1.6;
 /// Seconds each in a group speaks before another does.
 const TURN: f64 = 4.0;
 /// How far riders keep from anyone, m, and from the car's box.
@@ -171,6 +173,8 @@ pub struct Crowd {
     pub(crate) wanted: usize,
     /// Each person by the 3 m square they stand in, sorted.
     pub(crate) grid: Vec<(i64, u32)>,
+    /// Which crosswalks are open to step onto, by number.
+    pub(crate) open: Vec<bool>,
 }
 
 /// What a person means to do this step.
@@ -195,7 +199,63 @@ impl Crowd {
             steps: 0,
             wanted: 0,
             grid: Vec::new(),
+            open: Vec::new(),
         }
+    }
+
+    /// Opens crosswalk `crossing` to people about to step onto it, or
+    /// closes it; those already on it go on across.
+    pub fn open(&mut self, crossing: u32, open: bool) {
+        let k = crossing as usize;
+        if self.open.len() <= k {
+            self.open.resize(k + 1, false);
+        }
+        self.open[k] = open;
+    }
+
+    /// The crosswalks someone is out on now, past the curb, or about to
+    /// step onto while they are open.
+    pub fn crossings_in_use(&self) -> Vec<u32> {
+        let net = &self.net;
+        let out = net.links.iter().filter_map(|l| {
+            let id = l.crossing?;
+            let (a, b) = (net.nodes[l.a as usize], net.nodes[l.b as usize]);
+            let on = |p: DVec2| {
+                let along = (p - a).dot((b - a) / l.len);
+                along > CURB && along < l.len - CURB && apart(p, a, b) < 1.6
+            };
+            self.people.iter().any(|p| on(p.pos)).then_some(id)
+        });
+        let open = |id: u32| self.open.get(id as usize).copied().unwrap_or(false);
+        let going = self
+            .people
+            .iter()
+            .filter_map(|p| match self.crossing_ahead(p) {
+                Some((id, _, true)) if open(id) => Some(id),
+                _ => None,
+            });
+        let mut used: Vec<u32> = out.chain(going).collect();
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+
+    /// The crosswalk a walker is about to step onto, where it starts, and
+    /// whether they are already on its leg of their route; none once they
+    /// are out on it.
+    fn crossing_ahead(&self, p: &Person) -> Option<(u32, DVec2, bool)> {
+        let node = |k: usize| p.route.get(k).copied();
+        let here = p.next.checked_sub(1).and_then(node);
+        let legs = [(here, node(p.next)), (node(p.next), node(p.next + 1))];
+        legs.into_iter().find_map(|(a, b)| {
+            let (a, b) = (a?, b?);
+            let id = self.net.link(a, b)?.crossing?;
+            let start = self.net.nodes[a as usize];
+            let across = (self.net.nodes[b as usize] - start).normalize_or_zero();
+            let on = here == Some(a);
+            let out = on && (p.pos - start).dot(across) > CURB;
+            (!out).then_some((id, start, on))
+        })
     }
 
     /// Everyone near the car, ordered by id.
@@ -392,6 +452,13 @@ impl Crowd {
         if p.ride.is_some() {
             want = self.ride_by(i, want);
         }
+        // At a closed crosswalk, wait at the curb.
+        if let Some((id, start, on)) = self.crossing_ahead(p) {
+            let open = self.open.get(id as usize).copied().unwrap_or(false);
+            if !open && (on || p.pos.distance(start) < 1.5) {
+                want = DVec2::ZERO;
+            }
+        }
         // A rider looks further ahead for the car, and keeps further off.
         let (probe, berth) = match p.ride {
             Some(_) => (LOOK + 1.2 * p.vel.length(), CAR_BERTH),
@@ -563,6 +630,12 @@ impl Crowd {
         }
         p.done = p.next >= p.route.len();
     }
+}
+
+/// How far `p` is from the piece from `a` to `b`.
+fn apart(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let d = b - a;
+    p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0))
 }
 
 pub(crate) fn middle(net: &Walkways, l: &crate::net::Link) -> DVec2 {

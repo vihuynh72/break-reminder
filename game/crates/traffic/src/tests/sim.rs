@@ -5,7 +5,7 @@ use crate::personality::Personality;
 use crate::vehicle::Edge;
 use crate::Kind;
 use pitstop_map::fixtures::grid_city;
-use pitstop_map::graph::{Control, Light};
+use pitstop_map::graph::{Control, LaneId, Light, Turn};
 use std::sync::Arc;
 
 #[test]
@@ -71,6 +71,41 @@ fn ten_minutes_no_collisions() {
         assert_eq!(overlapping(sim.vehicles()), None, "at {t:.2} s");
     });
     assert!(most > 50, "only {most} cars");
+}
+
+#[test]
+fn a_turning_car_waits_while_its_turn_is_held_and_goes_when_it_clears() {
+    let graph = grid_city(2);
+    // A left or right turn into the middle crossing, from the west.
+    let (lane, turn) = graph
+        .lanes
+        .iter()
+        .enumerate()
+        .flat_map(|(l, lane)| lane.outgoing.iter().map(move |&c| (l as LaneId, c)))
+        .find(|&(_, c)| {
+            let conn = &graph.connections[c as usize];
+            let at = graph.nodes[conn.node as usize].pos;
+            at.length() < 1.0 && conn.turn != Turn::Straight
+        })
+        .unwrap();
+    let len = graph.lanes[lane as usize].length as f64;
+    let mut sim = manual(graph);
+    let id = place(&mut sim, lane, len - 40.0, 8.0, calm(), Some(turn));
+    sim.hold(&[turn]);
+    let player = PlayerObs::default();
+    let on_turn = |sim: &TrafficSim| matches!(car(sim, id).d.edge, Edge::Conn(c) if c == turn);
+    for k in 0..900 {
+        sim.step(DT, f64::from(k) * DT, HOUR, &player);
+        assert!(!on_turn(&sim), "took the held turn at {k}");
+    }
+    assert!(car(&sim, id).speed < 0.1, "still moving");
+    sim.hold(&[]);
+    let mut went = false;
+    for k in 900..1800 {
+        sim.step(DT, f64::from(k) * DT, HOUR, &player);
+        went |= on_turn(&sim) || car(&sim, id).d.edge != Edge::Lane(lane);
+    }
+    assert!(went, "never went once the turn was clear");
 }
 
 #[test]
