@@ -42,11 +42,15 @@ const RUST: Finish = Finish::Paint(0xA65A3E, 0.7, 0.0);
 const RED: Finish = Finish::Paint(0xB8392C, 0.5, 0.1);
 /// The green louvred sunshades over each floor's windows.
 const SHADES: Finish = Finish::Slats(0x87A396, 0.5, 0.4);
-/// Mullions and the lettering's metal.
+/// Mullions, door frames and the lettering's metal.
 const METAL: Finish = Finish::Paint(0x5E6266, 0.4, 0.6);
-const LETTERS: Finish = Finish::Paint(0x4A4540, 0.4, 0.5);
-/// The red-brown concrete lattice screen at the entrance.
-const LATTICE: Finish = Finish::Slats(0x7E3A2C, 0.8, 0.0);
+const LETTERS: Finish = Finish::Paint(0x3A3632, 0.4, 0.5);
+/// The darker glass of the doors.
+const DOORS: Finish = Finish::Paint(0x2A3138, 0.1, 0.5);
+/// The white canopy over the doors on the lawn.
+const CANOPY: Finish = Finish::Paint(0xECECE6, 0.6, 0.1);
+/// The dark brown concrete block screen at the paseo entrance.
+const LATTICE: Finish = Finish::Slats(0x4C3A32, 0.8, 0.0);
 const ROOF: Finish = Finish::Deck(0);
 
 /// The ground floor's top, the floors above it and the roof.
@@ -55,23 +59,99 @@ const FLOOR: f64 = 3.7;
 const EAVES: f64 = 19.2;
 const TOP: f64 = 20.1;
 
+/// How far the ground floor stands back behind the red columns on the
+/// lawn side.
+const RECESS: f64 = 2.0;
+/// The lawn face, from the south corner to the west.
+const LAWN: [[f64; 2]; 2] = [[-0.4, 28.7], [-26.5, -15.1]];
+
 fn build(kit: &mut Kit) {
-    kit.body.extrude(&OUTLINE, 0.0, TOP, CREAM, ROOF);
+    let ground = ground_floor();
+    kit.body.extrude(&ground, 0.0, GROUND, CREAM, ROOF);
+    kit.body.extrude(&OUTLINE, GROUND, TOP, CREAM, ROOF);
     // The stair tower at the paseo end rises past the roof.
     kit.body.extrude(&STAIR_TOWER, 0.0, 22.4, CREAM, ROOF);
-    kit.solid(&OUTLINE);
-    // The long faces: the south-west one on the lawn toward 4th Street,
-    // whose ground floor stands on red columns, and the north-east one.
-    long_face(kit, [[-0.4, 28.7], [-26.5, -15.1]], [3.0, 6.5], true);
-    long_face(kit, [[0.0, -30.8], [26.0, 13.0]], [6.5, 3.0], false);
+    kit.solid(&ground);
+    kit.solid(&STAIR_TOWER);
+    // The long faces: the one on the lawn toward 4th Street, its ground
+    // floor set back behind red columns, and the north-east one.
+    long_face(kit, LAWN, [3.0, 6.5], RECESS);
+    long_face(kit, [[0.0, -30.8], [26.0, 13.0]], [6.5, 3.0], 0.0);
+    lawn_entrance(kit);
     paseo_end(kit);
 }
 
-/// A long face from `a` to `b`, the building on its left: glass between
-/// floor edges from `ends` m in from each end, mullions, piers, and a
-/// sunshade over each floor's windows; the ground floor's glass, on red
-/// columns if `columns`.
-fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], columns: bool) {
+/// The outline with the ground floor on the lawn set back `RECESS` m
+/// between the glass's ends.
+fn ground_floor() -> Vec<[f64; 2]> {
+    let [s, w] = LAWN.map(DVec2::from);
+    let along = (w - s).normalize();
+    let back = -outward(along) * RECESS;
+    let (a, b) = (s + along * 3.0, w - along * 6.5);
+    let recess = [a, a + back, b + back, b].map(|p| p.to_array());
+    OUTLINE[..12]
+        .iter()
+        .copied()
+        .chain(recess)
+        .chain(OUTLINE[12..].iter().copied())
+        .collect()
+}
+
+/// The doors on the lawn under a white canopy, between the red columns.
+fn lawn_entrance(kit: &mut Kit) {
+    let [s, w] = LAWN.map(DVec2::from);
+    let along = (w - s).normalize();
+    let out = outward(along);
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let at = |u: f64, v: f64| (s + along * u + out * v).to_array();
+    let canopy = [
+        at(12.0, -RECESS),
+        at(40.0, -RECESS),
+        at(40.0, 2.2),
+        at(12.0, 2.2),
+    ];
+    kit.fine.extrude(&canopy, 3.5, 3.75, CANOPY, CANOPY);
+    for u in [18.0, 26.0, 34.0] {
+        door(kit, DVec2::from(at(u, -RECESS)), facing, 2.4);
+    }
+}
+
+/// A pair of glass doors `width` m wide in a metal frame on the wall at
+/// `on`, facing `facing`.
+fn door(kit: &mut Kit, on: DVec2, facing: f64, width: f64) {
+    let f = &mut kit.fine;
+    let out = super::kit::dir(facing);
+    let frame = (on + out * 0.15).to_array();
+    f.extrude(
+        &rect(frame, [0.1, width + 0.3], facing),
+        0.0,
+        2.75,
+        METAL,
+        METAL,
+    );
+    let leaves = (on + out * 0.22).to_array();
+    f.extrude(
+        &rect(leaves, [0.06, width], facing),
+        0.05,
+        2.55,
+        DOORS,
+        DOORS,
+    );
+    let middle = (on + out * 0.27).to_array();
+    f.extrude(
+        &rect(middle, [0.06, 0.08], facing),
+        0.05,
+        2.55,
+        METAL,
+        METAL,
+    );
+}
+
+/// A long face from `a` to `b`: glass between floor edges from `ends` m in
+/// from each end, mullions and a transom on each floor, piers, and a
+/// sunshade over each floor's windows; the ground floor's glass `recess`
+/// m back, behind red columns if it is set back.
+fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], recess: f64) {
     let (pa, pb) = (DVec2::from(a), DVec2::from(b));
     let along = (pb - pa).normalize();
     let out = outward(along);
@@ -90,7 +170,8 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], columns: bool
     let b = &mut kit.body;
     // The ground floor's glass, then a band of glass on each floor above,
     // just proud of the cream, which shows between them as floor edges.
-    b.extrude(&strip(-0.1, 0.12), 0.2, GROUND - 0.5, GLASS, GLASS);
+    let ground = strip(-recess - 0.1, -recess + 0.12);
+    b.extrude(&ground, 0.2, GROUND - 0.5, GLASS, GLASS);
     for k in 0..4 {
         let sill = GROUND + FLOOR * f64::from(k) + 0.55;
         b.extrude(&strip(-0.1, 0.12), sill, sill + FLOOR - 0.55, GLASS, GLASS);
@@ -98,16 +179,23 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], columns: bool
 
     let f = &mut kit.fine;
     let line = [start.to_array(), end.to_array()];
-    // Mullions every 1.4 m, piers every bay, sunshades at each head.
+    // Mullions every 1.4 m, the ground floor's on its glass; a transom a
+    // meter over each sill; piers every bay, sunshades at each head.
     for p in stations(&line, 1.4) {
-        let q = DVec2::from(p) + out * 0.16;
-        f.extrude(
-            &rect(q.to_array(), [0.08, 0.1], facing),
-            0.2,
-            EAVES,
-            METAL,
-            METAL,
-        );
+        for (v, [from, to]) in [(-recess, [0.2, GROUND - 0.5]), (0.0, [GROUND, EAVES])] {
+            let q = DVec2::from(p) + out * (v + 0.16);
+            f.extrude(
+                &rect(q.to_array(), [0.08, 0.1], facing),
+                from,
+                to,
+                METAL,
+                METAL,
+            );
+        }
+    }
+    for k in 0..4 {
+        let transom = GROUND + FLOOR * f64::from(k) + 1.55;
+        f.extrude(&strip(0.12, 0.2), transom, transom + 0.08, METAL, METAL);
     }
     let piers: Vec<[f64; 2]> = stations(&line, 5.6)
         .into_iter()
@@ -120,15 +208,15 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], columns: bool
         let head = GROUND + FLOOR * f64::from(k) - 0.2;
         f.extrude(&strip(0.1, 1.0), head - 0.45, head, SHADES, SHADES);
     }
-    if columns {
+    if recess > 0.0 {
         f.columns(&piers, 0.55, 0.0, GROUND, RED);
         kit.posts(&piers, 0.3);
     }
 }
 
 /// The end toward the paseo: the stair towers' blank cream panels, a dark
-/// slot of stair landings between them, the name, and the red lattice
-/// screen over the entrance beneath it.
+/// slot of stair landings between them, the name, and under it the dark
+/// block screen and the doors beside it.
 fn paseo_end(kit: &mut Kit) {
     // The face of the tower that stands farthest out, from the west.
     let proud = |[a, b]: [[f64; 2]; 2], [from, to]: [f64; 2]| -> (Vec<[f64; 2]>, f64) {
@@ -141,17 +229,21 @@ fn paseo_end(kit: &mut Kit) {
         )
     };
     let tower = [[-20.9, -21.8], [-12.1, -27.0]];
-    let (screen, facing) = proud(tower, [-0.05, 0.25]);
-    kit.fine.extrude(&screen, 0.0, 4.6, LATTICE, LATTICE);
     let [a, b] = tower.map(DVec2::from);
-    let middle = (a + b) / 2.0 + outward((b - a).normalize()) * 0.05;
-    kit.fine.letters(
-        [middle.x, 6.0, middle.y],
-        facing,
-        "MAC QUARRIE HALL",
-        0.5,
-        LETTERS,
-    );
+    let along = (b - a).normalize();
+    // The screen over the first three quarters, the doors beyond it.
+    let split = (a + (b - a) * 0.72).to_array();
+    let (screen, facing) = proud([tower[0], split], [-0.05, 0.25]);
+    kit.fine.extrude(&screen, 0.0, 4.6, LATTICE, LATTICE);
+    door(kit, a + (b - a) * 0.86, facing, 2.0);
+    // The name as the building carries it, with a space, its strokes
+    // doubled to read from across the lawn.
+    let middle = (a + b) / 2.0 + outward(along) * 0.05;
+    for shift in [-0.02, 0.02] {
+        let p = middle + along * shift;
+        kit.fine
+            .letters([p.x, 5.6, p.y], facing, "MAC QUARRIE HALL", 0.55, LETTERS);
+    }
     // The slot of stair landings in the recess east of it.
     let (slot, _) = proud([[-11.3, -25.6], [-9.3, -26.8]], [-0.05, 0.1]);
     kit.body.extrude(&slot, 4.0, 18.6, GLASS, GLASS);
