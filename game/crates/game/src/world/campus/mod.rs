@@ -415,9 +415,22 @@ impl<'a> Lot<'a> {
 
     /// Lays a surface over the polygon `outline` (either winding), `lift`
     /// meters over the ground, in `finish`, cut to this lot's tile. Later
-    /// surfaces should lie higher than those they cover. A bed's corners
-    /// carry its edges, for the margin the shader draws inside them.
+    /// surfaces should lie higher than those they cover. A bed's or lawn's
+    /// corners carry its edges, for the margin the shader draws inside them.
     pub fn lay(&mut self, outline: &[DVec2], lift: f64, finish: Finish) {
+        self.lay_edged(outline, lift, finish, || vec![true; outline.len()]);
+    }
+
+    /// Lays a surface as [`Lot::lay`] does, a bed's or lawn's margin running
+    /// along only the edges `edged` gives (the `k`th from the `k`th corner),
+    /// worked out only if the surface reaches this lot's tile.
+    pub fn lay_edged(
+        &mut self,
+        outline: &[DVec2],
+        lift: f64,
+        finish: Finish,
+        edged: impl FnOnce() -> Vec<bool>,
+    ) {
         if !matches!(self.want, Want::Meshes(_)) || outline.len() < 3 {
             return;
         }
@@ -431,7 +444,8 @@ impl<'a> Lot<'a> {
             .into_iter()
             .map(|t| t.map(|i| outline[i]).to_vec())
             .collect();
-        let edges = (finish.paving == Paving::Bed).then(|| margin::Edges::new(outline));
+        let edges = matches!(finish.paving, Paving::Bed | Paving::Lawn)
+            .then(|| margin::Edges::new(outline, edged()));
         let mut shared = HashMap::new();
         for piece in self.terrain_pieces(outline, &triangles) {
             for n in 1..piece.len().saturating_sub(1) {

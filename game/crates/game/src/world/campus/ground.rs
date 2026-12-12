@@ -125,7 +125,7 @@ pub fn build(lot: &mut Lot) {
             match area.cover {
                 Cover::Grounds => lot.lay(&outline, seen_lift(k), paving),
                 Cover::Bed => bed(lot, &outline, seen_lift(k)),
-                cover => lot.lay(&outline, seen_lift(k), laid(cover, &outline)),
+                cover => lawn(lot, &outline, seen_lift(k), laid(cover, &outline)),
             }
         }
     }
@@ -138,7 +138,7 @@ pub fn build(lot: &mut Lot) {
             Cover::Fountain => fountain(lot, &outline),
             Cover::Pool => pool(lot, &outline),
             Cover::Bed => bed(lot, &outline, lift(Cover::Bed)),
-            cover => lot.lay(&outline, lift(cover), laid(cover, &outline)),
+            cover => lawn(lot, &outline, lift(cover), laid(cover, &outline)),
         }
     }
     for line in plan.lines.iter().filter(|l| l.stroke == Stroke::Path) {
@@ -460,6 +460,47 @@ fn fountain(lot: &mut Lot, outline: &[DVec2]) {
 /// which the shader draws from the edges its corners carry (`margin.rs`).
 fn bed(lot: &mut Lot, outline: &[DVec2], lift: f64) {
     lot.lay(outline, lift, laid(Cover::Bed, outline));
+}
+
+/// Lays a surface in `finish`; a lawn with a mow curb along the edges where
+/// it meets paving, and none where planting lies beyond.
+fn lawn(lot: &mut Lot, outline: &[DVec2], lift: f64, finish: Finish) {
+    if finish.paving != Paving::Lawn {
+        return lot.lay(outline, lift, finish);
+    }
+    let plan = lot.precinct();
+    lot.lay_edged(outline, lift, finish, || curbed(plan, outline));
+}
+
+/// Which edges of the lawn `outline` meet paving: those with most of the
+/// ground just beyond them not planted.
+fn curbed(plan: &Precinct, outline: &[DVec2]) -> Vec<bool> {
+    let n = outline.len();
+    let turn: f64 = (0..n)
+        .map(|k| outline[k].perp_dot(outline[(k + 1) % n]))
+        .sum();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            let out = -(b - a).perp().normalize_or_zero() * turn.signum() * 0.3;
+            let bare = [0.25, 0.5, 0.75].iter().filter(|&&t| {
+                !matches!(
+                    on(plan, a.lerp(b, t) + out),
+                    Some(
+                        Cover::Lawn
+                            | Cover::Bed
+                            | Cover::Field
+                            | Cover::Turf
+                            | Cover::Soccer
+                            | Cover::Football
+                            | Cover::Baseball
+                            | Cover::Softball
+                    )
+                )
+            });
+            bare.count() >= 2
+        })
+        .collect()
 }
 
 /// A pool: water inside a concrete coping half a meter wide.
