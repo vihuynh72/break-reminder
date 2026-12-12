@@ -23,7 +23,10 @@ use std::f32::consts::{PI, TAU};
 /// The city's records list a few trees far taller than any street tree,
 /// up to 585 m; they are drawn at this height, with crowns in proportion.
 pub const TALLEST_TREE: f32 = 30.0;
-pub const CROWN_PER_HEIGHT: f32 = 0.6;
+/// Measured crowns run to about 1.2 times their tree's height and 20 m
+/// across; records past either are the inventory's mistakes.
+pub const CROWN_PER_HEIGHT: f32 = 1.2;
+pub const WIDEST_CROWN: f32 = 20.0;
 
 /// Crown shapes. Broadleaf crowns are one meter wide and tall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,7 +124,12 @@ impl Plant {
         // A tenth either way, so rows of one size do not look stamped.
         let scale = 0.9 + 0.2 * hash(seed ^ 0x51e) as f32;
         let height = tree.height.min(TALLEST_TREE).max(3.0) * scale;
-        let crown = tree.crown.min(height * CROWN_PER_HEIGHT).max(1.5) * scale;
+        let crown = tree
+            .crown
+            .min(height * CROWN_PER_HEIGHT)
+            .min(WIDEST_CROWN)
+            .max(1.5)
+            * scale;
         Self {
             base: (tree.pos - corner).as_vec3(),
             height,
@@ -749,11 +757,18 @@ mod tests {
     #[test]
     fn implausible_trees_are_drawn_at_street_tree_size() {
         let tall = Plant::new(&tree(585.2, 351.1, TreeKind::Broadleaf), DVec3::ZERO);
-        assert!(
-            tall.height <= TALLEST_TREE * 1.1 && tall.crown <= tall.height * CROWN_PER_HEIGHT * 1.1
-        );
+        assert!(tall.height <= TALLEST_TREE * 1.1 && tall.crown <= WIDEST_CROWN * 1.1);
         let small = Plant::new(&tree(8.0, 4.8, TreeKind::Broadleaf), DVec3::ZERO);
         assert!((small.height - 8.0).abs() <= 0.8 && (small.crown - 4.8).abs() <= 0.5);
+        // A crown wider than its tree is tall, as many measured ones are,
+        // keeps its width; one far wider is cut to 1.2 times the height.
+        let wide = Plant::new(&tree(10.0, 11.0, TreeKind::Broadleaf), DVec3::ZERO);
+        assert!((wide.crown / wide.height - 1.1).abs() < 0.15, "{wide:?}");
+        let flat = Plant::new(&tree(6.0, 18.0, TreeKind::Broadleaf), DVec3::ZERO);
+        assert!(
+            flat.crown <= flat.height * CROWN_PER_HEIGHT * 1.15,
+            "{flat:?}"
+        );
     }
 
     #[test]
