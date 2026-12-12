@@ -69,6 +69,8 @@ pub struct TrafficSim {
     pub(crate) claimed: Vec<(f64, u32)>,
     claims: Vec<ConnId>,
     pub(crate) spawn: Spawner,
+    /// The player's car as of this step.
+    pub(crate) player: PlayerObs,
     steps: u64,
 }
 
@@ -89,6 +91,7 @@ impl TrafficSim {
             claimed: vec![NO_CLAIM; graph.connections.len()],
             claims: Vec::new(),
             spawn: Spawner::default(),
+            player: PlayerObs::default(),
             steps: 0,
         }
     }
@@ -102,6 +105,7 @@ impl TrafficSim {
     pub fn step(&mut self, dt: f64, t: f64, hour: f32, player: &PlayerObs) -> &[Event] {
         self.events.clear();
         self.steps += 1;
+        self.player = *player;
         self.maintain(player, hour);
         self.plan();
         self.build_index();
