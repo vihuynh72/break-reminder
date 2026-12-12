@@ -76,8 +76,9 @@ pub(super) fn door(s: &mut Shapes, at: [f64; 2], facing: f64, width: f64, frame:
     }
 }
 
-/// Letters drawn three times, a twentieth of their height apart across and
-/// up, for the weight of the real signs: the kit's strokes are finer.
+/// Letters drawn twice, the second a twentieth of their height across and
+/// up from the first, for the weight of the real signs: the kit's strokes
+/// are finer.
 pub(super) fn bold(
     s: &mut Shapes,
     [x, y, z]: [f64; 3],
@@ -87,7 +88,7 @@ pub(super) fn bold(
     ink: Finish,
 ) {
     let right = dir(facing - 90.0) * 0.05 * height;
-    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+    for (dx, dy) in [(0.0, 0.0), (1.0, 1.0)] {
         let at = [x + right.x * dx, y + 0.05 * height * dy, z + right.y * dx];
         s.letters(at, facing, text, height, ink);
     }
