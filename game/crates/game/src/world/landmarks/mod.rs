@@ -98,6 +98,7 @@ mod campus_village_a;
 mod campus_village_b;
 mod campus_village_c;
 mod cathedral_basilica;
+mod central_classroom;
 mod city_hall;
 mod clark_hall;
 mod dining_commons;
@@ -124,6 +125,7 @@ mod tech_museum;
 mod ten_almaden;
 mod tower_hall;
 mod washburn_hall;
+mod wellness_center;
 mod west_garage;
 
 use super::{corner, Geometry, Part};
@@ -182,6 +184,8 @@ const LANDMARKS: &[Landmark] = &[
     joe_west_hall::JOE_WEST_HALL,
     dining_commons::DINING_COMMONS,
     washburn_hall::WASHBURN_HALL,
+    central_classroom::CENTRAL_CLASSROOM,
+    wellness_center::WELLNESS_CENTER,
 ];
 
 pub struct Landmark {
