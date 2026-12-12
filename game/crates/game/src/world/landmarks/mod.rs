@@ -8,7 +8,9 @@
 //!    name; `at`, the latitude and longitude its parts are measured from
 //!    (put it on the building, so it falls in the same map tile); what it
 //!    `replaces`; `bounds`, the box its parts stay in; and `build`.
-//! 2. Add `mod <file>;` below and the landmark to [`LANDMARKS`].
+//! 2. Add `mod <file>;` below and the landmark to [`LANDMARKS`]. A
+//!    landmark drawn as a part of another is named "<the other's name>,
+//!    <the part>": it is drawn, but only the whole is a place to drive to.
 //! 3. Write `build` with the shapes in [`kit`]: meters from `at`, x east, y
 //!    up, z south, bearings in degrees clockwise from north. Arches, round
 //!    windows and panels stand upright in a wall with `upright`, roofs sit
@@ -284,9 +286,20 @@ impl Landmark {
     }
 }
 
-/// Each landmark's name and where it stands, world meters (x, z).
+/// Each place's name and where it stands, world meters (x, z): every
+/// landmark but the parts of another.
 pub fn sights() -> impl Iterator<Item = (&'static str, DVec2)> {
-    LANDMARKS.iter().map(|l| (l.name, l.point()))
+    LANDMARKS
+        .iter()
+        .filter(|l| !LANDMARKS.iter().any(|whole| part_of(l.name, whole.name)))
+        .map(|l| (l.name, l.point()))
+}
+
+/// Whether `name` names a part of the landmark called `whole`, as
+/// "<whole>, <part>".
+fn part_of(name: &str, whole: &str) -> bool {
+    name.strip_prefix(whole)
+        .is_some_and(|rest| rest.starts_with(", "))
 }
 
 /// For each building, whether a landmark stands in for it.
@@ -455,6 +468,26 @@ mod tests {
         };
         let hits: Vec<bool> = street().iter().map(|b| other.replaces(b)).collect();
         assert_eq!(hits, [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn each_place_is_listed_once_and_no_part_is() {
+        let names: Vec<&str> = sights().map(|(n, _)| n).collect();
+        for (k, name) in names.iter().enumerate() {
+            assert!(!names[..k].contains(name), "{name} is listed twice");
+            assert!(
+                names.iter().all(|whole| !part_of(name, whole)),
+                "{name} is a part"
+            );
+        }
+        assert!(names.contains(&stadium::WEST_STAND.name));
+        for part in [
+            &stadium_field::STADIUM_FIELD,
+            &stadium_ends::SOUTH_STAND,
+            &stadium_ends::NORTH_END,
+        ] {
+            assert!(!names.contains(&part.name), "{} is a part", part.name);
+        }
     }
 
     #[test]

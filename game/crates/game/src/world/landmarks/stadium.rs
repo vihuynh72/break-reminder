@@ -26,8 +26,10 @@ use super::kit::{band, rect, Finish, Kit, Shapes};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
+/// The west stand carries the stadium's name, as the place to drive to; the
+/// stadium's other parts are named after it.
 pub const WEST_STAND: Landmark = Landmark {
-    name: "San José State's stadium, west stand",
+    name: "San José State's stadium",
     at: FIELD,
     replaces: GRANDSTAND,
     bounds: [[-110.0, -1.5, -50.0], [70.0, 40.0, 115.0]],
