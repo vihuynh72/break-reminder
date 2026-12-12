@@ -35,7 +35,7 @@ pub const WASHINGTON_SQUARE_HALL: Landmark = Landmark {
 
 /// White stucco, a little grey so the sun does not burn it out.
 const STUCCO: Finish = Finish::Paint(0xE4E0D6, 0.9, 0.0);
-const BRICK: Finish = Finish::Paint(0x8A4636, 0.85, 0.0);
+const BRICK: Finish = Finish::Paint(0x7E5A4E, 0.85, 0.0);
 const TILE: Finish = Finish::Tile(0xA8604E);
 /// The sashes' glass, onto classrooms.
 const GLASS: Finish = Finish::Glass {
