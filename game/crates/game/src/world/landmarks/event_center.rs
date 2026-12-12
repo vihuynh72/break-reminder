@@ -18,7 +18,7 @@
 //! colour only.
 
 use super::kit::{dir, rect, Finish, Kit, Room, Shapes};
-use super::trim::bold;
+use super::trim::{bands, bold};
 use super::{Landmark, Replace};
 
 pub const EVENT_CENTER: Landmark = Landmark {
@@ -36,6 +36,19 @@ const SAND: Finish = Finish::Stucco(0xCDBB9C);
 /// The terracotta base and the wings' walls.
 const TERRA: Finish = Finish::Stucco(0xA8644A);
 const TILE: Finish = Finish::Tile(0xB8603F);
+/// The arena's own walls, scored into panels.
+const TERRA_PANELS: Finish = Finish::Panels {
+    rgb: 0xA8644A,
+    size: [3.0, 1.75],
+    joint: 0.02,
+    tone: 0.25,
+};
+const SAND_PANELS: Finish = Finish::Panels {
+    rgb: 0xCDBB9C,
+    size: [3.0, 1.75],
+    joint: 0.02,
+    tone: 0.2,
+};
 /// The dark openings in the truss band.
 const OPENING: Finish = Finish::Paint(0x3A3632, 0.9, 0.0);
 /// The sky-blue letters and the pylon's metal cap.
@@ -47,6 +60,10 @@ const STEPS: Finish = Finish::Paint(0xB06A50, 0.85, 0.0);
 /// onto the sport club's gym.
 const GREEN: Finish = Finish::Paint(0x4E8C6A, 0.4, 0.0);
 const WHITE: Finish = Finish::Paint(0xEEEDE8, 0.6, 0.0);
+/// The exit doors' dark steel and its frames, and the vents' louvres.
+const STEEL_DOOR: Finish = Finish::Paint(0x6A4A3C, 0.6, 0.3);
+const STEEL: Finish = Finish::Paint(0x4A3C34, 0.6, 0.3);
+const LOUVRE: Finish = Finish::Slats(0xB8A88C, 0.7, 0.1);
 const GLASS: Finish = Finish::Glass {
     room: Room::Gym,
     tint: 0x2E363A,
@@ -107,6 +124,45 @@ fn build(kit: &mut Kit) {
     arena(kit);
     wings(kit);
     entrance(kit);
+    exits(kit);
+}
+
+/// The arena's flanks on Paseo de San Carlos and the 9th Street Plaza: a
+/// sand coping over the terracotta base, pairs of steel exit doors under
+/// concrete hoods along it, and louvred vents high in the wall over them.
+fn exits(kit: &mut Kit) {
+    bands(
+        &mut kit.fine,
+        &map(&ARENA),
+        [BASE - 0.15, BASE + 0.1],
+        0.24,
+        -0.12,
+        SAND,
+    );
+    for (u, v, facing, vent) in [
+        (4.0, 31.8, GRID + 90.0, true),
+        (22.0, 31.8, GRID + 90.0, false),
+        (40.0, 31.8, GRID + 90.0, true),
+        (58.0, 31.8, GRID + 90.0, false),
+        (75.0, -2.0, GRID, true),
+        (75.0, 12.0, GRID, false),
+    ] {
+        let out = dir(facing);
+        let at = |d: f64| {
+            let [x, z] = g([u, v]);
+            [x + out.x * d, z + out.y * d]
+        };
+        let [x, z] = at(0.06);
+        kit.fine
+            .doors([x, 0.0, z], facing, [1.8, 2.3], [STEEL, STEEL_DOOR]);
+        let hood = rect(at(0.3), [0.6, 2.6], facing);
+        kit.fine.extrude(&hood, 2.55, 2.75, SAND, SAND);
+        if vent {
+            let [x, z] = at(0.04);
+            let panel = [[-1.6, 0.0], [1.6, 0.0], [1.6, 1.2], [-1.6, 1.2]];
+            kit.fine.upright(&panel, [x, 6.2, z], facing, 0.08, LOUVRE);
+        }
+    }
 }
 
 /// The arena: its base and lower walls, the upper storey with its ends
@@ -114,8 +170,8 @@ fn build(kit: &mut Kit) {
 fn arena(kit: &mut Kit) {
     let outline = map(&ARENA);
     let b = &mut kit.body;
-    b.extrude(&outline, 0.0, BASE, TERRA, ROOF);
-    b.extrude(&outline, BASE, PODIUM, SAND, ROOF);
+    b.extrude(&outline, 0.0, BASE, TERRA_PANELS, ROOF);
+    b.extrude(&outline, BASE, PODIUM, SAND_PANELS, ROOF);
     kit.solid(&outline);
     // The east annex.
     for (v, top) in [([-9.6, 13.0], 6.0), ([13.0, 21.0], 3.9)] {
