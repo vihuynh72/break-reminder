@@ -1,8 +1,9 @@
-//! The map of the whole area, on M: north up, the roads, the route and its
-//! destination, and where the car is and which way it faces. M or Escape
-//! closes it. The drive waits while it is open, as the map covers the road.
+//! The map of the whole area, on M: north up, the roads and the bigger
+//! streets' names, the neighborhoods, the route and its destination, and
+//! where the car is and which way it faces. M or Escape closes it. The
+//! drive waits while it is open, as the map covers the road.
 
-use super::places::Places;
+use super::places::{Kind, Places};
 use super::search::font;
 use super::{Nav, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::Player;
@@ -30,6 +31,8 @@ const ROOM: f32 = 1.3;
 const ROUTE_WIDTH: f32 = 8.0;
 const CAR: f32 = 30.0;
 const PIN: f32 = 26.0;
+/// Streets at least this well known are named on the map.
+const STREET_FAME: f32 = 0.45;
 /// The map's own render layer, beside the roads it shares with the mini-map.
 const LAYER: usize = 3;
 
@@ -240,7 +243,8 @@ pub(super) fn keys(
     }
 }
 
-/// Draws the map while it is open: the view, the car and the route.
+/// Draws the map while it is open: the view, the car, the route and the
+/// names.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn show(
     mut commands: Commands,
@@ -266,6 +270,9 @@ pub(super) fn show(
         }
         return;
     }
+    let Some(places) = &nav.places else {
+        return;
+    };
     if !camera.is_active {
         camera.is_active = true;
         root.display = Display::Flex;
@@ -327,6 +334,84 @@ pub(super) fn show(
         .entity(*pins)
         .despawn_children()
         .with_children(|pins| {
+            let inside =
+                |at: Vec2| at.cmpge(Vec2::ZERO).all() && at.cmple(Vec2::new(WIDTH, HEIGHT)).all();
+            // The bigger streets' names, each in the middle of the stretch
+            // in view, the best known first, as many as fit apart.
+            let mut streets: Vec<_> = places
+                .list
+                .iter()
+                .filter(|p| p.kind == Kind::Street && p.fame >= STREET_FAME)
+                .collect();
+            streets.sort_by(|a, b| b.fame.total_cmp(&a.fame));
+            let mut taken: Vec<Rect> = Vec::new();
+            for street in streets {
+                let seen: Vec<Vec2> = street
+                    .points
+                    .iter()
+                    .map(|p| map.project(Vec2::new(p.x as f32, -p.y as f32)))
+                    .filter(|&a| inside(a))
+                    .collect();
+                let middle = seen.iter().sum::<Vec2>() / seen.len().max(1) as f32;
+                let Some(&at) = seen
+                    .iter()
+                    .min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)))
+                else {
+                    continue;
+                };
+                // About the width of the name at this size.
+                let half = Vec2::new(street.name.chars().count() as f32 * 3.4 + 6.0, 10.0);
+                let rect = Rect::from_center_half_size(at, half);
+                if taken.iter().any(|r| !r.intersect(rect).is_empty()) {
+                    continue;
+                }
+                taken.push(rect);
+                pins.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(at.x - half.x),
+                        top: px(at.y - half.y),
+                        padding: UiRect::axes(px(5.0), px(1.0)),
+                        border_radius: BorderRadius::all(px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.8)),
+                    children![(
+                        Text::new(street.name.clone()),
+                        font(13.0, true),
+                        TextColor(Color::srgb(0.85, 0.87, 0.9)),
+                        TextLayout::no_wrap(),
+                    )],
+                ));
+            }
+            // The neighborhoods' names, faint, where no street's name is.
+            for place in places.list.iter().filter(|p| p.kind == Kind::Neighborhood) {
+                let p = place.points[0];
+                let at = map.project(Vec2::new(p.x as f32, -p.y as f32));
+                let half = Vec2::new(place.name.chars().count() as f32 * 4.6, 9.0);
+                let rect = Rect::from_center_half_size(at, half);
+                if !inside(at) || taken.iter().any(|r| !r.intersect(rect).is_empty()) {
+                    continue;
+                }
+                taken.push(rect);
+                pins.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(at.x),
+                        top: px(at.y - 9.0),
+                        // Centered on its point: a box no wider than that.
+                        width: px(0.0),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    children![(
+                        Text::new(place.name.to_uppercase()),
+                        font(14.0, true),
+                        TextColor(Color::srgba(0.8, 0.82, 0.9, 0.5)),
+                        TextLayout::no_wrap(),
+                    )],
+                ));
+            }
             // North is up.
             pins.spawn((
                 Node {
