@@ -162,9 +162,9 @@ impl Player {
         )
     }
 
-    /// Sets the car on the ground where it was left, or at rest on the
-    /// nearest lane when that is off the road, against a building or over no
-    /// ground, as a save from another map can be.
+    /// Sets the car on the ground where it was left, or at rest by the curb
+    /// of the nearest lane when that is off the road, against a building or
+    /// over no ground, as a save from another map can be, or in the road.
     fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
         self.arrived = true;
         let (p, yaw) = (self.now.pos, self.yaw());
@@ -178,7 +178,9 @@ impl Player {
                 || !world.walls_near(p.x, p.z, CLEARANCE).is_empty()
         };
         let (pos, yaw) = lane.filter(|&l| stray(l)).unwrap_or((p, yaw));
-        self.place(world.settle(pos), yaw);
+        let half_width = self.spec.half_extents.x;
+        let spot = crate::session::curbside(world, lanes, graph, pos, yaw, half_width);
+        self.place(world.settle(spot.pos), spot.yaw);
     }
 
     /// One fixed step: drives, pushes the car out of walls and posts, and puts it back
