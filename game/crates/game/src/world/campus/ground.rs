@@ -265,7 +265,7 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
 /// court or pitch from its middle, its slabs' size half its length and
 /// width, for the lines the shader paints on it; anything else from that
 /// side, along which a car park's stalls run.
-fn laid(cover: Cover, outline: &[DVec2]) -> Finish {
+pub(super) fn laid(cover: Cover, outline: &[DVec2]) -> Finish {
     if matches!(cover, Cover::Baseball | Cover::Softball) {
         let (home, out) = home_plate(outline);
         return finish(cover, out.x.atan2(-out.y).to_degrees(), home, None);

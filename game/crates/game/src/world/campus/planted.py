@@ -242,6 +242,7 @@ def main():
         "/// those.\n"
         "pub const LAYERS: &[&[Area]] = &[PLANTED, PAVED, BEDS, CLEARINGS];\n\n"
         "/// The buildings' entrances on the grounds, kept clear of planting.\n"
+        "#[cfg(test)]\n"
         f"pub const DOORS: &[[f32; 2]] = {osm.rust(doors)};\n"
     )
     for name, areas in layers.items():

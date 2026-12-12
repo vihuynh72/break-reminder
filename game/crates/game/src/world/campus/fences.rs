@@ -3,19 +3,17 @@
 //! gate stands on them or a path or drive crosses them.
 
 use super::plan::{Stroke, Thing};
-use super::{point, Lot, Precinct, Want};
+use super::{point, Lot, Precinct};
 use crate::world::landmarks::kit::{bearing, rect, Finish};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    math::{DVec2, DVec3},
+    math::DVec2,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
 const STEEL: Finish = Finish::Paint(0x6c7073, 0.55, 0.5);
-/// The chain link's diamonds are this wide, m.
-const LINK: f64 = 0.05;
 /// A post's height and thickness, the most room between posts, and the
 /// rails' heights and thickness, m.
 const POST: [f64; 2] = [2.4, 0.06];
@@ -67,29 +65,11 @@ pub fn build(lot: &mut Lot) {
             }
         }
         lot.keep(kit);
-        // The chain link between each pair of posts, its diamonds counted
-        // along the fence and up from the ground.
-        if !matches!(lot.want, Want::Meshes(_)) {
-            continue;
-        }
+        // The chain link between each pair of posts, rail to rail.
         for (p, q) in links {
             let (a, b) = (lot.ground_at(p), lot.ground_at(q));
-            let side = (q - p).perp().normalize_or_zero();
-            let normal = Vec3::new(side.x as f32, 0.0, side.y as f32);
-            let u = p.distance(q) / LINK;
-            let (lo, hi) = (RAILS[0] / LINK, RAILS[2] / LINK);
-            let mut corner = |at: DVec2, y: f64, uv: [f64; 2]| {
-                let at = DVec3::new(at.x, y, at.y);
-                let uv = Vec2::new(uv[0] as f32, uv[1] as f32);
-                lot.mesh.vertex(at, normal, uv, Color::WHITE)
-            };
-            let quad = [
-                corner(p, a + RAILS[0], [0.0, lo]),
-                corner(q, b + RAILS[0], [u, lo]),
-                corner(q, b + RAILS[2], [u, hi]),
-                corner(p, a + RAILS[2], [0.0, hi]),
-            ];
-            lot.mesh.quad(quad);
+            let (lo, hi) = (RAILS[0], RAILS[2]);
+            lot.net([(p, a + lo), (q, b + lo), (q, b + hi), (p, a + hi)]);
         }
     }
 }
