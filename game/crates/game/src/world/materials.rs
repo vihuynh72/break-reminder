@@ -121,7 +121,7 @@ impl AssetLoader for TextureLoader {
 /// Appends every smaller level to each layer of an RGBA8 image, each pixel
 /// the mean of four below it, averaged in linear light where the image is
 /// sRGB.
-fn add_mips(image: &mut Image) {
+pub(super) fn add_mips(image: &mut Image) {
     let (w, h) = (image.width() as usize, image.height() as usize);
     let srgb = image.texture_descriptor.format.is_srgb();
     let Some(data) = image.data.take() else {

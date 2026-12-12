@@ -3,11 +3,19 @@
 //! gate stands on them or a path or drive crosses them.
 
 use super::plan::{Stroke, Thing};
-use super::{point, Lot, Precinct};
+use super::{point, Lot, Precinct, Want};
 use crate::world::landmarks::kit::{bearing, rect, Finish};
-use bevy::math::DVec2;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    math::{DVec2, DVec3},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 
-const STEEL: Finish = Finish::Paint(0x9a9d9f, 0.5, 0.6);
+const STEEL: Finish = Finish::Paint(0x6c7073, 0.55, 0.5);
+/// The chain link's diamonds are this wide, m.
+const LINK: f64 = 0.05;
 /// A post's height and thickness, the most room between posts, and the
 /// rails' heights and thickness, m.
 const POST: [f64; 2] = [2.4, 0.06];
@@ -42,6 +50,7 @@ pub fn build(lot: &mut Lot) {
         let mut kit = lot.kit([first.x as f32, first.y as f32]);
         let o = kit.origin();
         let at = |p: DVec2, y: f64| [p.x - o.x, lot.ground_at(p) - o.y + y, p.y - o.z];
+        let mut links = Vec::new();
         for &(p, next) in &owned {
             let foot = at(p, 0.0);
             let post = rect([foot[0], foot[2]], [POST[1]; 2], 0.0);
@@ -51,13 +60,77 @@ pub fn build(lot: &mut Lot) {
                 for y in RAILS {
                     kit.fine.bar(at(p, y), at(q, y), RAIL, STEEL);
                 }
+                links.push((p, q));
                 let (a, b) = ([p.x - o.x, p.y - o.z], [q.x - o.x, q.y - o.z]);
                 let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
                 kit.solid(&rect(middle, [p.distance(q), 0.2], bearing(a, b)));
             }
         }
         lot.keep(kit);
+        // The chain link between each pair of posts, its diamonds counted
+        // along the fence and up from the ground.
+        if !matches!(lot.want, Want::Meshes(_)) {
+            continue;
+        }
+        for (p, q) in links {
+            let (a, b) = (lot.ground_at(p), lot.ground_at(q));
+            let side = (q - p).perp().normalize_or_zero();
+            let normal = Vec3::new(side.x as f32, 0.0, side.y as f32);
+            let u = p.distance(q) / LINK;
+            let (lo, hi) = (RAILS[0] / LINK, RAILS[2] / LINK);
+            let mut corner = |at: DVec2, y: f64, uv: [f64; 2]| {
+                let at = DVec3::new(at.x, y, at.y);
+                let uv = Vec2::new(uv[0] as f32, uv[1] as f32);
+                lot.mesh.vertex(at, normal, uv, Color::WHITE)
+            };
+            let quad = [
+                corner(p, a + RAILS[0], [0.0, lo]),
+                corner(q, b + RAILS[0], [u, lo]),
+                corner(q, b + RAILS[2], [u, hi]),
+                corner(p, a + RAILS[2], [0.0, hi]),
+            ];
+            lot.mesh.quad(quad);
+        }
     }
+}
+
+/// The chain link's picture: one diamond of galvanized wire on nothing,
+/// its smaller levels fading to the wire's share of a diamond, so from
+/// afar the fence is a light grey haze.
+pub fn chain_link() -> Image {
+    const SIZE: usize = 32;
+    let mut data = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (u, v) = (
+                (x as f32 + 0.5) / SIZE as f32,
+                (y as f32 + 0.5) / SIZE as f32,
+            );
+            // Two wires across the cell's diagonals.
+            let d = (u + v - 1.0).abs().min((u - v).abs()) * SIZE as f32;
+            let wire = (1.5 - d).clamp(0.0, 1.0);
+            data.extend([150, 154, 156, (wire * 230.0) as u8]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    crate::world::materials::add_mips(&mut image);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: 8,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
 }
 
 /// The stretches of `path`, as meters along it, left open: where a gate

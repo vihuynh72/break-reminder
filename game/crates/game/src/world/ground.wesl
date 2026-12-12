@@ -576,7 +576,10 @@ fn diamond(q: vec2<f32>, base: f32, softball: bool, w: vec2<f32>) -> vec2<f32> {
     let fair = abs(atan2(q.y, max(q.x, 1e-3))) < 0.84 && q.x > -4.0;
     var clay = 0.0;
     if softball {
-        clay = select(0.0, 1.0, fair && length(q - vec2(13.1, 0.0)) < 18.3);
+        // A grass edge round it: no clay more than a meter past the foul
+        // lines, nor within a meter of the arc's rim.
+        let inside_lines = abs(q.y) < q.x + 1.4;
+        clay = select(0.0, 1.0, fair && inside_lines && length(q - vec2(13.1, 0.0)) < 17.3);
     } else {
         let mound = vec2(18.44, 0.0);
         // The diamond of the bases, turned 45° to the line to second.
@@ -730,7 +733,7 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         g.albedo *= vec3(0.78, 1.0, 0.62) * (0.85 + 0.25 * noise(p, 6.0, 157u));
         let marks = diamond(q, size.x, kind == C_SOFTBALL, w);
         var clay = tex(SOIL, p, dx, dy, SOIL_M);
-        clay.albedo = vec3(luma(clay.albedo) / 0.1) * vec3(0.5, 0.3, 0.2) * (0.9 + 0.2 * noise(p, 1.0, 158u));
+        clay.albedo = vec3(luma(clay.albedo) / 0.1) * vec3(0.4, 0.2, 0.12) * (0.9 + 0.2 * noise(p, 1.0, 158u));
         clay.rough = 0.95;
         return painted(blend(g, clay, marks.x), marks.y);
     }

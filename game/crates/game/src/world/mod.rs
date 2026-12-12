@@ -160,6 +160,9 @@ pub enum Part {
     Detail,
     /// The campus's paving, lawns and paths, drawn where the near terrain is.
     Campus,
+    /// The campus fences' chain link, seen through, drawn as a landmark's
+    /// small parts are.
+    Mesh,
 }
 
 /// Tiles whose middle is nearer the camera than this draw their near
@@ -172,7 +175,7 @@ impl Part {
         match self {
             Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
             Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
-            Part::Detail => Some(landmarks::DETAIL),
+            Part::Detail | Part::Mesh => Some(landmarks::DETAIL),
             _ => None,
         }
     }
@@ -187,6 +190,9 @@ pub struct Palette {
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
+    /// Chain link: unlit, so though it is blended over what lies behind it
+    /// it is never shaded as that is.
+    mesh: Handle<StandardMaterial>,
     /// A unit ball for signal lenses.
     sphere: Handle<Mesh>,
     metal: Handle<StandardMaterial>,
@@ -220,6 +226,14 @@ impl Palette {
             lamp(1.0, 0.45, 0.0),
             lamp(0.05, 1.0, 0.45),
         ];
+        let mesh = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.62, 0.64, 0.65),
+            base_color_texture: Some(images.add(campus::chain_link())),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        });
         let mut matte = |color: Color| {
             materials.add(StandardMaterial {
                 base_color: color,
@@ -230,6 +244,7 @@ impl Palette {
         };
         // Ground, road and paint colors come from the vertices.
         commands.insert_resource(Palette {
+            mesh,
             terrain: matte(Color::WHITE),
             campus: matte(Color::WHITE),
             road: matte(Color::WHITE),
@@ -249,6 +264,7 @@ impl Palette {
             Part::Road | Part::Deck => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Building | Part::Detail => self.building.clone(),
+            Part::Mesh => self.mesh.clone(),
         }
     }
 }
@@ -374,7 +390,12 @@ fn spawn(
         // Flat on the ground: nothing to shade.
         if matches!(
             part,
-            Part::Terrain | Part::FarTerrain | Part::Road | Part::Marking | Part::Campus
+            Part::Terrain
+                | Part::FarTerrain
+                | Part::Road
+                | Part::Marking
+                | Part::Campus
+                | Part::Mesh
         ) {
             entity.insert(NotShadowCaster);
         }
