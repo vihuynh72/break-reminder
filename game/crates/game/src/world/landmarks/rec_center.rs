@@ -1,7 +1,8 @@
 //! The Spartan Recreation and Aquatic Center (2019), San José State
 //! University's gym and pools where Paseo de San Carlos crosses Paseo de
-//! César Chávez: a ground floor of sand-coloured stone panels with
-//! shopfronts under a long band of glass onto the fitness floor and a white
+//! César Chávez: a ground floor of sand-coloured stone panels, on the
+//! paseo one long run of the lounge's glass set in it, under a dark ledge
+//! and a long band of glass onto the fitness floor and a white
 //! soffit, the gym standing above in silver panels with a sloping top, a
 //! cloud of dark panels flush with its grey ends, and "SPARTANS" toward the
 //! pool deck. The entrance is in the corner cut back between the paseos:
@@ -53,7 +54,7 @@ const SILVER: Finish = Finish::Slats(0xBCC2C8, 0.35, 0.6);
 const STONE: Finish = Finish::Panels {
     rgb: 0xD9C6A4,
     size: [1.5, 1.2],
-    joint: 0.015,
+    joint: 0.025,
     tone: 0.3,
 };
 /// The teal frames of the windows and doors in the stone on César Chávez,
@@ -308,20 +309,73 @@ fn entrance(kit: &mut Kit) {
     }
 }
 
-/// Shopfront glass in the stone along Paseo de San Carlos.
+/// The lounge's glass in the stone along Paseo de San Carlos, from `u` to
+/// `u`: one long run, the stone blank on either side of it.
+const LOUNGE: [f64; 2] = [-18.0, 18.0];
+
+/// The face on Paseo de San Carlos: the lounge's glass set back in the
+/// stone behind stone jambs and a stone head, on a dark kerb, with dark
+/// mullions about 1.5 m apart and a transom; and a dark ledge along the
+/// top of the stone under the band of glass.
 fn storefronts(kit: &mut Kit) {
     let north = ACROSS - 90.0;
-    for k in 0..9 {
-        let u = -38.0 + 10.5 * f64::from(k);
-        let v = -40.75 - 0.011 * (u + 46.8);
-        let pane = rect(at(u, v), [0.2, 5.5], north);
-        kit.fine.extrude(&pane, 0.5, 3.6, DOORS, DOORS);
-        // A dark frame round the glass, mullions about 1.4 m apart and a
-        // transom, drawn flat on its face.
-        let [x, z] = at(u, v - 0.12);
-        kit.fine
-            .strokes([x, 0.5, z], north, &frame(5.5, 3.1, 4), 0.08, METAL);
+    // The face leans a little across its length.
+    let face = |u: f64| -40.75 - 0.011 * (u + 46.8);
+    let out = |u: f64, by: f64| at(u, face(u) - by);
+    let [u0, u1] = LOUNGE;
+    let (middle, length) = ((u0 + u1) / 2.0, u1 - u0);
+    let f = &mut kit.fine;
+    f.extrude(
+        &rect(out(middle, 0.02), [0.06, length], north),
+        0.35,
+        3.6,
+        DOORS,
+        DOORS,
+    );
+    f.extrude(
+        &rect(out(middle, 0.08), [0.16, length], north),
+        0.0,
+        0.35,
+        METAL,
+        METAL,
+    );
+    f.extrude(
+        &rect(out(middle, 0.1), [0.2, length + 1.2], north),
+        3.6,
+        4.0,
+        STONE,
+        STONE,
+    );
+    for u in [u0 - 0.3, u1 + 0.3] {
+        f.extrude(
+            &rect(out(u, 0.1), [0.2, 0.6], north),
+            0.0,
+            3.6,
+            STONE,
+            STONE,
+        );
     }
+    let count = (length / 1.5).round();
+    for k in 1..count as usize {
+        let u = u0 + length * k as f64 / count;
+        f.extrude(
+            &rect(out(u, 0.08), [0.12, 0.08], north),
+            0.35,
+            3.6,
+            METAL,
+            METAL,
+        );
+    }
+    f.extrude(
+        &rect(out(middle, 0.08), [0.12, length], north),
+        2.85,
+        2.95,
+        METAL,
+        METAL,
+    );
+    let [a, b] = [MAIN[14], MAIN[0]];
+    let ledge = rect(out((a[0] + b[0]) / 2.0, 0.3), [0.6, a[0] - b[0]], north);
+    f.extrude(&ledge, GROUND - 0.3, GROUND + 0.15, DARK, DARK);
 }
 
 /// The lines of a window frame `width` m by `height` m about the middle of
