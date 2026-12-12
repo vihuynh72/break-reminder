@@ -45,7 +45,7 @@ const LAYOUT_HEIGHT: f32 = 1200.0;
 fn density(quality: Quality) -> f32 {
     match quality {
         Quality::Low => 1.0,
-        Quality::Medium => 1.5,
+        Quality::Medium => 1.25,
         Quality::High => 2.0,
     }
 }
