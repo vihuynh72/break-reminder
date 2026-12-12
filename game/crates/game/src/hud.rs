@@ -246,11 +246,7 @@ fn update(
     for (hud, mut text) in &mut texts {
         let wanted = match (hud, session.phase) {
             (Hud::Speed, _) => format!("{:.0}", t.vel.length() / 0.44704),
-            (Hud::Gear, _) => match t.gear {
-                -1 => "R".to_string(),
-                0 => "N".to_string(),
-                g => g.to_string(),
-            },
+            (Hud::Gear, _) => crate::car::gear_label(&player),
             (Hud::Clock, Phase::Driving { ends }) => {
                 let left = (ends - now).max(0.0).ceil() as u64;
                 format!("{}:{:02}", left / 60, left % 60)

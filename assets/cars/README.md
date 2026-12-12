@@ -95,7 +95,10 @@ Principled BSDF only; colors as in `coupe90/common.py`.
 - `lamp_head`, `lamp_tail`, `lamp_brake`, `lamp_reverse`, `lamp_turn`: lamp
   lenses. Give them no emission; the game lights each lens on its own.
   Reverse lamps may be part of any node.
-- `glass`: the windows, alpha blended, about 0.3 alpha.
+- `glass`: the windows, about 0.3 alpha, its tint the base color. One
+  single-sided pane per window with its front face outward: the game
+  gives the outside a reflection and the inside a faint tint, so a pane
+  facing the driver, or a box of glass, looks wrong from both sides.
 - `mirror_glass`: the mirror quads (the game replaces it).
 
 ### Look and cost
