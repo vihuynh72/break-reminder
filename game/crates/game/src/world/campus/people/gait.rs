@@ -34,8 +34,9 @@ pub const NECK: f32 = 1.47;
 pub(super) const PELVIS_UP: f32 = 0.03;
 pub(super) const THIGH_LEN: f32 = HIP - KNEE;
 pub(super) const SHIN_LEN: f32 = KNEE - ANKLE;
-/// Shoulder to elbow, m.
+/// Shoulder to elbow, and elbow to the middle of a gripping hand, m.
 pub const UPPER: f32 = 0.28;
+pub const GRIP: f32 = 0.32;
 /// From the ankle forward to the tip of the shoe, and back to the heel, m.
 pub const TOE: f32 = 0.17;
 pub const HEEL: f32 = 0.06;
@@ -294,6 +295,34 @@ pub(super) fn arm(
     b[FOREARM[k]] = Bone {
         rot: rot * Quat::from_rotation_x(bend),
         pos: shoulder + rot * Vec3::new(0.0, -UPPER, 0.0),
+    };
+}
+
+/// Arm `k` reaching from its shoulder to hold `hand`, as on a handlebar,
+/// the elbow bending toward `out`.
+pub(super) fn reach(
+    b: &mut [Bone; JOINTS],
+    rest: &[Vec3; JOINTS],
+    k: usize,
+    chest: Quat,
+    hand: Vec3,
+    out: Vec3,
+) {
+    let shoulder = b[CHEST].pos + chest * (rest[UPPER_ARM[k]] - rest[CHEST]);
+    let to = hand - shoulder;
+    let d = to.length().clamp(0.05, (UPPER + GRIP) * 0.999);
+    let along = to.normalize_or(Vec3::NEG_Y);
+    let bend = (out - along * out.dot(along)).normalize_or(Vec3::Z);
+    let cos = (UPPER * UPPER + d * d - GRIP * GRIP) / (2.0 * UPPER * d);
+    let a = cos.clamp(-1.0, 1.0).acos();
+    let elbow = shoulder + (along * a.cos() + bend * a.sin()) * UPPER;
+    b[UPPER_ARM[k]] = Bone {
+        rot: Quat::from_rotation_arc(Vec3::NEG_Y, (elbow - shoulder) / UPPER),
+        pos: shoulder,
+    };
+    b[FOREARM[k]] = Bone {
+        rot: Quat::from_rotation_arc(Vec3::NEG_Y, (shoulder + along * d - elbow).normalize()),
+        pos: elbow,
     };
 }
 
