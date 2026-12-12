@@ -31,8 +31,9 @@ import bevy_pbr::ssao::utils::ssao_multibounce;
 // it, so sunlit walls sit in the same range as the walks and roads.
 const ALBEDO: f32 = 0.75;
 // How bright a room behind glass shows, as emitted light that the camera's
-// exposure leaves alone.
-const INDOOR: f32 = 0.09;
+// exposure leaves alone: rooms are dim beside the day outside, so glass in
+// a sunlit wall reads a tenth or so as light as the wall.
+const INDOOR: f32 = 0.06;
 
 // Building kinds, numbered as in buildings.rs.
 const HOUSE: u32 = 0u;
@@ -1159,14 +1160,16 @@ fn glass(
     let glow = lit * mix(vec3(1.8), hue * 1.8, 0.7);
     // What stands opposite, faint in the glass where the sky is not: the
     // sunlit ground below the eye's height, trees and walls above it, so
-    // glass in shade or under a canopy still reads as glass.
+    // glass in shade or under a canopy still reads as glass: a sheen at a
+    // glancing look, never a sheet as pale as the walls across the way.
     let fresnel = 0.05 + 0.6 * pow(1.0 - clamp(view.z, 0.0, 1.0), 5.0);
     let opposite = mix(srgb(vec3(0.62, 0.58, 0.52)), srgb(vec3(0.30, 0.33, 0.29)), smoothstep(-0.04, 0.04, -view.y));
-    let mirrored = 3.0 * opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5);
+    let mirrored = opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5);
     // The glass's own color, and some of it in what it reflects: blue or
-    // green glass, coated, gives back the sky in its own color.
+    // green glass, coated, gives back the sky in its own color, strongest
+    // high up where it faces the sky.
     let sat = 1.0 - min(min(hue.r, hue.g), hue.b);
-    let pane = Look(tint * mix(0.45, 1.0, sat), 0.04, 0.25 + 0.3 * sat, 0.8);
+    let pane = Look(tint * mix(0.45, 1.0, sat), 0.04, 0.25 + 0.3 * sat, 1.0);
     var g = Shade(pane, vec3(0.0, 0.0, 1.0), glow + mirrored);
     // Blinds or curtains down from the ceiling in some rooms, lit by the
     // day through the glass in front of them.
@@ -1890,14 +1893,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let n_dot_v = max(dot(pbr.N, pbr.V), 0.0001);
         pbr.specular_occlusion = saturate(pow(n_dot_v + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
 }
+    // The ambient light is the sun thrown back by the ground and the walls
+    // into the shade, and the engine gives it back off glossy surfaces as if
+    // from all round, which turns glass a milky grey as light as the wall
+    // it sits in. Glass gives back only what it faces: the sky from the sky
+    // map and the street across the way (`mirrored`), so on glass the fill
+    // is mostly left out.
+    let gloss = 1.0 - smoothstep(0.08, 0.3, look.rough);
+    pbr.diffuse_occlusion *= mix(1.0, 0.25, gloss);
     // The sky shows in a wall only where the street lets it: low on a wall,
-    // reflections aimed near the horizon meet the buildings across the way.
+    // reflections aimed near the horizon meet the buildings and trees
+    // across the way, darker than the sky, so ground-floor glass keeps a
+    // dark body at a glancing look and only glass high up, seen from
+    // below, gives back the sky.
     var skyline = -0.2;
     if surface == 0 {
         skyline = mix(0.3, -0.2, saturate(in.uv.y / 60.0));
     }
     let r = reflect(-pbr.V, pbr.N);
-    pbr.specular_occlusion *= mix(0.3, 1.0, smoothstep(skyline, skyline + 0.35, r.y));
+    pbr.specular_occlusion *= mix(0.12, 1.0, smoothstep(skyline, skyline + 0.35, r.y));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr);
     out.color = main_pass_post_lighting_processing(pbr, out.color);
