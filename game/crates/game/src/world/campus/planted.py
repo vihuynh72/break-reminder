@@ -1,7 +1,8 @@
 """Writes planted.rs: the main campus's planted ground that OpenStreetMap
 does not map, read from USGS NAIP four-band aerial imagery (public domain).
 
-    python3 planted.py <osm.json> <red.png> <nir.png> --walls walls.json > planted.rs
+    python3 planted.py <osm.json> <red.png> <nir.png> --walls walls.json \
+        --doors doors.json > planted.rs
 
 <osm.json> is osm.py's saved Overpass answer for the main campus; the two
 pictures are NAIP's red and near-infrared bands over the same box
@@ -12,7 +13,9 @@ pixelType=U8, bandIds=0 (red) or 3 (near infrared) and the raster function
 "None". walls.json is the walls the game draws, a map building's outline or
 a landmark's own walls where it stands in for one, written from the map by
 `PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
-write_the_walls -- --ignored`. Needs numpy, scipy and Pillow.
+write_the_walls -- --ignored`; doors.json the doors the buildings draw, by
+`PITSTOP_PACK=<pack> PITSTOP_DOORS=doors.json cargo test -p pitstop-game
+write_the_doors -- --ignored`. Needs numpy, scipy and Pillow.
 
 Ground green in the near infrared is planted: lawn where it is open, a bed
 under the crown of a tree that stands in planting and along a building's
@@ -52,8 +55,11 @@ STRIP, BEYOND = 6.0, 2.0
 SMALLEST = 12.0
 # An entrance stands on the wall drawn within this of it, m; its landing
 # runs half a meter past its doors either side, this deep, before doors
-# this wide, a main entrance's pair or another's single leaf, m.
-ON_WALL, LANDING, DOORWAY = 1.5, 2.4, {"main": 2.4}
+# this wide, a main entrance's pair or another's single leaf, m. A mapped
+# entrance whose landing lies this near a drawn door's is that door, m.
+ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
+# A landing with planting before it gets a walk out to paving this near, m.
+WALK = 12.0
 
 
 def cell(p):
@@ -113,8 +119,8 @@ def along_walls(band, walls):
 
 def landing(door, walls):
     """The landing before an entrance on a wall drawn: its middle, its
-    length along the wall and depth out from it, and the wall's bearing;
-    None if the entrance is on no wall drawn, as a gate's is."""
+    length along the wall and depth out from it, the wall's bearing and
+    the way out; None if the entrance is on no wall drawn, as a gate's is."""
     at, kind = door
     best = None
     for o in walls:
@@ -135,7 +141,7 @@ def landing(door, walls):
     if osm.inside((foot[0] + out[0] * 0.1, foot[1] + out[1] * 0.1), o):
         out = (-out[0], -out[1])
     middle = (foot[0] + out[0] * LANDING / 2, foot[1] + out[1] * LANDING / 2)
-    return middle, (DOORWAY.get(kind, 1.2) + 1.0, LANDING), math.degrees(math.atan2(ux, -uz)) % 360
+    return middle, (DOORWAY.get(kind, 1.2) + 1.0, LANDING), math.degrees(math.atan2(ux, -uz)) % 360, out
 
 
 def corners(middle, size, bearing):
@@ -217,6 +223,7 @@ def main():
     args.add_argument("red")
     args.add_argument("nir")
     args.add_argument("--walls", required=True)
+    args.add_argument("--doors", required=True)
     args = args.parse_args()
     els = json.load(open(args.osm))["elements"]
     nodes = {e["id"]: osm.local(e["lat"], e["lon"]) for e in els if e["type"] == "node"}
@@ -244,7 +251,14 @@ def main():
             stroke(m, pts, osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0)) + 2 * CLEAR)
         elif kind == "Wall":
             stroke(m, pts, 0.3 + 2 * CLEAR)
+    # A landing before each door the buildings draw, and before each mapped
+    # entrance on a wall drawn that is not one of those.
     landings = []
+    for x, z, facing, width in json.load(open(args.doors)):
+        out = (math.sin(math.radians(facing)), -math.cos(math.radians(facing)))
+        middle = (x + out[0] * LANDING / 2, z + out[1] * LANDING / 2)
+        landings.append((middle, (width + 1.0, LANDING), (facing + 90) % 360, out))
+    drawn, mapped_doors = len(landings), 0
     for e in els:
         tags = e.get("tags", {})
         if e["type"] == "node" and tags.get("barrier") == "gate":
@@ -254,10 +268,14 @@ def main():
             if tags.get("indoor") == "door":
                 continue
             found = landing((nodes[e["id"]], tags["entrance"]), walls)
-            if (found and all(osm.inside(p, precinct) for p in corners(*found))
-                    and not any(math.dist(found[0], other[0]) < 1.0 for other in landings)):
+            if found and not any(math.dist(found[0], other[0]) < SAME_DOOR for other in landings):
                 landings.append(found)
-                fill(m, corners(found[0], (found[1][0] + 2 * CLEAR, found[1][1] + 2 * CLEAR), found[2]))
+                mapped_doors += 1
+    landings = [d for d in landings if all(osm.inside(p, precinct) for p in corners(*d[:3]))]
+    for middle, (length, depth), bearing, _ in landings:
+        fill(m, corners(middle, (length + 2 * CLEAR, depth + 2 * CLEAR), bearing))
+    print(f"{drawn} doors drawn and {mapped_doors} more mapped: {len(landings)} landings on the grounds",
+          file=sys.stderr)
     for p, crown in trees():
         disk(c, p, crown / 2)
     grounds, mapped, buildings, crowns, lawns = map(mask, (grounds, mapped, buildings, crowns, lawns))
@@ -331,6 +349,44 @@ def main():
     print(f"{n} pieces traced, {n - len(kept[kept > 0])} dropped, "
           f"{len(snapped[snapped > 0])} squared to an edge", file=sys.stderr)
 
+    # Before a landing with planting before it, a walk of its pavers as
+    # wide as its doors runs straight out to the nearest paving, if near.
+    paved = grounds & ~buildings & ~planted & ~lawns
+    walks, far = [], []
+    for middle, (length, depth), bearing, out in landings:
+        along = (math.sin(math.radians(bearing)), -math.cos(math.radians(bearing)))
+        width = length - 1.0
+        edge = (middle[0] + out[0] * depth / 2, middle[1] + out[1] * depth / 2)
+
+        def ahead(s):
+            """How much of the doors' width s m out from the landing is
+            paving, and whether a wall stands there."""
+            at = [cell((edge[0] + out[0] * s + along[0] * t, edge[1] + out[1] * s + along[1] * t))
+                  for t in np.linspace(-width / 2, width / 2, 5)]
+            at = [(int(cz), int(cx)) for cx, cz in at if 0 <= cx < NX and 0 <= cz < NZ]
+            return (np.mean([paved[i] for i in at]) if at else 0.0), any(buildings[i] for i in at)
+
+        # Planting within a few meters straight out, before any wall, and
+        # the paving past it.
+        steps = np.arange(0.25, WALK, 0.25)
+        start = next((s for s in steps if s <= 3.0 and (ahead(s)[1] or ahead(s)[0] < 0.25)), None)
+        if start is None or ahead(start)[1]:
+            continue
+        reach = next((s for s in steps if s > start and (ahead(s)[1] or ahead(s)[0] >= 0.75)), None)
+        if reach is None or ahead(reach)[1]:
+            far.append(middle)
+            continue
+        long = reach + 0.3
+        walk = ((edge[0] + out[0] * long / 2, edge[1] + out[1] * long / 2), (long, width),
+                math.degrees(math.atan2(out[0], -out[1])) % 360)
+        walks.append(walk)
+        cleared = canvas()
+        fill(ImageDraw.Draw(cleared), corners(walk[0], (long, width + 2 * CLEAR), walk[2]))
+        planted &= ~mask(cleared)
+        beds &= ~mask(cleared)
+    print(f"{len(walks)} walks laid out to landings; none within {WALK:.0f} m of "
+          + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far), file=sys.stderr)
+
     layers = {"PLANTED": [], "PAVED": [], "BEDS": [], "CLEARINGS": []}
     for r, depth in rings(planted):
         if depth == 0:
@@ -357,12 +413,13 @@ def main():
         "/// grounds' paving showing through it, beds, and what shows through\n"
         "/// those.\n"
         "pub const LAYERS: &[&[Area]] = &[PLANTED, PAVED, BEDS, CLEARINGS];\n\n"
-        "/// The landings before the buildings' entrances on the grounds, kept\n"
-        "/// clear of planting: each one's middle, its length along the wall and\n"
-        "/// depth out from it, and the wall's bearing, m and degrees clockwise\n"
-        "/// from north.\n"
-        "pub const DOORS: &[([f32; 2], [f32; 2], f32)] = &["
-        + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})" for (x, z), (l, d), b in landings)
+        "/// The landings before the buildings' doors on the grounds, and the\n"
+        "/// walks out to those with planting before them, kept clear of\n"
+        "/// planting: each one's middle, its length and width, and the bearing\n"
+        "/// of its length, m and degrees clockwise from north.\n"
+        "pub const LANDINGS: &[([f32; 2], [f32; 2], f32)] = &["
+        + ", ".join(f"([{x:.1f}, {z:.1f}], [{l:.1f}, {d:.1f}], {b:.1f})"
+                    for (x, z), (l, d), b in [d[:3] for d in landings] + walks)
         + "];\n"
     )
     for name, areas in layers.items():

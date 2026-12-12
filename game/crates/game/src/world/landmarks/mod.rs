@@ -392,6 +392,28 @@ pub fn solids(tile: &Tile) -> (Vec<Vec<DVec2>>, Vec<(DVec2, f64)>) {
     (outlines, posts)
 }
 
+/// The doors the landmarks standing in `tile` draw at ground level: each
+/// pair's sill middle in world meters, the bearing it faces out toward and
+/// its width, m.
+#[cfg(test)]
+pub fn doors(tile: &Tile) -> Vec<(DVec2, f64, f64)> {
+    LANDMARKS
+        .iter()
+        .filter(|landmark| stands_in(landmark, tile))
+        .flat_map(|landmark| {
+            let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
+            (landmark.build)(&mut kit);
+            let p = landmark.point();
+            [kit.body.doors, kit.fine.doors, kit.signature.doors]
+                .into_iter()
+                .flatten()
+                // Not those opening onto a balcony or a raised terrace.
+                .filter(|&([_, y, _], _, _)| y < 1.5)
+                .map(move |([x, _, z], facing, width)| (p + DVec2::new(x, z), facing, width))
+        })
+        .collect()
+}
+
 /// Adds `more`'s triangles to `into`, which measure from the same point.
 pub(super) fn merge(into: &mut Geometry, more: Geometry) {
     let first = into.vertex_count();
