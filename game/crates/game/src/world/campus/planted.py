@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True
 import osm
 
 W, S, E, N = -121.8875, 37.3315, -121.8750, 37.3410
-X0, Z0, X1, Z1, R = 330.0, -440.0, 1230.0, 410.0, 0.5
+X0, Z0, X1, Z1, R = 330.0, -440.0, 1230.0, 410.0, 0.25
 NX, NZ = int((X1 - X0) / R), int((Z1 - Z0) / R)
 # Near-infrared greenness above which ground is planted.
 GREEN = 0.18
@@ -39,7 +39,10 @@ CLEAR, GATE, DOOR = 0.3, 3.0, 2.5
 # Beds lie along walls this deep, m; the ring round a crown read for its
 # ground lies this far outside it.
 WALL, RING = 2.0, (1.0, 2.5)
-# Smaller pieces are dropped, m².
+# Traced edges are smoothed over this, m; nothing narrower than this
+# stays, m; an edge this near a walk, an area or a wall runs flush with
+# it, m. Smaller pieces are dropped, m².
+SMOOTH, NARROWEST, REACH = 0.5, 1.5, 1.5
 SMALLEST = 12.0
 
 
@@ -69,6 +72,16 @@ def stroke(draw, pts, width):
 def disk(draw, p, r):
     (cx, cz), rr = cell(p), r / R
     draw.ellipse([cx - rr, cz - rr, cx + rr, cz + rr], fill=1)
+
+
+def metres(m):
+    """How far each cell is from the nearest unset cell of `m`, m."""
+    return ndimage.distance_transform_edt(m) * R
+
+
+def opening(m, r):
+    """`m` without what a disk of radius `r` m cannot reach inside it."""
+    return metres(~(metres(m) > r)) <= r
 
 
 def greenness(red, nir):
@@ -124,7 +137,7 @@ def rings(m):
             nxt = following
         pts = [(X0 + (x - 1) * R, Z0 + (z - 1) * R) for x, z in ring]
         if len(pts) >= 4:
-            out.append(osm.simplify(pts + [pts[0]], 0.6)[:-1])
+            out.append(osm.simplify(pts + [pts[0]], 0.3)[:-1])
     out = [r for r in out if len(r) >= 3 and abs(area(r)) >= SMALLEST]
     depth = [sum(osm.inside(r[0], o) for o in out if o is not r) for r in out]
     return list(zip(out, depth))
@@ -184,12 +197,23 @@ def main():
             disk(pc, p, crown / 2 * 0.9)
     planted_crowns = mask(planted_crowns)
 
-    planted = ((green & ~crowns) | planted_crowns) & grounds & ~mapped & ~buildings
-    planted = ndimage.binary_opening(planted, iterations=2)
-    planted = ndimage.binary_closing(planted, iterations=1) & grounds & ~mapped & ~buildings
-    near_wall = ndimage.binary_dilation(buildings, iterations=int(WALL / R)) & ~buildings
-    beds = planted & (planted_crowns | near_wall)
-    beds = ndimage.binary_opening(beds, iterations=1)
+    allowed = grounds & ~mapped & ~buildings
+    traced = ((green & ~crowns) | planted_crowns) & allowed
+    # Smoothed, so no pixel steps show where a piece stands free.
+    traced = ndimage.gaussian_filter(traced.astype(float), SMOOTH / R) > 0.5
+    # Pieces and necks narrower than a mower's pass are dropped.
+    planted = opening(traced, NARROWEST / 2)
+    # Within reach of a walk, an area, a wall or the grounds' edge, an
+    # edge runs flush with it, square at the corners.
+    near = metres(allowed) <= REACH
+    planted = (planted | ((metres(~planted) <= REACH) & near)) & allowed
+    beds = planted & (planted_crowns | (metres(~buildings) <= WALL))
+    beds = opening(beds, NARROWEST / 2)
+    before, n = ndimage.label(traced)
+    kept = np.unique(before[planted & traced])
+    snapped = np.unique(before[ndimage.binary_dilation(planted & ~traced) & traced])
+    print(f"{n} pieces traced, {n - len(kept[kept > 0])} dropped, "
+          f"{len(snapped[snapped > 0])} squared to an edge", file=sys.stderr)
 
     layers = {"PLANTED": [], "PAVED": [], "BEDS": [], "CLEARINGS": []}
     for r, depth in rings(planted):
