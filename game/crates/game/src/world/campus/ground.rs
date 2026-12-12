@@ -75,9 +75,9 @@ pub fn build(lot: &mut Lot) {
 fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Finish {
     let (paving, size) = match cover {
         Cover::Concrete => (Paving::Concrete, [1.5, across.unwrap_or(1.5)]),
-        Cover::Pavers => (Paving::Pavers, [0.6, 0.3]),
-        // Bricks 8 by 4 inches.
-        Cover::Brick | Cover::Gatepost => (Paving::Brick, [0.2, 0.1]),
+        Cover::Pavers => (Paving::Pavers, [0.4, 0.0]),
+        // Courses 4 inches wide, as bricks laid flat.
+        Cover::Brick | Cover::Gatepost => (Paving::Brick, [0.14, 0.0]),
         Cover::Asphalt => (Paving::Asphalt, [0.0; 2]),
         Cover::Lawn => (Paving::Lawn, [0.0; 2]),
         Cover::Bed => (Paving::Bed, [0.0; 2]),
@@ -125,7 +125,7 @@ pub fn in_fountain(p: DVec2) -> bool {
 }
 
 /// A round fountain plaza flush with the ground: rings of pavers out to
-/// the path that rings it.
+/// the path that rings it, over the malls and paths that meet there.
 fn fountain(lot: &mut Lot, outline: &[DVec2]) {
     const TO_PATH: f64 = 1.2;
     let (middle, radius) = round(outline);
@@ -133,7 +133,8 @@ fn fountain(lot: &mut Lot, outline: &[DVec2]) {
     let circle: Vec<DVec2> = (0..sides)
         .map(|k| middle + DVec2::from_angle(k as f64 * TAU / sides as f64) * (radius + TO_PATH))
         .collect();
-    lot.lay(&circle, PAVED, finish(Cover::Fountain, 0.0, middle, None));
+    let finish = finish(Cover::Fountain, 0.0, middle, None);
+    lot.lay(&circle, PATH + 0.01, finish);
 }
 
 /// A pool: water inside a concrete coping half a meter wide.

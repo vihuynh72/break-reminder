@@ -120,15 +120,28 @@ fn line(d: f32, width: f32, pix: f32) -> f32 {
     return inside * min(1.0, width / p);
 }
 
+// A tooled joint's floor, in shadow, is about half as bright as the
+// concrete beside it; the joint is about 2 cm across. Walks, gutters and
+// the campus's slabs all take these, so their joints match where they meet.
+const TOOLED: f32 = 0.5;
+const TOOLED_W: f32 = 0.02;
+
 // One layer at p (meters in the mapping's plane, with its derivatives dx
-// and dy), `size` meters a tile. A second sample, turned by an angle whose
-// cosine and sine are 4/5 and 3/5 and 1.6 times larger, takes over where
-// its own detail stands out, so neither tile's repeat shows.
-fn tex(layer: i32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, size: f32) -> Look {
+// and dy), `size` meters a tile, sampled once.
+fn sample(layer: i32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, size: f32) -> Look {
     let q = p / size;
     let c = textureSampleGrad(color_tex, tex_sampler, q, layer, dx / size, dy / size);
     let s = textureSampleGrad(surface_tex, tex_sampler, q, layer, dx / size, dy / size);
-    var look = Look(c.rgb, s.rg * 2.0 - 1.0, s.b, 0.0);
+    return Look(c.rgb, s.rg * 2.0 - 1.0, s.b, 0.0);
+}
+
+// One layer as `sample` gives it; above Low a second sample, turned by an
+// angle whose cosine and sine are 4/5 and 3/5 and 1.6 times larger, takes
+// over where its own detail stands out, so neither tile's repeat shows.
+fn tex(layer: i32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, size: f32) -> Look {
+    let q = p / size;
+    var look = sample(layer, p, dx, dy, size);
+    let c = look.albedo;
     if settings.w > 0.5 {
         let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * (1.0 / 1.6);
         let q2 = turn * q + vec2(0.37, 0.61);
@@ -137,7 +150,7 @@ fn tex(layer: i32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, size: f32) -> Loo
         let n2 = s2.rg * 2.0 - 1.0;
         // Its tilt turned back into the first sample's frame.
         let back = vec2(0.8 * n2.x + 0.6 * n2.y, -0.6 * n2.x + 0.8 * n2.y);
-        let pick = smoothstep(-0.12, 0.12, luma(c2.rgb) - luma(c.rgb) + (noise(p, 4.0, 77u) - 0.5) * 0.5);
+        let pick = smoothstep(-0.12, 0.12, luma(c2.rgb) - luma(c) + (noise(p, 4.0, 77u) - 0.5) * 0.5);
         look = blend(look, Look(c2.rgb, back, s2.b, 0.0), pick);
     }
     return look;
@@ -292,7 +305,7 @@ fn gutter(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, 
     look.albedo = mix(look.albedo, vec3(0.06, 0.05, 0.035), silt * 0.6);
     // The joint with the asphalt and the pan's own joints every 3 m.
     look.albedo *= 1.0 - 0.75 * line(x, 0.03, w.x);
-    look.albedo *= 1.0 - 0.6 * line(abs(fract(s / 3.0 + 0.5) - 0.5) * 3.0, 0.015, w.y);
+    look.albedo *= 1.0 - TOOLED * line(abs(fract(s / 3.0 + 0.5) - 0.5) * 3.0, TOOLED_W, w.y);
     // A storm drain grate ahead of each corner traffic stops at.
     var grate = -1.0;
     if (stops & 2u) != 0u {
@@ -380,8 +393,8 @@ fn walk(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, x: f32, s: f32, age: f32, w:
     let along = abs(fract(s / 1.5 + 0.5) - 0.5) * 1.5;
     let wide = abs(fract(s / 4.5 + 0.5) - 0.5) * 4.5;
     let across = select(abs(fract((x - 0.15) / 1.5 + 0.5) - 0.5) * 1.5, 1e3, x < 0.15);
-    let joint = max(max(line(along, 0.03, w.y), line(wide, 0.04, w.y)), max(line(across, 0.03, w.x), line(abs(x - 0.15), 0.03, w.x)));
-    look.albedo *= 1.0 - 0.75 * joint;
+    let joint = max(max(line(along, TOOLED_W, w.y), line(wide, 1.5 * TOOLED_W, w.y)), max(line(across, TOOLED_W, w.x), line(abs(x - 0.15), TOOLED_W, w.x)));
+    look.albedo *= 1.0 - TOOLED * joint;
     // A crack across one square in a few.
     if r < 0.06 {
         let c = (fract(s / 1.5) - 0.5) - (fract((x - 0.15) / 1.5) - 0.5) * (0.6 + r * 5.0);
@@ -541,12 +554,33 @@ const C_LAWN: u32 = 4u;
 const C_BED: u32 = 5u;
 const C_COURT: u32 = 6u;
 const C_WATER: u32 = 7u;
-// The photographed brick floor holds eight bricks along a tile.
-const BRICKS: f32 = 8.0;
+// The photographed brick floor's bond: 13 bricks along a tile in each of
+// 18 courses across it, every other course set half a brick along. Its
+// first course's joint lies this far across the tile, and that course's
+// first brick ends this far along it; its joints are about 4 thousandths
+// of the tile wide.
+const BRICKS: f32 = 13.0;
+const COURSES: f32 = 18.0;
+const COURSE_AT: f32 = 0.0503;
+const END_AT: f32 = 0.0454;
+const MORTAR: f32 = 0.004;
 
 // How far `x` is from the nearest multiple of `size`.
 fn off_grid(x: f32, size: f32) -> f32 {
     return abs(fract(x / size + 0.5) - 0.5) * size;
+}
+
+// The integral of a square wave of period 1, 0 over the first half of
+// each period and 1 over the second.
+fn square_sum(x: f32) -> f32 {
+    return floor(x) * 0.5 + max(fract(x) - 0.5, 0.0);
+}
+
+// That square wave averaged over a pixel `fw` periods across, so it fades
+// to grey instead of flickering where it is finer than the pixels.
+fn square(x: f32, fw: f32) -> f32 {
+    let f = max(fw, 1e-3);
+    return (square_sum(x + f * 0.5) - square_sum(x - f * 0.5)) / f;
 }
 
 // The campus's ground: `kind` the surface, `size` its slabs' length and
@@ -557,7 +591,23 @@ fn off_grid(x: f32, size: f32) -> f32 {
 // grass, soil and asphalt lie in the world's.
 fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>, seed: u32, q: vec2<f32>, dq: vec2<f32>, dr: vec2<f32>, w: vec2<f32>, pix: f32) -> Look {
     if kind == C_BRICK || kind == C_PAVERS {
-        var look = tex(PAVERS, q, dq, dr, size.x * BRICKS);
+        // One sample, so the bond runs true.
+        let tile = size.x * BRICKS;
+        var look = sample(PAVERS, q, dq, dr, tile);
+        // A few meters off, the photograph's joints blur into its smaller
+        // mip levels. The bond's own joints, drawn over it, fade only as
+        // they grow thinner than a pixel, so the courses running away from
+        // the eye still read as brick.
+        let far = smoothstep(0.02, 0.06, max(length(dq), length(dr)));
+        if far > 0.0 {
+            let t = q / tile - vec2(END_AT, COURSE_AT);
+            let course = floor(t.y * COURSES);
+            let shift = select(0.0, 0.5, (i32(course) & 1) == 1);
+            let end = off_grid(t.x - shift / BRICKS, 1.0 / BRICKS) * tile;
+            let side = off_grid(t.y, 1.0 / COURSES) * tile;
+            let joint = max(line(end, MORTAR * tile, w.x), line(side, MORTAR * tile, w.y));
+            look.albedo *= 1.0 - 0.7 * joint * far;
+        }
         if kind == C_PAVERS {
             // Concrete pavers: the bricks' shape in a warm grey.
             look.albedo = vec3(luma(look.albedo) / 0.07) * vec3(0.24, 0.215, 0.18);
@@ -604,22 +654,28 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
     look.albedo *= 0.88 + 0.24 * noise(p, 6.0, 141u);
     var joint = 0.0;
     var cell = vec2<i32>(0);
+    // How much of a slab or paver a pixel spans.
+    var spans = 1.0;
     if kind == C_CONCRETE && size.x > 0.0 {
         // Tooled joints between slabs, each slab poured a shade of its own.
         cell = vec2<i32>(floor(q / size));
-        joint = max(line(off_grid(q.x, size.x), 0.02, w.x), line(off_grid(q.y, size.y), 0.02, w.y));
+        joint = max(line(off_grid(q.x, size.x), TOOLED_W, w.x), line(off_grid(q.y, size.y), TOOLED_W, w.y));
+        spans = max(w.x, w.y) / min(size.x, size.y);
     } else if kind != C_CONCRETE {
-        // Rings `size.x` wide of pavers `size.y` long round them, the
-        // rings alternately lighter and darker.
+        // Rings `size.x` wide of pavers `size.y` long round them, buff and
+        // a darker red-grey in turn.
         let r = length(q);
         let around = atan2(q.y, q.x) * r;
         cell = vec2<i32>(i32(floor(r / size.x)), i32(floor(around / size.y)));
-        look.albedo *= vec3(1.0, 0.95, 0.86) * select(1.04, 0.95, (cell.x & 1) == 1);
         let wr = length(w);
+        let dark = square(r / (2.0 * size.x), wr / (2.0 * size.x));
+        look.albedo *= mix(vec3(1.08, 1.02, 0.92), vec3(0.8, 0.66, 0.58), dark);
         joint = max(line(off_grid(r, size.x), 0.015, wr), line(off_grid(around, size.y), 0.01, wr) * step(size.x, r));
+        spans = wr / size.y;
     }
-    look.albedo *= 0.95 + 0.1 * cell_rnd(cell, seed);
-    look.albedo *= 1.0 - 0.6 * joint;
+    // Each its own shade, until they are too small to tell apart.
+    look.albedo *= 1.0 + (0.1 * cell_rnd(cell, seed) - 0.05) * (1.0 - smoothstep(0.25, 0.5, spans));
+    look.albedo *= 1.0 - TOOLED * joint;
     look.rough = mix(look.rough, 1.0, joint * 0.5);
     // Spills and leaf stains here and there, and gum, sharper near the car.
     let stain = smoothstep(0.65, 0.92, noise(p, 1.6, 143u) * 0.6 + noise(p, 0.25, 144u) * 0.4);
