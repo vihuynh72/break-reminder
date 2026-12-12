@@ -60,11 +60,11 @@ impl Zone {
         (l.x.abs() < self.half.x + CLEAR && l.y > back && l.y < front).then_some(l.x)
     }
 
-    /// `want` turned to go round the car's box rather than into it, or out
-    /// of it for someone the car has come up against.
-    pub(crate) fn round(&self, p: DVec2, want: DVec2, side: f64) -> DVec2 {
+    /// `want` turned to go round the car's box, `berth` meters off, rather
+    /// than into it, or out of it for someone the car has come up against.
+    pub(crate) fn round(&self, p: DVec2, want: DVec2, side: f64, berth: f64) -> DVec2 {
         let l = self.local(p);
-        let grown = self.half + 0.35;
+        let grown = self.half + berth;
         let out = l - l.clamp(-grown, grown);
         if out == DVec2::ZERO {
             let depth = grown - l.abs();
@@ -79,7 +79,7 @@ impl Zone {
         let gap = out.length();
         let normal = self.world(out / gap);
         let into = want.dot(normal);
-        if gap > 1.0 || into >= 0.0 {
+        if gap > 0.65 + berth || into >= 0.0 {
             return want;
         }
         let slid = want - normal * into;

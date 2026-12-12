@@ -50,6 +50,7 @@ impl Plugin for PeoplePlugin {
         let (most, radius) = budget(app.world().resource::<crate::Args>().quality);
         let cfg = Config {
             most,
+            riders: 0,
             radius,
             seed: 11,
         };
@@ -221,7 +222,7 @@ fn car(obs: &PlayerObs) -> Car {
 fn settings(graphics: Res<Graphics>, mut people: ResMut<People>) {
     if graphics.is_changed() {
         let (most, radius) = budget(graphics.0);
-        people.crowd.resize(most, radius);
+        people.crowd.resize(most, 0, radius);
     }
 }
 
