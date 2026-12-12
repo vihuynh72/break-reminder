@@ -1,7 +1,7 @@
 """Writes planted.rs: the main campus's planted ground that OpenStreetMap
 does not map, read from USGS NAIP four-band aerial imagery (public domain).
 
-    python3 planted.py <osm.json> <red.png> <nir.png> > planted.rs
+    python3 planted.py <osm.json> <red.png> <nir.png> --walls walls.json > planted.rs
 
 <osm.json> is osm.py's saved Overpass answer for the main campus; the two
 pictures are NAIP's red and near-infrared bands over the same box
@@ -9,17 +9,20 @@ pictures are NAIP's red and near-infrared bands over the same box
 USGSNAIPImagery ImageServer: exportImage with bbox=-121.8875,37.3315,
 -121.8750,37.3410, bboxSR=imageSR=4326, size=1840,1760, format=png,
 pixelType=U8, bandIds=0 (red) or 3 (near infrared) and the raster function
-"None". Needs numpy, scipy and Pillow.
+"None". walls.json is the walls the game draws, a map building's outline or
+a landmark's own walls where it stands in for one, written from the map by
+`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
+write_the_walls -- --ignored`. Needs numpy, scipy and Pillow.
 
 Ground green in the near infrared is planted: lawn where it is open, a bed
 under the crown of a tree that stands in planting and along a building's
 walls. A tree stands in planting when the ground round its crown is green;
 under the crown of one standing in paving there is paving. What the map
-has wins: its paths, steps, plazas, lawns, beds and buildings, and the
-gates and entrances, are cleared of planting, and are drawn over it.
+has wins: its paths, steps, plazas, lawns, beds and the walls drawn, and
+the gates and entrances, are cleared of planting, and are drawn over it.
 """
 
-import json, math, re, sys
+import argparse, json, math, re, sys
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -86,6 +89,23 @@ def opening(m, r):
     return metres(~(metres(m) > r)) <= r
 
 
+def along_walls(band, walls):
+    """`band` labelled by the side of a wall it lies along: the way away
+    from the walls, square to the campus's grid, splits it at corners."""
+    # Smoothed a little, so walls off the cells' axes face true.
+    gz, gx = np.gradient(ndimage.gaussian_filter(metres(~walls), 2.0))
+    # The grid's bearing, Paseo de San Carlos's, as an angle from east
+    # toward south.
+    grid = math.atan2(-math.cos(math.radians(56.7)), math.sin(math.radians(56.7)))
+    way = np.round((np.arctan2(gz, gx) - grid) / (math.pi / 2)).astype(int) % 4
+    labels, n = np.zeros(band.shape, int), 0
+    for k in range(4):
+        side, m = ndimage.label(band & (way == k))
+        labels[side > 0] = side[side > 0] + n
+        n += m
+    return labels, n
+
+
 def greenness(red, nir):
     r = np.asarray(Image.open(red), dtype=float)
     n = np.asarray(Image.open(nir), dtype=float)
@@ -150,20 +170,30 @@ def area(r):
 
 
 def main():
-    els = json.load(open(sys.argv[1]))["elements"]
+    args = argparse.ArgumentParser()
+    args.add_argument("osm")
+    args.add_argument("red")
+    args.add_argument("nir")
+    args.add_argument("--walls", required=True)
+    args = args.parse_args()
+    els = json.load(open(args.osm))["elements"]
     nodes = {e["id"]: osm.local(e["lat"], e["lon"]) for e in els if e["type"] == "node"}
     ways = [e for e in els if e["type"] == "way"]
-    green = greenness(sys.argv[2], sys.argv[3]) > GREEN
+    green = greenness(args.red, args.nir) > GREEN
 
     grounds, mapped, buildings, crowns = canvas(), canvas(), canvas(), canvas()
     g, m, b, c = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns))
     precinct = [nodes[n] for n in next(w for w in ways if w["id"] == osm.PRECINCT)["nodes"]]
     fill(g, precinct)
+    # The walls drawn, not OpenStreetMap's outlines, which miss them by meters.
+    for outlines in json.load(open(args.walls)).values():
+        for o in outlines:
+            fill(b, o)
     for e in ways:
         tags, pts = e.get("tags", {}), [nodes[n] for n in e["nodes"] if n in nodes]
         if tags.get("building") or tags.get("building:part"):
-            fill(b, pts)
-        elif e["nodes"][0] == e["nodes"][-1] and osm.area_kind(tags):
+            continue
+        if e["nodes"][0] == e["nodes"][-1] and osm.area_kind(tags):
             fill(m, pts)
         kind = osm.line_kind(tags)
         if kind in ("Path", "Steps"):
@@ -203,22 +233,27 @@ def main():
     traced = ((green & ~crowns) | planted_crowns) & allowed
     # Smoothed, so no pixel steps show where a piece stands free.
     traced = ndimage.gaussian_filter(traced.astype(float), SMOOTH / R) > 0.5
-    # A strip along a wall or between two walks, ended by a crossing walk,
-    # a door or the open ground it meets, is planted whole where the
-    # imagery shows green along most of it, and not at all where less.
-    strips, n = ndimage.label(allowed & ~opening(allowed, STRIP / 2))
-    share = ndimage.mean(traced, strips, np.arange(1, n + 1))
+    # The ground along each side of a wall, and a strip between two walks
+    # or beyond that ground, ended by a crossing walk, a door or the open
+    # ground it meets, is planted whole where the imagery shows green
+    # along most of it, and not at all where less.
+    along = allowed & (metres(~buildings) <= WALL)
+    strips, n = ndimage.label(allowed & ~opening(allowed, STRIP / 2) & ~along)
+    sides, m = along_walls(along, buildings)
+    strips[sides > 0] = sides[sides > 0] + n
+    share = ndimage.mean(traced, strips, np.arange(1, n + m + 1))
     whole = np.concatenate([[False], share >= 0.5])[strips]
     none = np.concatenate([[False], share < 0.5])[strips]
-    print(f"{n} strips: {int((share >= 0.5).sum())} planted whole, "
+    print(f"{n} strips and {m} sides of walls: {int((share >= 0.5).sum())} planted whole, "
           f"{int((share < 0.5).sum())} cleared", file=sys.stderr)
     traced = (traced | whole) & ~none
     # Pieces and necks narrower than a mower's pass are dropped.
     planted = opening(traced, NARROWEST / 2)
     # Within reach of a walk, an area, a wall or the grounds' edge, an
-    # edge runs flush with it, square at the corners.
+    # edge runs flush with it, square at the corners; never back into
+    # ground left bare whole.
     near = metres(allowed) <= REACH
-    planted = (planted | ((metres(~planted) <= REACH) & near)) & allowed
+    planted = (planted | ((metres(~planted) <= REACH) & near)) & allowed & ~none
     beds = planted & (planted_crowns | (metres(~buildings) <= WALL))
     beds = opening(beds, NARROWEST / 2)
     before, n = ndimage.label(traced)
