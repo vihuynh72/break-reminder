@@ -11,7 +11,9 @@
 //! - road: color is [`road`]'s; uv.x is the distance to the middle of the
 //!   nearest drive lane on asphalt and the distance out from the asphalt or
 //!   curb on gutters and walks, uv.y the distance along the street or walk;
-//! - paint: color is the paint's.
+//! - paint: color is the paint's;
+//! - campus: color is [`campus`]'s; uv is meters in the frame its slabs are
+//!   laid in, along and across them, or from a round plaza's middle.
 
 use super::{sky::Graphics, Palette};
 use crate::origin::RenderOrigin;
@@ -30,8 +32,8 @@ pub type GroundMaterial = ExtendedMaterial<StandardMaterial, Ground>;
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct Ground {
     /// x and z: the render origin, wrapped to [`PERIOD`]; y: which mesh
-    /// (0 terrain, 1 road, 2 paint); w: 0 at Low quality, where the shader
-    /// draws less (see `ground.wesl`), 1 above.
+    /// (0 terrain, 1 road, 2 paint, 3 campus); w: 0 at Low quality, where
+    /// the shader draws less (see `ground.wesl`), 1 above.
     #[uniform(100)]
     settings: Vec4,
     #[texture(101, dimension = "2d_array")]
@@ -87,6 +89,41 @@ pub enum Surface {
     Track = 6,
 }
 
+/// What a campus vertex's color holds: in red the surface, in green and
+/// blue its slabs' length and width in meters (0 for none), in alpha a
+/// number of its own that varies its slabs' tones.
+pub fn campus(surface: Paving, [length, width]: [f64; 2], seed: f64) -> Color {
+    Color::LinearRgba(LinearRgba::new(
+        surface as u32 as f32,
+        length as f32,
+        width as f32,
+        seed as f32,
+    ))
+}
+
+/// The surfaces of the campus's ground. The numbers are the shader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paving {
+    /// Concrete, poured in slabs with tooled joints between if they have a
+    /// size.
+    Concrete = 0,
+    /// Concrete pavers in running bond, their length the slabs'.
+    Pavers = 1,
+    /// Clay brick in running bond, its length the slabs'.
+    Brick = 2,
+    Asphalt = 3,
+    /// Mown lawn, striped along its frame.
+    Lawn = 4,
+    /// A planting bed's mulch.
+    Bed = 5,
+    /// A sports court's colored acrylic.
+    Court = 6,
+    Water = 7,
+    /// Pavers in rings round a plaza's middle: the slabs' length is a
+    /// ring's width, their width a paver's length round it.
+    Rings = 8,
+}
+
 /// What a terrain vertex's color holds: the share of each cover.
 pub fn terrain(grass: f64, soil: f64, paved: f64, asphalt: f64) -> Color {
     Color::LinearRgba(LinearRgba::new(
@@ -112,9 +149,9 @@ impl Plugin for GroundPlugin {
     }
 }
 
-/// The ground materials of terrain, roads and paint.
+/// The ground materials of terrain, roads, paint and the campus.
 #[derive(Resource)]
-struct Grounds([Handle<GroundMaterial>; 3]);
+struct Grounds([Handle<GroundMaterial>; 4]);
 
 fn setup(
     mut commands: Commands,
@@ -141,6 +178,7 @@ fn setup(
         add(1.0, AlphaMode::Opaque),
         // Worn paint shows the road through it.
         add(2.0, AlphaMode::Blend),
+        add(3.0, AlphaMode::Opaque),
     ]));
 }
 
@@ -184,9 +222,14 @@ fn swap(
     let Ok(material) = added.get(add.entity) else {
         return;
     };
-    let part = [&palette.terrain, &palette.road, &palette.marking]
-        .iter()
-        .position(|&h| *h == material.0);
+    let part = [
+        &palette.terrain,
+        &palette.road,
+        &palette.marking,
+        &palette.campus,
+    ]
+    .iter()
+    .position(|&h| *h == material.0);
     if let Some(part) = part {
         commands
             .entity(add.entity)

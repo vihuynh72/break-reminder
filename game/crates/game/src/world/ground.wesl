@@ -1,6 +1,7 @@
-// The ground shader: terrain, roads and walks, and the paint on them (see
-// ground.rs for what each mesh's vertices carry). Photographed surfaces are
-// laid in world meters and sampled twice, turned and scaled apart, so they
+// The ground shader: terrain, roads and walks, the paint on them, and the
+// campus's paving and lawns (see ground.rs for what each mesh's vertices
+// carry). Photographed surfaces are laid in world meters, or along the
+// campus's slabs, and sampled twice, turned and scaled apart, so they
 // never show a repeat; the wear, patches, joints and stains of a real
 // street are worked out here per pixel. Lines thinner than a pixel fade to
 // their share of it, so the distance stays calm.
@@ -19,7 +20,7 @@ import bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness;
 import bevy_pbr::ssao::utils::ssao_multibounce;
 
 // x, z: the render origin wrapped to PERIOD; y: the mesh (0 terrain, 1 road,
-// 2 paint); w: 0 at Low quality, 1 above. Low draws one sample of each
+// 2 paint, 3 campus); w: 0 at Low quality, 1 above. Low draws one sample of each
 // surface, one cover at each point of the terrain and one in planting
 // strips, and the streets' wear only within a few meters; above, a second
 // sample hides the tiling, covers blend, and wear reaches about 30 m.
@@ -531,6 +532,101 @@ fn paint(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, color: vec3<f32>, alpha: pt
     return Look(albedo, road.n * 0.6, 0.55, 0.0);
 }
 
+// Campus surfaces, numbered as in ground.rs.
+const C_CONCRETE: u32 = 0u;
+const C_PAVERS: u32 = 1u;
+const C_BRICK: u32 = 2u;
+const C_ASPHALT: u32 = 3u;
+const C_LAWN: u32 = 4u;
+const C_BED: u32 = 5u;
+const C_COURT: u32 = 6u;
+const C_WATER: u32 = 7u;
+// The photographed brick floor holds eight bricks along a tile.
+const BRICKS: f32 = 8.0;
+
+// How far `x` is from the nearest multiple of `size`.
+fn off_grid(x: f32, size: f32) -> f32 {
+    return abs(fract(x / size + 0.5) - 0.5) * size;
+}
+
+// The campus's ground: `kind` the surface, `size` its slabs' length and
+// width (0 for none), `seed` a number of its own; `q` is meters in its
+// slabs' frame (along, across), from a round plaza's middle for rings,
+// with its derivatives dq and dr, and `w` how far it changes across a
+// pixel. Paving is laid in that frame, so its bond and joints follow it;
+// grass, soil and asphalt lie in the world's.
+fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>, seed: u32, q: vec2<f32>, dq: vec2<f32>, dr: vec2<f32>, w: vec2<f32>, pix: f32) -> Look {
+    if kind == C_BRICK || kind == C_PAVERS {
+        var look = tex(PAVERS, q, dq, dr, size.x * BRICKS);
+        if kind == C_PAVERS {
+            // Concrete pavers: the bricks' shape in a warm grey.
+            look.albedo = vec3(luma(look.albedo) / 0.07) * vec3(0.24, 0.215, 0.18);
+        } else {
+            // The photograph's brown brick fired redder, as the campus's is.
+            look.albedo *= vec3(2.3, 1.25, 1.1);
+        }
+        return look;
+    }
+    if kind == C_ASPHALT {
+        var a = tex(ASPHALT, p, dx, dy, ASPHALT_M);
+        a.albedo = aged(a.albedo, 0.65) * (0.85 + 0.3 * noise(p, 12.0, 146u));
+        return cracks(a, p, 0.6, pix);
+    }
+    if kind == C_LAWN {
+        var g = tex(GRASS, p, dx, dy, GRASS_M);
+        // A watered, kept lawn: greener than the streets' grass, thicker
+        // and thinner patches, and the mower's stripes, light and dark as
+        // the blades lean, gone before they would shimmer.
+        g.albedo *= vec3(0.78, 1.0, 0.62) * (0.8 + 0.35 * noise(p, 9.0, 147u) * (0.7 + 0.3 * noise(p, 2.5, 148u)));
+        let stripe = smoothstep(-0.4, 0.4, sin(q.y * 2.094));
+        g.albedo *= 1.0 + 0.12 * (stripe - 0.5) * (1.0 - smoothstep(0.4, 1.2, max(w.x, w.y)));
+        return g;
+    }
+    if kind == C_BED {
+        var s = tex(SOIL, p, dx, dy, SOIL_M);
+        // Bark mulch: darker and redder than the soil it covers.
+        s.albedo *= vec3(0.62, 0.48, 0.38) * (0.85 + 0.3 * noise(p, 0.6, 149u));
+        return s;
+    }
+    if kind == C_COURT {
+        var c = tex(ASPHALT, p, dx, dy, ASPHALT_M);
+        c.albedo = vec3(0.12, 0.25, 0.32) * (0.8 + 0.4 * luma(c.albedo) / 0.1) * (0.92 + 0.16 * noise(p, 6.0, 150u));
+        c.rough = 0.7;
+        return c;
+    }
+    if kind == C_WATER {
+        let ripple = vec2(noise(p, 0.5, 151u), noise(p + 0.25, 0.5, 152u)) - 0.5;
+        return Look(vec3(0.03, 0.12, 0.15), ripple * 0.12, 0.05, 0.0);
+    }
+    // Concrete, its broom marks across the slabs; or a round plaza's rings.
+    var look = tex(CONCRETE, q.yx, dq.yx, dr.yx, CONCRETE_M);
+    // Weathered: bleached in the sun, greyer in the grime.
+    look.albedo *= 0.88 + 0.24 * noise(p, 6.0, 141u);
+    var joint = 0.0;
+    var cell = vec2<i32>(0);
+    if kind == C_CONCRETE && size.x > 0.0 {
+        // Tooled joints between slabs, each slab poured a shade of its own.
+        cell = vec2<i32>(floor(q / size));
+        joint = max(line(off_grid(q.x, size.x), 0.02, w.x), line(off_grid(q.y, size.y), 0.02, w.y));
+    } else if kind != C_CONCRETE {
+        // Rings `size.x` wide of pavers `size.y` long round them, the
+        // rings alternately lighter and darker.
+        let r = length(q);
+        let around = atan2(q.y, q.x) * r;
+        cell = vec2<i32>(i32(floor(r / size.x)), i32(floor(around / size.y)));
+        look.albedo *= vec3(1.0, 0.95, 0.86) * select(1.04, 0.95, (cell.x & 1) == 1);
+        let wr = length(w);
+        joint = max(line(off_grid(r, size.x), 0.015, wr), line(off_grid(around, size.y), 0.01, wr) * step(size.x, r));
+    }
+    look.albedo *= 0.95 + 0.1 * cell_rnd(cell, seed);
+    look.albedo *= 1.0 - 0.6 * joint;
+    look.rough = mix(look.rough, 1.0, joint * 0.5);
+    // Spills and leaf stains here and there, and gum, sharper near the car.
+    let stain = smoothstep(0.65, 0.92, noise(p, 1.6, 143u) * 0.6 + noise(p, 0.25, 144u) * 0.4);
+    look.albedo *= 1.0 - 0.2 * stain * (0.4 + 0.6 * detail(pix));
+    return look;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -550,6 +646,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let pix = 0.5 * (length(wdx) + length(wdy));
     // How far uv changes across a pixel, for lines along and across a street.
     let uvw = fwidth(in.uv);
+    let udx = dpdx(in.uv);
+    let udy = dpdy(in.uv);
     let N = pbr.world_normal;
     // The frame the normal maps tilt in: flat surfaces take x and z; walls
     // the frame their uv runs in.
@@ -596,8 +694,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else {
             look = strip(flat, fdx, fdy, in.uv.x, age, uvw);
         }
-    } else {
+    } else if part == 2 {
         look = paint(flat, fdx, fdy, in.color.rgb, &alpha);
+    } else {
+        let kind = u32(round(in.color.r));
+        let seed = u32(round(in.color.a));
+        look = campus(flat, fdx, fdy, kind, in.color.gb, seed, in.uv, udx, udy, uvw, pix);
     }
 
     var t = flat_t;
