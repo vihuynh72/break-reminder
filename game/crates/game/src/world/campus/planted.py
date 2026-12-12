@@ -1,0 +1,231 @@
+"""Writes planted.rs: the main campus's planted ground that OpenStreetMap
+does not map, read from USGS NAIP four-band aerial imagery (public domain).
+
+    python3 planted.py <osm.json> <red.png> <nir.png> > planted.rs
+
+<osm.json> is osm.py's saved Overpass answer for the main campus; the two
+pictures are NAIP's red and near-infrared bands over the same box
+(37.3315,-121.8875 to 37.3410,-121.8750), raw, from The National Map's
+USGSNAIPImagery ImageServer: exportImage with bbox=-121.8875,37.3315,
+-121.8750,37.3410, bboxSR=imageSR=4326, size=1840,1760, format=png,
+pixelType=U8, bandIds=0 (red) or 3 (near infrared) and the raster function
+"None". Needs numpy, scipy and Pillow.
+
+Ground green in the near infrared is planted: lawn where it is open, a bed
+under the crown of a tree that stands in planting and along a building's
+walls. A tree stands in planting when the ground round its crown is green;
+under the crown of one standing in paving there is paving. What the map
+has wins: its paths, steps, plazas, lawns, beds and buildings, and the
+gates and entrances, are cleared of planting, and are drawn over it.
+"""
+
+import json, math, re, sys
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy import ndimage
+
+# osm.py beside this, without leaving its bytecode in the tree.
+sys.dont_write_bytecode = True
+import osm
+
+W, S, E, N = -121.8875, 37.3315, -121.8750, 37.3410
+X0, Z0, X1, Z1, R = 330.0, -440.0, 1230.0, 410.0, 0.5
+NX, NZ = int((X1 - X0) / R), int((Z1 - Z0) / R)
+# Near-infrared greenness above which ground is planted.
+GREEN = 0.18
+# Planting is kept this far from paths and steps, gates and entrances, m.
+CLEAR, GATE, DOOR = 0.3, 3.0, 2.5
+# Beds lie along walls this deep, m; the ring round a crown read for its
+# ground lies this far outside it.
+WALL, RING = 2.0, (1.0, 2.5)
+# Smaller pieces are dropped, m².
+SMALLEST = 12.0
+
+
+def cell(p):
+    return ((p[0] - X0) / R, (p[1] - Z0) / R)
+
+
+def canvas():
+    return Image.new("1", (NX, NZ), 0)
+
+
+def mask(img):
+    return np.asarray(img, dtype=bool)
+
+
+def fill(draw, pts):
+    if len(pts) >= 3:
+        draw.polygon([cell(p) for p in pts], fill=1)
+
+
+def stroke(draw, pts, width):
+    draw.line([cell(p) for p in pts], fill=1, width=max(1, round(width / R)))
+    for p in pts:
+        disk(draw, p, width / 2)
+
+
+def disk(draw, p, r):
+    (cx, cz), rr = cell(p), r / R
+    draw.ellipse([cx - rr, cz - rr, cx + rr, cz + rr], fill=1)
+
+
+def greenness(red, nir):
+    r = np.asarray(Image.open(red), dtype=float)
+    n = np.asarray(Image.open(nir), dtype=float)
+    h, w = r.shape
+    xs = X0 + (np.arange(NX) + 0.5) * R
+    zs = Z0 + (np.arange(NZ) + 0.5) * R
+    lon = xs / (osm.PER_DEGREE * osm.COS) + osm.ORIGIN[1]
+    lat = osm.ORIGIN[0] - zs / osm.PER_DEGREE
+    col = np.clip(((lon - W) / (E - W) * w).astype(int), 0, w - 1)
+    row = np.clip(((N - lat) / (N - S) * h).astype(int), 0, h - 1)
+    r, n = r[np.ix_(row, col)], n[np.ix_(row, col)]
+    return (n - r) / np.maximum(n + r, 1.0)
+
+
+def trees():
+    data = open("plants/data.rs").read()
+    found = re.findall(r"Plant\(\w+, \[(-?[\d.]+), (-?[\d.]+)\], [\d.]+, ([\d.]+)\)", data)
+    return [((float(x), float(z)), float(c)) for x, z, c in found]
+
+
+def rings(m):
+    """The boundaries of `m`, as closed rings of world points (marching
+    squares on cell corners), each with its nesting depth."""
+    p = np.pad(m, 1).astype(np.uint8)
+    # Edges between a set cell and an unset one, as segments between
+    # corners, each turning the same way round the set cells.
+    segs = {}
+    zs, xs = np.nonzero(p[:, 1:] != p[:, :-1])
+    for z, x in zip(zs, xs):
+        a, b = (x + 1, z), (x + 1, z + 1)
+        s, t = (a, b) if p[z, x] else (b, a)
+        segs.setdefault(s, []).append(t)
+    zs, xs = np.nonzero(p[1:, :] != p[:-1, :])
+    for z, x in zip(zs, xs):
+        a, b = (x, z + 1), (x + 1, z + 1)
+        s, t = (b, a) if p[z, x] else (a, b)
+        segs.setdefault(s, []).append(t)
+    out = []
+    while segs:
+        start, ends = next(iter(segs.items()))
+        nxt = ends.pop()
+        if not ends:
+            del segs[start]
+        ring = [start]
+        while nxt != start and nxt in segs:
+            ring.append(nxt)
+            ends = segs[nxt]
+            following = ends.pop()
+            if not ends:
+                del segs[nxt]
+            nxt = following
+        pts = [(X0 + (x - 1) * R, Z0 + (z - 1) * R) for x, z in ring]
+        if len(pts) >= 4:
+            out.append(osm.simplify(pts + [pts[0]], 0.6)[:-1])
+    out = [r for r in out if len(r) >= 3 and abs(area(r)) >= SMALLEST]
+    depth = [sum(osm.inside(r[0], o) for o in out if o is not r) for r in out]
+    return list(zip(out, depth))
+
+
+def area(r):
+    return sum(r[k][0] * r[(k + 1) % len(r)][1] - r[(k + 1) % len(r)][0] * r[k][1] for k in range(len(r))) / 2
+
+
+def main():
+    els = json.load(open(sys.argv[1]))["elements"]
+    nodes = {e["id"]: osm.local(e["lat"], e["lon"]) for e in els if e["type"] == "node"}
+    ways = [e for e in els if e["type"] == "way"]
+    green = greenness(sys.argv[2], sys.argv[3]) > GREEN
+
+    grounds, mapped, buildings, crowns = canvas(), canvas(), canvas(), canvas()
+    g, m, b, c = (ImageDraw.Draw(i) for i in (grounds, mapped, buildings, crowns))
+    precinct = [nodes[n] for n in next(w for w in ways if w["id"] == osm.PRECINCT)["nodes"]]
+    fill(g, precinct)
+    for e in ways:
+        tags, pts = e.get("tags", {}), [nodes[n] for n in e["nodes"] if n in nodes]
+        if tags.get("building") or tags.get("building:part"):
+            fill(b, pts)
+        elif e["nodes"][0] == e["nodes"][-1] and osm.area_kind(tags):
+            fill(m, pts)
+        kind = osm.line_kind(tags)
+        if kind in ("Path", "Steps"):
+            stroke(m, pts, osm.width(tags, osm.WIDTHS.get(tags.get("highway"), 2.0)) + 2 * CLEAR)
+        elif kind == "Wall":
+            stroke(m, pts, 0.3 + 2 * CLEAR)
+    doors = []
+    for e in els:
+        tags = e.get("tags", {})
+        if e["type"] == "node" and tags.get("barrier") == "gate":
+            disk(m, nodes[e["id"]], GATE)
+        elif e["type"] == "node" and "entrance" in tags:
+            disk(m, nodes[e["id"]], DOOR)
+            if osm.inside(nodes[e["id"]], precinct):
+                doors.append(nodes[e["id"]])
+    for p, crown in trees():
+        disk(c, p, crown / 2)
+    grounds, mapped, buildings, crowns = map(mask, (grounds, mapped, buildings, crowns))
+
+    # A tree stands in planting where the ground just outside its crown,
+    # and under no other's, is mostly green.
+    yz, yx = np.mgrid[0:NZ, 0:NX]
+    planted_crowns = canvas()
+    pc = ImageDraw.Draw(planted_crowns)
+    for p, crown in trees():
+        (cx, cz), r = cell(p), crown / 2 / R
+        lo, hi = r + RING[0] / R, r + RING[1] / R
+        z0, z1 = max(int(cz - hi), 0), min(int(cz + hi) + 1, NZ)
+        x0, x1 = max(int(cx - hi), 0), min(int(cx + hi) + 1, NX)
+        d = np.hypot(yx[z0:z1, x0:x1] - cx, yz[z0:z1, x0:x1] - cz)
+        ring = (d >= lo) & (d <= hi) & ~crowns[z0:z1, x0:x1] & ~buildings[z0:z1, x0:x1]
+        if ring.sum() and green[z0:z1, x0:x1][ring].mean() > 0.5:
+            disk(pc, p, crown / 2 * 0.9)
+    planted_crowns = mask(planted_crowns)
+
+    planted = ((green & ~crowns) | planted_crowns) & grounds & ~mapped & ~buildings
+    planted = ndimage.binary_opening(planted, iterations=2)
+    planted = ndimage.binary_closing(planted, iterations=1) & grounds & ~mapped & ~buildings
+    near_wall = ndimage.binary_dilation(buildings, iterations=int(WALL / R)) & ~buildings
+    beds = planted & (planted_crowns | near_wall)
+    beds = ndimage.binary_opening(beds, iterations=1)
+
+    layers = {"PLANTED": [], "PAVED": [], "BEDS": [], "CLEARINGS": []}
+    for r, depth in rings(planted):
+        if depth == 0:
+            layers["PLANTED"].append(("Lawn", r))
+        elif depth == 1:
+            layers["PAVED"].append(("Grounds", r))
+    for r, depth in rings(beds):
+        if depth == 0:
+            layers["BEDS"].append(("Bed", r))
+        elif depth == 1:
+            (cx, cz) = cell(r[0])
+            inner = planted[min(max(int(cz), 0), NZ - 1), min(max(int(cx), 0), NX - 1)]
+            layers["CLEARINGS"].append(("Lawn" if inner else "Grounds", r))
+
+    out = sys.stdout
+    out.write(
+        "//! The main campus's planted ground that OpenStreetMap does not map,\n"
+        "//! read from USGS NAIP four-band aerial imagery (public domain) and\n"
+        "//! cleared of what OpenStreetMap maps (© OpenStreetMap contributors,\n"
+        "//! ODbL). Generated by `planted.py`; do not edit by hand. Its header\n"
+        "//! says how to regenerate it.\n\n"
+        "use super::plan::{Area, Cover};\n\n"
+        "/// Laid in this order, each over the last: planted ground, the\n"
+        "/// grounds' paving showing through it, beds, and what shows through\n"
+        "/// those.\n"
+        "pub const LAYERS: &[&[Area]] = &[PLANTED, PAVED, BEDS, CLEARINGS];\n\n"
+        "/// The buildings' entrances on the grounds, kept clear of planting.\n"
+        f"pub const DOORS: &[[f32; 2]] = {osm.rust(doors)};\n"
+    )
+    for name, areas in layers.items():
+        out.write(f"\nconst {name}: &[Area] = &[\n")
+        for cover, r in areas:
+            out.write(f"    Area {{ cover: Cover::{cover}, name: \"\", outline: {osm.rust(r)} }},\n")
+        out.write("];\n")
+
+
+if __name__ == "__main__":
+    main()

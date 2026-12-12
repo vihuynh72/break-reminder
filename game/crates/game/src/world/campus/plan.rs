@@ -37,6 +37,8 @@ pub enum Cover {
     Football,
     /// A car park on the ground.
     Lot,
+    /// The grounds' own paving, where it shows through planting.
+    Grounds,
     Pool,
     /// The basin of a fountain.
     Fountain,
