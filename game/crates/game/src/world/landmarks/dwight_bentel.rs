@@ -51,10 +51,16 @@ const MUNTIN: Finish = Finish::Ink {
     rough: 0.6,
     metal: 0.0,
 };
-/// The sunk panels, and the raised letters: in the stucco's shade in the
-/// photograph, where they read by their shadow; darker here, which has
-/// none.
-const PANEL: Finish = Finish::Paint(0x6E6A60, 0.8, 0.0);
+/// The groove round each sunk panel, the shade of its edge in the
+/// photograph, fading into the stucco where it grows too thin to draw.
+const GROOVE: Finish = Finish::Ink {
+    rgb: 0x7A766C,
+    under: 0xA9A598,
+    rough: 0.9,
+    metal: 0.0,
+};
+/// The raised letters: in the stucco's shade in the photograph, where
+/// they read by their shadow; darker here, which has none.
 const LETTERS: Finish = Finish::Paint(0x4E4A42, 0.8, 0.0);
 const WOOD: Finish = Finish::Paint(0x5E4330, 0.7, 0.0);
 const IRON: Finish = Finish::Paint(0x2A2A2A, 0.5, 0.4);
@@ -221,6 +227,7 @@ fn skin(face: f64, out: f64, depth: f64) -> [f64; 2] {
 /// wooden door from the terrace in place of the lower window.
 fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
     let f = &mut kit.fine;
+    let facing = if out > 0.0 { SOUTH } else { ALONG - 90.0 };
     let pane = [u - 0.75, u + 0.75];
     for (sill, head) in [(0.9, 3.2), (4.4, 6.6)] {
         if door && sill < 1.0 {
@@ -240,7 +247,6 @@ fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
             GLASS,
         );
         // The muntins on the glass, about its middle.
-        let facing = if out > 0.0 { SOUTH } else { ALONG - 90.0 };
         let row = (head - sill) / 6.0;
         let mut lines: Vec<[[f64; 2]; 2]> = [-0.25, 0.25].map(|x| [[x, sill], [x, head]]).to_vec();
         lines.extend([1, 2, 4, 5].map(|k| {
@@ -252,8 +258,15 @@ fn bay(kit: &mut Kit, u: f64, face: f64, out: f64, door: bool) {
         let rail = [[-0.75, sill + 3.0 * row], [0.75, sill + 3.0 * row]];
         f.strokes(plane, facing, &[rail], 0.07, MUNTIN);
     }
-    let panel = block([u - 0.65, u + 0.65], skin(face, out, 0.06));
-    f.extrude(&panel, 3.5, 4.1, PANEL, PANEL);
+    // The sunk panel between them: the wall's own tan inside a thin groove.
+    let [x0, x1, y0, y1] = [-0.65, 0.65, 3.5, 4.1];
+    let groove = [
+        [[x0, y0], [x1, y0]],
+        [[x1, y0], [x1, y1]],
+        [[x1, y1], [x0, y1]],
+        [[x0, y1], [x0, y0]],
+    ];
+    f.strokes(on(u, 0.0, face + out * 0.02), facing, &groove, 0.05, GROOVE);
 }
 
 /// The raised terrace along the west range's south front: paved, behind a
