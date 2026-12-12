@@ -60,9 +60,10 @@ SLAB = 1.5
 # this wide, a main entrance's pair or another's single leaf, m. A mapped
 # entrance whose landing lies this near a drawn door's is that door, m.
 ON_WALL, LANDING, DOORWAY, SAME_DOOR = 1.5, 2.4, {"main": 2.4}, 2.5
-# A landing with planting before it gets a walk out to paving this near, m;
+# A landing with planting before it gets a walk out to paving this near, m,
+# which may run out at most this far before it turns along the wall, m;
 # it keeps this far from a trunk, half a tree well's side, m.
-WALK, WELL_HALF = 12.0, 0.75
+WALK, TURN, WELL_HALF = 12.0, 6.0, 0.75
 # The paving kept round each kind of furniture the map places, m.
 UNDER = {"Table": 1.6, "Bench": 1.0, "BikeRack": 1.0, "Bin": 0.5}
 # A piece stands free in paving when this much of its edge meets open
@@ -612,7 +613,9 @@ def main():
     print(f"{int(free.sum())} pieces standing free in paving paved over", file=sys.stderr)
 
     # Before a landing with planting before it, a walk of its pavers as
-    # wide as its doors runs straight out to the nearest paving, if near.
+    # wide as its doors runs to the nearest paving, if near: straight out,
+    # or out and then once along the wall, whichever is shorter, beside a
+    # tree on its line rather than into its well.
     paved = grounds & ~buildings & ~planted & ~lawns
     walks, far, treed, trunks = [], [], [], trees()
     for middle, (length, depth), bearing, out in landings:
@@ -620,51 +623,79 @@ def main():
         width = length - 1.0
         edge = (middle[0] + out[0] * depth / 2, middle[1] + out[1] * depth / 2)
 
-        def ahead(s):
-            """How much of the doors' width s m out from the landing is
+        def at(p, way, s):
+            return (p[0] + way[0] * s, p[1] + way[1] * s)
+
+        def across(p, way):
+            """How much of the doors' width at `p`, square to `way`, is
             paving, and whether a wall stands there."""
-            at = [cell((edge[0] + out[0] * s + along[0] * t, edge[1] + out[1] * s + along[1] * t))
-                  for t in np.linspace(-width / 2, width / 2, 5)]
-            at = [(int(cz), int(cx)) for cx, cz in at if 0 <= cx < NX and 0 <= cz < NZ]
-            return (np.mean([paved[i] for i in at]) if at else 0.0), any(buildings[i] for i in at)
+            cells = [cell((p[0] - way[1] * t, p[1] + way[0] * t)) for t in np.linspace(-width / 2, width / 2, 5)]
+            cells = [(int(cz), int(cx)) for cx, cz in cells if 0 <= cx < NX and 0 <= cz < NZ]
+            return (np.mean([paved[i] for i in cells]) if cells else 0.0), any(buildings[i] for i in cells)
 
-        # Planting within a few meters straight out, before any wall, and
-        # the paving past it.
-        steps = np.arange(0.25, WALK, 0.25)
-        start = next((s for s in steps if s <= 3.0 and (ahead(s)[1] or ahead(s)[0] < 0.25)), None)
-        if start is None or ahead(start)[1]:
-            continue
-        reach = next((s for s in steps if s > start and (ahead(s)[1] or ahead(s)[0] >= 0.75)), None)
-        if reach is None or ahead(reach)[1]:
-            far.append(middle)
-            continue
-        long = reach + 0.3
+        def run(p, way, past):
+            """How far from `p` along `way`, beyond `past`, paving lies
+            across the doors' width, before any wall and within WALK m."""
+            for s in np.arange(0.25, WALK, 0.25):
+                share, wall = across(at(p, way, s), way)
+                if wall:
+                    return None
+                if s > past and share >= 0.75:
+                    return s
+            return None
 
-        def walk_at(shift):
-            """The walk shifted `shift` m along the wall, if no trunk's
-            well would lie on it."""
-            middle = (edge[0] + out[0] * long / 2 + along[0] * shift, edge[1] + out[1] * long / 2 + along[1] * shift)
+        def leg(start, way, long, shift=0.0):
+            """A piece of walk `long` m from `start` along `way`, `shift` m
+            to its side, if no trunk's well would lie on it."""
+            side = (-way[1], way[0])
+            mid = at(at(start, way, long / 2), side, shift)
             for (x, z), _ in trunks:
-                u = (x - middle[0]) * out[0] + (z - middle[1]) * out[1]
-                v = (x - middle[0]) * along[0] + (z - middle[1]) * along[1]
+                u = (x - mid[0]) * way[0] + (z - mid[1]) * way[1]
+                v = (x - mid[0]) * side[0] + (z - mid[1]) * side[1]
                 if abs(u) < long / 2 + WELL_HALF and abs(v) < width / 2 + WELL_HALF:
                     return None
-            return middle, (long, width), math.degrees(math.atan2(out[0], -out[1])) % 360
+            return mid, (long, width), math.degrees(math.atan2(way[0], -way[1])) % 360
 
-        # Beside a tree on its line rather than into its well.
-        walk = walk_at(0.0) or walk_at(width) or walk_at(-width)
-        if walk is None:
-            treed.append(middle)
+        # Planting within a few meters straight out, before any wall.
+        start = next((s for s in np.arange(0.25, 3.0, 0.25)
+                      if across(at(edge, out, s), out)[1] or across(at(edge, out, s), out)[0] < 0.25), None)
+        if start is None or across(at(edge, out, start), out)[1]:
             continue
-        walks.append(walk)
-        cleared = canvas()
-        fill(ImageDraw.Draw(cleared), corners(walk[0], (long, width + 2 * CLEAR), walk[2]))
-        planted &= ~mask(cleared)
-        beds &= ~mask(cleared)
+        found, ways = False, []
+        reach = run(edge, out, start)
+        if reach is not None:
+            found = True
+            piece = leg(edge, out, reach + 0.3) or leg(edge, out, reach + 0.3, width) \
+                or leg(edge, out, reach + 0.3, -width)
+            if piece:
+                ways.append((reach, [piece]))
+        # Out a little, clear of the landing, then along the wall.
+        for turn in np.arange(width, TURN + 0.01, 0.5):
+            if any(across(at(edge, out, s), out)[1] for s in np.arange(0.25, turn + 0.01, 0.25)):
+                break
+            corner = at(edge, out, turn - width / 2)
+            for way in (along, (-along[0], -along[1])):
+                reach = run(corner, way, width / 2)
+                if reach is None:
+                    continue
+                found = True
+                first = leg(edge, out, turn)
+                second = leg(at(corner, way, -width / 2), way, reach + 0.3 + width / 2)
+                if first and second:
+                    ways.append((turn + reach, [first, second]))
+        if not ways:
+            (treed if found else far).append(middle)
+            continue
+        for walk in min(ways, key=lambda w: w[0])[1]:
+            walks.append(walk)
+            cleared = canvas()
+            fill(ImageDraw.Draw(cleared), corners(walk[0], (walk[1][0], width + 2 * CLEAR), walk[2]))
+            planted &= ~mask(cleared)
+            beds &= ~mask(cleared)
     planters, others, clear = raised_planters(planted, allowed, plazas, solids, ways_through, landings, walks)
     shrubbery, bare = shrub_beds(others, green, allowed, clear)
     beds |= shrubbery
-    print(f"{len(walks)} walks laid out to landings; no paving within {WALK:.0f} m of "
+    print(f"{len(walks)} pieces of walk laid out to landings; no way to paving within {WALK:.0f} m of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in far) + "; trees in the way of "
           + ", ".join(f"{x:.0f},{z:.0f}" for x, z in treed), file=sys.stderr)
 
