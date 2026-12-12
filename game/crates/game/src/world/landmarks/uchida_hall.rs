@@ -32,11 +32,33 @@ pub const UCHIDA_HALL: Landmark = Landmark {
 
 /// Khaki stucco, painted cooler than it is because the sun warms it.
 const STUCCO: Finish = Finish::Paint(0xA6A07E, 0.9, 0.0);
-const BRICK: Finish = Finish::Paint(0x763829, 0.85, 0.0);
+/// The base's muted red-brown brick, its courses drawn by the shader;
+/// greyer than it looks because the sun here warms it toward orange.
+const BRICK: Finish = Finish::Brick(0x6A4C46);
 const TILE: Finish = Finish::Tile(0xA8604E);
 /// The red frames and panels of the renovated windows.
 const RED: Finish = Finish::Paint(0xA63A2C, 0.6, 0.0);
 const WHITE: Finish = Finish::Paint(0xE8E6E0, 0.6, 0.0);
+/// The glazing bars: red, white, and the dark steel of the vaulted gym's
+/// sashes, each over the windows' glass.
+const RED_BARS: Finish = Finish::Ink {
+    rgb: 0xA63A2C,
+    under: 0x262B2E,
+    rough: 0.6,
+    metal: 0.0,
+};
+const WHITE_BARS: Finish = Finish::Ink {
+    rgb: 0xE8E6E0,
+    under: 0x262B2E,
+    rough: 0.6,
+    metal: 0.0,
+};
+const DARK_BARS: Finish = Finish::Ink {
+    rgb: 0x3A3430,
+    under: 0x262B2E,
+    rough: 0.5,
+    metal: 0.3,
+};
 /// The glass of the block toward the paseo and of the renovated block's
 /// windows and ribbon, onto offices.
 const GLASS: Finish = Finish::Glass {
@@ -234,6 +256,32 @@ fn window(
     }
 }
 
+/// Glazing bars in `ink` across a window `width` m wide from `sill` to
+/// `head` at `at` [a, b] on a wall facing `facing`, `across` panes wide
+/// and `up` panes tall, on the face of the glass [`window`] stands out.
+fn panes(
+    s: &mut Shapes,
+    at: [f64; 2],
+    facing: f64,
+    width: f64,
+    [sill, head]: [f64; 2],
+    [across, up]: [u32; 2],
+    ink: Finish,
+) {
+    let half = width / 2.0;
+    let mut bars: Vec<[[f64; 2]; 2]> = (1..across)
+        .map(|i| {
+            let x = -half + width * f64::from(i) / f64::from(across);
+            [[x, sill], [x, head]]
+        })
+        .collect();
+    bars.extend((1..up).map(|j| {
+        let y = sill + (head - sill) * f64::from(j) / f64::from(up);
+        [[-half, y], [half, y]]
+    }));
+    s.strokes(on(at, facing, 0.1), facing, &bars, 0.05, ink);
+}
+
 /// The main gym: a hipped tile roof whose flat top stands for the gym's
 /// roof deck, and two rows of small red-framed windows along 4th Street.
 fn gym(kit: &mut Kit) {
@@ -249,8 +297,10 @@ fn gym(kit: &mut Kit) {
     let f = &mut kit.fine;
     for k in 0..7 {
         let at = [a0, b0 + 4.0 + 6.0 * f64::from(k)];
-        window(f, at, WEST, 1.4, [3.2, 4.8], GYM_GLASS, Some(RED));
-        window(f, at, WEST, 1.4, [6.0, 7.8], GYM_GLASS, Some(RED));
+        for rows in [[3.2, 4.8], [6.0, 7.8]] {
+            window(f, at, WEST, 1.4, rows, GYM_GLASS, Some(RED));
+            panes(f, at, WEST, 1.4, rows, [3, 4], RED_BARS);
+        }
     }
     // A side door on 4th Street between two bays: glass doors in a white
     // frame through the brick base, a flat canopy and a concrete step.
@@ -306,6 +356,7 @@ fn vaulted_gym(kit: &mut Kit) {
     for k in -2..=2 {
         let at = [middle[0] + 2.0 * f64::from(k), b1];
         window(f, at, NORTH, 1.2, [3.4, 6.9], GYM_GLASS, None);
+        panes(f, at, NORTH, 1.2, [3.4, 6.9], [3, 8], DARK_BARS);
         // The sashes tipped open at their foot.
         let sash = rect([0.0, 4.3], [1.2, 0.12], 90.0);
         let q = on(at, NORTH, 0.3);
@@ -320,22 +371,31 @@ fn porch(kit: &mut Kit) {
     let [a0, a1] = PORCH_A;
     let b0 = PORCH_B[0];
     let f = &mut kit.fine;
-    // A corbel: a lobe hanging from a band, round at its foot.
-    let corbel: Vec<[f64; 2]> = [[-0.35, 1.4], [0.35, 1.4]]
+    // A corbel: a narrow tab hanging from a shelf, round at its foot, as
+    // the photographs show them, a tab's width apart.
+    let r = 0.2;
+    let corbel: Vec<[f64; 2]> = [[-r, 1.3], [r, 1.3]]
         .into_iter()
         .chain((0..=6).map(|k| {
             let t = std::f64::consts::PI * f64::from(k) / 6.0;
-            [0.35 * t.cos(), 0.35 - 0.35 * t.sin()]
+            [r * t.cos(), r - r * t.sin()]
         }))
         .collect();
-    for (a, facing) in [(a0 + 4.0, SOUTH), (a1 - 4.5, SOUTH)] {
-        for k in 0..4 {
-            let along = a + 0.9 * (f64::from(k) - 1.5);
-            let at = on([along, b0], facing, 0.25);
+    let pitch = 0.75;
+    for (a, facing, count) in [(a0 + 4.0, SOUTH, 5), (a1 - 4.5, SOUTH, 6)] {
+        for k in 0..count {
+            let along = a + pitch * (f64::from(k) - f64::from(count - 1) / 2.0);
+            // Back to the stucco, which stands 0.1 m inside the outline.
+            let at = on([along, b0], facing, 0.15);
             f.upright(&corbel, [at[0], 4.9, at[2]], facing, 0.5, STUCCO);
         }
+        let [x, _, z] = on([a, b0], facing, 0.15);
+        let shelf = rect([x, z], [pitch * f64::from(count) + 0.3, 0.5], facing + 90.0);
+        f.extrude(&shelf, 6.2, 6.42, STUCCO, STUCCO);
         window(f, [a, b0], facing, 2.4, [6.6, 8.0], GLASS, Some(WHITE));
+        panes(f, [a, b0], facing, 2.4, [6.6, 8.0], [4, 2], WHITE_BARS);
         window(f, [a, b0], facing, 1.6, [2.8, 4.3], GLASS, Some(RED));
+        panes(f, [a, b0], facing, 1.6, [2.8, 4.3], [3, 3], RED_BARS);
     }
     // The entrance between the block and the turret to its east.
     let door = [a1 + 1.4, -15.1];

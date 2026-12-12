@@ -53,6 +53,9 @@ pub enum Finish {
     /// Stucco or render of a color, mottled: walls without windows in any
     /// color, such as a dusty rose (0xC9A09A) or a cool white (0xE8ECEE).
     Stucco(u32),
+    /// Brick of a color in running bond: courses the shader draws, at no
+    /// cost in triangles, on walls (a prism's sides), from their foot.
+    Brick(u32),
     /// Precast or stone panels of a color, sRGB `0xRRGGBB`, `size` =
     /// [width, height] m, with joints both ways `joint` m wide and `tone`
     /// (0 to 1) darker than the panels, each panel a shade off its
@@ -125,6 +128,7 @@ impl Finish {
             Finish::Slats(rgb, rough, metal) => paint(rgb, rough, metal, Pattern::Slats),
             Finish::Tile(rgb) => paint(rgb, 0.75, 0.0, Pattern::Tile),
             Finish::Stucco(rgb) => paint(rgb, 0.9, 0.0, Pattern::Stucco),
+            Finish::Brick(rgb) => paint(rgb, 0.85, 0.0, Pattern::Brick),
             Finish::Panels {
                 rgb,
                 size,
