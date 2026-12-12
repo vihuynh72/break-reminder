@@ -54,6 +54,8 @@ pub enum Band {
     Large,
     /// Light poles.
     Pole,
+    /// Signals, whose lit lamps a driver must see well ahead.
+    Signal,
 }
 
 impl Band {
@@ -82,6 +84,7 @@ impl Band {
             Band::Small => shown(at([60.0, 100.0, 140.0]), at([15.0, 25.0, 30.0])),
             Band::Large => shown(at([150.0, 220.0, 320.0]), 30.0),
             Band::Pole => shown(at([160.0, 220.0, 260.0]), at([40.0, 50.0, 60.0])),
+            Band::Signal => shown(at([290.0, 480.0, 600.0]), 40.0),
         }
     }
 }
@@ -626,6 +629,7 @@ mod tests {
             Band::Small,
             Band::Large,
             Band::Pole,
+            Band::Signal,
         ];
         for band in bands {
             let ends = levels.map(|q| band.range(q).end_margin.end);
@@ -633,6 +637,10 @@ mod tests {
                 ends[0] < ends[2] && ends[0] <= ends[1] && ends[1] <= ends[2],
                 "{band:?}"
             );
+        }
+        // A driver sees a lit signal from 250 m at every level, fully.
+        for q in levels {
+            assert!(Band::Signal.range(q).end_margin.start >= 250.0);
         }
         // Each level's far car takes over where the near one fades.
         for q in levels {
@@ -663,7 +671,7 @@ mod tests {
         let world = app.world_mut();
         world.spawn((WorldPos(DVec3::ZERO), Shelves::new(parts)));
         let camera = world.spawn((OriginFocus, WorldPos(DVec3::Y))).id();
-        let mut placed = |app: &mut App, x: f64| {
+        let placed = |app: &mut App, x: f64| {
             app.world_mut().get_mut::<WorldPos>(camera).unwrap().0.x = x;
             app.update();
             let mut bands = app.world_mut().query::<&Band>();

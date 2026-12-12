@@ -1,12 +1,18 @@
 //! Signal heads: one per signalized approach, on a mast arm across the
 //! intersection, lit from `Signal::light` at the current time. Each head
-//! hangs in a backplate with a yellow border, its lamps under visors; the
-//! pole stands on a footing and carries a walk signal.
+//! hangs in a backplate with a yellow border, its dark lamps under visors;
+//! the pole stands on a footing and carries a walk signal. One lens per
+//! head shows the lit color, where that lamp is, and casts no shadow. All
+//! of it is drawn as far as the quality level says (see `props::Band`),
+//! not to the edge of the loaded tiles.
 
 use super::furniture::{block, join};
+use super::props::Band;
+use super::sky::Graphics;
 use super::trees::paint_mesh;
 use super::{Palette, Roads};
 use bevy::{
+    light::NotShadowCaster,
     math::{DVec2, DVec3},
     prelude::*,
 };
@@ -18,6 +24,10 @@ use pitstop_map::street;
 const POLE: f32 = 6.5;
 const HEAD: f32 = 5.6;
 const LAMP_SPACING: f32 = 0.38;
+/// How far in front of the head's middle the dark lenses sit, and the lit
+/// one, just over them.
+const LENS: f32 = 0.15;
+const LIT: f32 = 0.16;
 /// A pole stands this far behind the curb, at least this far from the
 /// middle of a turning car's path.
 const BEHIND_CURB: f64 = 0.6;
@@ -39,12 +49,22 @@ pub struct Head {
 #[derive(Component)]
 pub struct Post;
 
-/// Which signal and connection a lamp shows, and its color when lit.
+/// The lit lens of a head: which signal and connection it shows, and where
+/// its middle lamp is.
 #[derive(Component)]
 pub struct Lamp {
     signal: SignalId,
     conn: ConnId,
-    color: Light,
+    middle: Vec3,
+}
+
+/// Where the lamp of each color sits, up from the middle one, m.
+fn lamp_height(color: Light) -> f32 {
+    match color {
+        Light::Red => LAMP_SPACING,
+        Light::Yellow => 0.0,
+        Light::Green => -LAMP_SPACING,
+    }
 }
 
 /// Where a signalized approach's mast arm stands: its pole past the
@@ -178,55 +198,53 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
     let (lens, off) = (palette.sphere.clone(), palette.lamp_off.clone());
     commands.queue(move |world: &mut World| {
         let kit = SignalKit::get(world);
+        let q = world.resource::<Graphics>().0;
         for head in heads {
             let turn = Quat::from_rotation_y(head.toward.x.atan2(head.toward.z));
             // The turned +X runs along the arm, from the head to the pole.
             let along = turn * Vec3::X;
             let face = head.base + Vec3::Y * HEAD - along * head.reach;
             let at_pole = Transform::from_translation(head.base).with_rotation(turn);
-            let mut part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform| {
-                world
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        transform,
-                        ChildOf(root),
-                        Post,
-                    ))
-                    .id()
-            };
-            part(&kit.mast, &kit.painted, at_pole);
-            part(
-                &kit.arm,
-                &kit.painted,
-                at_pole.with_scale(Vec3::new(head.reach, 1.0, 1.0)),
-            );
-            part(
-                &kit.head,
-                &kit.painted,
-                Transform::from_translation(face).with_rotation(turn),
-            );
-            for (k, color) in [Light::Red, Light::Yellow, Light::Green]
-                .into_iter()
-                .enumerate()
-            {
-                let at = face + head.toward * 0.15 + Vec3::Y * LAMP_SPACING * (1.0 - k as f32);
-                // A lens, flat toward the drivers.
-                let transform = Transform::from_translation(at)
-                    .with_rotation(turn)
-                    .with_scale(Vec3::new(0.27, 0.27, 0.1));
+            for (mesh, transform) in [
+                (&kit.mast, at_pole),
+                (
+                    &kit.arm,
+                    at_pole.with_scale(Vec3::new(head.reach, 1.0, 1.0)),
+                ),
+                (
+                    &kit.head,
+                    Transform::from_translation(face).with_rotation(turn),
+                ),
+            ] {
                 world.spawn((
-                    Mesh3d(lens.clone()),
-                    MeshMaterial3d(off.clone()),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(kit.painted.clone()),
                     transform,
+                    Band::Signal,
+                    Band::Signal.range(q),
                     ChildOf(root),
-                    Lamp {
-                        signal: head.signal,
-                        conn: head.conn,
-                        color,
-                    },
+                    Post,
                 ));
             }
+            // The lit lens, flat toward the drivers, over the dark one;
+            // `light` moves it to the color shown.
+            let middle = face + head.toward * LIT;
+            world.spawn((
+                Mesh3d(lens.clone()),
+                MeshMaterial3d(off.clone()),
+                Transform::from_translation(middle)
+                    .with_rotation(turn)
+                    .with_scale(Vec3::new(0.27, 0.27, 0.1)),
+                Band::Signal,
+                Band::Signal.range(q),
+                NotShadowCaster,
+                ChildOf(root),
+                Lamp {
+                    signal: head.signal,
+                    conn: head.conn,
+                    middle,
+                },
+            ));
         }
     });
 }
@@ -341,6 +359,13 @@ fn head_model() -> Mesh {
     ];
     for k in 0..3 {
         let y = LAMP_SPACING * (1.0 - k as f32);
+        // The dark lens, which the lit one covers.
+        let lens = Sphere::new(0.5)
+            .mesh()
+            .uv(12, 8)
+            .scaled_by(Vec3::new(0.27, 0.27, 0.1))
+            .translated_by(Vec3::new(0.0, y, LENS));
+        parts.push(paint_mesh(lens, |_| Color::srgb(0.08, 0.08, 0.07)));
         parts.push(block(
             Vec3::new(0.32, 0.03, 0.24),
             Vec3::new(0.0, y + 0.16, 0.26),
@@ -356,24 +381,25 @@ fn head_model() -> Mesh {
     }
     join(parts)
 }
-/// Lights each lamp whose color its signal shows now.
+
+/// Puts each head's lit lens on the lamp its signal shows now, in its color.
 pub fn light(
     clock: Res<crate::clock::WorldClock>,
     roads: Res<Roads>,
     palette: Res<Palette>,
-    mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>, &mut Transform)>,
 ) {
     let t = clock.0;
-    for (lamp, mut material) in &mut lamps {
-        let on = roads.0.signals[lamp.signal as usize].light(lamp.conn, t) == lamp.color;
-        let wanted = match (on, lamp.color) {
-            (false, _) => &palette.lamp_off,
-            (true, Light::Red) => &palette.lamp_on[0],
-            (true, Light::Yellow) => &palette.lamp_on[1],
-            (true, Light::Green) => &palette.lamp_on[2],
-        };
+    for (lamp, mut material, mut at) in &mut lamps {
+        let color = roads.0.signals[lamp.signal as usize].light(lamp.conn, t);
+        let wanted = &palette.lamp_on[match color {
+            Light::Red => 0,
+            Light::Yellow => 1,
+            Light::Green => 2,
+        }];
         if material.0 != *wanted {
             material.0 = wanted.clone();
+            at.translation = lamp.middle + Vec3::Y * lamp_height(color);
         }
     }
 }
