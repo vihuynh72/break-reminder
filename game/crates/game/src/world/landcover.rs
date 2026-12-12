@@ -1,9 +1,11 @@
-//! What the ground is made of, as the colors the terrain and road meshes
-//! are painted with. The map's ground cover (parking, lawns, parks,
-//! pitches, water and plazas) goes over open ground, which is lawn, dry
-//! grass and soil where buildings are few and low, and paving where they
-//! are many and tall. Railway and light-rail tracks lie on top.
+//! What the ground is made of: the share of grass, bare soil, paving and
+//! asphalt at each terrain vertex, which the ground shader draws (see
+//! `ground.rs`). The map's ground cover (parking, lawns, parks, pitches,
+//! water and plazas) goes over open ground, which is lawn, dry grass and
+//! soil where buildings are few and low, and paving where they are many and
+//! tall. Railway and light-rail tracks lie on top.
 
+use super::ground;
 use super::shape::{band, length};
 use super::Geometry;
 use bevy::{
@@ -18,10 +20,6 @@ pub const GUTTER_PAN: Color = Color::srgb(0.5, 0.49, 0.46);
 pub const CONCRETE: Color = Color::srgb(0.6, 0.59, 0.56);
 pub const CURB_FACE: Color = Color::srgb(0.68, 0.67, 0.64);
 pub const GRASS: Color = Color::srgb(0.3, 0.36, 0.19);
-const LAWN: Color = Color::srgb(0.29, 0.36, 0.18);
-const DRY: Color = Color::srgb(0.46, 0.43, 0.26);
-const SOIL: Color = Color::srgb(0.4, 0.33, 0.24);
-const PAVED: Color = Color::srgb(0.5, 0.49, 0.46);
 
 /// `color` brightened by `tone`.
 pub fn shade(color: Color, tone: f64) -> Color {
@@ -29,15 +27,41 @@ pub fn shade(color: Color, tone: f64) -> Color {
     Color::linear_rgb(c.red, c.green, c.blue)
 }
 
-/// The color of each kind of ground cover.
-fn cover(kind: AreaKind) -> Color {
-    match kind {
-        AreaKind::Parking => Color::srgb(0.3, 0.3, 0.31),
-        AreaKind::Grass => LAWN,
-        AreaKind::Park => Color::srgb(0.27, 0.36, 0.17),
-        AreaKind::Pitch => Color::srgb(0.3, 0.42, 0.19),
-        AreaKind::Water => Color::srgb(0.1, 0.17, 0.2),
-        AreaKind::Plaza => Color::srgb(0.62, 0.58, 0.52),
+/// What the ground under one terrain vertex is: its shares as the vertex
+/// color; as uv, how dry the grass is and how much of the paving is brick.
+pub struct Ground {
+    pub shares: Color,
+    pub uv: Vec2,
+}
+
+/// The ground an area of cover lays at `p`.
+fn cover(area: &Area, p: DVec3) -> Ground {
+    let lawn = |dry: f64| Ground {
+        shares: ground::terrain(1.0, 0.0, 0.0, 0.0),
+        uv: Vec2::new(dry as f32, 0.0),
+    };
+    match area.kind {
+        AreaKind::Parking => Ground {
+            shares: ground::terrain(0.0, 0.0, 0.0, 1.0),
+            uv: Vec2::ZERO,
+        },
+        // Watered lawns, drier in patches.
+        AreaKind::Grass | AreaKind::Park => lawn(0.35 * noise(p, 23.0)),
+        AreaKind::Pitch => lawn(0.0),
+        AreaKind::Water => Ground {
+            shares: ground::terrain(0.0, 0.0, 0.0, 0.0),
+            uv: Vec2::ZERO,
+        },
+        AreaKind::Plaza => {
+            // Half the plazas are laid in brick.
+            let first = area.outline[0];
+            let seed = (first.x * 4.0) as i64 as u64 ^ ((first.y * 4.0) as i64 as u64) << 21;
+            let brick = super::roads::hash(seed) < 0.5;
+            Ground {
+                shares: ground::terrain(0.0, 0.0, 1.0, 0.0),
+                uv: Vec2::new(0.0, f32::from(u8::from(brick))),
+            }
+        }
     }
 }
 
@@ -167,23 +191,20 @@ impl<'a> Cover<'a> {
         }
     }
 
-    /// The kind of the last area over `p`, if any.
-    fn area_at(&self, p: DVec2) -> Option<AreaKind> {
+    /// The last area over `p`, if any.
+    fn area_at(&self, p: DVec2) -> Option<&'a Area> {
         let (a, _, _) = self.areas.iter().rev().find(|(a, lo, hi)| {
             p.cmpge(*lo).all() && p.cmple(*hi).all() && inside(std::slice::from_ref(&a.outline), p)
         })?;
-        Some(a.kind)
+        Some(a)
     }
 
-    /// The color of the ground at `p`: the last area over it, else open ground.
-    pub fn color(&self, p: DVec3) -> Color {
-        let color = match self.area_at(DVec2::new(p.x, p.z)) {
-            Some(kind) => cover(kind),
+    /// The ground at `p`: the last area over it, else open ground.
+    pub fn at(&self, p: DVec3) -> Ground {
+        match self.area_at(DVec2::new(p.x, p.z)) {
+            Some(area) => cover(area, p),
             None => open(p, self.built.at(p.x, p.z)),
-        };
-        let shade = (0.9 + 0.2 * noise(p + DVec3::splat(97.0), 5.0)) as f32;
-        let c = color.to_srgba();
-        Color::srgb(c.red * shade, c.green * shade, c.blue * shade)
+        }
     }
 }
 
@@ -224,16 +245,18 @@ pub fn rails(geometry: &mut Geometry, tile: &Tile, corner: DVec3) {
     }
 }
 
-/// The color of open ground at `p` where the land is `built` up (0 to 1).
-fn open(p: DVec3, built: f64) -> Color {
+/// Open ground at `p` where the land is `built` up (0 to 1): lawn going dry
+/// and bare in patches, paved over where the city is dense.
+fn open(p: DVec3, built: f64) -> Ground {
     let dry = smooth(noise(p, 41.0));
-    let mut green = LAWN.mix(&DRY, dry as f32 * 0.8);
     let bare = noise(p + DVec3::splat(311.0), 13.0);
-    if bare > 0.62 {
-        green = green.mix(&SOIL, (((bare - 0.62) / 0.2).min(1.0) * 0.8) as f32);
+    let soil = (((bare - 0.62) / 0.2).clamp(0.0, 1.0) * 0.8).max(dry * 0.25);
+    let paved = smooth(built.clamp(0.0, 1.0));
+    let green = 1.0 - paved;
+    Ground {
+        shares: ground::terrain(green * (1.0 - soil), green * soil, paved, 0.0),
+        uv: Vec2::new((dry * 0.9) as f32, 0.0),
     }
-    let paved = PAVED.mix(&CONCRETE, noise(p, 17.0) as f32);
-    green.mix(&paved, smooth(built.clamp(0.0, 1.0)) as f32)
 }
 
 #[cfg(test)]
@@ -309,7 +332,7 @@ mod tests {
             ],
         );
         let cover = Cover::new(&t, DVec3::ZERO);
-        let at = |x: f64| cover.area_at(DVec2::splat(x));
+        let at = |x: f64| cover.area_at(DVec2::splat(x)).map(|a| a.kind);
         assert_eq!(at(110.0), Some(AreaKind::Park));
         assert_eq!(at(130.0), Some(AreaKind::Pitch));
         assert_eq!(at(90.0), None);

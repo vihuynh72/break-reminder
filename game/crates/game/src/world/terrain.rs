@@ -78,29 +78,33 @@ impl<'a> Grid<'a> {
     }
 }
 
-/// Adds the ground of the tile at `corner`, painted with its cover, from
+/// Adds the ground of the tile at `corner`, marked with its cover, from
 /// every `step`th sample, or from every one when `step` does not divide the
 /// grid.
 pub fn build(geometry: &mut Geometry, tile: &Tile, corner: DVec3, step: usize) {
     let cover = Cover::new(tile, corner);
-    paint(geometry, &tile.terrain, corner, step, |p| cover.color(p));
+    paint(geometry, &tile.terrain, corner, step, |p| {
+        let ground = cover.at(p);
+        (ground.uv, ground.shares)
+    });
 }
 
-/// The ground from `heights`, each vertex colored as the point it lies at
-/// or hangs from.
+/// The ground from `heights`, each vertex given the uv and color of the
+/// point it lies at or hangs from.
 fn paint(
     geometry: &mut Geometry,
     heights: &HeightGrid,
     corner: DVec3,
     step: usize,
-    color: impl Fn(DVec3) -> Color,
+    data: impl Fn(DVec3) -> (Vec2, Color),
 ) {
     let grid = Grid::new(heights, corner, step);
     let first = geometry.vertex_count();
     for ((i, j), hem) in grid.vertices() {
         let at = grid.point(i, j);
         let p = at - DVec3::Y * if hem { SKIRT } else { 0.0 };
-        geometry.vertex(p, grid.normal(i, j), Vec2::ZERO, color(at));
+        let (uv, color) = data(at);
+        geometry.vertex(p, grid.normal(i, j), uv, color);
     }
     let m = grid.m;
     let at = |(i, j): (usize, usize)| first + (j * m + i) as u32;
@@ -146,7 +150,7 @@ mod tests {
         let mut geometry = Geometry::new(DVec3::ZERO);
         // Red to the east, so each color says where its vertex is.
         paint(&mut geometry, &grid(), DVec3::ZERO, step, |p| {
-            Color::linear_rgb(p.x as f32 / 64.0, 0.0, 0.0)
+            (Vec2::ZERO, Color::linear_rgb(p.x as f32 / 64.0, 0.0, 0.0))
         });
         geometry
     }

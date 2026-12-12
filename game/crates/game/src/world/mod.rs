@@ -6,6 +6,7 @@ pub mod campus;
 pub mod demo;
 mod facade;
 mod fronts;
+mod ground;
 mod landcover;
 pub mod landmarks;
 mod markings;
@@ -100,6 +101,7 @@ impl Plugin for WorldPlugin {
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
                 facade::FacadePlugin,
+                ground::GroundPlugin,
                 materials::MaterialsPlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
@@ -165,6 +167,9 @@ impl Part {
 #[derive(Resource)]
 pub struct Palette {
     terrain: Handle<StandardMaterial>,
+    /// The campus's ground, colored by its vertices, which the ground
+    /// shader would read as its own numbers.
+    campus: Handle<StandardMaterial>,
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
@@ -218,6 +223,7 @@ impl Palette {
         // Ground, road and paint colors come from the vertices.
         commands.insert_resource(Palette {
             terrain: matte(Color::WHITE),
+            campus: matte(Color::WHITE),
             road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
             building,
@@ -236,7 +242,8 @@ impl Palette {
 
     fn material(&self, part: Part) -> Handle<StandardMaterial> {
         match part {
-            Part::Terrain | Part::FarTerrain | Part::Campus => self.terrain.clone(),
+            Part::Terrain | Part::FarTerrain => self.terrain.clone(),
+            Part::Campus => self.campus.clone(),
             Part::Road => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Building | Part::Detail => self.building.clone(),
