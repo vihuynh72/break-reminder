@@ -1,8 +1,13 @@
-//! Generic car bodies built in code, one set of meshes per body style: a
-//! lofted lower body and cabin, lamps and plates, and no badges, plus wheels
-//! on rounded tires, drawn on their own so they can turn. Body meshes are in
-//! the car's frame: x right, y up from the ground, z back, with the middle of
-//! the box at z = 0.
+//! Generic car bodies built in code, one set of meshes per body style. A
+//! body is lofted: sections across it at stations along it are joined into
+//! a skin, shaded smooth within a panel and sharp at its creases. The lower
+//! body runs from the sill up the door to a character line and over the
+//! shoulder to the hood, the trunk or the bed. The wheel arches are cut,
+//! lined and lipped, and the wheels stand in them on rounded tires. The
+//! cabin holds the glass on the deck; lamps and plates, which are blank,
+//! mark the ends, and there are no badges. Wheels are drawn on their own so
+//! they can turn. Meshes are in the car's frame: x right, y up from the
+//! ground, z back, with the middle of the box at z = 0.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -11,7 +16,7 @@ use bevy::{
 };
 use pitstop_traffic::Kind;
 use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 /// The parts of a body that take different materials: glass and bright trim
 /// (`Gloss`) and black trim, plates and wheels (`Matte`) are colored by
@@ -163,6 +168,18 @@ pub fn matte_material() -> StandardMaterial {
     }
 }
 
+/// How a body is trimmed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trim {
+    /// Painted all over.
+    Car,
+    /// Black cladding on the sills and round the arches.
+    Suv,
+    /// Black round the arches.
+    Truck,
+    Van,
+}
+
 /// A body's outline. Distances run back from the front of the box, in meters.
 struct Shape {
     kind: Kind,
@@ -185,6 +202,7 @@ struct Shape {
     bed: Option<(f32, f32)>,
     /// Tail lamp: inset from the side, middle height, width and height.
     tail: [f32; 4],
+    trim: Trim,
 }
 
 const SEDAN: Shape = Shape {
@@ -203,6 +221,7 @@ const SEDAN: Shape = Shape {
     glass_end: 9.0,
     bed: None,
     tail: [0.05, 0.77, 0.36, 0.14],
+    trim: Trim::Car,
 };
 
 const HATCHBACK: Shape = Shape {
@@ -221,6 +240,7 @@ const HATCHBACK: Shape = Shape {
     glass_end: 9.0,
     bed: None,
     tail: [0.04, 0.8, 0.28, 0.14],
+    trim: Trim::Car,
 };
 
 const SUV: Shape = Shape {
@@ -239,6 +259,7 @@ const SUV: Shape = Shape {
     glass_end: 9.0,
     bed: None,
     tail: [0.05, 0.88, 0.2, 0.24],
+    trim: Trim::Suv,
 };
 
 const PICKUP: Shape = Shape {
@@ -257,6 +278,7 @@ const PICKUP: Shape = Shape {
     glass_end: 9.0,
     bed: Some((3.5, 5.52)),
     tail: [0.04, 0.9, 0.14, 0.34],
+    trim: Trim::Truck,
 };
 
 const VAN: Shape = Shape {
@@ -275,6 +297,7 @@ const VAN: Shape = Shape {
     glass_end: 2.3,
     bed: None,
     tail: [0.04, 0.8, 0.14, 0.4],
+    trim: Trim::Van,
 };
 
 /// Height along a profile, straight between its points.
@@ -286,6 +309,14 @@ fn along(profile: &[(f32, f32)], s: f32) -> f32 {
         (None, Some(b)) => b.1,
         (None, None) => 0.0,
     }
+}
+
+/// Stations sorted, within `from..=to`, and none closer than 4 mm.
+fn tidy(mut stations: Vec<f32>, from: f32, to: f32) -> Vec<f32> {
+    stations.retain(|s| (from..=to).contains(s));
+    stations.sort_by(f32::total_cmp);
+    stations.dedup_by(|a, b| (*a - *b).abs() < 0.004);
+    stations
 }
 
 /// What a face is drawn in: its part, and its color, sRGB, which multiplies
@@ -436,7 +467,7 @@ impl Body {
     }
 }
 
-/// Builds a body's lower body, cabin, lamps and trim.
+/// Builds a body's skin, arches, cabin, lamps and trim.
 fn build(style: Style) -> Body {
     let shape = style.shape();
     let (length, width) = shape.kind.size();
@@ -444,7 +475,7 @@ fn build(style: Style) -> Body {
     let at = |x: f32, y: f32, s: f32| Vec3::new(x, y, s - length / 2.0);
     // Corners rounded in plan over the last 0.35 m at each end.
     let half = |s: f32| {
-        let d = (s.min(length - s) / 0.35).min(1.0);
+        let d = (s.min(length - s) / 0.35).clamp(0.0, 1.0);
         width / 2.0 * (1.0 - 0.14 * (1.0 - d) * (1.0 - d))
     };
     let (r, arch) = (shape.wheel, shape.wheel + 0.07);
@@ -466,36 +497,106 @@ fn build(style: Style) -> Body {
         .map(|(s, h)| (s, if h > 0.0 { h } else { along(&deck, s) }))
         .collect();
     let (cabin_from, cabin_to) = (roof[0].0, roof[roof.len() - 1].0);
+    let rugged = matches!(shape.trim, Trim::Suv | Trim::Truck);
+    let in_bed = |s: f32| shape.bed.is_some_and(|(a, b)| a <= s && s <= b);
 
-    // Where the body changes, plus a station every 10 cm.
-    let mut stations: Vec<f32> = (0..=(length * 10.0) as u32)
-        .map(|k| k as f32 / 10.0)
-        .collect();
-    stations.extend(deck.iter().chain(&roof).map(|p| p.0));
-    stations.extend(shape.pillars.iter().flat_map(|&p| [p - 0.05, p + 0.05]));
-    let arches = |a: f32| [a - arch, a - arch + 0.01, a + arch - 0.01, a + arch];
-    stations.extend(shape.axles.iter().flat_map(|&a| arches(a)));
-    stations.extend(shape.bed.iter().flat_map(|&(a, b)| [a, b]));
-    stations.extend([shape.glass_end, length]);
-    stations.retain(|s| (0.0..=length).contains(s));
-    stations.sort_by(f32::total_cmp);
-    stations.dedup_by(|a, b| (*a - *b).abs() < 0.005);
-
-    // The lower body: sill, widest line, shoulder and deck edge on each side.
-    let lower = |s: f32| {
+    // The lower body's left side, (x, y) from the sill's foot up the door,
+    // the character line and the shoulder to the deck's edge.
+    let side = |s: f32| {
         let (w, top, low) = (half(s), along(&deck, s), bottom(s));
-        let mid = (shape.clearance + 0.45 * (top - shape.clearance)).max(low);
-        let shoulder = (top - 0.07).max(mid);
-        let side = [
-            (0.96 * w, low),
-            (w, mid),
-            (0.985 * w, shoulder),
+        let up = |f: f32| (shape.clearance + f * (top - shape.clearance)).max(low);
+        vec![
+            (0.93 * w, low),
+            (0.975 * w, (shape.clearance + 0.07).max(low)),
+            (w, up(0.32)),
+            (0.995 * w, up(0.68)),
+            (0.965 * w, (top - 0.05).max(low)),
             (0.9 * w, top),
-        ];
-        let left = side.iter().map(|&(x, y)| at(-x, y, s));
-        let right = side.iter().rev().map(|&(x, y)| at(x, y, s));
-        left.chain(right).collect::<Vec<_>>()
+        ]
     };
+    // How far out the skin is at height `y`, `s` along.
+    let skin_x = |s: f32, y: f32| {
+        let pts = side(s);
+        let k = pts.partition_point(|p| p.1 < y).clamp(1, pts.len() - 1);
+        let (a, b) = (pts[k - 1], pts[k]);
+        if b.1 - a.1 < 1e-4 {
+            b.0
+        } else {
+            a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)).clamp(0.0, 1.0)
+        }
+    };
+    // Between the deck's edges: a crowned hood and trunk, or a pickup's bed.
+    let between = |s: f32| {
+        let (w, top) = (half(s), along(&deck, s));
+        match shape.bed {
+            Some(_) if in_bed(s) => vec![
+                (0.9 * w - 0.05, top),
+                (0.84 * w, top - 0.45),
+                (0.0, top - 0.45),
+            ],
+            Some(_) => vec![
+                (0.9 * w - 0.05, top + 0.004),
+                (0.84 * w, top + 0.008),
+                (0.0, top + 0.02),
+            ],
+            None => vec![(0.0, top + 0.025)],
+        }
+    };
+    // A section from its left half, foot to middle, mirrored.
+    let ring = |s: f32, left: Vec<(f32, f32)>| {
+        let n = left.len();
+        left.iter()
+            .map(|&(x, y)| at(-x, y, s))
+            .chain(left[..n - 1].iter().rev().map(|&(x, y)| at(x, y, s)))
+            .collect::<Vec<_>>()
+    };
+
+    // Stations only where the body changes: round the ends, at the deck's
+    // points and round the arches. Shaded smooth, a panel needs no more.
+    let mut stations = vec![0.0, length];
+    stations.extend([0.05, 0.15, 0.35].iter().flat_map(|&e| [e, length - e]));
+    stations.extend(deck.iter().map(|p| p.0));
+    for &a in &shape.axles {
+        stations.extend((1..8).map(|k| a - arch * (PI * k as f32 / 8.0).cos()));
+        // Upright below the axle's height at either end.
+        for d in [-1.0, 1.0] {
+            stations.extend([a + d * (arch - 0.002), a + d * (arch + 0.002)]);
+        }
+    }
+    if let Some((a, b)) = shape.bed {
+        stations.extend([a - 0.005, a + 0.005, b - 0.005, b + 0.005]);
+    }
+    let stations = tidy(stations, 0.0, length);
+    let rows: Vec<Vec<Vec3>> = stations
+        .iter()
+        .map(|&s| ring(s, [side(s), between(s)].concat()))
+        .collect();
+    let (n, sides) = (rows[0].len(), side(0.0).len());
+    // Creases at the sill, the character line and the deck's edge, and at
+    // the foot of a bed's walls.
+    let mut creases = vec![1, 3, 5];
+    if shape.bed.is_some() {
+        creases.push(sides + 1);
+    }
+    let mirrored: Vec<usize> = creases.iter().map(|&c| n - 1 - c).collect();
+    creases.extend(mirrored);
+    let middle = at(0.0, shape.clearance + 0.3, length / 2.0);
+    body.surface(&rows, &creases, false, middle, |i, k| {
+        let s = (stations[i] + stations[i + 1]) / 2.0;
+        match k.min(n - 2 - k) {
+            0 if rugged => BLACK,
+            k if k >= sides && in_bed(s) => BLACK,
+            _ => BODY,
+        }
+    });
+    // The front and back.
+    for (ring, out) in [(&rows[0], -Vec3::Z), (&rows[rows.len() - 1], Vec3::Z)] {
+        let centre = ring.iter().sum::<Vec3>() / ring.len() as f32;
+        for k in 0..ring.len() {
+            body.face(BODY, &[centre, ring[k], ring[(k + 1) % ring.len()]], out);
+        }
+    }
+
     // The cabin: belt line, roof edge and the strips that frame the glass.
     let cabin = |s: f32| {
         let (w, belt, top) = (half(s), along(&deck, s), along(&roof, s));
@@ -509,21 +610,16 @@ fn build(style: Style) -> Body {
             at(wb, belt, s),
         ]
     };
-    for pair in stations.windows(2) {
+    let mut cs: Vec<f32> = (0..=(length / 0.3) as u32)
+        .map(|k| k as f32 * 0.3)
+        .collect();
+    cs.extend(roof.iter().map(|p| p.0));
+    cs.extend(shape.pillars.iter().flat_map(|&p| [p - 0.05, p + 0.05]));
+    cs.push(shape.glass_end);
+    let cs = tidy(cs, cabin_from, cabin_to);
+    for pair in cs.windows(2) {
         let (s0, s1) = (pair[0], pair[1]);
         let mid_s = (s0 + s1) / 2.0;
-        let (a, c) = (lower(s0), lower(s1));
-        let axis = at(0.0, (shape.clearance + along(&deck, mid_s)) / 2.0, mid_s);
-        let in_bed = shape.bed.is_some_and(|(x, y)| x <= s0 && s1 <= y);
-        for k in 0..a.len() - 1 {
-            let quad = [a[k], c[k], c[k + 1], a[k + 1]];
-            let skin = if k == 3 && in_bed { BLACK } else { BODY };
-            let middle = quad.iter().sum::<Vec3>() / 4.0;
-            body.face(skin, &quad, middle - axis);
-        }
-        if s0 < cabin_from || s1 > cabin_to {
-            continue;
-        }
         let (a, c) = (cabin(s0), cabin(s1));
         let rise = (along(&roof, s1) - along(&roof, s0)).abs() / (s1 - s0);
         let pillar = shape.pillars.iter().any(|&p| (mid_s - p).abs() < 0.05);
@@ -537,30 +633,61 @@ fn build(style: Style) -> Body {
                 _ => BODY,
             };
             let quad = [a[k], c[k], c[k + 1], a[k + 1]];
-            let middle = quad.iter().sum::<Vec3>() / 4.0;
-            body.face(skin, &quad, middle - axis);
-        }
-    }
-    // Front and back.
-    for (s, out) in [(0.0, -Vec3::Z), (length, Vec3::Z)] {
-        let ring = lower(s);
-        let middle = ring.iter().sum::<Vec3>() / ring.len() as f32;
-        for k in 0..ring.len() {
-            body.face(BODY, &[middle, ring[k], ring[(k + 1) % ring.len()]], out);
+            let centre = quad.iter().sum::<Vec3>() / 4.0;
+            body.face(skin, &quad, centre - axis);
         }
     }
 
+    // The arches: a dark well behind each wheel, lined from the sill's foot
+    // to it, and a lip round the opening, black where the body is clad.
+    let inner = track(width) - TREAD / 2.0 - 0.04;
     for &a in &shape.axles {
-        for side in [-1.0, 1.0] {
-            // A dark well behind the wheel, so the arch never shows daylight.
-            let x = side * (half(a) - 0.32);
-            let well = [
-                at(x, 0.05, a - arch),
-                at(x, 0.05, a + arch),
-                at(x, r + arch, a + arch),
-                at(x, r + arch, a - arch),
-            ];
-            body.face(DARK, &well, Vec3::X * side);
+        let arc = |k: usize, rad: f32| {
+            let t = PI * k as f32 / 8.0;
+            (a - rad * t.cos(), r + rad * t.sin())
+        };
+        for sx in [-1.0, 1.0] {
+            let x = sx * inner;
+            let foot = shape.clearance - 0.03;
+            body.face(
+                DARK,
+                &[
+                    at(x, foot, a - arch),
+                    at(x, foot, a + arch),
+                    at(x, r + arch, a + arch),
+                    at(x, r + arch, a - arch),
+                ],
+                Vec3::X * sx,
+            );
+            for k in 0..8 {
+                let ((s0, y0), (s1, y1)) = (arc(k, arch), arc(k + 1, arch));
+                let quad = [
+                    at(sx * 0.93 * half(s0), y0, s0),
+                    at(sx * 0.93 * half(s1), y1, s1),
+                    at(x, y1, s1),
+                    at(x, y0, s0),
+                ];
+                let toward = Vec3::new(0.0, r - (y0 + y1) / 2.0, a - (s0 + s1) / 2.0);
+                body.face(DARK, &quad, toward);
+            }
+            let (lip, flare) = if rugged {
+                (BLACK, 0.075)
+            } else {
+                (BODY, 0.045)
+            };
+            let rows: Vec<Vec<Vec3>> = (0..=8)
+                .map(|k| {
+                    let (s0, y0) = arc(k, arch);
+                    let (s1, y1) = arc(k, arch + flare * 0.5);
+                    let (s2, y2) = arc(k, arch + flare);
+                    vec![
+                        at(sx * half(s0), y0, s0),
+                        at(sx * (skin_x(s1, y1) + 0.014), y1, s1),
+                        at(sx * (skin_x(s2, y2) + 0.001), y2, s2),
+                    ]
+                })
+                .collect();
+            body.surface(&rows, &[], false, at(0.0, r, a), |_, _| lip);
         }
     }
 
