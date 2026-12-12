@@ -137,6 +137,7 @@ mod spartan_memorial;
 mod stadium;
 mod stadium_ends;
 mod stadium_field;
+mod storefront;
 mod student_union;
 mod sweeney_hall;
 mod tech_museum;
