@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Writes plants/data.rs, every tree on the campus, from lidar and aerial imagery.
+"""Writes the plants of one precinct of the university's grounds, every tree
+on it, from lidar and aerial imagery: the main campus into plants/data.rs,
+the South Campus into plants/south.rs.
 
     python3 plants.py <cache folder> [saved osm.json] > plants/data.rs
+    python3 plants.py <cache folder> --precinct 301341390 \
+        --box 37.3140,-121.8745,37.3260,-121.8600 > plants/south.rs
 
 Needs numpy, scipy, Pillow and laspy with LAZ support (pip install numpy
 scipy pillow "laspy[lazrs]"). The downloads, about 200 MB, are kept in the
@@ -14,8 +18,9 @@ Sources:
 - USDA NAIP imagery of May 2022 through the USGS National Map (public
   domain): its near-infrared band tells leaves from paving, so trees taken
   out since the lidar was flown are left out.
-- OpenStreetMap (ODbL): the university's outline and today's buildings;
-  trees under a building put up since are left out.
+- OpenStreetMap (ODbL): the precinct's outline and today's buildings;
+  trees under a building put up since, and on a field, court or stadium,
+  are left out.
 - City of San José street tree inventory: trees it records are drawn by the
   map already and are left out here.
 - Santa Clara County building outlines of 2020 (public domain), which the
@@ -31,6 +36,7 @@ in a narrow column, a conifer in a cone. Where photographs settle a kind the
 returns cannot, KNOWN says so.
 """
 
+import argparse
 import json
 import math
 import os
@@ -152,7 +158,7 @@ def lidar(cache, box):
     return [np.concatenate(c) for c in cols]
 
 
-def ndvi(cache, box, shape):
+def ndvi(cache, box, shape, name):
     """The 2022 imagery's vegetation index on the raster's cells, and where
     it is green rather than blue: blue fabric, such as a café umbrella,
     shines in the near-infrared as leaves do."""
@@ -164,7 +170,7 @@ def ndvi(cache, box, shape):
         "size": f"{size[0]},{size[1]}", "format": "tiff", "pixelType": "U8",
         "bandIds": "0,1,2,3", "interpolation": "RSP_BilinearInterpolation", "f": "image",
     })
-    img = np.array(Image.open(cached(cache, "naip.tif", lambda: get(f"{NAIP}?{query}")))).astype(float)
+    img = np.array(Image.open(cached(cache, f"naip{name}.tif", lambda: get(f"{NAIP}?{query}")))).astype(float)
     nz, nx = shape
     xs = box[0] + (np.arange(nx) + 0.5) * CELL
     zs = box[1] + (np.arange(nz) + 0.5) * CELL
@@ -176,13 +182,13 @@ def ndvi(cache, box, shape):
     return (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1e-6), px[..., 2] < px[..., 1] + 12
 
 
-def city_trees(cache, box):
+def city_trees(cache, box, name):
     (s, w), (n, e) = unlocal(box[0], box[3]), unlocal(box[2], box[1])
     query = urllib.parse.urlencode({
         "where": "1=1", "geometry": f"{w},{s},{e},{n}", "geometryType": "esriGeometryEnvelope",
         "inSR": 4326, "outSR": 4326, "outFields": "NAMESCIENTIFIC,VACANTSITE", "f": "json",
     })
-    data = json.load(open(cached(cache, "city-trees.json", lambda: get(f"{CITY}?{query}"))))
+    data = json.load(open(cached(cache, f"city-trees{name}.json", lambda: get(f"{CITY}?{query}"))))
     keep = []
     for f in data["features"]:
         a, g = f["attributes"], f.get("geometry")
@@ -192,7 +198,7 @@ def city_trees(cache, box):
     return np.array(keep)
 
 
-def county_buildings(cache, box):
+def county_buildings(cache, box, name):
     """The county's building outlines over the box, as the map keeps them:
     each one's first ring, from 4 m² up."""
     (s, w), (n, e) = unlocal(box[0], box[3]), unlocal(box[2], box[1])
@@ -203,7 +209,7 @@ def county_buildings(cache, box):
             "inSR": 4326, "outSR": 4326, "outFields": "OBJECTID", "orderByFields": "OBJECTID",
             "resultOffset": offset, "resultRecordCount": 1000, "f": "json",
         })
-        page = json.load(open(cached(cache, f"county-buildings-{offset}.json", lambda: get(f"{COUNTY}?{query}"))))
+        page = json.load(open(cached(cache, f"county-buildings{name}-{offset}.json", lambda: get(f"{COUNTY}?{query}"))))
         for f in page["features"]:
             rings = (f.get("geometry") or {}).get("rings")
             if not rings:
@@ -468,31 +474,44 @@ class Ways:
 
 
 def main():
-    cache = sys.argv[1]
+    args = argparse.ArgumentParser()
+    args.add_argument("cache")
+    args.add_argument("saved", nargs="?")
+    args.add_argument("--precinct", type=int, default=osm.PRECINCT)
+    args.add_argument("--box", default=osm.BOX)
+    args = args.parse_args()
+    cache = args.cache
     os.makedirs(cache, exist_ok=True)
-    data = json.load(open(sys.argv[2])) if len(sys.argv) > 2 else json.load(
-        open(cached(cache, "osm.json", lambda: json.dumps(osm.fetch()).encode())))
+    # The main campus's downloads keep their first names.
+    name = "" if args.precinct == osm.PRECINCT else f"-{args.precinct}"
+    bounds = tuple(float(v) for v in args.box.split(","))
+    data = json.load(open(args.saved)) if args.saved else json.load(
+        open(cached(cache, f"osm{name}.json", lambda: json.dumps(osm.fetch(bounds)).encode())))
     nodes = {e["id"]: osm.local(e["lat"], e["lon"]) for e in data["elements"] if e["type"] == "node"}
     ways = {e["id"]: e for e in data["elements"] if e["type"] == "way"}
-    ring = [nodes[n] for n in ways[osm.PRECINCT]["nodes"][:-1]]
+    ring = [nodes[n] for n in ways[args.precinct]["nodes"][:-1]]
     buildings = [[nodes[n] for n in w["nodes"] if n in nodes] for w in ways.values()
                  if "building" in w.get("tags", {}) and w["tags"]["building"] != "roof"]
+    # No trunk stands on a field, a court or in a stadium.
+    played = [[nodes[n] for n in w["nodes"] if n in nodes] for w in ways.values()
+              if osm.area_kind(w.get("tags", {})) in ("Field", "Court", "Sand")
+              or w.get("tags", {}).get("leisure") in ("stadium", "track")]
     xs, zs = [p[0] for p in ring], [p[1] for p in ring]
     box = (min(xs) - 20, min(zs) - 20, max(xs) + 20, max(zs) + 20)
     shape = (int((box[3] - box[1]) / CELL), int((box[2] - box[0]) / CELL))
 
     x, z, h, cls = lidar(cache, box)
     ground, canopy, above, veg = ground_and_canopy(x, z, h, cls, box, shape)
-    green, leafy = ndvi(cache, box, shape)
-    built = rasterize([b for b in buildings if len(b) > 2], box, shape)
-    recorded = city_trees(cache, box)
+    green, leafy = ndvi(cache, box, shape, name)
+    built = rasterize([b for b in buildings + played if len(b) > 2], box, shape)
+    recorded = city_trees(cache, box, name)
     # OpenStreetMap's hedges are drawn from the plan; no mounds over them.
     hedges = [[nodes[n] for n in w["nodes"] if n in nodes] for w in ways.values()
               if w.get("tags", {}).get("barrier") == "hedge"]
     hedged = ndimage.binary_dilation(rasterize_lines(hedges, box, shape), iterations=3)
     keep = rasterize([ring], box, shape) & ~built & ~hedged
     paths = Ways(data, nodes)
-    walls = Walls(county_buildings(cache, box))
+    walls = Walls(county_buildings(cache, box, name))
     moved = dropped = walled = 0
 
     found = []
@@ -520,7 +539,9 @@ def main():
         elif k == "FanPalm":
             crown = min(max(crown, 3.0), 4.5)
         elif k in ("Broadleaf", "Conifer", "Pepper"):
-            crown = max(crown, t["spread"])
+            # A crown reaches past a circle of its own area, but not far: a
+            # crown that runs on along a fence or a net is no wider for it.
+            crown = max(crown, min(t["spread"], 1.5 * crown))
         # A trunk found from its crown's middle may stand anywhere under
         # the crown; one found at its top is within a meter.
         placed = paths.place(at, t["crown"] / 2 if k in ("Broadleaf", "Conifer", "Pepper") else 1.0)
@@ -537,12 +558,12 @@ def main():
 
     out = sys.stdout
     out.write(
-        "//! Every tree on the campus, from `plants.py` beside `plants.rs`; do not\n"
+        f"//! Every tree on the grounds within way {args.precinct}, from `plants.py`; do not\n"
         "//! edit by hand. Positions and sizes from USGS 3DEP lidar\n"
         "//! (CA_SantaClaraCounty_2020) and USDA NAIP imagery of 2022, both public\n"
-        "//! domain; the campus outline and buildings © OpenStreetMap contributors\n"
-        "//! (ODbL). To regenerate, from `campus/`:\n"
-        "//! `python3 plants.py <cache folder> > plants/data.rs`.\n\n"
+        "//! domain; the precinct's outline, buildings and fields © OpenStreetMap\n"
+        "//! contributors (ODbL). To regenerate, from `campus/`, as the script's\n"
+        "//! header says.\n\n"
         "use super::Kind::*;\n"
         "use super::Plant;\n\n"
         "/// Kind, trunk [x, z], height and crown width in meters.\n"

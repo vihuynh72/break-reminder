@@ -136,9 +136,14 @@ const PRECINCTS: &[Precinct] = &[
         areas: south::AREAS,
         lines: south::LINES,
         points: south::POINTS,
-        trees: &[],
+        trees: plants::south::TREES,
         base: None,
-        layers: &[ground::build, steps::build, fences::build],
+        layers: &[
+            ground::build,
+            steps::build,
+            fences::build,
+            plants::build_south,
+        ],
     },
 ];
 
