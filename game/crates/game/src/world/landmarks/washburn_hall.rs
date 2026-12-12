@@ -15,7 +15,6 @@
 
 use super::kit::{bearing, dir, inset, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
-use crate::world::buildings::Kind;
 use bevy::math::DVec2;
 use pitstop_map::tile::inside;
 
@@ -28,8 +27,9 @@ pub const WASHBURN_HALL: Landmark = Landmark {
     build,
 };
 
-/// Red brick; the windows are drawn.
-const BRICK: Finish = Finish::Wall(Kind::Office, 24);
+/// Orange-red brick, its courses drawn by the shader; the windows are
+/// drawn.
+const BRICK: Finish = Finish::Brick(0x8C4632);
 /// The windows: dark glass onto the residents' rooms, in white frames.
 const WINDOW: Finish = Finish::Glass {
     room: Room::Residence,
