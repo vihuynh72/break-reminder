@@ -13,7 +13,9 @@
 //!   curb on gutters and walks, uv.y the distance along the street or walk;
 //! - paint: color is the paint's;
 //! - campus: color is [`campus`]'s; uv is meters in the frame its slabs are
-//!   laid in, along and across them, or from a round plaza's middle.
+//!   laid in, along and across them, or from a round plaza's middle; a
+//!   bed's uv, green, blue and alpha hold its distances to its edges
+//!   ([`Paving::Bed`]).
 
 use super::{sky::Graphics, Palette};
 use crate::origin::RenderOrigin;
@@ -115,7 +117,9 @@ pub enum Paving {
     Asphalt = 3,
     /// Mown lawn, striped along its frame.
     Lawn = 4,
-    /// A planting bed's mulch.
+    /// A planting bed: low leafy groundcover inside a margin of mulch. Its
+    /// corners carry, in place of a frame and slabs, their distances to the
+    /// bed's edges near them (`campus/margin.rs`).
     Bed = 5,
     /// A sports court's colored acrylic.
     Court = 6,
@@ -145,8 +149,6 @@ pub enum Paving {
     Softball = 18,
     /// A tennis complex's green acrylic round its courts.
     Surround = 19,
-    /// A bed's low leafy groundcover.
-    Groundcover = 20,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

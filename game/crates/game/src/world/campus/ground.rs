@@ -371,32 +371,10 @@ fn fountain(lot: &mut Lot, outline: &[DVec2]) {
     lot.lay(&circle, PATH + 0.01, finish);
 }
 
-/// A planting bed: low leafy groundcover inside a narrow margin of mulch.
+/// A planting bed: low leafy groundcover inside a narrow margin of mulch,
+/// which the shader draws from the edges its corners carry (`margin.rs`).
 fn bed(lot: &mut Lot, outline: &[DVec2], lift: f64) {
-    const MARGIN: f64 = 0.3;
-    let finish = laid(Cover::Bed, outline);
-    lot.lay(outline, lift, finish);
-    let plan: Vec<[f64; 2]> = outline.iter().map(|p| [p.x, p.y]).collect();
-    let inner: Vec<DVec2> = inset(&plan, MARGIN)
-        .iter()
-        .map(|&[x, z]| DVec2::new(x, z))
-        .collect();
-    let area = |p: &[DVec2]| {
-        (0..p.len())
-            .map(|k| p[k].perp_dot(p[(k + 1) % p.len()]))
-            .sum::<f64>()
-            .abs()
-            / 2.0
-    };
-    // A bed too narrow for its margin is mulch alone; an inset that turned
-    // inside out is no bed at all.
-    if inner.len() >= 3 && area(&inner) > 1.0 && area(&inner) < area(outline) {
-        let cover = Finish {
-            paving: Paving::Groundcover,
-            ..finish
-        };
-        lot.lay(&inner, lift + 0.001, cover);
-    }
+    lot.lay(outline, lift, laid(Cover::Bed, outline));
 }
 
 /// A pool: water inside a concrete coping half a meter wide.

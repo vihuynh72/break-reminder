@@ -67,6 +67,7 @@ mod gates;
 mod goals;
 mod ground;
 mod lamps;
+mod margin;
 mod monuments;
 mod objects;
 // Generated: one feature a line.
@@ -411,7 +412,8 @@ impl<'a> Lot<'a> {
 
     /// Lays a surface over the polygon `outline` (either winding), `lift`
     /// meters over the ground, in `finish`, cut to this lot's tile. Later
-    /// surfaces should lie higher than those they cover.
+    /// surfaces should lie higher than those they cover. A bed's corners
+    /// carry its edges, for the margin the shader draws inside them.
     pub fn lay(&mut self, outline: &[DVec2], lift: f64, finish: Finish) {
         if !matches!(self.want, Want::Meshes(_)) || outline.len() < 3 {
             return;
@@ -426,11 +428,13 @@ impl<'a> Lot<'a> {
             .into_iter()
             .map(|t| t.map(|i| outline[i]).to_vec())
             .collect();
+        let edges = (finish.paving == Paving::Bed).then(|| margin::Edges::new(outline));
         let mut shared = HashMap::new();
         for piece in self.terrain_pieces(outline, &triangles) {
             for n in 1..piece.len().saturating_sub(1) {
-                let [p, q, r] = [piece[0], piece[n], piece[n + 1]]
-                    .map(|p| self.vertex(&mut shared, p, lift, finish));
+                let corners = [piece[0], piece[n], piece[n + 1]];
+                let edges = edges.as_ref().map(|e| (e, e.near(corners)));
+                let [p, q, r] = corners.map(|p| self.vertex(&mut shared, p, lift, finish, edges));
                 self.ground.triangle(p, q, r);
             }
         }
@@ -529,22 +533,33 @@ impl<'a> Lot<'a> {
     }
 
     /// The vertex of a surface at `p`, `lift` m over the terrain, shared
-    /// with the surface's other triangles.
+    /// with the surface's other triangles that read the same bed edges, if
+    /// it is a bed's.
     fn vertex(
         &mut self,
-        shared: &mut HashMap<[i64; 2], u32>,
+        shared: &mut HashMap<([i64; 2], Option<margin::Near>), u32>,
         p: DVec2,
         lift: f64,
         finish: Finish,
+        edges: Option<(&margin::Edges, margin::Near)>,
     ) -> u32 {
-        let key = [(p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64];
+        let key = (
+            [(p.x * 1e3).round() as i64, (p.y * 1e3).round() as i64],
+            edges.map(|e| e.1),
+        );
         if let Some(&v) = shared.get(&key) {
             return v;
         }
         let at = DVec3::new(p.x, self.mesh_height(p) + lift, p.y);
-        let v = self
-            .ground
-            .vertex(at, Vec3::Y, finish.frame(p), finish.color());
+        let (uv, color) = match edges {
+            Some((edges, near)) => {
+                let [l1, s1, l2, s2, l3] = edges.at(p, near);
+                let uv = DVec2::new(l1, s1).as_vec2();
+                (uv, super::ground::campus(finish.paving, [l2, s2], l3))
+            }
+            None => (finish.frame(p), finish.color()),
+        };
+        let v = self.ground.vertex(at, Vec3::Y, uv, color);
         shared.insert(key, v);
         v
     }
@@ -780,6 +795,68 @@ mod tests {
     }
 
     #[test]
+    fn a_bed_carries_its_distance_to_its_edge_across_every_triangle() {
+        // An L of a bed 2 m wide, its inside corner turning into it.
+        let outline = [
+            (10.0, 10.0),
+            (30.0, 10.0),
+            (30.0, 12.0),
+            (12.0, 12.0),
+            (12.0, 26.0),
+            (10.0, 26.0),
+        ]
+        .map(|(x, z)| DVec2::new(x, z));
+        let tile = sloping(0, 0);
+        let mut lot = lot(&tile);
+        let bed = Finish {
+            paving: Paving::Bed,
+            ..plain()
+        };
+        lot.lay(&outline, 0.03, bed);
+        let g = &lot.ground;
+        let to_edge = |p: DVec2| {
+            (0..outline.len())
+                .map(|k| {
+                    let (a, d) = (outline[k], outline[(k + 1) % outline.len()] - outline[k]);
+                    p.distance(a + d * ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0))
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let mut checked = 0;
+        for t in g.indices.chunks(3) {
+            let corner = |k: usize| {
+                let i = t[k] as usize;
+                let (p, uv, c) = (g.positions[i], g.uvs[i], g.colors[i]);
+                (
+                    DVec2::new(f64::from(p[0]), f64::from(p[2])),
+                    [uv[0], uv[1], c[1], c[2], c[3]].map(f64::from),
+                )
+            };
+            let corners = [corner(0), corner(1), corner(2)];
+            // Points spread over the triangle, read as the shader reads them.
+            for (a, b) in (1..6).flat_map(|a| (1..6 - a).map(move |b| (a, b))) {
+                let w = [6 - a - b, a, b].map(|w| f64::from(w) / 6.0);
+                let p: DVec2 = (0..3).map(|k| corners[k].0 * w[k]).sum();
+                let v: Vec<f64> = (0..5)
+                    .map(|j| (0..3).map(|k| corners[k].1[j] * w[k]).sum())
+                    .collect();
+                let read = v[0]
+                    .hypot(v[1].max(0.0))
+                    .min(v[2].hypot(v[3].max(0.0)))
+                    .min(v[4].abs());
+                let want = to_edge(p);
+                if want < margin::MARGIN * 1.5 {
+                    assert!((read - want).abs() < 0.02, "{p}: {read} for {want}");
+                } else {
+                    assert!(read > margin::MARGIN, "{p}: {read} for {want}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 100);
+    }
+
+    #[test]
     fn the_south_campus_ground_is_drawn_in_its_tiles() {
         let mut triangles = 0;
         for (tx, tz) in [(3, 2), (4, 2), (3, 3), (4, 3)] {
@@ -795,13 +872,16 @@ mod tests {
 
     #[test]
     fn the_campus_ground_keeps_to_its_budget() {
-        let mut triangles = [0; 2];
+        let (mut triangles, mut corners) = ([0; 2], 0);
         for (tx, tz) in [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)] {
             build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
-                triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3
+                triangles[usize::from(part == Part::Detail)] += g.indices.len() / 3;
+                if part == Part::Campus {
+                    corners += g.vertex_count();
+                }
             });
         }
-        println!("campus: {triangles:?} ground and solid triangles");
+        println!("campus: {triangles:?} ground and solid triangles, {corners} ground vertices");
         assert!(triangles[0] < 200_000 && triangles[1] < 50_000);
     }
 

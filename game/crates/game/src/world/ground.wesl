@@ -565,7 +565,36 @@ const C_GRATE: u32 = 16u;
 const C_BASEBALL: u32 = 17u;
 const C_SOFTBALL: u32 = 18u;
 const C_SURROUND: u32 = 19u;
-const C_GROUNDCOVER: u32 = 20u;
+
+// A bed's margin of bare mulch inside its edge, m (campus/margin.rs).
+const MARGIN: f32 = 0.3;
+
+// A planting bed: low leafy groundcover inside a margin of bark mulch, its
+// edge wandering where the plants have spread. `l` and `e` are what its
+// corners carry (campus/margin.rs): two edges' distances from their lines
+// and past the end each is rounded at, and a third's from its line.
+fn bed(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, l: vec2<f32>, e: vec3<f32>, pix: f32) -> Look {
+    let edge = min(min(length(vec2(l.x, max(l.y, 0.0))), length(vec2(e.x, max(e.y, 0.0)))), abs(e.z));
+    let wander = (noise(p, 0.6, 161u) - 0.5) * 0.25 + (noise(p, 0.15, 162u) - 0.5) * 0.08;
+    let cover = smoothstep(-pix, pix, edge - MARGIN + wander);
+    var mulch = Look(vec3(0.0), vec2(0.0), 1.0, 0.0);
+    if cover < 1.0 {
+        mulch = tex(SOIL, p, dx, dy, SOIL_M);
+        // Bark mulch: darker and redder than the soil it covers.
+        mulch.albedo *= vec3(0.62, 0.48, 0.38) * (0.85 + 0.3 * noise(p, 0.6, 149u));
+    }
+    if cover <= 0.0 {
+        return mulch;
+    }
+    // Low leafy cover: the grass photograph finer, darker and bluer, in
+    // clumps of light and shade, rough, never mown.
+    var leaves = tex(GRASS, p, dx, dy, GRASS_M * 0.6);
+    let clump = noise(p, 0.7, 159u) * 0.6 + noise(p, 0.25, 160u) * 0.4;
+    leaves.albedo *= vec3(0.55, 0.78, 0.5) * (0.6 + 0.6 * clump);
+    leaves.n *= 1.6;
+    leaves.rough = 0.95;
+    return blend(mulch, leaves, cover);
+}
 
 // Of a ball diamond laid from home plate (q from it toward center
 // field, `base` its base path): how much is skinned infield clay, and how
@@ -764,22 +793,6 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         }
         return painted(c, markings(kind, q, size, w));
     }
-    if kind == C_GROUNDCOVER {
-        // Low leafy cover: the grass photograph finer, darker and bluer,
-        // in clumps of light and shade, rough, never mown.
-        var g = tex(GRASS, p, dx, dy, GRASS_M * 0.6);
-        let clump = noise(p, 0.7, 159u) * 0.6 + noise(p, 0.25, 160u) * 0.4;
-        g.albedo *= vec3(0.55, 0.78, 0.5) * (0.6 + 0.6 * clump);
-        g.n *= 1.6;
-        g.rough = 0.95;
-        return g;
-    }
-    if kind == C_BED {
-        var s = tex(SOIL, p, dx, dy, SOIL_M);
-        // Bark mulch: darker and redder than the soil it covers.
-        s.albedo *= vec3(0.62, 0.48, 0.38) * (0.85 + 0.3 * noise(p, 0.6, 149u));
-        return s;
-    }
     if kind == C_COURT {
         var c = tex(ASPHALT, p, dx, dy, ASPHALT_M);
         c.albedo = vec3(0.12, 0.25, 0.32) * (0.8 + 0.4 * luma(c.albedo) / 0.1) * (0.92 + 0.16 * noise(p, 6.0, 150u));
@@ -799,8 +812,8 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         curb.albedo *= 1.08;
         curb.albedo *= 1.0 - TOOLED * max(line(abs(edge - WELL + CURB), TOOLED_W, wm), line(abs(edge - WELL), TOOLED_W, wm));
         let inner = smoothstep(WELL - CURB + wm * 0.5, WELL - CURB - wm * 0.5, edge);
-        var bed = tex(SOIL, p, dx, dy, SOIL_M);
-        bed.albedo *= vec3(0.55, 0.42, 0.33) * (0.85 + 0.3 * noise(p, 0.3, 154u));
+        var fill = tex(SOIL, p, dx, dy, SOIL_M);
+        fill.albedo *= vec3(0.55, 0.42, 0.33) * (0.85 + 0.3 * noise(p, 0.3, 154u));
         if kind == C_GRATE {
             // Cast iron in rings of slots round an opening for the trunk,
             // rust in its hollows; the slots fade to the iron's shade.
@@ -808,9 +821,9 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
             let slot = line(off_grid(edge, 0.06), 0.025, wm) * step(0.3, r);
             let iron = vec3(0.045, 0.04, 0.035) * (0.8 + 0.4 * noise(p, 0.4, 155u)) + vec3(0.03, 0.012, 0.0) * noise(p, 0.2, 156u);
             let grate = Look(mix(iron, iron * 0.3, slot), vec2(0.0), mix(0.45, 0.9, slot), 0.6 * (1.0 - slot));
-            bed = blend(grate, bed, 1.0 - step(0.3, r));
+            fill = blend(grate, fill, 1.0 - step(0.3, r));
         }
-        return blend(curb, bed, inner);
+        return blend(curb, fill, inner);
     }
     if kind == C_SAND {
         // Pale sand: the soil's grain, lighter and yellower, scuffed.
@@ -937,8 +950,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = paint(flat, fdx, fdy, in.color.rgb, &alpha);
     } else {
         let kind = u32(round(in.color.r));
-        let seed = u32(round(in.color.a));
-        look = campus(flat, fdx, fdy, kind, in.color.gb, seed, in.uv, udx, udy, uvw, pix);
+        if kind == C_BED {
+            look = bed(flat, fdx, fdy, in.uv, in.color.gba, pix);
+        } else {
+            let seed = u32(round(in.color.a));
+            look = campus(flat, fdx, fdy, kind, in.color.gb, seed, in.uv, udx, udy, uvw, pix);
+        }
     }
 
     var t = flat_t;
