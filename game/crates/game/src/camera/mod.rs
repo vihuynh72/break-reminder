@@ -191,7 +191,7 @@ fn fly(
 
 /// Puts the camera behind the car or at the driver's eye.
 #[allow(clippy::too_many_arguments)]
-fn follow(
+pub(crate) fn follow(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,

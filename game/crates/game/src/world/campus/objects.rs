@@ -640,6 +640,20 @@ pub fn spawn(placed: Vec<Placed>, commands: &mut Commands, root: Entity, palette
     });
 }
 
+/// For `firsts`: an object on each stand, drawn as they all are, every
+/// model's mesh being made the same way.
+pub fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
+    let material = world.resource::<Palette>().material(Part::Detail);
+    let mesh = Meshes::get(world).0[0].clone();
+    let band = MODELS[0].band();
+    let range = band.range(world.resource::<Graphics>().0);
+    for stand in stands {
+        let object = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
+        world.spawn((object, range.clone(), ChildOf(stand)));
+    }
+    true
+}
+
 /// One mesh per model, in the order of [`MODELS`].
 #[derive(Resource, Clone)]
 struct Meshes(Vec<Handle<Mesh>>);

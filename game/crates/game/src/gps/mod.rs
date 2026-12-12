@@ -21,6 +21,7 @@ mod search;
 
 use crate::autodrive::Autodrive;
 use crate::car::{Lanes, Player};
+use crate::firsts::{AddSample, Sample};
 use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
 use crate::world::{Roads, WorldSource};
@@ -77,6 +78,10 @@ impl Plugin for GpsPlugin {
             .init_resource::<SearchBox>()
             .init_resource::<map::FullMap>()
             .init_resource::<offer::Offer>()
+            .add_sample(Sample {
+                show: map::sample,
+                hide: map::hide_sample,
+            })
             .add_systems(
                 Startup,
                 (

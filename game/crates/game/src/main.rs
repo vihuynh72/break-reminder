@@ -31,6 +31,7 @@ mod car;
 mod clock;
 mod coach;
 mod film;
+mod firsts;
 mod gps;
 mod ground;
 mod hud;
@@ -263,6 +264,7 @@ fn main() -> AppExit {
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, place::PlacePlugin, startup::StartupPlugin))
+    .add_plugins(firsts::FirstsPlugin)
     .add_plugins((origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.

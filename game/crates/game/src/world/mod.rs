@@ -24,6 +24,7 @@ mod streaming;
 mod terrain;
 mod trees;
 
+use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::WorldPos;
 use bevy::{
     asset::RenderAssetUsages,
@@ -111,6 +112,14 @@ impl Plugin for WorldPlugin {
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
             .add_systems(Startup, (Palette::setup, sky::setup))
+            .add_sample(Sample {
+                show: campus::sample_object,
+                hide: nothing_to_hide,
+            })
+            .add_sample(Sample {
+                show: trees::sample,
+                hide: nothing_to_hide,
+            })
             .add_systems(
                 Update,
                 (

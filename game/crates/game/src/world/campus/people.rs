@@ -18,6 +18,7 @@ mod riding;
 
 use crate::car::Player;
 use crate::clock::WorldClock;
+use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::WORLD_LOADED;
@@ -75,7 +76,11 @@ impl Plugin for PeoplePlugin {
         })
         .add_systems(Startup, Looks::setup)
         .add_systems(FixedPostUpdate, step)
-        .add_systems(Update, (settings, pose));
+        .add_systems(Update, (settings, pose))
+        .add_sample(Sample {
+            show: Looks::sample,
+            hide: nothing_to_hide,
+        });
     }
 }
 
@@ -209,6 +214,52 @@ impl Looks {
             rides,
             material,
         });
+    }
+
+    /// For `firsts`: a person, fine and coarse, and a ride of each kind, on
+    /// each stand, drawn as a person and their ride are.
+    fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
+        let looks = world.resource::<Looks>();
+        let (frame, figures, bind) = looks.outfits[0].clone();
+        let material = looks.material.clone();
+        let mut parts: Vec<[Handle<Mesh>; 2]> = Vec::new();
+        for ride in [Ride::Bike, Ride::Board, Ride::Scooter] {
+            if let Some((_, look)) = looks.rides.iter().find(|(r, _)| *r == ride) {
+                parts.extend([look.frame.clone(), look.wheel.clone()]);
+                parts.extend(look.cranks.clone());
+            }
+        }
+        for stand in stands {
+            let rest = frame.rest();
+            let bones: Vec<Entity> = (0..JOINTS)
+                .map(|k| {
+                    let bone = (Transform::from_translation(rest[k]), ChildOf(stand));
+                    world.spawn(bone).id()
+                })
+                .collect();
+            for (k, mesh) in figures.iter().enumerate() {
+                let skin = SkinnedMesh {
+                    inverse_bindposes: bind.clone(),
+                    joints: bones.clone(),
+                };
+                let mut figure = world.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    skin,
+                    ChildOf(stand),
+                ));
+                if k > 0 {
+                    figure.insert(NotShadowCaster);
+                }
+            }
+            for [fine, coarse] in &parts {
+                let draw =
+                    |mesh: &Handle<Mesh>| (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
+                world.spawn((draw(fine), ChildOf(stand)));
+                world.spawn((draw(coarse), NotShadowCaster, ChildOf(stand)));
+            }
+        }
+        true
     }
 
     fn spawn(&self, commands: &mut Commands, p: &Person, state: State) -> Entity {
