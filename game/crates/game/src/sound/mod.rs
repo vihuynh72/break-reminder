@@ -67,8 +67,9 @@ const HALF_DISTANCE: f64 = 12.0;
 /// hit, looked for this far from its middle, m.
 const TOUCH: f64 = 0.6;
 const REACH: f64 = 6.0;
-/// Samples the device asks for at a time: 5 ms at 48 kHz.
-const DEVICE_BUFFER: u32 = 256;
+/// Samples the device asks for at a time: 11 ms at 48 kHz, which rides out
+/// the audio thread being woken a few ms late on a busy machine.
+const DEVICE_BUFFER: u32 = 512;
 
 pub struct SoundPlugin;
 
@@ -115,6 +116,7 @@ struct Feed {
     tx: SyncSender<Packet>,
     volume: f32,
     watch: Watch,
+    engine: &'static engine::EngineVoice,
     /// The newest step's time on the fixed clock, s.
     newest: f64,
     /// The switches and the handbrake as last heard, and when the lamps'
@@ -136,8 +138,12 @@ fn start(world: &mut World) {
     }
     // Room for the steps of a long stall and their cues.
     let (tx, rx) = sync_channel(512);
+    let spec = &world.resource::<Player>().spec;
+    // A car picks its voice by name; until the catalogue names one, its id
+    // stands in and the first car's voice answers.
+    let engine = engine::voice(spec.id);
     let voice = Voice {
-        synth: Synth::new(world.resource::<Player>().spec.engine.redline_rpm as f32),
+        synth: Synth::new(spec.engine.redline_rpm as f32, engine),
         rx,
         count: 0,
         right: None,
@@ -163,6 +169,7 @@ fn start(world: &mut World) {
         tx,
         volume: 1.0,
         watch: Watch::default(),
+        engine,
         newest: 0.0,
         switches: Switches::default(),
         handbrake: false,
@@ -220,10 +227,11 @@ fn feed(
             right: (c.1.rotation * Vec3::X).as_dvec3(),
         },
     );
-    // The engine bay at the front and the tailpipes at the back, in the
-    // car's frame: x right, y up, z back.
+    // The engine bay at the front, or behind the seats, and the tailpipes
+    // at the back, in the car's frame: x right, y up, z back.
     let half = p.spec.half_extents.y;
-    let bay = p.now.pos + p.now.rot * DVec3::new(0.0, 0.6, 0.6 - half);
+    let ahead = if feed.engine.mid { 0.3 } else { 0.6 - half };
+    let bay = p.now.pos + p.now.rot * DVec3::new(0.0, 0.6, ahead);
     let pipes = p.now.pos + p.now.rot * DVec3::new(0.0, 0.3, half);
     // The lamps flash from when they came on, by the game's clock (see `lights`).
     let flashing = switches.signal_left || switches.signal_right || switches.hazards;
