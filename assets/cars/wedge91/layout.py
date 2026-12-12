@@ -28,7 +28,7 @@ def materials():
         canopy=mat("canopy_black", "#060607", rough=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
-        glass=mat("glass", "#0d1418", rough=0.03, alpha=0.32),
+        glass=mat("glass", "#0d1418", rough=0.03, alpha=0.45),
         rubber=mat("rubber", "#141414", rough=0.85),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
         tip=mat("exhaust_tip", "#6b6d70", metallic=1.0, rough=0.3),

@@ -33,7 +33,7 @@ def srgb(h):
 _mats = {}
 
 
-def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, coat=0.0):
+def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, coat=0.0, specular=0.5):
     """Principled material, created once per name."""
     if name in _mats:
         return _mats[name]
@@ -42,6 +42,7 @@ def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, co
     b.inputs["Base Color"].default_value = (*srgb(color), 1)
     b.inputs["Metallic"].default_value = metallic
     b.inputs["Roughness"].default_value = rough
+    b.inputs["Specular IOR Level"].default_value = specular
     if coat:
         b.inputs["Coat Weight"].default_value = coat
         b.inputs["Coat Roughness"].default_value = 0.03
@@ -62,7 +63,7 @@ def materials():
         paint=mat("paint", "#8a0a0a", rough=0.3, coat=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
-        glass=mat("glass", "#0d1418", rough=0.03, alpha=0.32),
+        glass=mat("glass", "#0d1418", rough=0.03, alpha=0.45),
         rubber=mat("rubber", "#141414", rough=0.85),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
         alloy=mat("alloy", "#b9bcc0", metallic=1.0, rough=0.28),
