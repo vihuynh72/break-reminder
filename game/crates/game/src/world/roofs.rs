@@ -310,7 +310,8 @@ const PARAPET: f64 = 0.3;
 
 /// Adds a flat roof: its deck, the inside and top of its parapet, and up to
 /// three rooftop units placed by `hash`. A `penthouse` is a large box for
-/// lifts and stairs, drawn in the wall's material.
+/// lifts and stairs, a `stair` a small one for a stair to the roof, both
+/// drawn in the wall's material.
 #[allow(clippy::too_many_arguments)]
 pub fn flat(
     geometry: &mut Geometry,
@@ -319,7 +320,7 @@ pub fn flat(
     frame: &Frame,
     style: (u32, u32),
     units: usize,
-    penthouse: bool,
+    [penthouse, stair]: [bool; 2],
 ) {
     let (kind, hash) = style;
     let deck = tag(kind, hash, Surface::Deck);
@@ -364,6 +365,14 @@ pub fn flat(
         let size = DVec2::new(frame.half_length, frame.half_width) * 0.45;
         boxes.push((DVec2::ZERO, size.min(DVec2::splat(9.0)), 4.5, plain));
     }
+    if stair {
+        let r = |bits: u32| f64::from((hash.rotate_left(bits) >> 24) & 255) / 255.0;
+        let spot = DVec2::new(
+            (r(23) - 0.5) * frame.half_length,
+            (r(29) - 0.5) * frame.half_width,
+        );
+        boxes.push((spot, DVec2::new(1.5, 1.2), 2.7, plain));
+    }
     let unit = tag(kind, hash, Surface::Unit);
     for k in 0..units as u32 {
         let r = |bits: u32| f64::from((hash.rotate_left(k * 11 + bits) >> 24) & 255) / 255.0;
@@ -396,7 +405,7 @@ pub fn flat(
 }
 
 /// Moves each corner of an outline `by` meters inwards along both walls.
-fn inset(outline: &[DVec2], by: f64) -> Vec<DVec2> {
+pub(super) fn inset(outline: &[DVec2], by: f64) -> Vec<DVec2> {
     let n = outline.len();
     let inward = |k: usize| {
         let d = (outline[(k + 1) % n] - outline[k]).normalize_or_zero();

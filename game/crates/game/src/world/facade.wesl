@@ -49,6 +49,9 @@ const TILE: i32 = 7;
 const STUCCO: i32 = 8;
 const CANVAS: i32 = 9;
 const STRIPES: i32 = 10;
+const TRIM: i32 = 11;
+const BRICK: i32 = 12;
+const SOLAR: i32 = 13;
 
 // Rooms behind glass.
 const HOME: u32 = 0u;
@@ -652,7 +655,20 @@ fn openings(
             near = mixs(near, solid(matte(sign_paint(rnd(id * 23u)), 0.7)), stripe);
         }
         let dock = rnd(id * 53u + 1u) < 0.5;
-        if rnd2(id, bay) < 0.3 {
+        let office = bay % FACADE == 0u && rnd2(id, (bay / FACADE) * 11u + 3u) < 0.6;
+        if office {
+            // A small office at the end of a facade: shop-front glazing
+            // with a door in it.
+            let lo = vec2(0.12 * bay_m, 0.0);
+            let hi = vec2(0.88 * bay_m, min(2.7, h - 1.0));
+            if inbox(c, lo, hi, w) > 0.5 {
+                let o = Opening(
+                    lo, hi, 0.12, 0.06, vec2(1.25, 2.2), srgb(vec3(0.66, 0.67, 0.68)),
+                    vec2(-1.0, 0.0), vec2(bay_m + 1.0, 3.2), 6.0, WORK, true,
+                );
+                near = look_in(id, pane, o, base, c, drift, w);
+            }
+        } else if rnd2(id, bay) < 0.3 {
             var sill = -1.0;
             if dock {
                 sill = 1.2;
@@ -864,6 +880,21 @@ fn openings(
         }
         avg_glass = Look(glass_tint(rnd(id * 29u + 1u)) * 0.45, 0.04, 0.6, 1.0);
         glass_share = (h - 1.4) / h;
+    } else if kind == APARTMENT && fl == 0u && rnd2(id, bay * 3u + 9u) < 0.15 {
+        // An entrance: glazed double doors set back in a surround, under
+        // the canopy fronts.rs puts over it.
+        let lo = vec2(0.5 * bay_m - 0.95, 0.0);
+        let hi = vec2(0.5 * bay_m + 0.95, min(2.7, h - 0.3));
+        if inbox(c, lo, hi, w) > 0.5 {
+            let o = Opening(
+                lo, hi, 0.35, 0.06, vec2(0.95, 2.2), frame_c,
+                vec2(-2.0, 0.0), vec2(bay_m + 2.0, h), 6.0, LOBBY, false,
+            );
+            near = look_in(id, pane, o, base, c, drift, w);
+        } else {
+            near = mixs(near, solid(trim), inbox(c, lo - vec2(0.15, 0.0), hi + vec2(0.15, 0.15), w));
+        }
+        glass_share = 0.3 * 2.7 / h;
     } else {
         // Punched windows, one or two to a bay, set into the wall with a
         // sill under each.
@@ -1086,6 +1117,15 @@ fn canvas(color: vec3<f32>, uv: vec2<f32>, dv: f32) -> Look {
     return matte(color * weave * (0.92 + 0.08 * noise(uv * 2.0, 3u)), 0.95);
 }
 
+// Solar panels: dark blue cells in a silver grid. uv in meters.
+fn solar(uv: vec2<f32>, du: f32) -> Look {
+    let fade = 1.0 - smoothstep(0.02, 0.06, du);
+    let grid = 1.0 - span(fract(uv.x / 0.17), 0.06, 0.94, 0.02) * span(fract(uv.y / 0.17), 0.06, 0.94, 0.02);
+    let frame = 1.0 - span(fract(uv.y / 1.65), 0.01, 0.99, 0.005);
+    let c = mix(srgb(vec3(0.06, 0.08, 0.16)), srgb(vec3(0.6, 0.62, 0.65)), max(grid * 0.5, frame) * fade);
+    return Look(c, 0.15, 0.3, 0.9);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
@@ -1122,6 +1162,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let c = paint(in.color.r, 0.0, 0.0).color;
         let stripe = span(fract(in.uv.x / 0.6), 0.5, 1.0, max(du / 0.6, 1e-3));
         look = canvas(mix(c, srgb(vec3(0.92, 0.91, 0.87)), stripe), in.uv, dv);
+    } else if surface == BRICK {
+        let b = brick(in.uv, paint(in.color.r, 0.0, 0.0).color, 7u, dv);
+        look = b.look;
+        shade_n = b.n;
+    } else if surface == SOLAR {
+        look = solar(in.uv, max(du, dv));
+    } else if surface == TRIM {
+        let kind = id / 256u;
+        look = matte(trim_color(id, kind), 0.7);
     } else if surface == PLAIN {
         let kind = id / 256u;
         let s = wall_material(id, kind, vec2(in.uv.x * bay_meters(kind), in.uv.y), dv);
@@ -1145,7 +1194,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
     pbr.material.emissive = vec4(glow, 0.0);
-    if surface == 0 || surface == PLAIN {
+    if surface == 0 || surface == PLAIN || surface == BRICK {
         pbr.N = normalize(along * shade_n.x + up * shade_n.y + n * shade_n.z);
     }
     // Bevy works the ambient occlusion out from the base color times the
