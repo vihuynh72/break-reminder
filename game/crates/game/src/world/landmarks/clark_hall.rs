@@ -16,7 +16,7 @@
 //! State University) - DSC03919.JPG" on Wikimedia Commons, for shape and
 //! color only.
 
-use super::kit::{dir, rect, Finish, Kit, Room};
+use super::kit::{bearing, dir, rect, Finish, Kit, Room};
 use super::{Landmark, Replace};
 
 pub const CLARK_HALL: Landmark = Landmark {
@@ -28,14 +28,14 @@ pub const CLARK_HALL: Landmark = Landmark {
     build,
 };
 
-/// Board-formed concrete in the panels of its forms, and the same in the
-/// shade of the window bays. Painted cooler than it is, as the warm sun
-/// turns it beige.
+/// Board-formed concrete, a pour a floor tall with its joint scored deep
+/// at every floor, and the same in the shade of the window bays. Painted
+/// cooler than it is, as the warm sun turns it beige.
 const CONCRETE: Finish = Finish::Panels {
     rgb: 0xCAD5D2,
-    size: [2.4, 1.2],
-    joint: 0.015,
-    tone: 0.15,
+    size: [6.0, FLOOR as f32],
+    joint: 0.04,
+    tone: 0.35,
 };
 const LEDGE: Finish = Finish::Paint(0xC2C2BE, 0.9, 0.0);
 /// Glass that gives back the sky, in light aluminium frames, onto the
@@ -141,11 +141,14 @@ fn bodies(kit: &mut Kit) {
     }
 }
 
+/// How far the stair towers' corners are cut back, m.
+const CUT: f64 = 0.9;
+
 /// The blank stair towers: two at each end, two on the north face and one
 /// at the south-west corner, each rising past the roof beside it, its
 /// corners cut, with a small window high on its outer face, `out` as [u,
-/// v], a dark slot under its coping, and a pair of steel doors at its foot
-/// under a lamp.
+/// v], slits in its outer cut corners, a dark slot under its coping, and a
+/// pair of steel doors at its foot under a lamp.
 fn towers(kit: &mut Kit) {
     for (u, v, top, out) in [
         ([-42.6, -35.4], [-18.4, -10.1], WEST + 2.0, [-1.0, 0.0]),
@@ -156,7 +159,8 @@ fn towers(kit: &mut Kit) {
         ([36.5, 44.6], [-17.5, -9.4], EAST + 2.0, [1.0, 0.0]),
         ([36.5, 44.3], [5.0, 13.1], EAST + 2.0, [1.0, 0.0]),
     ] {
-        let outline = chamfered(u, v, 0.9);
+        let tower_out = out;
+        let outline = chamfered(u, v, CUT);
         kit.body.extrude(&outline, 0.0, top, CONCRETE, ROOF);
         kit.solid(&outline);
         let (mu, mv) = ((u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0);
@@ -180,8 +184,32 @@ fn towers(kit: &mut Kit) {
             [BRONZE, DOOR],
         );
         let lamp = dir(facing + 90.0) * 1.3 + dir(facing) * 0.1;
-        let lamp = rect([x + lamp.x, z + lamp.y], [0.18, 0.25], facing);
-        kit.fine.extrude(&lamp, 2.55, 2.85, WHITE, WHITE);
+        let lamp = rect([x + lamp.x, z + lamp.y], [0.2, 0.3], facing);
+        kit.fine.extrude(&lamp, 3.0, 3.25, BRONZE, BRONZE);
+        slits(kit, (u, v), top, tower_out);
+    }
+}
+
+/// A slit window on each floor over the ground in the two cut corners of
+/// a tower over `u` and `v` on its outer side, `out` as [u, v].
+fn slits(kit: &mut Kit, ([u0, u1], [v0, v1]): ([f64; 2], [f64; 2]), top: f64, out: [f64; 2]) {
+    let floors = (top / FLOOR).floor() as usize;
+    for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        if su * out[0] + sv * out[1] <= 0.0 {
+            continue;
+        }
+        let (cu, cv) = (
+            if su > 0.0 { u1 } else { u0 },
+            if sv > 0.0 { v1 } else { v0 },
+        );
+        let [x, z] = at(cu - su * CUT / 2.0, cv - sv * CUT / 2.0);
+        let diagonal = (dir(ALONG) * su + dir(SOUTH) * sv).normalize();
+        let facing = bearing([0.0, 0.0], diagonal.to_array());
+        let at = [x + diagonal.x * 0.02, 0.0, z + diagonal.y * 0.02];
+        for k in 1..floors {
+            let slit = rect([0.0, FLOOR * k as f64 + 1.8], [0.24, 0.9], 90.0);
+            kit.fine.pane(&slit, at, facing, STAIR_GLASS);
+        }
     }
 }
 
