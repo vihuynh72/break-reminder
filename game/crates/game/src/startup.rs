@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
     render::{
         render_resource::{PipelineCache, PipelineDescriptor},
+        view::screenshot::ScreenshotToScreenPipeline,
         Render, RenderApp, RenderSystems,
     },
 };
@@ -135,8 +136,14 @@ fn first_frame(mut done: Local<bool>) {
 pub static LATE_PIPELINES: AtomicU32 = AtomicU32::new(0);
 
 /// Logs each render frame that made pipelines; after `ready`, warns of each
-/// with its name and shader definitions, as such a frame is a hitch.
-fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)>) {
+/// with its name and shader definitions, as such a frame is a hitch. A
+/// picture's own pipeline, which copies it out, is made when it is taken
+/// and is no hitch to drive through.
+fn pipelines(
+    cache: Res<PipelineCache>,
+    screenshot: Option<Res<ScreenshotToScreenPipeline>>,
+    mut last: Local<(usize, Option<Instant>)>,
+) {
     let (made, at) = &mut *last;
     let now = Instant::now();
     let took = at.map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
@@ -155,8 +162,14 @@ fn pipelines(cache: Res<PipelineCache>, mut last: Local<(usize, Option<Instant>)
         SHADERS_DONE.load(Relaxed)
     ));
     if READY.load(Relaxed) {
-        LATE_PIPELINES.fetch_add(new.len() as u32, Relaxed);
-        for pipeline in new {
+        let picture = |descriptor: &PipelineDescriptor| match (descriptor, &screenshot) {
+            (PipelineDescriptor::RenderPipelineDescriptor(d), Some(s)) => {
+                d.vertex.shader == s.shader
+            }
+            _ => false,
+        };
+        for pipeline in new.iter().filter(|p| !picture(&p.descriptor)) {
+            LATE_PIPELINES.fetch_add(1, Relaxed);
             warn!(
                 "a pipeline was made after ready: {}",
                 name(&pipeline.descriptor)
