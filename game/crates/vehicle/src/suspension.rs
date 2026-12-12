@@ -17,9 +17,15 @@ pub struct Hit {
 /// The last this much of bump travel is a stiff rubber stop, m.
 const BUMP_STOP: f64 = 0.02;
 const BUMP_STOP_RATE: f64 = 250_000.0;
+/// A strut pointing less steeply down than this (about 70 degrees from
+/// straight down) touches nothing: a car that far over is on its side.
+const STEEP: f64 = 0.35;
+/// The bump stop is pushed no further than this past full bump, m.
+const SUNK: f64 = 0.1;
 
 /// Follows the strut from `mount` along `down` to the ground. `None` when the
-/// wheel hangs clear or there is no ground under it.
+/// wheel hangs clear, there is no ground under it, the car is on its side,
+/// or its body is in the ground: a wheel holds up none of these.
 pub fn cast(
     ground: &dyn Ground,
     mount: DVec3,
@@ -27,6 +33,11 @@ pub fn cast(
     spec: &AxleSpec,
     near_y: f64,
 ) -> Option<Hit> {
+    // Leaning further, the height along the strut grows without bound, and
+    // with it the push of the bump stop.
+    if -down.y < STEEP {
+        return None;
+    }
     // Distance along the strut to the tire's bottom, refined twice so the
     // height is read under the tire rather than under the mount.
     let mut t = 0.0;
@@ -34,8 +45,8 @@ pub fn cast(
         let p = mount + down * t;
         t += (p.y - ground.contact(p.x, p.z, near_y)?.height) / -down.y;
     }
-    let length = t - spec.tire.radius;
-    if length > spec.travel {
+    let length = (t - spec.tire.radius).max(-SUNK);
+    if length > spec.travel || t <= 0.0 {
         return None;
     }
     let point = mount + down * t;
@@ -91,6 +102,15 @@ mod tests {
         let mount = DVec3::new(0.0, 0.5, 0.0);
         assert!(cast(&FlatGround(-1.0), mount, -DVec3::Y, &spec, 0.0).is_none());
         assert!(cast(&NoGround, mount, -DVec3::Y, &spec, 0.0).is_none());
+        // On its side the strut lies nearly flat, and on its roof points up;
+        // with its top in the ground the body is sunk: no wheel holds it.
+        let flat = DVec3::new(1.0, -0.2, 0.0).normalize();
+        assert!(cast(&FlatGround(0.0), mount, flat, &spec, 0.0).is_none());
+        assert!(cast(&FlatGround(0.0), mount, DVec3::Y, &spec, 0.0).is_none());
+        assert!(cast(&FlatGround(1.0), mount, -DVec3::Y, &spec, 0.0).is_none());
+        // Pushed past full bump, the stop stops pushing harder.
+        let deep = cast(&FlatGround(0.45), mount, -DVec3::Y, &spec, 0.0).unwrap();
+        assert!(deep.length >= -0.1 - 1e-12, "{}", deep.length);
     }
 
     #[test]

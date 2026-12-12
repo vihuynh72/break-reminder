@@ -37,6 +37,9 @@ const CRUMPLE: f64 = 8.0;
 /// at a corner turns it aside rather than catching it.
 const CORNER: f64 = 0.3;
 const FRICTION: f64 = 0.4;
+/// Another body hits no harder than one moving this fast, m/s, whatever
+/// speed it is given.
+const MAX_OTHER: f64 = 40.0;
 
 /// A box on the ground plane: center, right and forward axes, half extents.
 struct Footprint {
@@ -266,9 +269,9 @@ fn impulse(
 ) -> DVec3 {
     let body = &mut car.body;
     let (n, p) = (flat(dir), DVec3::new(point.x, body.pos.y, point.y));
-    let v = body.point_velocity(p) - other_vel;
+    let v = body.point_velocity(p) - other_vel.clamp_length_max(MAX_OTHER);
     let vn = v.dot(n);
-    if vn >= 0.0 {
+    if vn >= 0.0 || !vn.is_finite() {
         return DVec3::ZERO;
     }
     let bounce = RESTITUTION / (1.0 - vn / CRUMPLE);

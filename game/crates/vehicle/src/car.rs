@@ -23,6 +23,12 @@ const LIMITER_BAND: f64 = 0.5;
 const CREEP: f64 = 1.0;
 /// Counter-steer and stability control work above this speed, m/s.
 const SLIDE_SPEED: f64 = 3.0;
+/// The most a step may add to the car's speed, as an acceleration, m/s²:
+/// several times what tires, engine, springs and gravity give, a curb hit
+/// fast included.
+const MAX_GAIN: f64 = 100.0;
+/// A wheel's tread runs at most this much faster than the car, m/s.
+const MAX_SPIN: f64 = 40.0;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -213,12 +219,54 @@ impl Car {
         } else {
             (0.0, 0)
         };
+        let before = self.body.clone();
         let n = (dt / MAX_SUBSTEP).ceil();
         for _ in 0..n as usize {
             self.substep(dt / n, &c, assists, ground);
         }
+        self.bound(&before, dt);
         self.last = *controls;
         self.smoothed = c;
+    }
+
+    /// Holds a step to what the car's own forces can do: no faster by more
+    /// than `MAX_GAIN` and nothing that is not a number, so a contact or a
+    /// patch of ground solved badly can neither throw the car nor poison the
+    /// drivetrain. A step that went wrong that way leaves the car at rest
+    /// where it was.
+    pub(crate) fn bound(&mut self, before: &Body, dt: f64) {
+        let b = &self.body;
+        let finite =
+            b.pos.is_finite() && b.rot.is_finite() && b.vel.is_finite() && b.spin.is_finite();
+        if !finite || self.wheels.iter().any(|w| !w.omega.is_finite()) {
+            self.body = Body {
+                vel: DVec3::ZERO,
+                spin: DVec3::ZERO,
+                ..before.clone()
+            };
+            for w in &mut self.wheels {
+                w.omega = 0.0;
+                w.tire = Tire::default();
+            }
+            return;
+        }
+        let (was, now) = (before.vel.length(), b.vel.length());
+        let most = was + MAX_GAIN * dt;
+        if now > most {
+            let k = most / now;
+            self.body.vel *= k;
+            self.body.spin *= k;
+            for w in &mut self.wheels {
+                w.omega *= k;
+            }
+        }
+        // Nor may a wheel's tread run much faster than the road, as an
+        // engine at its limit in first, spinning the tires, makes it.
+        let road = self.body.vel.length() + MAX_SPIN;
+        for i in 0..4 {
+            let most = road / self.axle(i).tire.radius;
+            self.wheels[i].omega = self.wheels[i].omega.clamp(-most, most);
+        }
     }
 
     /// The rear axle's direction of travel against the nose, rad, positive

@@ -4,7 +4,7 @@ use crate::engine::RPM;
 use crate::gearbox::Gearbox;
 use crate::{coupe90, Assists, Car, Controls, Telemetry};
 use glam::DVec3;
-use pitstop_core::ground::FlatGround;
+use pitstop_core::ground::{Contact, FlatGround, Ground, Surface};
 
 pub const DT: f64 = 1.0 / 60.0;
 pub const GROUND: FlatGround = FlatGround(0.0);
@@ -281,6 +281,74 @@ fn missed_shift_with_manual_clutch() {
         );
     }
     assert_eq!(car.telemetry().gear, 3);
+}
+
+/// A square-edged step `h` m high along x = `at`, nothing rounding it off.
+struct Curb {
+    at: f64,
+    h: f64,
+}
+
+impl Ground for Curb {
+    fn contact(&self, x: f64, _: f64, _: f64) -> Option<Contact> {
+        Some(Contact {
+            height: if x >= self.at { self.h } else { 0.0 },
+            normal: DVec3::Y,
+            surface: Surface::Asphalt,
+        })
+    }
+}
+
+#[test]
+fn tripping_over_a_curb_never_throws_the_car() {
+    // Broadside into a curb at up to 13 m/s, spinning, in third and then
+    // braking, as after a hit that turns the car: it trips and rolls, and on
+    // its side and on its roof its wheels hold up nothing. Once the struts
+    // lay flat enough to read the ground meters away, a step threw the car
+    // at hundreds of m/s and the drivetrain met a NaN.
+    for (speed, h, spin) in [(13.0, 0.15, 0.6), (10.0, 0.3, -1.2), (7.0, 0.3, 0.0)] {
+        let mut car = Car::new(coupe90(), DVec3::ZERO, std::f64::consts::PI);
+        car.body.vel = DVec3::new(speed, 0.0, -0.3 * speed);
+        car.body.spin = DVec3::new(0.0, spin, 0.0);
+        car.drivetrain.gearbox.begin(3);
+        let curb = Curb { at: 1.5, h };
+        let mut last = speed;
+        for i in 0..240 {
+            let c = Controls {
+                brake: if i > 30 { 1.0 } else { 0.0 },
+                ..Default::default()
+            };
+            car.step(DT, &c, &Assists::default(), &curb);
+            let t = car.telemetry();
+            assert!(
+                t.vel.is_finite() && t.pos.is_finite(),
+                "{speed} m/s: at {i}"
+            );
+            assert!(
+                t.speed - last < 1.0,
+                "{speed} m/s: {last} to {} at {i}",
+                t.speed
+            );
+            let spin = t.wheels.iter().map(|w| w.omega.abs()).fold(0.0, f64::max);
+            assert!(spin < 200.0, "{speed} m/s: wheels at {spin} rad/s at {i}");
+            last = t.speed;
+        }
+    }
+}
+
+#[test]
+fn a_step_gone_wrong_is_held_to_what_the_car_can_do() {
+    let mut car = Car::new(coupe90(), DVec3::new(3.0, 0.0, -4.0), 0.5);
+    car.roll(10.0, 2);
+    let before = car.body.clone();
+    car.body.vel *= 30.0;
+    car.bound(&before, DT);
+    assert!(car.body.vel.length() <= 10.0 + 100.0 * DT + 1e-9);
+    car.body.vel.x = f64::NAN;
+    car.bound(&before, DT);
+    let t = car.telemetry();
+    assert!(t.vel == DVec3::ZERO && (t.pos - before.pos).length() < 1.0);
+    assert!(t.wheels.iter().all(|w| w.omega == 0.0));
 }
 
 const MPH: f64 = 0.44704;
