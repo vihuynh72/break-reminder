@@ -544,7 +544,8 @@ struct Handbrake {
 fn handbrake_turn() -> Handbrake {
     let mph = 25.0;
     let mut rig = Rig::rolling(mph, 2);
-    let mut run = rig.run(0.6, |_| Keys {
+    // The key takes 0.3 s to build the lock, then about 0.4 s held there.
+    let mut run = rig.run(0.7, |_| Keys {
         left: true,
         handbrake: true,
         ..Default::default()
