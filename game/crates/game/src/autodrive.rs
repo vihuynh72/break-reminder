@@ -37,6 +37,8 @@ const HEADWAY: f64 = 1.5;
 const IN_LANE: f64 = 1.6;
 /// How far ahead the driver looks for cars and lines, m.
 const LOOK: f64 = 100.0;
+/// Steering past this share of the lock, the driver does not speed up.
+const NEAR_LOCK: f64 = 0.6;
 
 #[derive(Resource, Default)]
 pub struct Autodrive {
@@ -141,7 +143,12 @@ impl Autodrive {
         };
         let steer = (wheel / lock).clamp(-1.0, 1.0);
 
-        let target = self.safe_speed(on_path, nose(spec));
+        // No faster while the wheel is near the lock, which narrows with
+        // speed: accelerating out of a bend would run the car wide.
+        let mut target = self.safe_speed(on_path, nose(spec));
+        if steer.abs() > NEAR_LOCK {
+            target = target.min(speed);
+        }
         let error = target - speed;
         let throttle = if target < 0.5 {
             0.0
