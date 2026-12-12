@@ -83,11 +83,17 @@ fn shape(tree: &Tree, seed: u64) -> Shape {
     }
 }
 
-/// The tile's trees that stand clear of its buildings: the records put a
-/// few inside a building's outline or against its wall, where only a crown
-/// would show, sticking out of the wall.
-pub fn standing(tile: &Tile) -> impl Iterator<Item = &Tree> {
+/// The tile's trees as drawn, relative to `corner`. The records put a few
+/// inside a building's outline or against its wall, where only a crown
+/// would show, sticking out of the wall: those are left out. Others stand
+/// close to a wall with a crown wider than the room they have, which would
+/// show through the wall with no trunk below it: those crowns are cut back
+/// to the wall, as pruning does.
+pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
     const WALL: f64 = 0.5;
+    // How far a crown's leaves reach from its trunk, per meter across.
+    const REACH: f32 = 0.6;
+    let near = f64::from(WIDEST_CROWN * REACH);
     let boxes: Vec<(DVec2, DVec2)> = tile
         .buildings
         .iter()
@@ -99,21 +105,32 @@ pub fn standing(tile: &Tile) -> impl Iterator<Item = &Tree> {
                 })
         })
         .collect();
-    tile.trees.iter().filter(move |t| {
-        let p = DVec2::new(t.pos.x, t.pos.z);
-        let against = |f: &[DVec2]| {
-            (0..f.len()).any(|k| {
+    let mut plants = Vec::new();
+    'trees: for tree in &tile.trees {
+        let p = DVec2::new(tree.pos.x, tree.pos.z);
+        let mut room = f64::INFINITY;
+        for (b, &(lo, hi)) in tile.buildings.iter().zip(&boxes) {
+            if !(p.cmpge(lo - near).all() && p.cmple(hi + near).all()) {
+                continue;
+            }
+            let f = &b.footprint;
+            if inside(std::slice::from_ref(f), p) {
+                continue 'trees;
+            }
+            for k in 0..f.len() {
                 let (a, b) = (f[k], f[(k + 1) % f.len()]);
                 let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
-                p.distance(a + (b - a) * t) < WALL
-            })
-        };
-        !tile.buildings.iter().zip(&boxes).any(|(b, &(lo, hi))| {
-            p.cmpge(lo - WALL).all()
-                && p.cmple(hi + WALL).all()
-                && (inside(std::slice::from_ref(&b.footprint), p) || against(&b.footprint))
-        })
-    })
+                room = room.min(p.distance(a + (b - a) * t));
+            }
+        }
+        if room < WALL {
+            continue;
+        }
+        let mut plant = Plant::new(tree, corner);
+        plant.crown = plant.crown.min(room as f32 / REACH).max(1.5);
+        plants.push(plant);
+    }
+    plants
 }
 
 /// One tree as drawn, relative to the tile corner.
@@ -1117,13 +1134,18 @@ mod tests {
                 kind: Default::default(),
                 name: None,
             }],
-            trees: vec![at(20.0, 20.0), at(30.2, 20.0), at(31.0, 20.0), at(5.0, 5.0)],
+            trees: vec![at(20.0, 20.0), at(30.2, 20.0), at(32.0, 20.0), at(0.0, 0.0)],
             lights: Vec::new(),
             areas: Vec::new(),
             rails: Vec::new(),
         };
-        let kept: Vec<f64> = standing(&tile).map(|t| t.pos.x).collect();
-        assert_eq!(kept, [31.0, 5.0]);
+        let kept = plants(&tile, DVec3::ZERO);
+        let xs: Vec<f32> = kept.iter().map(|p| p.base.x).collect();
+        assert_eq!(xs, [32.0, 0.0]);
+        // The one 2 m from the wall keeps its crown out of it; the one in
+        // the open keeps its own.
+        assert!(kept[0].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[0]);
+        assert!(kept[1].crown > 3.5, "{:?}", kept[1]);
     }
 
     #[test]

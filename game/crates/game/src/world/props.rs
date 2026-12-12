@@ -13,7 +13,7 @@ use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::sky::Graphics;
-use super::trees::{self, paint_mesh, Grove, Plant};
+use super::trees::{self, paint_mesh, Grove};
 use super::{Palette, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
@@ -158,7 +158,7 @@ impl Props {
     ) -> Self {
         Self {
             corner,
-            groves: trees::groves(trees::standing(tile).map(|t| Plant::new(t, corner))),
+            groves: trees::groves(trees::plants(tile, corner)),
             poles: tile
                 .lights
                 .iter()
@@ -247,7 +247,9 @@ impl Props {
 /// their trunk radius, for posts the car can hit.
 pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
-    let trees = trees::standing(tile).map(|t| (flat(t.pos), Plant::new(t, DVec3::ZERO).trunk()));
+    let trees = trees::plants(tile, DVec3::ZERO)
+        .into_iter()
+        .map(|p| (flat(p.base.as_dvec3()), p.trunk()));
     let poles = tile.lights.iter().map(|l| (flat(l.pos), 0.12));
     trees.chain(poles).collect()
 }
@@ -439,6 +441,7 @@ fn lamp() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::trees::Plant;
     use pitstop_map::tile::{HeightGrid, LightPole, Tree, TreeKind};
 
     fn tile(trees: Vec<Tree>) -> Tile {
