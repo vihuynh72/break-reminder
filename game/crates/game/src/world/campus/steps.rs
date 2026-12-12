@@ -7,7 +7,6 @@
 //! terraces where the line is long. Steps against a building are the
 //! building's, so flights that end at one are left to it.
 
-use super::osm::LINES;
 use super::plan::Stroke;
 use super::{point, Lot};
 use crate::world::landmarks::kit::{bearing, rect, Finish};
@@ -26,7 +25,7 @@ const WALL: [f64; 2] = [0.9, 0.3];
 const AGAINST: f64 = 1.5;
 
 pub fn build(lot: &mut Lot) {
-    for line in LINES {
+    for line in lot.precinct().lines {
         let path: Vec<DVec2> = line.path.iter().map(|&p| point(p)).collect();
         match line.stroke {
             Stroke::Steps

@@ -47,9 +47,10 @@ Map packs are baked from open data and keep each source's terms:
 - Building footprints and heights: County of Santa Clara open data.
 - Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
 
-The university campus's ground plan, `game/crates/game/src/world/campus/osm.rs`,
-is derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
-`osm.py` beside it. What the campus layers place by hand, such as its
+The university campus's ground plans, `game/crates/game/src/world/campus/osm.rs`
+for the main campus and `south.rs` beside it for the South Campus, are
+derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
+`osm.py` beside them. What the campus layers place by hand, such as its
 entrances and Boccardo Gate's forecourt, was measured on USGS National
 Agriculture Imagery Program (NAIP) aerial imagery (public domain).
 

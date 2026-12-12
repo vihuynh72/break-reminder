@@ -554,6 +554,7 @@ const C_LAWN: u32 = 4u;
 const C_BED: u32 = 5u;
 const C_COURT: u32 = 6u;
 const C_WATER: u32 = 7u;
+const C_SAND: u32 = 9u;
 // The photographed brick floor's bond: 13 bricks along a tile in each of
 // 18 courses across it, every other course set half a brick along. Its
 // first course's joint lies this far across the tile, and that course's
@@ -647,6 +648,13 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
     if kind == C_WATER {
         let ripple = vec2(noise(p, 0.5, 151u), noise(p + 0.25, 0.5, 152u)) - 0.5;
         return Look(vec3(0.03, 0.12, 0.15), ripple * 0.12, 0.05, 0.0);
+    }
+    if kind == C_SAND {
+        // Pale sand: the soil's grain, lighter and yellower, scuffed.
+        var s = tex(SOIL, p, dx, dy, SOIL_M);
+        s.albedo = vec3(luma(s.albedo) / 0.1) * vec3(0.42, 0.36, 0.26) * (0.9 + 0.2 * noise(p, 1.5, 153u));
+        s.rough = 0.95;
+        return s;
     }
     // Concrete, its broom marks across the slabs; or a round plaza's rings.
     var look = tex(CONCRETE, q.yx, dq.yx, dr.yx, CONCRETE_M);

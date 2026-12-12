@@ -123,6 +123,8 @@ pub enum Paving {
     /// Pavers in rings round a plaza's middle: the slabs' length is a
     /// ring's width, their width a paver's length round it.
     Rings = 8,
+    /// A sand court's raked sand.
+    Sand = 9,
 }
 
 /// What a terrain vertex's color holds: the share of each cover.

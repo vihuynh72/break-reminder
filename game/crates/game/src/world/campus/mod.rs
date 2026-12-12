@@ -7,17 +7,19 @@
 //! Positions are world meters `[x, z]`, x east and z south of latitude
 //! 37.3350, longitude -121.8900, as [`pitstop_core::geo::to_local`] gives
 //! them, so the numbers match `--fly --at` and the car's save. Heights are
-//! meters above the ground under the thing. The ground plan from
-//! OpenStreetMap is `osm.rs`, written by `osm.py` (its header says how);
-//! things placed by hand from the aerial imagery go in the file of the
-//! layer that draws them, in the same meters, each with a comment saying
-//! what it is. To measure a spot, take a picture from the air with the fly
-//! camera, or read it off the USGS aerial imagery (NAIP) through `to_local`.
+//! meters above the ground under the thing. The grounds are in precincts
+//! ([`PRECINCTS`]): the main campus, whose ground plan from OpenStreetMap
+//! is `osm.rs`, and the South Campus, `south.rs`, both written by `osm.py`
+//! (their headers say how); things placed by hand from the aerial imagery
+//! go in the file of the layer that draws them, in the same meters, each
+//! with a comment saying what it is. To measure a spot, take a picture from
+//! the air with the fly camera, or read it off the USGS aerial imagery
+//! (NAIP) through `to_local`.
 //!
 //! # How it draws
 //!
-//! The map streams in 512 m tiles. For each tile the campus touches, every
-//! layer in [`LAYERS`] is run on a [`Lot`], the part of the campus in that
+//! The map streams in 512 m tiles. For each tile a precinct touches, each
+//! of its layers is run on a [`Lot`], the part of the grounds in that
 //! tile, three times: when the tile is read, for the trees and lamps it
 //! adds to the tile (drawn by the street props and hit by the car like the
 //! street's); when the tile's meshes are built; and when the tile is added
@@ -34,14 +36,17 @@
 //!
 //! # Adding to it
 //!
-//! A layer is a file with `pub fn build(lot: &mut Lot)`, listed in
-//! [`LAYERS`]: `ground.rs` lays the paving, lawns, paths and water;
+//! A layer is a file with `pub fn build(lot: &mut Lot)`, listed in a
+//! precinct's layers: `ground.rs` lays the paving, lawns, paths and water;
 //! `steps.rs` raises the steps and low walls; `plants.rs` the trees,
 //! hedges and beds; `objects.rs` what
 //! stands on the ground: gates, lamps, benches, signs. Add a file rather
-//! than growing another's. Make a thing that stands at one point only in
-//! the lot that [`Lot::owns`] it, so one on a tile's edge is not made
-//! twice; lay areas and lines whole, and the lot cuts them to its tile.
+//! than growing another's. A layer that serves more than one precinct reads
+//! the plan of the one running from `lot.precinct()`. A new precinct is a
+//! plan written by `osm.py` and an entry in [`PRECINCTS`]. Make a thing
+//! that stands at one point only in the lot that [`Lot::owns`] it, so one
+//! on a tile's edge is not made twice; lay areas and lines whole, and the
+//! lot cuts them to its tile.
 //! Build solid things with the landmark kit (`lot.kit` gives one standing
 //! on the ground at a point) and declare what stops the car with
 //! `kit.solid` and `kit.posts`, as landmarks do.
@@ -52,7 +57,8 @@
 //! from the air, `--fly --at 780,800,-10,0,-89.9`, beside the aerial
 //! imagery; and from a driver's eye, 1.1 m over the ground (about 27 m
 //! here), along the malls: Paseo de San Carlos looking east from Boccardo
-//! Gate, `--fly --at 552,28.2,198,-60,0`.
+//! Gate, `--fly --at 552,28.2,198,-60,0`. The South Campus from the air:
+//! `--fly --at 1990,420,1560,0,-89.9`.
 
 mod entrances;
 mod gates;
@@ -65,6 +71,10 @@ mod osm;
 pub mod people;
 mod plan;
 mod plants;
+// Its points, the trees, lamps and gates, are not drawn yet.
+#[allow(dead_code)]
+#[rustfmt::skip]
+mod south;
 mod steps;
 
 pub use objects::{placed, spawn, Placed};
@@ -81,18 +91,48 @@ use pitstop_map::{
     graph::RoadGraph,
     tile::{inside, tile_of, AreaKind, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
 };
+use plan::{Area, Cover, Line};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-/// Every layer, in the order they draw.
-const LAYERS: &[fn(&mut Lot)] = &[
-    ground::build,
-    steps::build,
-    entrances::build,
-    plants::build,
-    objects::build,
-    gates::build,
-    monuments::build,
+/// A part of the university's grounds: its ground plan, and the layers
+/// that draw it, in order.
+pub struct Precinct {
+    pub outline: &'static [[f32; 2]],
+    pub areas: &'static [Area],
+    pub lines: &'static [Line],
+    /// What covers the grounds between the plan's areas, if not the map's
+    /// own ground cover.
+    pub base: Option<Cover>,
+    layers: &'static [fn(&mut Lot)],
+}
+
+/// Every precinct; the main campus first.
+const PRECINCTS: &[Precinct] = &[
+    Precinct {
+        outline: osm::PRECINCT,
+        areas: osm::AREAS,
+        lines: osm::LINES,
+        base: Some(Cover::Concrete),
+        layers: &[
+            ground::build,
+            steps::build,
+            entrances::build,
+            plants::build,
+            objects::build,
+            gates::build,
+            monuments::build,
+        ],
+    },
+    // The South Campus: fields, courts, lots and paths round the stadium
+    // and the garage, which are landmarks, on the map's own ground.
+    Precinct {
+        outline: south::PRECINCT,
+        areas: south::AREAS,
+        lines: south::LINES,
+        base: None,
+        layers: &[ground::build, steps::build],
+    },
 ];
 
 /// A map with the campus on it: its tiles with the campus's trees and
@@ -191,6 +231,7 @@ pub struct Lot<'a> {
     tile: &'a Tile,
     corner: DVec3,
     want: Want,
+    precinct: &'static Precinct,
     ground: Geometry,
     detail: Geometry,
     outlines: Vec<Vec<DVec2>>,
@@ -200,33 +241,43 @@ pub struct Lot<'a> {
 }
 
 impl<'a> Lot<'a> {
-    /// Runs every layer on `tile`, if the campus reaches it.
+    /// Runs the layers of each precinct that reaches `tile`, if any does.
     fn run(tile: &'a Tile, want: Want) -> Option<Lot<'a>> {
         let corner = corner((tile.tx, tile.tz));
-        let (lo, hi) = bounds(osm::PRECINCT.iter().map(|&p| point(p)));
         let far = DVec2::new(corner.x, corner.z) + TILE_SIZE;
-        if hi.x < corner.x || hi.y < corner.z || lo.x > far.x || lo.y > far.y {
-            return None;
-        }
         let middle = match want {
             Want::Meshes(middle) => middle,
             _ => corner,
         };
-        let mut lot = Lot {
-            tile,
-            corner,
-            want,
-            ground: Geometry::new(middle),
-            detail: Geometry::new(middle),
-            outlines: Vec::new(),
-            posts: Vec::new(),
-            trees: Vec::new(),
-            lights: Vec::new(),
-        };
-        for layer in LAYERS {
-            layer(&mut lot);
+        let mut lot = None;
+        for precinct in PRECINCTS {
+            let (lo, hi) = bounds(precinct.outline.iter().map(|&p| point(p)));
+            if hi.x < corner.x || hi.y < corner.z || lo.x > far.x || lo.y > far.y {
+                continue;
+            }
+            let lot = lot.get_or_insert_with(|| Lot {
+                tile,
+                corner,
+                want,
+                precinct,
+                ground: Geometry::new(middle),
+                detail: Geometry::new(middle),
+                outlines: Vec::new(),
+                posts: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+            });
+            lot.precinct = precinct;
+            for layer in precinct.layers {
+                layer(lot);
+            }
         }
-        Some(lot)
+        lot
+    }
+
+    /// The precinct whose layers are running.
+    pub fn precinct(&self) -> &'static Precinct {
+        self.precinct
     }
 
     /// Whether a thing standing at `p` is this lot's to make.
@@ -555,6 +606,7 @@ mod tests {
             tile,
             corner: corner((tile.tx, tile.tz)),
             want: Want::Meshes(DVec3::ZERO),
+            precinct: &PRECINCTS[0],
             ground: Geometry::new(DVec3::ZERO),
             detail: Geometry::new(DVec3::ZERO),
             outlines: Vec::new(),
@@ -674,6 +726,20 @@ mod tests {
             assert_eq!(color[..3], [2.0, 0.2, 0.1]);
             assert!((f64::from(p[1]) - (25.04 + f64::from(p[0]) / 100.0)).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn the_south_campus_ground_is_drawn_in_its_tiles() {
+        let mut triangles = 0;
+        for (tx, tz) in [(3, 2), (4, 2), (3, 3), (4, 3)] {
+            build(&sloping(tx, tz), DVec3::ZERO, &mut |part, g: Geometry| {
+                if part == Part::Campus {
+                    triangles += g.indices.len() / 3;
+                }
+            });
+        }
+        println!("south campus: {triangles} ground triangles");
+        assert!(triangles > 0 && triangles < 60_000);
     }
 
     #[test]

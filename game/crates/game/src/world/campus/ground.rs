@@ -1,12 +1,12 @@
-//! The campus ground: paving over the whole of the grounds, and on it the
-//! lawns, beds, paved courts, water and paths of the ground plan, each in
-//! the ground shader's photographed surfaces.
+//! The campus ground: paving over the whole of a precinct's grounds where
+//! it is paved, and on it the lawns, beds, fields, courts, water and paths
+//! of its ground plan, each in the ground shader's photographed surfaces.
 
-use super::osm::{AREAS, LINES, PRECINCT};
 use super::plan::{Cover, Stroke};
-use super::{point, Finish, Lot, Paving};
+use super::{point, Finish, Lot, Paving, PRECINCTS};
 use crate::world::landmarks::kit::inset;
 use bevy::math::DVec2;
+use pitstop_map::tile::inside;
 use std::f64::consts::TAU;
 
 /// Heights over the ground, so each surface covers those laid before it.
@@ -17,7 +17,7 @@ const PATH: f64 = 0.05;
 
 fn lift(cover: Cover) -> f64 {
     match cover {
-        Cover::Lawn | Cover::Bed => PLANTED,
+        Cover::Lawn | Cover::Bed | Cover::Field => PLANTED,
         _ => PAVED,
     }
 }
@@ -31,11 +31,14 @@ const PAVED_BY_HAND: &[(Cover, [f32; 2], [f32; 2], f32)] = &[
 ];
 
 pub fn build(lot: &mut Lot) {
-    let precinct: Vec<DVec2> = PRECINCT.iter().map(|&p| point(p)).collect();
-    let base = finish(Cover::Concrete, bearing(&precinct), precinct[0], None);
-    lot.lay(&precinct, BASE, base);
+    let plan = lot.precinct();
+    let precinct: Vec<DVec2> = plan.outline.iter().map(|&p| point(p)).collect();
+    if let Some(cover) = plan.base {
+        let base = finish(cover, bearing(&precinct), precinct[0], None);
+        lot.lay(&precinct, BASE, base);
+    }
     // Planted areas first, so paved ones over them show.
-    let mut areas: Vec<_> = AREAS.iter().collect();
+    let mut areas: Vec<_> = plan.areas.iter().collect();
     areas.sort_by(|a, b| lift(a.cover).total_cmp(&lift(b.cover)));
     for area in areas {
         let outline: Vec<DVec2> = area.outline.iter().map(|&p| point(p)).collect();
@@ -48,7 +51,7 @@ pub fn build(lot: &mut Lot) {
             }
         }
     }
-    for line in LINES.iter().filter(|l| l.stroke == Stroke::Path) {
+    for line in plan.lines.iter().filter(|l| l.stroke == Stroke::Path) {
         let path: Vec<DVec2> = line.path.iter().map(|&p| point(p)).collect();
         let width = f64::from(line.width);
         // Walks are scored across their width; malls into squares.
@@ -57,7 +60,11 @@ pub fn build(lot: &mut Lot) {
             lot.lay(&piece, PATH, finish(line.cover, along, origin, across));
         }
     }
+    let ours = |p: DVec2| inside(std::slice::from_ref(&precinct), p);
     for &(cover, middle, [length, width], along) in PAVED_BY_HAND {
+        if !ours(point(middle)) {
+            continue;
+        }
         let b = f64::from(along).to_radians();
         let (l, w) = (
             DVec2::new(b.sin(), -b.cos()) * f64::from(length) / 2.0,
@@ -79,8 +86,9 @@ fn finish(cover: Cover, bearing: f64, origin: DVec2, across: Option<f64>) -> Fin
         // Courses 4 inches wide, as bricks laid flat.
         Cover::Brick | Cover::Gatepost => (Paving::Brick, [0.14, 0.0]),
         Cover::Asphalt => (Paving::Asphalt, [0.0; 2]),
-        Cover::Lawn => (Paving::Lawn, [0.0; 2]),
+        Cover::Lawn | Cover::Field => (Paving::Lawn, [0.0; 2]),
         Cover::Bed => (Paving::Bed, [0.0; 2]),
+        Cover::Sand => (Paving::Sand, [0.0; 2]),
         Cover::Court => (Paving::Court, [0.0; 2]),
         Cover::Pool => (Paving::Water, [0.0; 2]),
         Cover::Fountain => (Paving::Rings, [0.6, 0.3]),
@@ -114,8 +122,9 @@ fn round(outline: &[DVec2]) -> (DVec2, f64) {
 /// Whether `p` lies in one of the campus's fountain plazas, which are dry
 /// paving: the water is in the bowls and jets that stand on them.
 pub fn in_fountain(p: DVec2) -> bool {
-    AREAS
+    PRECINCTS
         .iter()
+        .flat_map(|precinct| precinct.areas)
         .filter(|a| a.cover == Cover::Fountain)
         .any(|a| {
             let outline: Vec<DVec2> = a.outline.iter().map(|&q| point(q)).collect();
@@ -200,7 +209,8 @@ mod tests {
                 / 2.0
         };
         let mut bad = Vec::new();
-        for (k, a) in AREAS.iter().enumerate() {
+        let areas = PRECINCTS.iter().flat_map(|precinct| precinct.areas);
+        for (k, a) in areas.enumerate() {
             let outline: Vec<DVec2> = a.outline.iter().map(|&p| point(p)).collect();
             let laid: f64 = triangulate(&outline)
                 .iter()
@@ -211,6 +221,34 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn the_south_campus_keeps_off_the_stadium() {
+        // The football field's middle and its axis (landmarks/stadium.rs):
+        // its turf and the west stands reach about 62 m along it and 75 m
+        // west, the athletics center's lawn 45 m east (its building, beyond,
+        // is skirted by a drive), and the end stands 90 m along and 27 m
+        // either side.
+        let field = pitstop_core::geo::to_local(37.319721, -121.868275);
+        let b = 149.3_f64.to_radians();
+        let along = DVec2::new(b.sin(), -b.cos());
+        let in_stadium = |p: DVec2| {
+            let (a, west) = ((p - field).dot(along), (p - field).dot(along.perp()));
+            (a.abs() < 62.0 && (-45.0..75.0).contains(&west))
+                || (a.abs() < 90.0 && west.abs() < 27.0)
+        };
+        let south = &PRECINCTS[1];
+        let shapes = south.areas.iter().map(|a| a.outline);
+        let lines = south.lines.iter().map(|l| l.path);
+        let inside: Vec<_> = shapes
+            .chain(lines)
+            .flatten()
+            .map(|&p| point(p))
+            .filter(|&p| in_stadium(p))
+            .collect();
+        assert!(inside.is_empty(), "{inside:?}");
+        assert!(south.base.is_none());
     }
 
     #[test]
