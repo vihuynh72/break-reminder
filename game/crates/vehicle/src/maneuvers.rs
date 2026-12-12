@@ -293,50 +293,108 @@ fn settle(run: &[Sample]) -> f64 {
         .map_or(0.0, |s| s.t)
 }
 
+/// Sideways acceleration traffic takes junction turns at, m/s².
+const TRAFFIC_TURN: f64 = 3.0;
+
+/// The speed traffic takes a junction turn of `radius` m at, mph.
+fn junction_mph(radius: f64) -> f64 {
+    (TRAFFIC_TURN * radius).sqrt() / MPH
+}
+
+/// The key held through a junction turn at the speed traffic takes it.
 #[derive(Debug)]
-struct Corner {
-    /// Turning circle with the key held at 15 mph, m.
+struct Held {
+    /// The radius the car turns, m.
     radius: f64,
-    /// How far on and across the car goes while turning 90 degrees, m.
-    ahead: f64,
-    across: f64,
-    /// Front slip angle over the tire's peak through the second half.
+    /// Front slip angle over the tire's peak once turning.
     scrub: f64,
 }
 
-fn city_corner() -> Corner {
-    let mph = 15.0;
+fn junction_held(radius: f64) -> Held {
+    let mph = junction_mph(radius);
     let mut rig = Rig::rolling(mph, 2);
+    let peak = rig.car.spec.front.tire.peak_angle.atan();
     let held = rig.run(3.0, |r| Keys {
         left: true,
         throttle: r.hold(mph),
         ..Default::default()
     });
     let tail = &held[held.len() - 60..];
-    let radius = mean(tail, |s| s.speed) / mean(tail, |s| s.yaw_rate);
+    Held {
+        radius: mean(tail, |s| s.speed) / mean(tail, |s| s.yaw_rate),
+        scrub: mean(tail, |s| s.front_slip) / peak,
+    }
+}
 
+/// A 90 degree left turn of `radius` m at a junction, driven on the keys at
+/// the speed traffic takes it by a player who looks ahead to the line, holds
+/// the key while the car turns too little to meet it there and lets go once
+/// it turns enough, reacting 0.2 s late and holding a key at least 0.1 s.
+#[derive(Debug)]
+struct ByKeys {
+    /// The farthest the car strays from the line, m, and how many times a
+    /// key goes down.
+    off: f64,
+    presses: usize,
+}
+
+fn junction_by_keys(radius: f64) -> ByKeys {
+    const REACT: usize = 12;
+    const MIN_HOLD: usize = 6;
+    // The line, a point every 0.1 m in (ahead, left): 10 m straight, the
+    // quarter circle, then straight on.
+    let straight = 10.0;
+    let mut line: Vec<(f64, f64)> = (0..100).map(|k| (f64::from(k) * 0.1, 0.0)).collect();
+    let arc = (radius * std::f64::consts::FRAC_PI_2 / 0.1) as usize;
+    for k in 0..arc {
+        let a = k as f64 * 0.1 / radius;
+        line.push((straight + radius * a.sin(), radius * (1.0 - a.cos())));
+    }
+    line.extend((0..300).map(|k| (straight + radius, radius + f64::from(k) * 0.1)));
+    let nearest = |s: &Sample| {
+        let d = |&(a, l): &(f64, f64)| (a - s.ahead).hypot(l - s.left);
+        let k = (0..line.len())
+            .min_by(|&i, &j| d(&line[i]).total_cmp(&d(&line[j])))
+            .unwrap();
+        (k, d(&line[k]))
+    };
+    let mph = junction_mph(radius);
     let mut rig = Rig::rolling(mph, 2);
-    let peak = rig.car.spec.front.tire.peak_angle.atan();
-    let mut run = Vec::new();
-    loop {
+    let mut seen = vec![Sample::default(); REACT];
+    let (mut key, mut held, mut presses, mut off) = (0, MIN_HOLD, 0, 0.0_f64);
+    while rig.t < 3.0 + 1.5 * radius / (mph * MPH) {
+        // What the player sees now, they act on a reaction time later.
+        let s = seen[seen.len() - REACT];
+        let (k, _) = nearest(&s);
+        let look = ((1.0 * s.speed).max(4.0) / 0.1) as usize;
+        let (a, l) = line[(k + look).min(line.len() - 1)];
+        let (da, dl) = (a - s.ahead, l - s.left);
+        let alpha = dl.atan2(da) - s.heading;
+        let need = 2.0 * alpha.sin() / da.hypot(dl);
+        let now = s.yaw_rate / s.speed.max(0.1);
+        let want = if need - now > 0.02 {
+            1
+        } else if need - now < -0.02 {
+            -1
+        } else {
+            0
+        };
+        if want != key && held >= MIN_HOLD {
+            presses += usize::from(want != 0);
+            (key, held) = (want, 0);
+        }
+        held += 1;
         let throttle = rig.hold(mph);
         let s = rig.step(Keys {
-            left: true,
+            left: key > 0,
+            right: key < 0,
             throttle,
             ..Default::default()
         });
-        run.push(s);
-        if s.heading >= std::f64::consts::FRAC_PI_2 || s.t > 6.0 {
-            break;
-        }
+        seen.push(s);
+        off = off.max(nearest(&s).1);
     }
-    let end = run.last().unwrap();
-    Corner {
-        radius,
-        ahead: end.ahead,
-        across: end.left,
-        scrub: mean(&run[run.len() / 2..], |s| s.front_slip) / peak,
-    }
+    ByKeys { off, presses }
 }
 
 #[derive(Debug)]
@@ -555,7 +613,14 @@ fn report() {
     for (mph, gear) in [(30.0, 3), (50.0, 3), (70.0, 4)] {
         eprintln!("lane change at {mph} mph: {:?}", lane_change(mph, gear));
     }
-    eprintln!("city corner: {:?}", city_corner());
+    for radius in [6.0, 9.0, 12.0, 16.0, 25.0] {
+        eprintln!(
+            "junction turn of {radius} m at {:.1} mph: key held {:?}; on the keys {:?}",
+            junction_mph(radius),
+            junction_held(radius),
+            junction_by_keys(radius)
+        );
+    }
     eprintln!("full lock at 60 mph: {:?}", full_lock(60.0, 4));
     eprintln!("lift at 40 mph: {:?}", mid_corner(40.0, false));
     eprintln!("brake at 40 mph: {:?}", mid_corner(40.0, true));
@@ -602,12 +667,20 @@ fn lock_at_speed_uses_the_front_tires_to_their_peak() {
 }
 
 #[test]
-fn city_corner_is_tight_without_ploughing() {
-    let c = city_corner();
-    assert!(
-        c.radius < 8.0 && c.ahead < 9.0 && c.across < 9.0 && c.scrub < 1.6,
-        "{c:?}"
-    );
+fn a_key_held_through_a_junction_turn_follows_it() {
+    // Right turns of about 9 m and left turns of 12 to 16 m, at the speed
+    // traffic takes them: slightly tight, so letting go a little early
+    // straightens out in the lane, and without scrubbing the front tires.
+    for radius in [9.0, 12.0, 16.0] {
+        let h = junction_held(radius);
+        assert!(
+            (0.7..1.0).contains(&(h.radius / radius)) && h.scrub < 0.5,
+            "{radius} m: {h:?}"
+        );
+    }
+    // Slower than a walk the lock is full, for parking and turning round.
+    let full = junction_held(1.0);
+    assert!(full.radius < 5.0, "{full:?}");
 }
 
 #[test]

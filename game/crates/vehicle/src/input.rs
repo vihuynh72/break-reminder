@@ -10,10 +10,13 @@
 //!   couples its keyboard steering rate to speed.
 //! - Letting go brings the wheels back faster than they went out, as a
 //!   soft-body simulator's keyboard filter returns at 2.2 against 1.6 out.
-//! - The lock narrows with speed to the angle that turns the car at the
-//!   front tires' grip plus a share of their peak slip angle, so a held key
-//!   corners at the limit instead of scrubbing the fronts: the speed-based
-//!   steering reduction of open-world driving games, and the
+//! - The lock narrows with speed. In town it turns the car about as tightly
+//!   as traffic takes junction turns at that speed, so a key held through a
+//!   turn follows it instead of spinning the car round in half the room;
+//!   full lock stays for walking pace. Faster, it is the angle that turns
+//!   the car at the front tires' grip plus a share of their peak slip angle,
+//!   so a held key corners at the limit instead of scrubbing the fronts: the
+//!   speed-based steering reduction of open-world driving games, and the
 //!   "understeer reduction" helpers and steering mods of soft-body simulators
 //!   that aim the front tires at their peak slip angle.
 //! - When the tail slides past the rear tires' peak, the wheels turn toward
@@ -49,6 +52,11 @@ const THROTTLE_TIME: [f64; 2] = [0.08, 0.15];
 const BRAKE_TIME: f64 = 0.06;
 /// Cornering the lock aims for, as a share of the front tires' grip.
 const AIM: f64 = 0.9;
+/// Sideways acceleration the lock aims for in town, m/s²: about what
+/// traffic takes junction turns at, so a key held through a turn follows
+/// it. It rises to `AIM` of the grip between these speeds, m/s.
+const TOWN: f64 = 3.5;
+const TOWN_SPEED: [f64; 2] = [6.5, 11.0];
 /// Front slip the lock allows beyond the turning angle, as a share of the
 /// tires' peak slip angle: the rear tires slip too, so this is about the
 /// difference between the two at the limit.
@@ -84,12 +92,17 @@ fn toward(from: f64, to: f64, step: f64) -> f64 {
 }
 
 /// Road wheel angle a held key steers to at `speed` (m/s), rad: the angle
-/// that turns the car at the front tires' grip, plus a little slip, and
-/// never more than full lock.
+/// that turns the car as traffic turns at junctions in town, and at the
+/// front tires' grip once faster, plus the slip that takes, and never more
+/// than full lock.
 pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
     let tire = &spec.front.tire;
-    let turn = spec.steering.wheelbase * AIM * tire.mu_y * GRAVITY / speed.powi(2).max(1e-6);
-    (turn.atan() + MARGIN * tire.peak_angle.atan()).min(spec.steering.max_angle)
+    let grip = AIM * tire.mu_y * GRAVITY;
+    let open = ((speed.abs() - TOWN_SPEED[0]) / (TOWN_SPEED[1] - TOWN_SPEED[0])).clamp(0.0, 1.0);
+    let pull = TOWN + open * (grip - TOWN);
+    let turn = spec.steering.wheelbase * pull / speed.powi(2).max(1e-6);
+    let slip = MARGIN * pull / grip * tire.peak_angle.atan();
+    (turn.atan() + slip).min(spec.steering.max_angle)
 }
 
 /// Road wheel angle to add while the rear slides, rad. `rear` is the rear
