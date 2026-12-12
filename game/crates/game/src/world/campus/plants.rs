@@ -1,16 +1,17 @@
 //! The campus planting: every tree on the grounds where it stands, as tall
 //! and as wide as it is, and the shrubs, roses and hedges between them,
 //! from the lidar survey and aerial imagery (`plants.py` writes
-//! `plants/data.rs`; its header says how), and the hedges OpenStreetMap
-//! maps.
+//! `plants/data.rs` for the main campus and `plants/south.rs` for the South
+//! Campus; its header says how), and the hedges OpenStreetMap maps.
 //!
 //! All of it joins the map's trees, so it is drawn as the city's is (see
 //! `world::trees`): trunks stop the car, while crowns and shrubs do not.
 
 #[rustfmt::skip]
 pub(super) mod data;
+#[rustfmt::skip]
+pub(super) mod south;
 
-use super::osm::LINES;
 use super::plan::Stroke;
 use super::{point, Lot};
 use pitstop_map::tile::TreeKind;
@@ -42,8 +43,20 @@ pub struct Plant(pub Kind, pub [f32; 2], pub f32, pub f32);
 /// make it stand, m.
 const HEDGE: [f32; 3] = [1.2, 1.0, 0.5];
 
+/// The main campus's planting.
 pub fn build(lot: &mut Lot) {
-    for &Plant(kind, at, height, crown) in data::TREES {
+    plant(lot, data::TREES, [data::SHRUBS, data::ROSES]);
+}
+
+/// The South Campus's planting.
+pub fn build_south(lot: &mut Lot) {
+    plant(lot, south::TREES, [south::SHRUBS, south::ROSES]);
+}
+
+/// Plants `trees`, beds of shrubs and of roses as mounds, `[x, z]`, radius
+/// and height, and the precinct's hedges.
+fn plant(lot: &mut Lot, trees: &[Plant], beds: [&[[f32; 4]]; 2]) {
+    for &Plant(kind, at, height, crown) in trees {
         let (kind, crown) = match kind {
             Kind::Broadleaf => (TreeKind::Broadleaf, crown),
             Kind::Pepper => (TreeKind::Weeping, crown),
@@ -56,16 +69,17 @@ pub fn build(lot: &mut Lot) {
         };
         lot.tree(at, height, crown, kind);
     }
-    for (bed, kind) in [
-        (data::SHRUBS, TreeKind::Shrub),
-        (data::ROSES, TreeKind::FloweringShrub),
-    ] {
+    for (bed, kind) in beds
+        .into_iter()
+        .zip([TreeKind::Shrub, TreeKind::FloweringShrub])
+    {
         for &[x, z, radius, height] in bed {
             lot.tree([x, z], height, 2.0 * radius, kind);
         }
     }
     let [tall, wide, apart] = HEDGE;
-    for line in LINES.iter().filter(|l| l.stroke == Stroke::Hedge) {
+    let lines = lot.precinct().lines;
+    for line in lines.iter().filter(|l| l.stroke == Stroke::Hedge) {
         for w in line.path.windows(2) {
             let (a, b) = (point(w[0]), point(w[1]));
             let steps = (a.distance(b) / f64::from(apart)).ceil().max(1.0) as usize;
@@ -81,27 +95,36 @@ pub fn build(lot: &mut Lot) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_plant_stands_on_the_campus_and_is_plausible() {
-        let campus: Vec<_> = super::super::osm::PRECINCT
-            .iter()
-            .map(|&p| point(p))
-            .collect();
-        let on_campus = |at| pitstop_map::tile::inside(std::slice::from_ref(&campus), point(at));
-        for &Plant(kind, at, height, crown) in data::TREES {
-            assert!(on_campus(at), "{kind:?} at {at:?}");
+    /// Each of `trees` and `shrubs` stands inside `outline` and is of a
+    /// plausible size.
+    fn plausible(outline: &[[f32; 2]], trees: &[Plant], shrubs: &[[f32; 4]]) {
+        let ring: Vec<_> = outline.iter().map(|&p| point(p)).collect();
+        let inside = |at| pitstop_map::tile::inside(std::slice::from_ref(&ring), point(at));
+        for &Plant(kind, at, height, crown) in trees {
+            assert!(inside(at), "{kind:?} at {at:?}");
             assert!((3.0..60.0).contains(&height), "{kind:?} at {at:?}");
             assert!((0.5..30.0).contains(&crown), "{kind:?} at {at:?}");
         }
-        for &[x, z, radius, height] in data::SHRUBS {
-            assert!(on_campus([x, z]) && radius < 2.0 && height <= 2.0);
+        for &[x, z, radius, height] in shrubs {
+            assert!(inside([x, z]) && radius < 2.0 && height <= 2.0);
         }
+    }
+
+    #[test]
+    fn every_plant_stands_on_the_campus_and_is_plausible() {
+        plausible(super::super::osm::PRECINCT, data::TREES, data::SHRUBS);
         let count = |k| data::TREES.iter().filter(|t| t.0 == k).count();
         // The campus's character: hundreds of trees, rows of palms, a few
         // cypresses, conifers and weeping peppers.
         assert!(data::TREES.len() > 800 && data::SHRUBS.len() > 500 && !data::ROSES.is_empty());
         assert!(count(Kind::FanPalm) + count(Kind::DatePalm) > 100);
         assert!(count(Kind::Cypress) > 0 && count(Kind::Conifer) > 20 && count(Kind::Pepper) > 3);
+    }
+
+    #[test]
+    fn the_south_campus_has_its_tree_belt() {
+        plausible(super::super::south::PRECINCT, south::TREES, south::SHRUBS);
+        assert!(south::TREES.len() > 150 && !south::SHRUBS.is_empty());
     }
 
     /// Every tree and shrub the data lists is planted: run over the real
@@ -118,11 +141,12 @@ mod tests {
         let grounds = super::super::Grounds::new(pack);
         let listed: Vec<[f32; 2]> = data::TREES
             .iter()
+            .chain(south::TREES)
             .map(|t| t.1)
             .chain(
-                data::SHRUBS
+                [data::SHRUBS, data::ROSES, south::SHRUBS, south::ROSES]
+                    .concat()
                     .iter()
-                    .chain(data::ROSES)
                     .map(|&[x, z, ..]| [x, z]),
             )
             .collect();

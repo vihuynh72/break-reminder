@@ -54,10 +54,12 @@ derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
 entrances and Boccardo Gate's forecourt, was measured on USGS National
 Agriculture Imagery Program (NAIP) aerial imagery (public domain).
 
-The campus's trees, `game/crates/game/src/world/campus/plants/data.rs`, are
-made by `plants.py` beside `plants.rs` from U.S. Geological Survey 3D
-Elevation Program lidar (project CA_SantaClaraCounty_2020, public domain),
-USDA National Agriculture Imagery Program imagery of 2022 through the USGS
-National Map (public domain), and the campus outline and buildings from
+The campus's trees, `game/crates/game/src/world/campus/plants/data.rs` for
+the main campus and `plants/south.rs` for the South Campus, are made by
+`plants.py` beside `plants.rs` from U.S. Geological Survey 3D Elevation
+Program lidar (project CA_SantaClaraCounty_2020, public domain), USDA
+National Agriculture Imagery Program imagery of 2022 through the USGS
+National Map (public domain), Santa Clara County's building outlines of
+2020 (public domain), and the grounds' outlines, buildings and fields from
 OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0). Trees the City of San
 José's street tree inventory records are left to the map's own.
