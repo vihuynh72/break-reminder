@@ -37,11 +37,27 @@ fn build(kit: &mut Kit) {
         (at(-4.9, 20.8), [35.2, 18.2], ACROSS),
     ];
     // Eight floors, six and five.
-    village(kit, &plan(&MAIN), 25.5, &roofs, 4.4, Arches::Ground);
+    village(
+        kit,
+        &plan(&MAIN),
+        25.5,
+        &roofs,
+        4.4,
+        Arches::Ground,
+        &[ALONG],
+    );
     let north = [(at(-14.95, -26.65), [12.5, 6.5], ACROSS)];
-    village(kit, &plan(&NORTH_END), 19.5, &north, 2.0, Arches::Ground);
+    village(
+        kit,
+        &plan(&NORTH_END),
+        19.5,
+        &north,
+        2.0,
+        Arches::Ground,
+        &[],
+    );
     let east = [(at(17.6, 20.45), [17.5, 9.8], ALONG)];
-    village(kit, &plan(&EAST_END), 16.5, &east, 2.2, Arches::Ground);
+    village(kit, &plan(&EAST_END), 16.5, &east, 2.2, Arches::Ground, &[]);
     // Columns of balconies on the faces to the 9th Street walk and to San
     // Salvador, from the third floor to the seventh.
     for (u, v, facing) in BALCONIES {

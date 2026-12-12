@@ -56,6 +56,8 @@ const BRICK: Finish = Finish::Brick(0x7A4842);
 /// that has a door in its middle.
 const BAY: f64 = 4.5;
 const ENTRY: f64 = 20.0;
+/// How high a stoop climbs to its door.
+const STOOP: f64 = 0.9;
 /// The glass in the slots either side of the middle bay.
 const GLASS: Finish = Finish::Windows {
     kind: Kind::Tower,
@@ -310,6 +312,7 @@ fn block(kit: &mut Kit, points: &[[f64; 2]], walls: f64, rise: f64) {
         &[(middle, size, ALONG)],
         rise,
         Arches::Second,
+        &[],
     );
 }
 
@@ -325,7 +328,8 @@ pub(super) enum Arches {
 /// alike: on `outline`, two floors of brick under a band, dusty rose render, a
 /// cream top floor under a dark eave whose top is `walls` m up, and over
 /// each of `roofs` (its middle, its [length along its bearing, width] and
-/// its bearing) a dark red metal hip roof `rise` m tall.
+/// its bearing) a dark red metal hip roof `rise` m tall. The entrances in
+/// the walls facing one of `stoops` stand up a stoop.
 pub(super) fn village(
     kit: &mut Kit,
     outline: &[[f64; 2]],
@@ -333,6 +337,7 @@ pub(super) fn village(
     roofs: &[([f64; 2], [f64; 2], f64)],
     rise: f64,
     arches: Arches,
+    stoops: &[f64],
 ) {
     kit.solid(outline);
     let b = &mut kit.body;
@@ -352,15 +357,15 @@ pub(super) fn village(
             [TILES, EAVE],
         );
     }
-    brick_floors(kit, outline, arches);
+    brick_floors(kit, outline, arches, stoops);
 }
 
 /// The two brick floors on every wall of `outline` long enough for a
 /// window: a cream water table and a cream course at the second floor
 /// along the brick, windows about [`BAY`] m apart, round-headed on the
 /// floor `arches` names; in the middle of each wall over [`ENTRY`] m long
-/// an entrance instead.
-fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]], arches: Arches) {
+/// an entrance instead, up a stoop on the walls facing one of `stoops`.
+fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]], arches: Arches, stoops: &[f64]) {
     let ring: Vec<DVec2> = outline.iter().map(|&p| DVec2::from(p)).collect();
     let n = ring.len();
     for k in 0..n {
@@ -393,7 +398,10 @@ fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]], arches: Arches) {
             let upper = [GROUND + 0.7, GROUND + if second { 2.0 } else { 2.6 }];
             window(&mut kit.fine, at(0.0), facing, upper, second);
             if Some(j) == door {
-                entrance(&mut kit.fine, at(0.0), facing);
+                let up = stoops
+                    .iter()
+                    .any(|&b| ((facing - b).rem_euclid(360.0) + 10.0) % 360.0 < 20.0);
+                entrance(kit, at(0.0), facing, if up { STOOP } else { 0.0 });
             } else if second {
                 window(&mut kit.fine, at(0.0), facing, [0.8, 3.4], false);
             } else {
@@ -404,23 +412,83 @@ fn brick_floors(kit: &mut Kit, outline: &[[f64; 2]], arches: Arches) {
 }
 
 /// An entrance in the brick at `on` facing `facing`: glass doors in a dark
-/// green frame under a glazed transom, in a cream surround under a canopy.
-fn entrance(s: &mut Shapes, on: [f64; 2], facing: f64) {
+/// green frame under a glazed transom, in a cream surround, `rise` m up:
+/// at the walk under a canopy, or up a stoop.
+fn entrance(kit: &mut Kit, on: [f64; 2], facing: f64, rise: f64) {
     let out = dir(facing);
     let at = |ahead: f64| (DVec2::from(on) + out * ahead).to_array();
-    s.extrude(&rect(at(0.1), [0.3, 3.4], facing), 0.0, 3.6, TRIM, TRIM);
+    let s = &mut kit.fine;
+    s.extrude(
+        &rect(at(0.1), [0.3, 3.4], facing),
+        rise,
+        rise + 3.6,
+        TRIM,
+        TRIM,
+    );
     let [x, z] = at(0.26);
-    s.doors([x, 0.0, z], facing, [2.0, 2.6], [FRAME, LOBBY]);
-    let transom = rect([0.0, 3.05], [2.2, 0.7], 90.0);
+    s.doors([x, rise, z], facing, [2.0, 2.6], [FRAME, LOBBY]);
+    let transom = rect([0.0, rise + 3.05], [2.2, 0.7], 90.0);
     s.pane(&transom, [x, 0.0, z], facing, FRAME);
     let [x, z] = at(0.27);
-    s.pane(
-        &rect([0.0, 3.05], [2.0, 0.5], 90.0),
-        [x, 0.0, z],
+    let glass = rect([0.0, rise + 3.05], [2.0, 0.5], 90.0);
+    s.pane(&glass, [x, 0.0, z], facing, LOBBY);
+    if rise == 0.0 {
+        s.extrude(&rect(at(0.9), [1.6, 3.8], facing), 3.7, 3.95, TRIM, TRIM);
+    } else {
+        stoop(kit, on, facing, rise);
+    }
+}
+
+/// A stoop up to a door `rise` m up in the wall at `on` facing `facing`: a
+/// landing before the door, steps down along the wall to its right, and
+/// black railings of pickets round them.
+fn stoop(kit: &mut Kit, on: [f64; 2], facing: f64, rise: f64) {
+    let (out, right) = (dir(facing), dir(facing - 90.0));
+    let on = DVec2::from(on);
+    let (deep, half) = (1.5, 1.5);
+    let landing = rect(
+        (on + out * deep / 2.0).to_array(),
+        [deep, 2.0 * half],
         facing,
-        LOBBY,
     );
-    s.extrude(&rect(at(0.9), [1.6, 3.8], facing), 3.7, 3.95, TRIM, TRIM);
+    kit.body.extrude(&landing, 0.0, rise, TRIM, TRIM);
+    let steps = (rise / 0.15).round() as usize;
+    for k in 1..steps {
+        let middle = on + out * deep / 2.0 + right * (half + 0.3 * k as f64 - 0.15);
+        let step = rect(middle.to_array(), [deep, 0.3], facing);
+        kit.fine
+            .extrude(&step, 0.0, rise - 0.15 * k as f64, TRIM, TRIM);
+    }
+    let foot = half + 0.3 * (steps - 1) as f64;
+    kit.solid(&rect(
+        (on + out * deep / 2.0 + right * (foot - half) / 2.0).to_array(),
+        [deep, half + foot],
+        facing,
+    ));
+    // The railings, pickets 0.12 m apart under a rail: along the landing's
+    // front and down the steps' outer edge, and along its left side.
+    let floor = |u: f64| rise - 0.15 * ((u - half) / 0.3).ceil().clamp(0.0, (steps - 1) as f64);
+    let pickets = |from: f64, to: f64, floor: &dyn Fn(f64) -> f64| {
+        let count = ((to - from) / 0.12).ceil() as usize;
+        let mut lines: Vec<[[f64; 2]; 2]> = (0..=count)
+            .map(|k| from + (to - from) * k as f64 / count as f64)
+            .map(|u| [[u, floor(u)], [u, floor(u) + 0.95]])
+            .collect();
+        lines.push([
+            [from, floor(from) + 0.95],
+            [to.min(half), floor(to.min(half)) + 0.95],
+        ]);
+        lines
+    };
+    let mut front = pickets(-half, foot, &floor);
+    front.push([[half, rise + 0.95], [foot, floor(foot) + 0.95]]);
+    let edge = (on + out * (deep - 0.04)).to_array();
+    kit.fine
+        .strokes([edge[0], 0.0, edge[1]], facing, &front, 0.035, RAIL);
+    let side = on - right * (half - 0.04);
+    let lines = pickets(0.0, deep, &|_| rise);
+    kit.fine
+        .strokes([side.x, 0.0, side.y], facing + 90.0, &lines, 0.035, RAIL);
 }
 
 /// A window 1.5 m wide from `sill` to `head` m up in the wall at `on`

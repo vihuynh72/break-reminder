@@ -45,9 +45,9 @@ fn build(kit: &mut Kit) {
         (at(1.3, -22.1), [62.2, 20.3], ACROSS),
         (at(-19.65, 5.45), [34.9, 20.1], ALONG),
     ];
-    village(kit, &plan(&MAIN), SEVEN, &roofs, 3.6, Arches::Second);
+    village(kit, &plan(&MAIN), SEVEN, &roofs, 3.6, Arches::Second, &[]);
     let end = [(at(-19.3, 27.4), [9.0, 18.6], ALONG)];
-    village(kit, &plan(&SOUTH_END), FIVE, &end, 2.0, Arches::Second);
+    village(kit, &plan(&SOUTH_END), FIVE, &end, 2.0, Arches::Second, &[]);
     // The glazed stairs: one in the middle of the face to the 9th Street
     // walk, a wide one and a narrow one in the face to the court.
     for (u, v, facing, width) in SLOTS {
