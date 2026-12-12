@@ -1,20 +1,22 @@
 //! Street trees as a driver sees them. A broadleaf crown is clusters of
 //! leaf cards round limbs from the trunk, lit as one rounded mass and
 //! letting light through; its leaf texture keeps its coverage with
-//! distance (see `foliage`), so the same crown serves near and far. Trunks
-//! flare at the ground and carry bark. Palms come in the two shapes the
-//! city's streets are known for: tall thin fan palms with a small head of
-//! fans, trimmed or over a skirt of dead fronds, and stout feather palms
-//! with a full head of arching fronds. Every model is one shared mesh, so
-//! each kind draws as a batch.
+//! distance (see `foliage`). Below High quality, three crossed cards stand
+//! in for it further out, and at Low the near crown has fewer, larger
+//! cards (see `props::Band`). Trunks flare at the ground and carry bark.
+//! Palms come in the two shapes the city's streets are known for: tall thin
+//! fan palms with a small head of fans, trimmed or over a skirt of dead
+//! fronds, and stout feather palms with a full head of arching fronds.
+//! Every model is one shared mesh, so each kind draws as a batch.
 
 use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
-use super::props::{shown, Part};
+use super::props::{Band, Part};
 use super::roads::hash;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use pitstop_core::ipc::Quality;
 use pitstop_map::tile::{inside, Tile, Tree, TreeKind};
 use std::f32::consts::{PI, TAU};
 
@@ -22,10 +24,6 @@ use std::f32::consts::{PI, TAU};
 /// up to 585 m; they are drawn at this height, with crowns in proportion.
 pub const TALLEST_TREE: f32 = 30.0;
 pub const CROWN_PER_HEIGHT: f32 = 0.6;
-/// How far from the camera trees are drawn, and the distance over which
-/// they fade out.
-const SHOWN: f32 = 450.0;
-const FADE: f32 = 60.0;
 
 /// Crown shapes. Broadleaf crowns are one meter wide and tall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,12 +168,12 @@ impl Plant {
             Shape::FeatherPalm => (&kit.feather_trunk, &kit.palm_bark),
             _ => (&kit.trunk, &kit.bark),
         };
-        let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform, range| {
+        let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, transform, band| {
             (
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 transform,
-                range,
+                band,
                 ChildOf(root),
             )
         };
@@ -185,7 +183,7 @@ impl Plant {
             Transform::from_translation(self.base)
                 .with_rotation(lean * spin)
                 .with_scale(Vec3::new(2.0 * r, trunk_h, 2.0 * r)),
-            shown(SHOWN, FADE),
+            Band::Tree,
         ));
         let tint = (h(4) * TINTS.len() as f32) as usize % TINTS.len();
         if self.shape.is_palm() {
@@ -202,7 +200,7 @@ impl Plant {
                 Transform::from_translation(self.base + lean * Vec3::Y * self.height)
                     .with_rotation(lean * spin)
                     .with_scale(Vec3::splat(scale)),
-                shown(SHOWN, FADE),
+                Band::Tree,
             ));
             return;
         }
@@ -210,11 +208,19 @@ impl Plant {
             Transform::from_translation(self.base + lean * Vec3::Y * (self.height - crown_h))
                 .with_rotation(lean * spin)
                 .with_scale(Vec3::new(self.crown, crown_h, self.crown));
-        let (mesh, material) = match self.shape {
-            Shape::Conifer => (&kit.cones, &kit.conifer),
-            shape => (&kit.cards[shape as usize], &kit.leaves[tint]),
-        };
-        parts.push(part(mesh, material, crown, shown(SHOWN, FADE)));
+        if self.shape == Shape::Conifer {
+            parts.push(part(&kit.cones, &kit.conifer, crown, Band::Tree));
+            return;
+        }
+        let k = self.shape as u8;
+        let leaves = &kit.leaves[tint];
+        parts.push(part(
+            &kit.cards[0][k as usize],
+            leaves,
+            crown,
+            Band::Crown(k),
+        ));
+        parts.push(part(&kit.far, leaves, crown, Band::FarCrown));
     }
 }
 
@@ -224,8 +230,10 @@ pub struct TreeKit {
     trunk: Handle<Mesh>,
     fan_trunk: Handle<Mesh>,
     feather_trunk: Handle<Mesh>,
-    /// Leaf-card crowns, by broadleaf shape.
-    cards: [Handle<Mesh>; 3],
+    /// Leaf-card crowns, full and with fewer cards, by broadleaf shape.
+    cards: [[Handle<Mesh>; 3]; 2],
+    /// The few crossed cards that stand in for a crown further out.
+    far: Handle<Mesh>,
     cones: Handle<Mesh>,
     /// A fan palm's head with and without its skirt of dead fronds.
     fan: [Handle<Mesh>; 2],
@@ -258,7 +266,8 @@ impl TreeKit {
         let palm_image = images.add(textures.palm_bark);
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let broadleaf = [Shape::Round, Shape::Upright, Shape::Spreading];
-        let cards = broadleaf.map(|s| meshes.add(card_crown(s)));
+        let cards = [FULL, LIGHT].map(|cards| broadleaf.map(|s| meshes.add(card_crown(s, cards))));
+        let far = meshes.add(far_crown());
         let cones = meshes.add(conifer());
         let bole = meshes.add(trunk(
             &[
@@ -317,6 +326,7 @@ impl TreeKit {
             fan_trunk,
             feather_trunk,
             cards,
+            far,
             cones,
             fan,
             feather,
@@ -329,7 +339,33 @@ impl TreeKit {
         world.insert_resource(kit.clone());
         kit
     }
+
+    /// The leaf-card crown of broadleaf shape `k` drawn at quality `q`.
+    pub fn crown(&self, k: u8, q: Quality) -> Handle<Mesh> {
+        let light = usize::from(q == Quality::Low);
+        self.cards[light][usize::from(k)].clone()
+    }
 }
+
+/// How many leaf clusters a crown has round its edge and in its core, and
+/// how many crossed cards each.
+#[derive(Clone, Copy)]
+struct Cards {
+    outer: u64,
+    core: u64,
+    crossed: u64,
+}
+
+const FULL: Cards = Cards {
+    outer: 28,
+    core: 8,
+    crossed: 3,
+};
+const LIGHT: Cards = Cards {
+    outer: 16,
+    core: 4,
+    crossed: 2,
+};
 
 /// Triangles with every attribute a tree's materials read.
 #[derive(Default)]
@@ -448,11 +484,11 @@ fn profile(shape: Shape, y: f32) -> f32 {
     }
 }
 
-/// A crown of leaf clusters, three crossed cards each, round limbs rising
-/// from its foot, standing on the origin in a unit box. Normals point out
-/// from the crown's middle, so it is lit as one mass, and leaves deep
-/// inside are darker.
-fn card_crown(shape: Shape) -> Mesh {
+/// A crown of leaf clusters of crossed cards, round limbs rising from its
+/// foot, standing on the origin in a unit box. Normals point out from the
+/// crown's middle, so it is lit as one mass, and leaves deep inside are
+/// darker. With fewer cards each is larger, so the crown stays as full.
+fn card_crown(shape: Shape, cards: Cards) -> Mesh {
     let seed = shape as u64 * 977 + 13;
     let r = |k: u64| hash(seed ^ k.wrapping_mul(0x9e37)) as f32;
     let middle = Vec3::new(0.0, 0.55, 0.0);
@@ -466,28 +502,29 @@ fn card_crown(shape: Shape) -> Mesh {
     };
     let mut b = Build::default();
     let mut clusters = Vec::new();
-    for k in 0..28u64 {
+    let grow = (FULL.outer as f32 / cards.outer as f32).powf(0.3);
+    for k in 0..cards.outer {
         let y = 0.18 + 0.72 * r(4 * k);
         let a = (k as f32 * 2.4) + r(4 * k + 1);
         let out = profile(shape, y) * (0.55 + 0.4 * r(4 * k + 2).sqrt());
         clusters.push(Vec3::new(a.cos() * out, y, a.sin() * out));
     }
     // Limbs from the trunk out to the lower clusters, under the leaves.
-    for (k, &end) in clusters.iter().take(6).enumerate() {
+    for (k, &end) in clusters.iter().take(cards.outer as usize / 5).enumerate() {
         let start = Vec3::new(0.0, 0.08 + 0.05 * k as f32, 0.0);
         let mid = start.lerp(end, 0.55) + Vec3::Y * 0.06;
         b.tube(&[(start, 0.03), (mid, 0.02), (end * 0.9, 0.01)], 5, 0.7);
     }
-    let core = (0..8u64).map(|k| {
-        let a = k as f32 * TAU / 8.0;
+    let core = (0..cards.core).map(|k| {
+        let a = k as f32 * TAU / cards.core as f32;
         Vec3::new(a.cos() * 0.16, 0.42 + 0.25 * r(200 + k), a.sin() * 0.16)
     });
     for (k, c) in clusters.into_iter().chain(core).enumerate() {
         let k = k as u64;
         let inner = depth(c) < 0.5;
-        let size = if inner { 0.3 } else { 0.2 + 0.07 * r(100 + k) };
+        let size = grow * if inner { 0.3 } else { 0.2 + 0.07 * r(100 + k) };
         let out = normal(c).normalize();
-        for j in 0..3u64 {
+        for j in 0..cards.crossed {
             let wild = Vec3::new(
                 r(300 + 7 * k + j) - 0.5,
                 r(400 + 7 * k + j) - 0.5,
@@ -504,6 +541,36 @@ fn card_crown(shape: Shape) -> Mesh {
             });
         }
     }
+    b.mesh()
+}
+
+/// What a broadleaf crown is from further than its clusters can be told
+/// apart: three upright cards crossing at its middle and one across it,
+/// lit as one mass like the near crown.
+fn far_crown() -> Mesh {
+    let middle = Vec3::new(0.0, 0.55, 0.0);
+    let normal = |p: Vec3| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.3;
+    let shade = |p: Vec3| 0.6 + 0.35 * p.y;
+    let mut b = Build::default();
+    for k in 0..3 {
+        let a = k as f32 * PI / 3.0;
+        let side = Vec3::new(a.cos(), 0.0, a.sin()) * 0.52;
+        let (lo, hi) = (Vec3::Y * 0.02, Vec3::Y * 1.02);
+        b.quad(
+            [lo - side, lo + side, hi + side, hi - side],
+            CLUSTERS[1],
+            normal,
+            shade,
+        );
+    }
+    let (x, z) = (Vec3::X * 0.45, Vec3::Z * 0.45);
+    let y = Vec3::Y * 0.62;
+    b.quad(
+        [y - x - z, y + x - z, y + x + z, y - x + z],
+        CLUSTERS[0],
+        normal,
+        shade,
+    );
     b.mesh()
 }
 
@@ -745,8 +812,11 @@ mod tests {
             })
         };
         // The outer cards reach a little past the crown's box, as twigs do.
-        for shape in [Shape::Round, Shape::Upright, Shape::Spreading] {
-            let (lo, hi) = span(&card_crown(shape));
+        for (shape, cards) in [Shape::Round, Shape::Upright, Shape::Spreading]
+            .into_iter()
+            .flat_map(|s| [(s, FULL), (s, LIGHT)])
+        {
+            let (lo, hi) = span(&card_crown(shape, cards));
             assert!(lo.y > -0.2 && hi.y < 1.3, "{shape:?} spans {lo} to {hi}");
             assert!(
                 hi.x - lo.x > 0.9 && hi.x - lo.x < 1.6,

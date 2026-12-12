@@ -4,11 +4,14 @@
 //! Tall light poles carry an arm and a lamp over the nearest lane, short
 //! ones an acorn lantern, both on a footing. Everything shares a few meshes
 //! and materials, so Bevy draws each kind as one instanced batch, and is
-//! placed a few hundred a frame so a tile never stalls the game.
+//! placed a few hundred a frame so a tile never stalls the game. How far
+//! each kind is drawn, and in how much detail, follows the quality level
+//! (see [`Band`]), also when it changes.
 
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
+use super::sky::Graphics;
 use super::trees::{self, paint_mesh, Plant, TreeKit};
 use super::{Palette, Roads};
 use bevy::{
@@ -16,19 +19,91 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use pitstop_core::ipc::Quality;
 use pitstop_map::graph::{NodeId, RoadGraph, SegId};
 use pitstop_map::tile::Tile;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-/// One drawn piece of a tree, pole or other prop.
+/// One drawn piece of a tree, pole or other prop, waiting to be placed.
 pub type Part = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
     Transform,
-    VisibilityRange,
+    Band,
     ChildOf,
 );
+
+/// What a prop's part is, for how far from the camera it is drawn at each
+/// quality level. Low draws trees in full only near the car and as a few
+/// cards beyond, parked cars as boxes from 25 m and none past 90 m, and
+/// furniture only near the car; Medium sits between; High draws every
+/// crown in full to 450 m.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Band {
+    /// Trunks, conifers and palm heads.
+    Tree,
+    /// A broadleaf crown of leaf cards, by shape: fewer cards at Low.
+    Crown(u8),
+    /// The few cards that stand in for a crown further out.
+    FarCrown,
+    /// A parked car's body and its glass, lamps and wheels.
+    CarNear,
+    /// The boxes that stand in for a parked car further out.
+    CarFar,
+    /// Meters, hydrants, bins, benches and racks.
+    Small,
+    /// Shelters, utility poles and wires, hedges and fences.
+    Large,
+    /// Light poles.
+    Pole,
+}
+
+impl Band {
+    /// How far this part is drawn at quality `q`, and over what distance
+    /// it fades in and out.
+    pub fn range(self, q: Quality) -> VisibilityRange {
+        let at = |levels: [f32; 3]| match q {
+            Quality::Low => levels[0],
+            Quality::Medium => levels[1],
+            Quality::High => levels[2],
+        };
+        // From `start`, fading in over `swap`, to `end`, fading out over `fade`.
+        let between = |start: f32, swap: f32, end: f32, fade: f32| VisibilityRange {
+            start_margin: start - swap..start,
+            end_margin: end - fade..end,
+            use_aabb: false,
+        };
+        match self {
+            Band::Tree => shown(at([300.0, 450.0, 450.0]), at([50.0, 60.0, 60.0])),
+            Band::Crown(_) => shown(at([70.0, 160.0, 450.0]), at([15.0, 25.0, 60.0])),
+            Band::FarCrown if q == Quality::High => NEVER,
+            Band::FarCrown => between(
+                at([70.0, 160.0, 0.0]),
+                at([15.0, 25.0, 0.0]),
+                at([300.0, 450.0, 0.0]),
+                50.0,
+            ),
+            Band::CarNear => shown(at([25.0, 40.0, 55.0]), at([7.0, 10.0, 10.0])),
+            Band::CarFar => between(
+                at([25.0, 40.0, 55.0]),
+                at([7.0, 10.0, 10.0]),
+                at([90.0, 140.0, 170.0]),
+                at([25.0, 35.0, 40.0]),
+            ),
+            Band::Small => shown(at([60.0, 100.0, 140.0]), at([15.0, 25.0, 30.0])),
+            Band::Large => shown(at([150.0, 220.0, 320.0]), 30.0),
+            Band::Pole => shown(at([160.0, 220.0, 260.0]), at([40.0, 50.0, 60.0])),
+        }
+    }
+}
+
+/// Never drawn.
+const NEVER: VisibilityRange = VisibilityRange {
+    start_margin: f32::MAX..f32::MAX,
+    end_margin: f32::MAX..f32::MAX,
+    use_aabb: false,
+};
 
 /// Parts placed a frame once the game is shown: a tile brings a thousand or
 /// more, which in one frame stall it for tens of milliseconds. Tiles load
@@ -39,20 +114,53 @@ const PER_FRAME: usize = 200;
 #[derive(Resource, Default)]
 pub struct Unplaced(VecDeque<Part>);
 
-/// Places the next waiting parts whose tile is still there.
-pub fn place_some(mut commands: Commands, mut unplaced: ResMut<Unplaced>, tiles: Query<Entity>) {
+/// Places the next waiting parts whose tile is still there, drawn as the
+/// quality level is now.
+pub fn place_some(
+    mut commands: Commands,
+    mut unplaced: ResMut<Unplaced>,
+    tiles: Query<Entity>,
+    graphics: Res<Graphics>,
+    trees: Option<Res<TreeKit>>,
+) {
     let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
     let take = if shown { PER_FRAME } else { usize::MAX }.min(unplaced.0.len());
-    let parts: Vec<Part> = unplaced
+    let q = graphics.0;
+    let parts: Vec<_> = unplaced
         .0
         .drain(..take)
         .filter(|part| tiles.contains(part.4.parent()))
+        .map(|(mesh, material, transform, band, parent)| {
+            let mesh = match (band, &trees) {
+                (Band::Crown(k), Some(kit)) => Mesh3d(kit.crown(k, q)),
+                _ => mesh,
+            };
+            (mesh, material, transform, band, parent, band.range(q))
+        })
         .collect();
     commands.spawn_batch(parts);
 }
 
+/// Draws the placed parts as the quality level says when it changes.
+pub fn follow_quality(
+    graphics: Res<Graphics>,
+    trees: Option<Res<TreeKit>>,
+    mut parts: Query<(&Band, &mut VisibilityRange, &mut Mesh3d)>,
+) {
+    if !graphics.is_changed() {
+        return;
+    }
+    let q = graphics.0;
+    for (&band, mut range, mut mesh) in &mut parts {
+        *range = band.range(q);
+        if let (Band::Crown(k), Some(kit)) = (band, &trees) {
+            mesh.0 = kit.crown(k, q);
+        }
+    }
+}
+
 /// Shown out to `end` meters from the camera, fading over the last `fade`.
-pub fn shown(end: f32, fade: f32) -> VisibilityRange {
+fn shown(end: f32, fade: f32) -> VisibilityRange {
     VisibilityRange {
         start_margin: 0.0..0.0,
         end_margin: end - fade..end,
@@ -60,10 +168,6 @@ pub fn shown(end: f32, fade: f32) -> VisibilityRange {
     }
 }
 
-/// How far from the camera poles are drawn, and the distance over which
-/// they fade out.
-const POLES_SHOWN: f32 = 260.0;
-const FADE: f32 = 60.0;
 /// A light pole's arm reaches toward lanes within this distance.
 const ARM_REACH: f64 = 30.0;
 /// Poles shorter than this light the walk, with a lantern on top.
@@ -171,7 +275,7 @@ impl Props {
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(material.clone()),
                     transform,
-                    shown(POLES_SHOWN, FADE),
+                    Band::Pole,
                     ChildOf(root),
                 ));
             }
@@ -437,5 +541,43 @@ mod tests {
         assert_eq!(posts[0].0, DVec2::new(10.0, 30.0));
         assert!(posts[0].1 > 0.1 && posts[0].1 < 0.4);
         assert_eq!(posts[1].0, DVec2::new(5.0, 6.0));
+    }
+
+    #[test]
+    fn lower_quality_draws_less_and_hands_crowns_on_without_a_gap() {
+        let levels = [Quality::Low, Quality::Medium, Quality::High];
+        let bands = [
+            Band::Tree,
+            Band::Crown(0),
+            Band::CarNear,
+            Band::CarFar,
+            Band::Small,
+            Band::Large,
+            Band::Pole,
+        ];
+        for band in bands {
+            let ends = levels.map(|q| band.range(q).end_margin.end);
+            assert!(
+                ends[0] < ends[2] && ends[0] <= ends[1] && ends[1] <= ends[2],
+                "{band:?}"
+            );
+        }
+        // Each level's far crown and far car take over where the near ones
+        // fade, and High draws its crowns in full all the way.
+        for q in [Quality::Low, Quality::Medium] {
+            for (near, far) in [
+                (Band::Crown(0), Band::FarCrown),
+                (Band::CarNear, Band::CarFar),
+            ] {
+                assert_eq!(
+                    near.range(q).end_margin,
+                    far.range(q).start_margin,
+                    "{near:?}"
+                );
+            }
+        }
+        assert!(Band::FarCrown.range(Quality::High) == NEVER);
+        let high = Band::Crown(0).range(Quality::High).end_margin.end;
+        assert_eq!(high, Band::Tree.range(Quality::High).end_margin.end);
     }
 }

@@ -5,11 +5,10 @@
 //! junctions. Where the car is sent to park there is always a free bay
 //! (see [`room`]). Each car is solid to the player's car, as a row of posts.
 
-use super::props::{shown, Part};
+use super::props::{Band, Part};
 use super::roads::hash;
 use super::trees::paint_mesh;
 use crate::traffic_view::body::{self, Part as Piece, Style};
-use bevy::camera::visibility::VisibilityRange;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Lane, LaneKind, RoadClass, RoadGraph, SegId};
@@ -25,13 +24,6 @@ const BUS_BAYS: usize = 3;
 const STALL: f64 = 2.6;
 const DEPTH: f64 = 5.4;
 const AISLE: f64 = 7.0;
-/// Parked cars are drawn this far from the camera, fading over the last
-/// part, and in full detail only within `DETAIL`, beyond which a few
-/// boxes stand in.
-const SHOWN: f32 = 170.0;
-const FADE: f32 = 40.0;
-const DETAIL: f32 = 55.0;
-const SWAP: f32 = 10.0;
 
 /// What a bay along a curb holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,21 +349,16 @@ impl CarKit {
     pub fn parts(&self, car: &Parked, transform: Transform, root: Entity, parts: &mut Vec<Part>) {
         let [paint, rest, far] = &self.bodies[car.style as usize];
         let color = &self.paints[car.paint];
-        let near = shown(DETAIL, SWAP);
-        let beyond = VisibilityRange {
-            start_margin: DETAIL - SWAP..DETAIL,
-            ..shown(SHOWN, FADE)
-        };
-        for (mesh, material, range) in [
-            (paint, color, near.clone()),
-            (rest, &self.rest, near),
-            (far, color, beyond),
+        for (mesh, material, band) in [
+            (paint, color, Band::CarNear),
+            (rest, &self.rest, Band::CarNear),
+            (far, color, Band::CarFar),
         ] {
             parts.push((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 transform,
-                range,
+                band,
                 ChildOf(root),
             ));
         }
