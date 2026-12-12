@@ -23,6 +23,18 @@
     ]
   },
   {
+    "id": "wedge91",
+    "name": "Arvena V6",
+    "voice": "na_v6",
+    "paints": [
+      { "name": "Red", "color": "#b3141c" },
+      { "name": "Black", "color": "#0c0c0e" },
+      { "name": "Silver", "color": "#a8abaf" },
+      { "name": "White", "color": "#e6e4dc" },
+      { "name": "Green", "color": "#1f3a2c" }
+    ]
+  },
+  {
     "id": "fixture",
     "name": "Test Rig",
     "voice": "na_four",

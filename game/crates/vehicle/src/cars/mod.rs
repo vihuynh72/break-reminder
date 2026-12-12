@@ -6,6 +6,7 @@
 pub mod coupe90;
 pub mod fixture;
 pub mod roadster90;
+pub mod wedge91;
 
 use crate::spec::CarSpec;
 use serde::Deserialize;
@@ -65,6 +66,7 @@ fn spec(id: &str) -> Option<CarSpec> {
         "coupe90" => coupe90::spec(),
         "fixture" => fixture::spec(),
         "roadster90" => roadster90::spec(),
+        "wedge91" => wedge91::spec(),
         _ => return None,
     })
 }

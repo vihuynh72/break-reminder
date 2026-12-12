@@ -9,7 +9,7 @@ from mathutils import Vector
 
 import shell
 from cabin import bolstered
-from common import apply_modifiers, copy_object, loft, mirror_x, prism, rounded_rect, shade
+from common import apply_modifiers, copy_object, loft, mesh_object, mirror_x, prism, rounded_rect, shade
 from shell import subdivide
 from layout import EYE
 
@@ -112,8 +112,11 @@ def bulkhead(M):
                  0.012, "bulkhead", [M["carpet"]])
     shelf = prism(rounded_rect(1.40, 0.10, 0.02, 2), (0, BULKHEAD_Y + 0.04, 0.865), (1, 0, 0), (0, 1, 0),
                   (0, 0, 1), 0.01, "shelf", [M["plastic"]])
-    window = prism(rounded_rect(1.12, 0.22, 0.05, 4), (0, BULKHEAD_Y - 0.01, 0.985), (1, 0, 0), (0, 0, 1),
-                   (0, 1, 0), 0.003, "rear_window", [M["glass"]])
+    # One pane facing the engine bay, away from the driver, as the game
+    # draws glass: its outside reflects, its inside is a faint tint.
+    outline = rounded_rect(1.12, 0.22, 0.05, 4)
+    window = mesh_object("rear_window", [(a, BULKHEAD_Y - 0.01, 0.985 + b) for a, b in outline],
+                         [tuple(range(len(outline)))], [M["glass"]], smooth=False)
     return [wall, shelf, window]
 
 
