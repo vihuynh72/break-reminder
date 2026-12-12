@@ -17,6 +17,7 @@
 //! only.
 
 use super::kit::{arch, dir, rect, Finish, Kit, Room};
+use super::trim::bands;
 use super::{Landmark, Replace};
 
 pub const CENTRAL_CLASSROOM: Landmark = Landmark {
@@ -24,7 +25,7 @@ pub const CENTRAL_CLASSROOM: Landmark = Landmark {
     // The middle of OpenStreetMap's outline.
     at: (37.335523, -121.881924),
     replaces: &[Replace::Named("Central Classroom Building")],
-    bounds: [[-36.0, -1.5, -50.0], [40.0, 20.0, 50.0]],
+    bounds: [[-37.5, -1.5, -50.0], [40.0, 20.0, 50.0]],
     build,
 };
 
@@ -74,6 +75,16 @@ const FACE: f64 = 17.3;
 const ENDS: [f64; 2] = [-44.6, 44.6];
 const EAVE: f64 = 8.6;
 const RIDGE: f64 = 12.0;
+/// How far the eaves stand out past the walls, deep as the photograph
+/// shows them.
+const OVERHANG: f64 = 0.9;
+/// The tile ends along the eaves, and the joints between them.
+const EAVE_TILE: Finish = Finish::Panels {
+    rgb: 0xA85C42,
+    size: [0.25, 0.25],
+    joint: 0.05,
+    tone: 0.5,
+};
 /// The tower's span across and along the range, its eaves and its cap.
 const TOWER_U: [f64; 2] = [-7.4, -0.4];
 const TOWER_V: [f64; 2] = [17.4, 24.4];
@@ -109,29 +120,47 @@ fn build(kit: &mut Kit) {
     tower(kit);
 }
 
+/// Walls over `u` and `v` to `eave` under a hipped tile roof to `ridge`
+/// whose eaves overhang them by [`OVERHANG`] at the same pitch, with the
+/// ridge along `bearing`.
+fn hipped(kit: &mut Kit, u: [f64; 2], v: [f64; 2], bearing: f64, [eave, ridge]: [f64; 2]) {
+    let outline = block(u, v);
+    kit.body.extrude(&outline, 0.0, eave, STUCCO, ROOF);
+    kit.solid(&outline);
+    let (along, across) = if bearing == SOUTH {
+        (v[1] - v[0], u[1] - u[0])
+    } else {
+        (u[1] - u[0], v[1] - v[0])
+    };
+    let drop = OVERHANG * (ridge - eave) / (across / 2.0);
+    let size = [along + 2.0 * OVERHANG, across + 2.0 * OVERHANG];
+    kit.body.roof(
+        middle(u, v),
+        size,
+        bearing,
+        [eave - drop, ridge],
+        true,
+        [TILE, STUCCO],
+    );
+    // The course of tile ends along the eaves' edge, all a driver sees of
+    // the roof from the walks below it.
+    let edge = rect(middle(u, v), size.map(|d| d - 0.24), bearing);
+    let foot = eave - drop;
+    bands(
+        &mut kit.fine,
+        &edge,
+        [foot - 0.25, foot],
+        0.24,
+        -0.12,
+        EAVE_TILE,
+    );
+}
+
 /// The range and its north wing under hipped tile, the lean-to along the
 /// south half of its west face, and their windows.
 fn range(kit: &mut Kit) {
-    let (u, v) = ([BACK, FACE], ENDS);
-    kit.body.hipped(
-        middle(u, v),
-        [v[1] - v[0], u[1] - u[0]],
-        SOUTH,
-        [EAVE, RIDGE],
-        STUCCO,
-        TILE,
-    );
-    kit.solid(&block(u, v));
-    let wing = ([-14.6, BACK], [ENDS[0], -35.7]);
-    kit.body.hipped(
-        middle(wing.0, wing.1),
-        [wing.0[1] - wing.0[0], wing.1[1] - wing.1[0]],
-        ALONG,
-        [8.0, 10.4],
-        STUCCO,
-        TILE,
-    );
-    kit.solid(&block(wing.0, wing.1));
+    hipped(kit, [BACK, FACE], ENDS, SOUTH, [EAVE, RIDGE]);
+    hipped(kit, [-14.6, BACK], [ENDS[0], -35.7], ALONG, [8.0, 10.4]);
     // The lean-to's back half is hidden in the range under its roof.
     let lean = ([-6.0, BACK], [TOWER_V[1], 44.4]);
     kit.body
