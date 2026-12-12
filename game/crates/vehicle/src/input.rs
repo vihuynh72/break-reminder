@@ -64,7 +64,7 @@ const AIM: f64 = 0.9;
 /// takes junction turns at, so a key held through a turn follows it. It
 /// rises to `AIM` of the grip between these speeds, m/s.
 const TOWN: f64 = 3.0;
-const TOWN_SPEED: [f64; 2] = [6.5, 11.0];
+const TOWN_SPEED: [f64; 2] = [7.5, 10.0];
 /// Front slip the lock allows beyond the turning angle, as a share of the
 /// tires' peak slip angle: the rear tires slip too, so this is about the
 /// difference between the two at the limit.
