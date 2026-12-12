@@ -7,7 +7,7 @@
 //! Everything is placed by a hash of where it stands, so it stays put, and
 //! the sturdy pieces are solid to the car.
 
-use super::parked::{bays, Bay};
+use super::parked::{self, bays, Bay};
 use super::props::{Band, Part};
 use super::roads::hash;
 use super::signals;
@@ -179,7 +179,7 @@ fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
             if lane.kind != LaneKind::Parking {
                 continue;
             }
-            for (s, bay) in bays(lane, segment.class) {
+            for (s, bay) in bays(lane, graph) {
                 let (p, dir) = crate::route::at(&lane.path, s);
                 let right = DVec3::new(-dir.z, 0.0, dir.x);
                 // The curb is on the side of the lane away from the middle.
@@ -434,11 +434,7 @@ fn on_landing(graph: &RoadGraph, id: NodeId, p: DVec2) -> bool {
 /// Whether `p` stands in a driveway's way or within `MOUTH_CLEAR` of its
 /// sides, from the road to its end.
 fn in_mouth(d: &Driveway, p: DVec2) -> bool {
-    let (a, b) = (flat(d.from), flat(d.to));
-    let u = (b - a).normalize_or_zero();
-    let t = (p - a).dot(u);
-    (-1.0..=a.distance(b) + 1.0).contains(&t)
-        && (p - a).perp_dot(u).abs() < d.width / 2.0 + MOUTH_CLEAR
+    parked::in_mouth(d, p, 1.0, MOUTH_CLEAR)
 }
 
 /// The point `s` m along `walk` from its start, or from its end if
