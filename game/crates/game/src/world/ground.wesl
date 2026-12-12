@@ -892,6 +892,7 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
     // Weathered: bleached in the sun, greyer in the grime.
     look.albedo *= 0.88 + 0.24 * noise(p, 6.0, 141u);
     var joint = 0.0;
+    var sealed = 0.0;
     var cell = vec2<i32>(0);
     // How much of a slab or paver a pixel spans.
     var spans = 1.0;
@@ -901,16 +902,10 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
         joint = max(line(off_grid(q.x, size.x), TOOLED_W, w.x), line(off_grid(q.y, size.y), TOOLED_W, w.y));
         spans = max(w.x, w.y) / min(size.x, size.y);
         if size.x == size.y {
-            // A plaza's expansion bands, every fourth joint: a foot of
-            // darker, coarser exposed aggregate, jointed at its edges.
+            // A plaza's expansion joints, every fourth: sawn and filled with
+            // dark sealant, one line narrower and darker than a tooled joint.
             let d = vec2(off_grid(q.x, 4.0 * size.x), off_grid(q.y, 4.0 * size.y));
-            let band = max(line(d.x, 0.3, w.x), line(d.y, 0.3, w.y));
-            if band > 0.0 {
-                let stones = sample(GRAVEL, p, dx, dy, GRAVEL_M);
-                look.albedo *= 1.0 - band * (0.2 - 0.15 * luma(stones.albedo));
-                look.n = mix(look.n, stones.n, band);
-            }
-            joint = max(joint, max(line(abs(d.x - 0.15), TOOLED_W, w.x), line(abs(d.y - 0.15), TOOLED_W, w.y)));
+            sealed = max(line(d.x, 0.012, w.x), line(d.y, 0.012, w.y));
         }
     } else if kind != C_CONCRETE {
         // Rings `size.x` wide of pavers `size.y` long round them, buff and
@@ -928,6 +923,8 @@ fn campus(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, kind: u32, size: vec2<f32>
     look.albedo *= 1.0 + (0.1 * cell_rnd(cell, seed) - 0.05) * (1.0 - smoothstep(0.25, 0.5, spans));
     look.albedo *= 1.0 - TOOLED * joint;
     look.rough = mix(look.rough, 1.0, joint * 0.5);
+    look.albedo *= 1.0 - 0.75 * sealed;
+    look.rough = mix(look.rough, 0.7, sealed);
     // Spills and leaf stains here and there, and gum, sharper near the car.
     let stain = smoothstep(0.65, 0.92, noise(p, 1.6, 143u) * 0.6 + noise(p, 0.25, 144u) * 0.4);
     look.albedo *= 1.0 - 0.2 * stain * (0.4 + 0.6 * detail(pix));
