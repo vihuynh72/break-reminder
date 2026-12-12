@@ -261,6 +261,11 @@ fn long_face(kit: &mut Kit, [a, b]: [[f64; 2]; 2], ends: [f64; 2], recess: f64) 
         let transom = GROUND + FLOOR * f64::from(k) + 1.55;
         f.extrude(&strip(0.12, 0.2), transom, transom + 0.08, METAL, METAL);
     }
+    // The ground floor's glass as a storefront: a metal base under it and
+    // a transom over the doors' heads, behind the mullions.
+    let front = strip(-recess + 0.12, -recess + 0.18);
+    f.extrude(&front, 0.0, 0.45, METAL, METAL);
+    f.extrude(&front, 2.85, 2.95, METAL, METAL);
     let piers: Vec<[f64; 2]> = stations(&line, 5.6)
         .into_iter()
         .map(|p| (DVec2::from(p) + out * 0.4).to_array())
