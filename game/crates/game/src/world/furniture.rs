@@ -1,7 +1,7 @@
 //! Street furniture a driver notices. On busy streets: a parking meter at
 //! every bay, hydrants where the curb is kept clear for them, bus shelters
 //! at the stops, bins, benches, bike racks and news racks along the walks,
-//! and a signal cabinet at a corner of each signalized junction. Where
+//! and a signal cabinet near a corner of each signalized junction. Where
 //! people live: wooden utility poles strung with wires along one side of
 //! the street, and hedges and picket fences at the back of the walk.
 //! Everything is placed by a hash of where it stands, so it stays put, and
@@ -10,12 +10,13 @@
 use super::parked::{bays, Bay};
 use super::props::{Band, Part};
 use super::roads::hash;
+use super::signals;
 use super::trees::paint_mesh;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
-use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
+use pitstop_map::graph::{Control, Driveway, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
 use pitstop_map::street::{self, Walks, WALK};
-use pitstop_map::tile::{inside, Tile};
+use pitstop_map::tile::{inside, Tile, TILE_SIZE};
 
 /// Nothing stands within this of a segment's ends, where walks turn the
 /// corner and crosswalks meet them.
@@ -81,7 +82,7 @@ impl Item {
             Item::Bin => &[(0.0, 0.0, 0.3)],
             Item::Bench => &[(-0.6, 0.0, 0.25), (0.6, 0.0, 0.25)],
             Item::NewsRacks => &[(-0.55, 0.0, 0.3), (0.0, 0.0, 0.3), (0.55, 0.0, 0.3)],
-            Item::Cabinet => &[(-0.25, 0.0, 0.35), (0.25, 0.0, 0.35)],
+            Item::Cabinet => &[(-0.12, 0.0, 0.38), (0.12, 0.0, 0.38)],
             Item::UtilityPole => &[(0.0, 0.0, 0.15)],
             _ => &[],
         }
@@ -124,14 +125,26 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
     let mut out = Vec::new();
     curbs(graph, segments, &mut out);
     walks(graph, segments, &mut out);
-    cabinets(graph, nodes, &mut out);
-    let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let stems: Vec<DVec2> = tile
         .trees
         .iter()
         .map(|t| flat(t.pos))
         .chain(tile.lights.iter().map(|l| flat(l.pos)))
         .collect();
+    let built = |at: DVec2| {
+        tile.buildings.iter().any(|b| {
+            b.footprint.first().is_some_and(|q| q.distance(at) < 200.0)
+                && inside(std::slice::from_ref(&b.footprint), at)
+        })
+    };
+    // A building belongs to the tile its middle is in, so near the tile's
+    // edge one from the next tile may stand unseen.
+    let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * TILE_SIZE;
+    let walled = |at: DVec2| {
+        let inland = (at - corner).min(corner + TILE_SIZE - at).min_element();
+        inland < BUILDING_REACH || built(at)
+    };
+    cabinets(graph, nodes, &stems, &built, &walled, &mut out);
     out.retain(|p| {
         let at = flat(p.at);
         let reach = if matches!(p.item, Item::Hedge | Item::Fence | Item::Wires) {
@@ -139,13 +152,13 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
         } else {
             1.0
         };
-        stems.iter().all(|s| s.distance(at) > reach)
-            && !tile.buildings.iter().any(|b| {
-                b.footprint.first().is_some_and(|q| q.distance(at) < 200.0)
-                    && inside(std::slice::from_ref(&b.footprint), at)
-            })
+        stems.iter().all(|s| s.distance(at) > reach) && !built(at)
     });
     out
+}
+
+fn flat(p: DVec3) -> DVec2 {
+    DVec2::new(p.x, p.z)
 }
 
 /// Meters at the bays of downtown parking lanes, hydrants and bus stops at
@@ -308,28 +321,159 @@ fn spots(walk: &street::Walk, step: f64) -> Vec<(DVec3, DVec3, DVec3)> {
     spots
 }
 
-/// A signal cabinet at one corner of each signalized junction.
-fn cabinets(graph: &RoadGraph, nodes: &[NodeId], out: &mut Vec<Placed>) {
-    let rule = Walks::new(graph);
+/// A signal cabinet's half length along the walk and half depth across it:
+/// 30 by 24 in, its doors on the narrow ends.
+const CABINET: [f64; 2] = [0.38, 0.305];
+/// How far a cabinet's middle stands from the end of a street at its
+/// junction: past the crosswalk over the street's last meters, and the
+/// landing and curb ramp beside it.
+const PAST_CROSSWALK: f64 = street::CROSSWALK + 1.6 + CABINET[0];
+/// A cabinet keeps this far clear either side of a driveway or mall,
+/// which takes in a campus gate's towers and side arches.
+const MOUTH_CLEAR: f64 = 9.0;
+/// And this far from a bus shelter, out of the way of the stop.
+const STOP_CLEAR: f64 = 10.0;
+/// The farthest most buildings reach from their middle, m.
+const BUILDING_REACH: f64 = 80.0;
+
+/// A signal cabinet near one corner of each signalized junction: just
+/// past the crosswalk's landing on one of the streets meeting there, at
+/// the back of its walk where nothing is built within a few meters behind
+/// it, else in the curb's furniture zone, so it never stands before a
+/// door. Never in a driveway's, mall's or gate's way, at a bus stop, or
+/// against a tree, pole, signal or other furniture; a junction with no
+/// such spot has none.
+fn cabinets(
+    graph: &RoadGraph,
+    nodes: &[NodeId],
+    stems: &[DVec2],
+    built: &dyn Fn(DVec2) -> bool,
+    walled: &dyn Fn(DVec2) -> bool,
+    out: &mut Vec<Placed>,
+) {
     for &id in nodes {
-        if !matches!(graph.nodes[id as usize].control, Control::Signal(_)) {
+        let node = &graph.nodes[id as usize];
+        if !matches!(node.control, Control::Signal(_)) {
             continue;
         }
-        let Some((line, width)) = street::corners(graph, id, &rule).into_iter().next() else {
-            continue;
+        let masts: Vec<DVec2> = node
+            .segments
+            .iter()
+            .filter_map(|&s| signals::mast(graph, id, s))
+            .map(|m| flat(m.pole))
+            .collect();
+        let others: Vec<(DVec2, Item)> = out.iter().map(|p| (flat(p.at), p.item)).collect();
+        let clear = |p: DVec2| {
+            stems.iter().all(|s| s.distance(p) > 1.2)
+                && masts.iter().all(|m| m.distance(p) > 1.5)
+                && others.iter().all(|&(q, item)| match item {
+                    Item::Shelter => q.distance(p) > STOP_CLEAR,
+                    Item::Hedge | Item::Fence | Item::Wires => true,
+                    _ => q.distance(p) > 1.5,
+                })
+                && !graph.driveways.iter().any(|d| in_mouth(d, p))
+                && !on_landing(graph, id, p)
+                && !built(p)
         };
-        let Some(stations) = street::stations(&line) else {
-            continue;
-        };
-        let (p, r) = stations[stations.len() / 2];
-        let out_dir = r.normalize();
-        out.push(Placed {
-            item: Item::Cabinet,
-            at: p + out_dir * (width - 0.6).max(0.8) + DVec3::Y * WALK,
-            yaw: facing(-out_dir),
-            length: 1.0,
+        // Each walk leaving the junction, from a turn fixed by where it is.
+        let mut spots = Vec::new();
+        for &s in &node.segments {
+            let segment = &graph.segments[s as usize];
+            let from_end = segment.to == id;
+            for walk in street::walks(graph, &[s], &[]) {
+                spots.extend(along(&walk, PAST_CROSSWALK, from_end));
+            }
+        }
+        let n = spots.len();
+        let first = (hash(u64::from(id) ^ 0xcab) * n as f64) as usize;
+        let turn = (0..n).map(|k| spots[(first + k) % n]);
+        let back = turn.clone().filter_map(|(p, right, [curb, back])| {
+            let at = p + right * (back - CABINET[1] - 0.25);
+            let behind = [0.4, 1.4, 2.4, 3.4].iter().any(|&d| {
+                [-1.0, 1.0].iter().any(|&w| {
+                    let q = p + right * (back + d);
+                    walled(flat(q) + flat(right.cross(DVec3::Y)) * w)
+                })
+            });
+            (back - curb > 2.0 * CABINET[1] + 1.8 && !behind).then_some((at, right))
         });
+        let curb = turn.filter_map(|(p, right, [curb, back])| {
+            let at = p + right * (curb + CABINET[1] + 0.45);
+            (back - curb > 2.0 * CABINET[1] + 0.9).then_some((at, right))
+        });
+        if let Some((at, right)) = back.chain(curb).find(|&(at, _)| clear(flat(at))) {
+            out.push(Placed {
+                item: Item::Cabinet,
+                at: at + DVec3::Y * WALK,
+                yaw: facing(-right),
+                length: 1.0,
+            });
+        }
     }
+}
+
+/// Whether a cabinet at `p` would stand on a crosswalk's landing at
+/// junction `id`: beside one of the streets meeting there, from round the
+/// corner to `PAST_CROSSWALK` along it.
+fn on_landing(graph: &RoadGraph, id: NodeId, p: DVec2) -> bool {
+    graph.nodes[id as usize].segments.iter().any(|&s| {
+        let segment = &graph.segments[s as usize];
+        let line = &segment.centerline;
+        let (end, next) = if segment.to == id {
+            (line[line.len() - 1], line[line.len() - 2])
+        } else {
+            (line[0], line[1])
+        };
+        let out = (flat(next) - flat(end)).normalize_or_zero();
+        let (t, side) = ((p - flat(end)).dot(out), (p - flat(end)).perp_dot(out));
+        side.abs() < f64::from(segment.width) / 2.0 + 4.0
+            && (-10.0..PAST_CROSSWALK - 0.01).contains(&t)
+    })
+}
+
+/// Whether `p` stands in a driveway's way or within `MOUTH_CLEAR` of its
+/// sides, from the road to its end.
+fn in_mouth(d: &Driveway, p: DVec2) -> bool {
+    let (a, b) = (flat(d.from), flat(d.to));
+    let u = (b - a).normalize_or_zero();
+    let t = (p - a).dot(u);
+    (-1.0..=a.distance(b) + 1.0).contains(&t)
+        && (p - a).perp_dot(u).abs() < d.width / 2.0 + MOUTH_CLEAR
+}
+
+/// The point `s` m along `walk` from its start, or from its end if
+/// `from_end`, where the walk is kept: there on its line, the unit vector
+/// out from the road, and how far out along it the curb and the walk's
+/// back are.
+fn along(walk: &street::Walk, s: f64, from_end: bool) -> Option<(DVec3, DVec3, [f64; 2])> {
+    let lengths: Vec<f64> = walk
+        .stations
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).with_y(0.0).length())
+        .collect();
+    let total: f64 = lengths.iter().sum();
+    let s = if from_end { total - s } else { s };
+    if !(0.0..=total).contains(&s) {
+        return None;
+    }
+    let mut gone = 0.0;
+    for (j, &len) in lengths.iter().enumerate() {
+        if s <= gone + len {
+            if !walk.kept(j) {
+                return None;
+            }
+            let t = (s - gone) / len.max(1e-9);
+            let ((a, ra), (b, rb)) = (walk.stations[j], walk.stations[j + 1]);
+            let right = ra.lerp(rb, t) * walk.side;
+            let scale = right.length();
+            let across = |k: usize| {
+                (walk.across[j][k] + (walk.across[j + 1][k] - walk.across[j][k]) * t) * scale
+            };
+            return Some((a.lerp(b, t), right / scale, [across(0), across(2)]));
+        }
+        gone += len;
+    }
+    None
 }
 
 /// Where the sturdy pieces stand, as posts for the player's car.
@@ -511,11 +655,43 @@ fn model(item: Item) -> Mesh {
             }
             join(parts)
         }
-        Item::Cabinet => join(vec![
-            block(v(1.2, 0.1, 0.8), v(0.0, 0.05, 0.0), [0.6, 0.6, 0.58]),
-            block(v(0.95, 1.45, 0.6), v(0.0, 0.825, 0.0), [0.56, 0.58, 0.55]),
-            block(v(1.0, 0.05, 0.65), v(0.0, 1.57, 0.0), [0.48, 0.5, 0.48]),
-        ]),
+        Item::Cabinet => {
+            // Bare aluminum on a concrete pad, a door at each end with a
+            // louvered vent low down, a handle, and the small door police
+            // open to run the signals by hand.
+            let (half, deep) = (CABINET[0] as f32, 2.0 * CABINET[1] as f32);
+            let mut parts = vec![
+                block(v(1.0, 0.12, 0.8), v(0.0, 0.06, 0.0), [0.6, 0.6, 0.58]),
+                block(
+                    v(2.0 * half, 1.46, deep),
+                    v(0.0, 0.85, 0.0),
+                    [0.64, 0.66, 0.65],
+                ),
+                block(
+                    v(2.0 * half + 0.06, 0.06, deep + 0.06),
+                    v(0.0, 1.61, 0.0),
+                    [0.56, 0.58, 0.57],
+                ),
+            ];
+            for end in [-1.0f32, 1.0] {
+                let x = end * (half + 0.006);
+                parts.extend([
+                    block(
+                        v(0.012, 1.3, deep - 0.1),
+                        v(x, 0.87, 0.0),
+                        [0.6, 0.62, 0.61],
+                    ),
+                    block(
+                        v(0.02, 0.24, deep - 0.22),
+                        v(x, 0.4, 0.0),
+                        [0.22, 0.23, 0.23],
+                    ),
+                    block(v(0.03, 0.15, 0.035), v(x, 0.98, 0.2), DARK),
+                    block(v(0.02, 0.2, 0.16), v(x, 1.3, -0.1), [0.52, 0.54, 0.53]),
+                ]);
+            }
+            join(parts)
+        }
         Item::UtilityPole => {
             let mut parts = vec![
                 post(0.14, 10.6, Vec3::ZERO, WOOD),
@@ -661,6 +837,149 @@ mod tests {
             );
             assert!(high < 11.0 && high > 0.3, "{item:?} reaches {high}");
         }
+    }
+
+    fn flat_tile() -> Tile {
+        Tile {
+            tx: 0,
+            tz: 0,
+            terrain: pitstop_map::tile::HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        }
+    }
+
+    /// Where a junction's cabinet stands is clear of the landings at each
+    /// street's crosswalk; a drive or mall laid over it sends it to another
+    /// corner, clear of the drive and its sides, until none is left.
+    #[test]
+    fn a_cabinet_stands_past_the_crosswalks_and_out_of_every_mouth() {
+        let mut graph = pitstop_map::fixtures::shaped_city(2);
+        let id = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.control, Control::Signal(_)))
+            .unwrap() as NodeId;
+        let cabinet = |graph: &RoadGraph| {
+            let placed = place(&flat_tile(), graph, &[], &[id]);
+            placed.into_iter().find(|p| p.item == Item::Cabinet)
+        };
+        let mut spots = Vec::new();
+        while let Some(c) = cabinet(&graph) {
+            let p = flat(c.at);
+            assert!(!on_landing(&graph, id, p), "{p} on a landing");
+            assert!(graph.driveways.iter().all(|d| !in_mouth(d, p)), "{p}");
+            assert!(spots.iter().all(|q: &DVec2| q.distance(p) > 3.0), "{p}");
+            spots.push(p);
+            // A mall's mouth over it, from the road's middle inward.
+            let right = DVec3::new(c.yaw.sin(), 0.0, c.yaw.cos());
+            let at = DVec3::new(p.x, 0.0, p.y);
+            graph.driveways.push(Driveway {
+                from: at - right * 8.0,
+                to: at + right * 4.0,
+                width: 4.0,
+            });
+        }
+        assert!(spots.len() >= 2, "{spots:?}");
+    }
+
+    /// `shaped_city(2)` moved to the middle of tile (0, 0).
+    fn city_in_a_tile() -> RoadGraph {
+        let mut graph = pitstop_map::fixtures::shaped_city(2);
+        let by = DVec3::new(256.0, 0.0, 256.0);
+        for node in &mut graph.nodes {
+            node.pos += by;
+            node.outline.iter_mut().for_each(|p| *p += flat(by));
+        }
+        let lines = (graph.segments.iter_mut().map(|s| &mut s.centerline))
+            .chain(graph.lanes.iter_mut().map(|l| &mut l.path))
+            .chain(graph.connections.iter_mut().map(|c| &mut c.path));
+        lines.flatten().for_each(|p| *p += by);
+        graph
+    }
+
+    #[test]
+    fn a_cabinet_backs_onto_open_ground_else_keeps_to_the_curb() {
+        let graph = city_in_a_tile();
+        let id = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.control, Control::Signal(_)))
+            .unwrap() as NodeId;
+        let mut tile = flat_tile();
+        let cabinet = |tile: &Tile| {
+            let placed = place(tile, &graph, &[], &[id]);
+            placed
+                .into_iter()
+                .find(|p| p.item == Item::Cabinet)
+                .unwrap()
+        };
+        let open = cabinet(&tile);
+        // Buildings on every block round the junction, to the walks' backs.
+        let node = graph.nodes[id as usize].pos;
+        for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let at = |x: f64, z: f64| DVec2::new(node.x + sx * x, node.z + sz * z);
+            tile.buildings.push(pitstop_map::tile::Building {
+                footprint: vec![at(6.1, 6.1), at(60.0, 6.1), at(60.0, 60.0), at(6.1, 60.0)],
+                base_y: 0.0,
+                height: 10.0,
+                kind: Default::default(),
+                name: None,
+            });
+        }
+        let walled = cabinet(&tile);
+        // Its middle from the curb: the road is 6.6 m wide, its walk 2.7.
+        let from_curb = |c: &Placed| {
+            let p = flat(c.at) - DVec2::new(node.x, node.z);
+            p.x.abs().min(p.y.abs()) - 3.3
+        };
+        assert!(from_curb(&open) > 1.9, "{}", from_curb(&open));
+        assert!(from_curb(&walled) < 0.9, "{}", from_curb(&walled));
+    }
+
+    /// On the map pack at `PITSTOP_PACK`, with the campus's driveways, no
+    /// signal cabinet stands on a crosswalk's landing, in a mouth or by a
+    /// stop. Run with `PITSTOP_PACK=<pack> cargo test -p pitstop-game
+    /// cabinets_on_the_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the downtown pack"]
+    fn cabinets_on_the_map_stand_clear() {
+        use crate::world::WorldSource;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let grounds = crate::world::campus::Grounds::new(pack);
+        let graph = grounds.graph();
+        let mut tiles = std::collections::HashMap::new();
+        let (mut signals, mut placed) = (0, 0);
+        for (id, node) in graph.nodes.iter().enumerate() {
+            if !matches!(node.control, Control::Signal(_)) {
+                continue;
+            }
+            signals += 1;
+            let key = pitstop_map::tile::tile_of(node.pos.x, node.pos.z);
+            let tile = tiles
+                .entry(key)
+                .or_insert_with(|| grounds.tile(key.0, key.1).unwrap_or_else(flat_tile));
+            let all = place(tile, &graph, &node.segments, &[id as NodeId]);
+            let Some(c) = all.iter().find(|p| p.item == Item::Cabinet) else {
+                continue;
+            };
+            placed += 1;
+            let p = flat(c.at);
+            assert!(!on_landing(&graph, id as NodeId, p), "{p} on a landing");
+            assert!(graph.driveways.iter().all(|d| !in_mouth(d, p)), "{p}");
+            for q in all.iter().filter(|q| q.item == Item::Shelter) {
+                assert!(flat(q.at).distance(p) > STOP_CLEAR, "{p} at a stop");
+            }
+        }
+        println!("{placed} of {signals} signalized junctions have a cabinet");
+        assert!(placed * 10 > signals * 8);
     }
 
     #[test]
