@@ -52,6 +52,17 @@ const CLADDING: Finish = Finish::Panels {
     tone: 0.35,
 };
 const GOLD: Finish = Finish::Paint(0xE2A72A, 0.5, 0.0);
+/// The south end's aluminium bleachers: their galvanized frame, the
+/// undersides of their rows as the street sees them, and the pale panels
+/// along their back.
+const GALV: Finish = Finish::Paint(0x50565A, 0.5, 0.6);
+const UNDERSIDE: Finish = Finish::Paint(0x6E6C67, 0.8, 0.2);
+const BACK_SCREEN: Finish = Finish::Panels {
+    rgb: 0xD6D7D2,
+    size: [2.4, 1.1],
+    joint: 0.02,
+    tone: 0.25,
+};
 
 /// The south end's front, along the end of the turf.
 const FRONT: f64 = 62.5;
@@ -85,32 +96,44 @@ fn south_stand(kit: &mut Kit) {
         BACK,
         BACK_RISE,
         12,
-        Some(1.0),
-        [CONCRETE, BENCH],
+        Some(0.5),
+        [UNDERSIDE, BENCH],
     );
     kit.solid(&block([west, east], [FRONT + 18.5, back + 0.4]));
-    kit.body.extrude(
-        &block([west, east], [back, back + 0.4]),
-        13.4,
-        16.4,
-        BLUE,
-        BLUE,
+    // The rows' undersides in shade, under their back corners.
+    let rise = (BACK_RISE[1] - BACK_RISE[0]) / 11.0;
+    let low = BACK_RISE[0] - 0.5 - rise;
+    kit.body.slab(
+        &block([west, east], [FRONT + BACK[0], back]),
+        [low, low + rise * 12.0],
+        AXIS,
+        0.2,
+        UNDERSIDE,
     );
-    // The frame: two lines of columns under the tier, braced in the back.
+    // The pale screen along the back of the top rows.
+    kit.body.extrude(
+        &block([west, east], [back, back + 0.3]),
+        14.2,
+        16.4,
+        BACK_SCREEN,
+        BACK_SCREEN,
+    );
+    // The bleachers' frame: two lines of galvanized columns under the
+    // tier, braced in the back.
     let tops: Vec<f64> = (0..=6)
         .map(|k| west + 1.0 + (east - west - 2.0) * f64::from(k) / 6.0)
         .collect();
-    for (v, top) in [(FRONT + 24.0, 11.4), (back - 0.4, 13.6)] {
+    for (v, top) in [(FRONT + 24.0, 12.0), (back - 0.4, 14.4)] {
         for &u in &tops {
             let [x, z] = at(u, v);
             kit.fine
-                .extrude(&rect([x, z], [0.6, 0.6], AXIS), 0.0, top, STEEL, STEEL);
+                .extrude(&rect([x, z], [0.4, 0.4], AXIS), 0.0, top, GALV, GALV);
         }
     }
     for w in tops.windows(2) {
         let ([xa, za], [xb, zb]) = (at(w[0], back - 0.4), at(w[1], back - 0.4));
-        kit.fine.bar([xa, 4.5, za], [xb, 13.0, zb], 0.25, STEEL);
-        kit.fine.bar([xa, 13.0, za], [xb, 4.5, zb], 0.25, STEEL);
+        kit.fine.bar([xa, 4.5, za], [xb, 13.6, zb], 0.18, GALV);
+        kit.fine.bar([xa, 13.6, za], [xb, 4.5, zb], 0.18, GALV);
     }
     // The fence, open at the stair up the berm, and the gate.
     fence(kit, &[[SEVENTH, -86.0], [SEVENTH, -9.3]]);
