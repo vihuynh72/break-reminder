@@ -10,5 +10,15 @@
       { "name": "Silver", "color": "#9da1a6" },
       { "name": "Black", "color": "#0d0d0e" }
     ]
+  },
+  {
+    "id": "fixture",
+    "name": "Test Rig",
+    "voice": "na_four",
+    "paints": [
+      { "name": "Test Yellow", "color": "#e8b400" },
+      { "name": "Test Green", "color": "#2f8f3a" }
+    ],
+    "fixture": true
   }
 ]
