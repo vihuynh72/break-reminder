@@ -141,8 +141,9 @@ fn shrub(kind: TreeKind) -> bool {
 /// building, so a tree in its courtyard stands (see
 /// [`super::landmarks::solids`]). Others stand
 /// close to a wall with a crown wider than the room they have, which would
-/// show through the wall with no trunk below it: those crowns are cut back
-/// to the wall, as pruning does. Shrubs are planted against walls, which
+/// show through the wall with no trunk below it: those crowns grow away
+/// from the wall, as trees by walls do, by up to a third of their width,
+/// and are cut back to it beyond that, as pruning does. Shrubs are planted against walls, which
 /// hide what of them reaches in, so all of them stand as recorded.
 pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
     const WALL: f64 = 0.5;
@@ -166,7 +167,7 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
             continue;
         }
         let p = DVec2::new(tree.pos.x, tree.pos.z);
-        let mut room = f64::INFINITY;
+        let (mut room, mut away) = (f64::INFINITY, DVec2::ZERO);
         for (f, &(lo, hi)) in walls.iter().zip(&boxes) {
             if !(p.cmpge(lo - near).all() && p.cmple(hi + near).all()) {
                 continue;
@@ -177,14 +178,25 @@ pub fn plants(tile: &Tile, corner: DVec3) -> Vec<Plant> {
             for k in 0..f.len() {
                 let (a, b) = (f[k], f[(k + 1) % f.len()]);
                 let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
-                room = room.min(p.distance(a + (b - a) * t));
+                let on = a + (b - a) * t;
+                if p.distance(on) < room {
+                    (room, away) = (p.distance(on), (p - on).normalize_or_zero());
+                }
             }
         }
         if room < WALL {
             continue;
         }
         let mut plant = Plant::new(tree, corner);
-        plant.crown = plant.crown.min(room as f32 / REACH).max(1.5);
+        // shortcut: it grows away from the nearest wall only, so a crown in
+        // a narrow gap may still reach the wall behind; fine on the campus.
+        let shift = (plant.crown * REACH - room as f32).clamp(0.0, plant.crown / 3.0);
+        if !plant.shape.is_palm() {
+            plant.shift = away.as_vec2() * shift;
+            plant.crown = plant.crown.min((room as f32 + shift) / REACH).max(1.5);
+        } else {
+            plant.crown = plant.crown.min(room as f32 / REACH).max(1.5);
+        }
         plants.push(plant);
     }
     plants
@@ -198,6 +210,8 @@ pub struct Plant {
     pub crown: f32,
     pub shape: Shape,
     pub seed: u64,
+    /// How far its crown stands off its trunk, away from a wall, `[x, z]`.
+    pub shift: Vec2,
 }
 
 impl Plant {
@@ -225,6 +239,7 @@ impl Plant {
             crown,
             shape: shape(tree, seed),
             seed,
+            shift: Vec2::ZERO,
         }
     }
 
@@ -306,7 +321,9 @@ impl Plant {
                     .with_rotation(spin)
                     .with_scale(Vec3::new(self.crown, self.height, self.crown)),
                 _ => Transform::from_translation(
-                    self.base + lean * Vec3::Y * (self.height - crown_h),
+                    self.base
+                        + lean * Vec3::Y * (self.height - crown_h)
+                        + Vec3::new(self.shift.x, 0.0, self.shift.y),
                 )
                 .with_rotation(turn)
                 .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
@@ -1490,10 +1507,14 @@ mod tests {
         let xs: Vec<f32> = kept.iter().map(|p| p.base.x).collect();
         assert_eq!(xs, [29.9, 32.0, 0.0]);
         // The shrub stands with nothing a car would hit; the tree 2 m from
-        // the wall keeps its crown out of it; the one in the open keeps its
-        // own.
+        // the wall keeps its crown out of it, grown away from it; the one in
+        // the open keeps its own.
         assert!(kept[0].trunk() == 0.0 && kept[0].shape == Shape::Shrub);
-        assert!(kept[1].crown * 0.6 <= 2.0 + 1e-3, "{:?}", kept[1]);
+        let by = &kept[1];
+        assert!(
+            by.shift.x > 0.0 && by.crown * 0.6 <= 2.0 + by.shift.x + 1e-3,
+            "{by:?}"
+        );
         assert!(kept[2].crown > 3.5, "{:?}", kept[2]);
     }
 
