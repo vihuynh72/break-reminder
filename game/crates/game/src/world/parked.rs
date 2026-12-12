@@ -2,8 +2,8 @@
 //! in the car parks: the traffic's bodies standing still, in a mix of
 //! shapes and paints. A curb is cut into bays; some stand empty, and the
 //! curb is kept clear at hydrants, at bus stops and round the corners of
-//! junctions, always leaving one free. Each car is solid to the player's
-//! car, as a row of posts.
+//! junctions. Where the car is sent to park there is always a free bay
+//! (see [`room`]). Each car is solid to the player's car, as a row of posts.
 
 use super::props::{shown, Part};
 use super::roads::hash;
@@ -78,6 +78,18 @@ pub fn bays(lane: &Lane, class: RoadClass) -> Vec<(f64, Bay)> {
         bays[n / 2].1 = Bay::Empty;
     }
     bays
+}
+
+/// How far along a parking lane to park near `s`: the middle of the free
+/// bay nearest it, or `s` itself on a lane too short for bays.
+pub fn room(graph: &RoadGraph, lane: &Lane, s: f64) -> f64 {
+    let class = graph.segments[lane.segment as usize].class;
+    bays(lane, class)
+        .into_iter()
+        .filter(|b| b.1 == Bay::Empty)
+        .map(|b| b.0)
+        .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
+        .unwrap_or(s)
 }
 
 /// One parked car: the ground point under its middle, the way it faces,
@@ -399,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn bays_fill_the_curb_clear_of_corners_and_always_leave_one_free() {
+    fn bays_fill_the_curb_clear_of_corners_and_always_leave_room() {
         let (graph, id) = city();
         let lane = &graph.lanes[id as usize];
         let bays = bays(lane, RoadClass::Arterial);
@@ -410,6 +422,13 @@ mod tests {
         assert!(bays[0].0 - BAY / 2.0 >= CORNER - 1e-9);
         assert!(bays[bays.len() - 1].0 + BAY / 2.0 <= f64::from(lane.length) - CORNER + 1e-9);
         assert!(bays.iter().any(|b| b.1 == Bay::Car));
+        // Parking anywhere along it is sent to the middle of a free bay.
+        for s in [0.0, 30.0, 60.0, 200.0] {
+            let at = room(&graph, lane, s);
+            assert!(bays
+                .iter()
+                .any(|b| b.1 == Bay::Empty && (b.0 - at).abs() < 1e-9));
+        }
         // Even a short lane full of cars keeps one bay free.
         let mut short = lane.clone();
         short.length = 2.0 * CORNER as f32 + 2.5 * BAY as f32;
@@ -418,6 +437,25 @@ mod tests {
             assert!(super::bays(&short, RoadClass::Arterial)
                 .iter()
                 .any(|b| b.1 == Bay::Empty));
+        }
+    }
+
+    #[test]
+    fn the_car_is_sent_to_park_in_a_free_bay() {
+        let (graph, id) = city();
+        let drive = graph.segments[0].lanes_fwd[0];
+        let lane = &graph.lanes[id as usize];
+        let bays = bays(lane, RoadClass::Arterial);
+        for ahead in [20.0, 45.0, 70.0] {
+            let (spot, _) = crate::route::curb_spot(&graph, drive, 0.0, ahead, 0.9);
+            // The lane runs east: how far along it the spot is.
+            let s = spot.x - lane.path[0].x;
+            assert!((spot.z - lane.path[0].z).abs() < 1e-6, "{spot}");
+            assert!(
+                bays.iter()
+                    .any(|b| b.1 == Bay::Empty && (b.0 - s).abs() < 1e-6),
+                "{s} is not a free bay"
+            );
         }
     }
 
