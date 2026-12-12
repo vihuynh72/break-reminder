@@ -2,9 +2,10 @@
 //! Paseo de San Carlos: five floors whose long faces are glass between
 //! rust piers under green sunshades, over a glazed ground floor on red
 //! columns toward the lawn and with the piers run down to the ground
-//! toward the café terrace, closed at both ends by cream panelled stair
-//! towers with dark slots of landings between them, the name lettered
-//! over a red lattice screen at the paseo entrance.
+//! toward the café terrace, closed at both ends by stair towers of cream
+//! precast panels, their joints showing, with dark slots of landings
+//! between them, the name lettered over a screen of dark brown blocks at
+//! the paseo entrance.
 //!
 //! Sources: the outline and height are OpenStreetMap's (way 25774678 and
 //! its part 962992420, 20.1 m; © OpenStreetMap contributors, ODbL),
@@ -41,6 +42,13 @@ pub const MACQUARRIE_HALL: Landmark = Landmark {
 /// The cream precast panels of the end towers, the floor edges and the
 /// parapet.
 const CREAM: Finish = Finish::Paint(0xDCD2C0, 0.8, 0.0);
+/// The same panels on the walls, two to a floor, their joints showing.
+const PANELS: Finish = Finish::Panels {
+    rgb: 0xDCD2C0,
+    size: [1.5, 1.85],
+    joint: 0.03,
+    tone: 0.4,
+};
 /// Blue-grey glass onto classrooms; on the ground floor onto the lobby
 /// toward the lawn and the café toward the terrace, and in the end slots
 /// onto the stairs.
@@ -79,8 +87,10 @@ const LOBBY: Finish = Finish::Glass {
 };
 /// The white canopy over the doors on the lawn.
 const CANOPY: Finish = Finish::Paint(0xECECE6, 0.6, 0.1);
-/// The dark brown concrete block screen at the paseo entrance.
-const LATTICE: Finish = Finish::Slats(0x4C3A32, 0.8, 0.0);
+/// The dark brown concrete block screen at the paseo entrance: its
+/// shadowed back and the webs of its blocks.
+const SCREEN_BACK: Finish = Finish::Paint(0x2E2420, 0.9, 0.0);
+const SCREEN: Finish = Finish::Paint(0x5A463B, 0.85, 0.0);
 const ROOF: Finish = Finish::Deck(0);
 
 /// The ground floor's top, the floors above it and the roof.
@@ -99,10 +109,10 @@ const TERRACE: [[f64; 2]; 2] = [[0.0, -30.8], [26.0, 13.0]];
 
 fn build(kit: &mut Kit) {
     let ground = ground_floor();
-    kit.body.extrude(&ground, 0.0, GROUND, CREAM, ROOF);
-    kit.body.extrude(&OUTLINE, GROUND, TOP, CREAM, ROOF);
+    kit.body.extrude(&ground, 0.0, GROUND, PANELS, ROOF);
+    kit.body.extrude(&OUTLINE, GROUND, TOP, PANELS, ROOF);
     // The stair tower at the paseo end rises past the roof.
-    kit.body.extrude(&STAIR_TOWER, 0.0, 22.4, CREAM, ROOF);
+    kit.body.extrude(&STAIR_TOWER, 0.0, 22.4, PANELS, ROOF);
     kit.solid(&ground);
     kit.solid(&STAIR_TOWER);
     // The long faces: the one on the lawn toward 4th Street, its ground
@@ -307,8 +317,34 @@ fn paseo_end(kit: &mut Kit) {
     let along = (b - a).normalize();
     // The screen over the first three quarters, the doors beyond it.
     let split = (a + (b - a) * 0.72).to_array();
-    let (screen, facing) = proud([tower[0], split], [-0.05, 0.25]);
-    kit.fine.extrude(&screen, 0.0, 4.6, LATTICE, LATTICE);
+    let (screen, facing) = proud([tower[0], split], [-0.05, 0.1]);
+    kit.fine
+        .extrude(&screen, 0.0, 4.6, SCREEN_BACK, SCREEN_BACK);
+    // The blocks' webs, a grid of 0.45 m squares standing out of it.
+    let (s0, s1) = (DVec2::from(tower[0]), DVec2::from(split));
+    let width = s0.distance(s1);
+    let web = |p: DVec2, size: [f64; 2]| {
+        let q = (p + outward(along) * 0.17).to_array();
+        rect(q, size, facing)
+    };
+    let rows = (4.6_f64 / 0.45).round() as u32;
+    for k in 0..=rows {
+        let y = 4.6 * f64::from(k) / f64::from(rows);
+        let bar = web(s0.lerp(s1, 0.5), [0.14, width]);
+        kit.fine.extrude(
+            &bar,
+            (y - 0.05).max(0.0),
+            (y + 0.05).min(4.6),
+            SCREEN,
+            SCREEN,
+        );
+    }
+    let columns = (width / 0.45).round() as u32;
+    for k in 0..=columns {
+        let p = s0.lerp(s1, f64::from(k) / f64::from(columns));
+        kit.fine
+            .extrude(&web(p, [0.14, 0.1]), 0.0, 4.6, SCREEN, SCREEN);
+    }
     door(kit, a + (b - a) * 0.86, facing, 2.0);
     // The name as the building carries it, with a space, its strokes
     // doubled to read from across the lawn.

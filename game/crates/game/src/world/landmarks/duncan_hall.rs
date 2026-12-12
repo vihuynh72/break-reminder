@@ -1,19 +1,22 @@
 //! Duncan Hall, the science building of San José State University south
 //! of Paseo de San Carlos: a white nine-storey slab and a six-storey wing
 //! side by side, joined by a nine-storey tower and a low block, every face
-//! a close grid of white precast fins and floor bands over dark glass; the
-//! slab's ground floor stands back behind columns, and glass doors under
-//! white hoods open from the courtyard between the wings into the tower
-//! and the south wing, from San Salvador Street and toward the South
-//! Garage.
+//! a close grid of white precast fins and floor bands over dark glass,
+//! the glass's rooms on the floors the bands mark; the slab stands on a
+//! podium, its ground floor of dark stone set back behind white columns,
+//! reached by steps with black rails, broad ones at its east end; and
+//! glass doors under white hoods open from the courtyard between the
+//! wings into the tower and the south wing, from San Salvador Street and
+//! toward the South Garage.
 //!
 //! Sources: the outline and the heights of its parts are OpenStreetMap's
 //! (way 25774763 and parts 962992410, 34.2 m and nine floors; 962992412,
 //! 8.4 m; 962992416, 26.4 m and six floors; © OpenStreetMap contributors,
 //! ODbL); the north slab, which has no part of its own, is taken at the
-//! tower's nine floors. The grid and the color are by eye from photographs
-//! of the Interdisciplinary Science Building that show Duncan Hall behind
-//! it, for shape and color only. No photograph of the other faces was
+//! tower's nine floors. The grid and the color, and the slab's podium,
+//! columns, dark stone and steps at its east end, are by eye from
+//! photographs of the Interdisciplinary Science Building that show Duncan
+//! Hall behind it, for shape and color only. No photograph of the other faces was
 //! found: the slab's doors and the one on San Salvador Street are where
 //! the university's building access map (2017) marks them, the others
 //! where OpenStreetMap's courtyard (way 762193693) and paths meet the
@@ -39,21 +42,23 @@ pub const DUNCAN_HALL: Landmark = Landmark {
 
 /// The white precast of the fins and floor bands.
 const WHITE: Finish = Finish::Paint(0xE6E6E0, 0.75, 0.0);
-/// The dark glass between them, onto labs and classrooms.
-const GLASS: Finish = Finish::Glass {
-    room: Room::Lab,
-    tint: 0x2E3740,
-    floor: 3.6,
-    ground: GROUND as f32,
-};
-/// The slab's ground floor's clearer glass behind the columns, onto the
-/// lobby, and the doors'.
-const LOBBY: Finish = Finish::Glass {
-    room: Room::Lobby,
-    tint: 0x46545E,
-    floor: 3.6,
-    ground: GROUND as f32,
-};
+/// The dark glass between them, onto labs and classrooms on floors `floor`
+/// m apart, as each block's bands are.
+fn glass(floor: f64) -> Finish {
+    Finish::Glass {
+        room: Room::Lab,
+        tint: 0x2E3740,
+        floor: floor as f32,
+        ground: GROUND as f32,
+    }
+}
+/// The dark stone of the north slab's ground floor behind its columns,
+/// the concrete of the podium it stands on and its steps, and the steps'
+/// black rails.
+const DARK: Finish = Finish::Paint(0x2B2D30, 0.45, 0.1);
+const PAVING: Finish = Finish::Paint(0xC4C1B8, 0.85, 0.0);
+const RAIL: Finish = Finish::Paint(0x1E1F21, 0.5, 0.4);
+/// The doors' glass, onto the lobby.
 const DOORS: Finish = Finish::Glass {
     room: Room::Lobby,
     tint: 0x5A6670,
@@ -65,8 +70,10 @@ const ROOF: Finish = Finish::Deck(0);
 /// The ground floor's top.
 const GROUND: f64 = 4.6;
 
-/// How far the north slab's ground floor stands back behind its columns.
+/// How far the north slab's ground floor stands back behind its columns,
+/// and how high the podium under them stands.
 const RECESS: f64 = 2.5;
+const PODIUM: f64 = 0.75;
 
 fn build(kit: &mut Kit) {
     // The north slab and the tower, nine floors to 34.2 m; the south wing,
@@ -74,10 +81,9 @@ fn build(kit: &mut Kit) {
     block(kit, &NORTH, 8, 34.2);
     block(kit, &TOWER, 8, 34.2);
     block(kit, &SOUTH, 5, 26.4);
-    kit.body.extrude(&LINK, 0.0, 8.4, GLASS, ROOF);
+    kit.body.extrude(&LINK, 0.0, 8.0, glass(8.0 - GROUND), ROOF);
     kit.body.extrude(&LINK, 8.0, 8.4, WHITE, ROOF);
-    let lobby = inset(&NORTH, RECESS);
-    for outline in [&lobby[..], &TOWER, &SOUTH, &LINK] {
+    for outline in [&NORTH, &TOWER, &SOUTH, &LINK] {
         kit.solid(outline);
     }
     north_ground_floor(kit);
@@ -90,7 +96,7 @@ fn build(kit: &mut Kit) {
         let facing = bearing([0.0, 0.0], out.to_array());
         let pairs = pairs(outline);
         for &s in pairs {
-            door(kit, at + along * s, out);
+            door(kit, at + along * s, out, 0.0);
         }
         let hood = (at + out * 1.2).to_array();
         let width = 4.4 + pairs.len() as f64 * 4.0 - 4.0;
@@ -126,17 +132,42 @@ fn pairs(outline: &[[f64; 2]; 4]) -> &'static [f64] {
 }
 
 /// A pair of glass doors 3.2 m wide in a white frame, standing on the wall
-/// at `on` whose way out is `out`.
-fn door(kit: &mut Kit, on: DVec2, out: DVec2) {
+/// at `on` whose way out is `out`, on a floor `floor` m up.
+fn door(kit: &mut Kit, on: DVec2, out: DVec2, floor: f64) {
     let at = on + out * 0.16;
     let facing = bearing([0.0, 0.0], out.to_array());
     kit.fine
-        .doors([at.x, 0.0, at.y], facing, [3.2, 2.65], [WHITE, DOORS]);
+        .doors([at.x, floor, at.y], facing, [3.2, 2.65], [WHITE, DOORS]);
+}
+
+/// Four steps up from the walk to the podium, `width` m wide, centered on
+/// `on` at the podium's edge whose way out is `out`, with a black rail at
+/// each side.
+fn steps(kit: &mut Kit, on: DVec2, out: DVec2, width: f64) {
+    let facing = bearing([0.0, 0.0], out.to_array());
+    let across = out.perp();
+    for k in 0..4 {
+        let middle = on + out * (0.35 * (4 - k) as f64 - 0.175);
+        let step = rect(middle.to_array(), [0.35, width], facing);
+        kit.fine
+            .extrude(&step, 0.0, 0.15 * (k + 1) as f64, PAVING, PAVING);
+    }
+    for side in [-0.5, 0.5] {
+        let at = |reach: f64, y: f64| {
+            let q = on + across * (width * side - side * 0.5) + out * reach;
+            [q.x, y, q.y]
+        };
+        let (low, high) = (at(1.25, 0.15 + 0.9), at(0.05, PODIUM + 0.9));
+        kit.fine.bar(low, high, 0.05, RAIL);
+        kit.fine.bar(at(1.25, 0.15), low, 0.05, RAIL);
+        kit.fine.bar(at(0.05, PODIUM), high, 0.05, RAIL);
+    }
 }
 
 /// The north slab's ground floor: glass set back behind square white
 /// columns, with doors toward the paseo and toward the science building.
 fn north_ground_floor(kit: &mut Kit) {
+    kit.body.extrude(&NORTH, 0.0, PODIUM, PAVING, PAVING);
     let middle = NORTH.iter().map(|&p| DVec2::from(p)).sum::<DVec2>() / 4.0;
     let mut posts = Vec::new();
     for k in 0..4 {
@@ -149,11 +180,20 @@ fn north_ground_floor(kit: &mut Kit) {
                 .extrude(&rect(q, [0.8, 0.8], facing), 0.0, GROUND, WHITE, WHITE);
             posts.push(q);
         }
-        // Doors in the middle of the long faces.
+        // Doors in the middle of the long faces, up steps.
         if a.distance(c) > 50.0 {
-            door(kit, (a + c) / 2.0 - out * RECESS, out);
+            door(kit, (a + c) / 2.0 - out * RECESS, out, PODIUM);
+            steps(kit, (a + c) / 2.0, out, 5.0);
         }
     }
+    // The broad steps at the east end of the face toward the paseo.
+    let (a, c) = (DVec2::from(NORTH[0]), DVec2::from(NORTH[1]));
+    steps(
+        kit,
+        c + (a - c).normalize() * 9.0,
+        outward(a, c, middle),
+        9.0,
+    );
     kit.posts(&posts, 0.45);
 }
 
@@ -173,14 +213,14 @@ fn outward(a: DVec2, c: DVec2, middle: DVec2) -> DVec2 {
 /// white fins every 1.5 m round it. The north slab's ground floor stands
 /// back behind columns; the others' fins come down to the ground.
 fn block(kit: &mut Kit, outline: &[[f64; 2]; 4], floors: u32, top: f64) {
+    let floor = (top - 1.0 - GROUND) / f64::from(floors);
     let b = &mut kit.body;
     if outline == &NORTH {
-        b.extrude(&inset(outline, RECESS), 0.0, GROUND, LOBBY, ROOF);
-        b.extrude(outline, GROUND, top, GLASS, ROOF);
+        b.extrude(&inset(outline, RECESS), 0.0, GROUND, DARK, ROOF);
+        b.extrude(outline, GROUND, top, glass(floor), ROOF);
     } else {
-        b.extrude(outline, 0.0, top, GLASS, ROOF);
+        b.extrude(outline, 0.0, top, glass(floor), ROOF);
     }
-    let floor = (top - 1.0 - GROUND) / f64::from(floors);
     let ring = inset(outline, -0.3);
     for k in 0..=floors {
         let y = GROUND + floor * f64::from(k);
