@@ -57,7 +57,7 @@ CELL = 0.5
 
 # Kinds the returns cannot tell apart, settled by photographs on Wikimedia
 # Commons: within a polygon in world meters, trees of these kinds with a
-# crown at least this wide are of that kind.
+# crown at least this wide are of that kind, or no tree at all.
 KNOWN = [
     # Two rows of Mexican fan palms along Campus Village's north-west face
     # ("Avenue of Green (2535821980).jpg").
@@ -80,6 +80,10 @@ KNOWN = [
     ([(750, -109), (775, -109), (775, -95), (750, -95)], ("Broadleaf",), 2.5, "Pepper"),
     ([(480, 101), (493, 101), (493, 113), (480, 113)], ("Broadleaf",), 6.0, "Pepper"),
     ([(992.2, -61.3), (1079.3, -99.3), (1074.5, -110.3), (987.4, -72.3)], ("Broadleaf",), 2.5, "Pepper"),
+    # The Italian cypress against Tower Hall's south wall stands clear, with
+    # no broad crown before it ("Tower Hall and MDA.jpeg"): the second top
+    # the returns give it is no tree.
+    ([(607.5, -3.2), (610, -3.2), (610, -1.2), (607.5, -1.2)], ("Broadleaf",), 0.0, None),
 ]
 # The bed of white roses along Tower Hall's front to the lawn, from the
 # tower to the auditorium's door ("USA-San Jose State University-Tower
@@ -508,6 +512,8 @@ def main():
         for poly, kinds, wide, known in KNOWN:
             if k in kinds and crown >= wide and osm.inside(at, poly):
                 k = known
+        if k is None:
+            continue
         # The returns miss the thin tips of a palm's fronds.
         if k == "DatePalm":
             crown = max(crown * 1.25, 7.0)
