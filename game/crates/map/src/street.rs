@@ -15,6 +15,8 @@ use std::collections::HashMap;
 
 /// Height of the pavement above the road's base.
 pub const LIFT: f64 = 0.04;
+/// How deep a bridge's deck reaches below its road.
+pub const DECK: f64 = 1.2;
 /// Height of a curb above the road beside it.
 pub const CURB: f64 = 0.15;
 /// Height of a walk above the road's base.

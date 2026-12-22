@@ -111,6 +111,16 @@ pub fn bridge(tags: &Tags) -> bool {
     tags.get("bridge").is_some_and(|b| b != "no")
 }
 
+/// 0 for a road on the ground, and for bridges one more for each bridge below.
+pub fn level(tags: &Tags) -> i32 {
+    let layer = tags.get("layer").and_then(|l| l.parse().ok()).unwrap_or(1);
+    if bridge(tags) {
+        i32::max(layer, 1)
+    } else {
+        0
+    }
+}
+
 /// Higher for bigger roads.
 pub fn rank(class: RoadClass) -> u8 {
     match class {
@@ -127,7 +137,7 @@ pub fn rank(class: RoadClass) -> u8 {
 /// that set its lanes, speed and grading. Turn marks count only at the ends,
 /// which keep their own ways, and a new name alone makes no junction.
 pub fn same_road(a: &Tags, b: &Tags) -> bool {
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 9] = [
         "highway",
         "oneway",
         "lanes",
@@ -136,6 +146,7 @@ pub fn same_road(a: &Tags, b: &Tags) -> bool {
         "lanes:both_ways",
         "maxspeed",
         "bridge",
+        "layer",
     ];
     KEYS.iter().all(|k| a.get(*k) == b.get(*k))
 }

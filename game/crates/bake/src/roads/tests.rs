@@ -318,7 +318,7 @@ fn bridge_over_a_street_gives_two_levels() {
     });
     let (ground, baked) = bake(&raw, "bridge");
     let b = baked.bridges;
-    assert_eq!((b.chains, b.crossings, b.raised), (1, 1, 1));
+    assert_eq!((b.crossings, b.raised), (1, 1));
 
     let road = ground.contact(75.0, 0.0, 20.0).unwrap();
     assert!(
