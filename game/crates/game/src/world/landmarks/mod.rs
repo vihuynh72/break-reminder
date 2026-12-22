@@ -119,6 +119,8 @@ mod east_buildings;
 mod engineering;
 mod event_center;
 mod faculty_offices;
+mod family_justice_center;
+mod first_church;
 mod first_unitarian;
 mod gillis_hall;
 mod hotel_de_anza;
@@ -270,6 +272,10 @@ const LANDMARKS: &[Landmark] = &[
     trinity_cathedral::TRINITY,
     first_unitarian::UNITARIAN,
     scottish_rite::SCOTTISH_RITE,
+    family_justice_center::FAMILY_JUSTICE_CENTER,
+    first_church::FIRST_CHURCH,
+    st_james_square::POST_OFFICE,
+    st_james_square::EAGLES_HALL,
 ];
 
 pub struct Landmark {
