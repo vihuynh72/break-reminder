@@ -43,7 +43,8 @@ for quality in "${@:-medium}"; do
     dir=$out/$name
     rm -rf "$dir"
     mkdir -p "$dir"
-    printf '{"version":1,"car":"coupe90","pos":[%s,%s,%s],"yaw":%s,"gear":0,"odometer_m":0.0}' \
+    # A car that has been driven is not asked where to start.
+    printf '{"version":1,"car":"coupe90","pos":[%s,%s,%s],"yaw":%s,"gear":0,"odometer_m":1.0}' \
       "$x" "$y" "$z" "$yaw" > "$dir/save.json"
     # Standard input stays open until the break ends, as the app keeps it.
     PITSTOP_KEYS=$keys PITSTOP_SAVE=$dir/save.json timeout 600 "$game" --strict --car coupe90 \

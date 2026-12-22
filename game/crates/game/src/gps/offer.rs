@@ -46,6 +46,11 @@ impl Offer {
     pub fn accept(&mut self) {
         self.accepted = true;
     }
+
+    /// Makes the offer again, from where the car is next.
+    pub fn renew(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[derive(Component)]
