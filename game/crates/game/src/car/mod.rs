@@ -44,6 +44,9 @@ use std::sync::atomic::Ordering::Relaxed;
 /// ground, as when thrown by a curb.
 const LOST: f64 = 0.5;
 const AIRBORNE: f64 = 3.0;
+/// With its center this far under the ground, m, it is put back on the road
+/// at once: only its wheels hold it up, and not from a long fall.
+const DEEP: f64 = 1.0;
 /// Walls and posts this close to the car's middle are checked each step, m.
 const REACH: f64 = 6.0;
 /// Half the height of the car's box, m.
@@ -329,14 +332,7 @@ impl Player {
                 && spot::straight_ahead(world, &self.spec, spot);
             fits.then(|| spot::stand(world, &self.spec, spot, true))?
         };
-        let straight = |p: &&Place| {
-            let pos = world.settle(p.spot.pos);
-            spot::straight_ahead(world, &self.spec, Spot { pos, ..p.spot })
-        };
-        let in_lane = |places: &[Place]| {
-            let places = places.iter().filter(straight);
-            spot::pick(world, graph, &self.spec, &[], places)
-        };
+        let in_lane = |places: &[Place]| spot::pick(world, graph, &self.spec, &[], places, true);
         let (mut own, others): (Vec<Place>, Vec<Place>) = places.into_iter().partition(|p| p.own);
         let away = |place: &Place| spot::flat(place.spot.pos).distance(want.at);
         own.sort_by(|a, b| away(a).total_cmp(&away(b)));
@@ -356,7 +352,7 @@ impl Player {
     /// One fixed step: drives, pushes the car out of walls and posts, and sets
     /// it back on its wheels once none has touched ground for `LOST` seconds,
     /// or `AIRBORNE` seconds upright over ground: where it is in the open,
-    /// else it is `stray`.
+    /// else it is `stray`, as it is once `DEEP` under the ground.
     /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
@@ -383,13 +379,18 @@ impl Player {
         let upright = (self.now.rot * DVec3::Y).y > 0.5;
         let over = world.ground.contact(p.x, p.z, p.y);
         let landing = upright && over.is_some_and(|c| c.height < p.y + 0.5);
-        if self.lost >= if landing { AIRBORNE } else { LOST } {
+        let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
+        let on_top = world.settle(cg.with_y(p.y));
+        if over.is_some_and(|c| cg.y < c.height - DEEP) {
+            // Up on the ground meanwhile, not falling on through it.
+            self.place(on_top, self.yaw());
+            self.stray = true;
+        } else if self.lost >= if landing { AIRBORNE } else { LOST } {
             // On its side, its roof or sunk into the ground in the open it
             // is set back on its wheels where it lies, under its center of
             // mass; off the map or against a wall, back on the road.
             if over.is_some() && !walled_in(world, p) {
-                let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
-                self.place(world.settle(cg.with_y(p.y)), self.yaw());
+                self.place(on_top, self.yaw());
             } else {
                 self.stray = true;
             }
@@ -875,6 +876,32 @@ mod tests {
         assert!(air > 0.6, "in the air {air} s");
         assert!(end.speed > 8.0, "{} m/s", end.speed);
         assert!((end.pos.z - from.z).abs() < 0.3, "at {}", end.pos);
+    }
+
+    #[test]
+    fn a_car_falling_too_hard_for_its_springs_does_not_sink_into_the_ground() {
+        // Off a deck 9 m up, leaning more and more.
+        let (graph, lanes, world) = city(Vec::new(), &[]);
+        let mut through = 0;
+        for lean in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let mut player = Player::new(DVec3::new(-150.0, 9.0, -179.0), 0.0);
+            player.arrived = true;
+            player.car.set_rotation(DQuat::from_rotation_z(lean));
+            let mut lowest = f64::INFINITY;
+            for _ in 0..180 {
+                player.step(DT, Controls::default(), &world, &lanes, &graph);
+                let up = player.now.rot * DVec3::Y * player.spec.cg_height;
+                lowest = lowest.min(player.now.pos.y + up.y);
+            }
+            println!(
+                "leaning {lean}: down to {lowest:.2} m, stray {}",
+                player.stray
+            );
+            assert!(lowest > -DEEP - 0.3, "leaning {lean}: {lowest:.1} m");
+            assert!(player.now.pos.y > -0.1, "leaning {lean}: left there");
+            through += usize::from(player.stray);
+        }
+        assert!(through > 0, "the springs held every fall");
     }
 
     #[test]

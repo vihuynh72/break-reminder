@@ -306,18 +306,39 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
     found.into_iter().map(|(_, place)| place).collect()
 }
 
-/// The first of `places` where the car can stand and drive on, and the car
-/// standing there on its wheels.
+/// The car standing at the best of `places`: on its own street before any
+/// other, and there where the road is clear straight ahead before where it
+/// bends.
+pub fn best(
+    world: &WorldGround,
+    graph: &RoadGraph,
+    spec: &CarSpec,
+    cars: &[Vehicle],
+    places: &[Place],
+) -> Option<Car> {
+    [(true, true), (true, false), (false, true), (false, false)]
+        .into_iter()
+        .find_map(|(own, straight)| {
+            let places = places.iter().filter(|p| p.own == own);
+            pick(world, graph, spec, cars, places, straight)
+        })
+}
+
+/// The first of `places` where the car can stand and drive on, with the road
+/// clear `straight` ahead too where asked, and the car standing there on its
+/// wheels.
 pub fn pick<'a>(
     world: &WorldGround,
     graph: &RoadGraph,
     spec: &CarSpec,
     cars: &[Vehicle],
     places: impl IntoIterator<Item = &'a Place>,
+    straight: bool,
 ) -> Option<Car> {
     places
         .into_iter()
         .filter_map(|p| open(world, graph, spec, cars, p))
+        .filter(|spot| !straight || straight_ahead(world, spec, *spot))
         .take(TRIES)
         .find_map(|spot| stand(world, spec, spot, true))
 }
@@ -613,7 +634,7 @@ mod tests {
             };
             let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
             let spec = pitstop_vehicle::coupe90();
-            let car = pick(&city.world, &city.graph, &spec, &[], &places).unwrap();
+            let car = best(&city.world, &city.graph, &spec, &[], &places).unwrap();
             let t = car.telemetry();
             let fwd = t.rot * DVec3::NEG_Z;
             assert!(
@@ -632,6 +653,55 @@ mod tests {
             // Aslant, or spun right round on a one-way road: its way.
             assert!(put(&[-108.0], east + 1.4, freeway, false) > -108.0);
             assert!(put(&[-108.0], -east, freeway, true) > -108.0);
+        }
+    }
+
+    #[test]
+    fn a_road_clear_straight_ahead_comes_before_one_that_bends() {
+        // The eastbound lane at z = -178.35 swings round something in it.
+        let mut city = city(&ALL, vec![block(-100.0)]);
+        let graph = std::sync::Arc::make_mut(&mut city.graph);
+        let lane = graph.lanes.iter_mut().find(|l| {
+            let (a, b) = (l.path[0], l.path[l.path.len() - 1]);
+            (a.z + 178.35).abs() < 0.1 && a.x < -118.0 && b.x > -80.0
+        });
+        let lane = lane.unwrap();
+        let (a, b) = (lane.path[0], lane.path[lane.path.len() - 1]);
+        let round = [(-112.0, 0.0), (-104.0, -3.3), (-92.0, -3.3), (-84.0, 0.0)];
+        lane.path = [a]
+            .into_iter()
+            .chain(round.map(|(x, aside)| DVec3::new(x, a.y, a.z + aside)))
+            .chain([b])
+            .collect();
+        lane.length = lane
+            .path
+            .windows(2)
+            .map(|w| w[0].distance(w[1]))
+            .sum::<f64>() as f32;
+        let spec = pitstop_vehicle::coupe90();
+        let east = -std::f64::consts::FRAC_PI_2;
+        for from in [Some((0.0, east)), None] {
+            let want = Want {
+                at: DVec2::new(-122.0, -178.35),
+                from,
+                ..Default::default()
+            };
+            let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
+            let put = |places: &[Place]| {
+                let car = best(&city.world, &city.graph, &spec, &[], places)?;
+                let (pos, rot) = (car.telemetry().pos, car.telemetry().rot);
+                let fwd = rot * DVec3::NEG_Z;
+                let yaw = route::yaw_of(fwd);
+                Some(straight_ahead(&city.world, &spec, Spot { pos, yaw }))
+            };
+            assert_eq!(put(&places), Some(true));
+            // With none such, one the road bends away from.
+            let bends = |p: &&Place| {
+                let (x, z) = (p.spot.pos.x, p.spot.pos.z);
+                (z + 178.35).abs() < 0.1 && (-130.0..-114.0).contains(&x)
+            };
+            let before: Vec<Place> = places.iter().filter(bends).copied().collect();
+            assert_eq!(put(&before), Some(false));
         }
     }
 

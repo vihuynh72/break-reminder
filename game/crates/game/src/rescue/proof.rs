@@ -154,6 +154,21 @@ impl Map {
         (through || on_post).then(|| "through something".into())
     }
 
+    /// How far a car at rest at `pos` gets in 4 s of the throttle held, with
+    /// no steering, m.
+    fn held(&self, pos: DVec3, yaw: f64) -> f64 {
+        let mut car = Player::new(pos, yaw);
+        (car.arrived, car.assists.auto_shift) = (true, true);
+        let go = Controls {
+            throttle: 1.0,
+            ..default()
+        };
+        for _ in 0..240 {
+            car.step(DT, go, &self.world, &self.lanes, &self.graph);
+        }
+        car.now.pos.distance(pos)
+    }
+
     fn fault(&self, player: &mut Player) -> Option<String> {
         self.wrong(player)
             .or_else(|| self.creeps(player))
@@ -206,13 +221,19 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
         (format!("{at:.0}"), at)
     });
     let sights = landmarks::sights().map(|(name, at)| (name.to_string(), at));
-    let asked: Vec<(String, DVec2)> = scatter.chain(sights).collect();
+    // An exit whose bend has the end of a barrier straight ahead.
+    let exit = [("an exit".to_string(), DVec2::new(-916.7, -663.6))];
+    let asked: Vec<(String, DVec2)> = scatter.chain(sights).chain(exit).collect();
     let mut bad = each(asked.len(), |i| {
         let (name, at) = &asked[i];
         let mut player = Player::new(DVec3::ZERO, 0.0);
         map.carry(&mut player, |r| r.move_to(*at));
-        let end = player.now.pos;
-        let fault = map.fault(&mut player);
+        let (end, yaw) = (player.now.pos, player.yaw());
+        let here = Spot { pos: end, yaw };
+        let clear =
+            spot::straight_ahead(&map.world, &player.spec, here) && map.held(end, yaw) > FIRST;
+        let bends = (!clear).then(|| "not clear straight ahead".into());
+        let fault = bends.or_else(|| map.fault(&mut player));
         fault.map(|f| format!("{name}: at {end:.1}: {f}"))
     });
     // A break begun with a save from there, on the road or not, facing any
@@ -226,17 +247,8 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
         let end = player.now.pos;
         let kept = flat(end).distance(*at) < 6.0;
         if flat(end).distance(*at) > 0.5 {
-            // A place the game chose: the throttle held, no steering.
-            let mut first = Player::new(end, player.yaw());
-            (first.arrived, first.assists.auto_shift) = (true, true);
-            let go = Controls {
-                throttle: 1.0,
-                ..default()
-            };
-            for _ in 0..240 {
-                first.step(DT, go, &map.world, &map.lanes, &map.graph);
-            }
-            let gone = first.now.pos.distance(end);
+            // A place the game chose.
+            let gone = map.held(end, player.yaw());
             if gone < FIRST {
                 blocked.fetch_add(1, Ordering::Relaxed);
                 return Some(format!(
