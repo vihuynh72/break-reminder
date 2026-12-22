@@ -80,11 +80,10 @@ impl TileGround {
         let (walls, more) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(more);
-        let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
-            barriers(graph, (tile.tx, tile.tz))
-                .into_iter()
-                .map(|e| e.wall()),
-        );
+        let walls = outlines
+            .iter()
+            .flat_map(|f| walled(tile, f))
+            .chain(barriers(graph, (tile.tx, tile.tz)));
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
         let posts = props::posts(tile).into_iter().chain(columns).chain(posts);
         TileGround {
@@ -401,12 +400,11 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
 
 /// All that the car meets along the roads of tile `tile`: the walls of its
 /// bridges and the guard rails before them.
-fn barriers(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
-    let rails = rail::rails(graph, tile).into_iter();
+fn barriers(graph: &RoadGraph, tile: TileId) -> Vec<Wall> {
     let edges = deck_edges(graph, tile).into_iter();
-    edges
-        .chain(rails.filter(|r| !r.end).map(|r| r.edge))
-        .collect()
+    let rails = rail::rails(graph, tile).into_iter();
+    let rails = rails.filter(|r| !r.end).map(|r| r.edge);
+    edges.chain(rails).map(|e| e.wall()).collect()
 }
 
 #[cfg(test)]
@@ -525,11 +523,10 @@ mod tests {
         let (walls, posts) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(posts);
-        let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
-            barriers(world.ground.graph(), (tile.tx, tile.tz))
-                .into_iter()
-                .map(|e| e.wall()),
-        );
+        let walls = outlines
+            .iter()
+            .flat_map(|f| walled(tile, f))
+            .chain(barriers(world.ground.graph(), (tile.tx, tile.tz)));
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
         let posts = props::posts(tile).into_iter().chain(columns);
         let Solids { walls, posts, .. } = Solids::new(walls.collect(), posts.collect());
@@ -755,9 +752,9 @@ mod tests {
         wall.cars.iter().filter(gets_behind).count()
     }
 
-    #[test]
-    fn a_car_leaving_the_road_does_not_get_behind_a_bridges_wall() {
-        let graph = Arc::new(rail::tests::bridges(8.0));
+    /// Level ground around the middle of the map, with `graph`'s roads.
+    fn level(graph: RoadGraph) -> City {
+        let graph = Arc::new(graph);
         let mut world = WorldGround::new(graph.clone());
         for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
             let tile = Tile {
@@ -777,8 +774,13 @@ mod tests {
             let part = world.ground.tile_part(&tile);
             world.file(TileGround::build(part, &graph, &tile, Vec::new()));
         }
-        let city = (graph.clone(), LaneIndex::new(&graph), world);
-        let walls = rail::tests::walls(&graph);
+        (graph.clone(), LaneIndex::new(&graph), world)
+    }
+
+    #[test]
+    fn a_car_leaving_the_road_does_not_get_behind_a_bridges_wall() {
+        let city = level(rail::tests::bridges(8.0));
+        let walls = rail::tests::walls(&city.0);
         assert_eq!(walls.len(), 4);
         for wall in &walls {
             assert_eq!(behind(&city, wall), 0, "of 20 at {}", wall.at);
