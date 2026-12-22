@@ -254,14 +254,23 @@ pub(crate) fn body(v: &Vehicle) -> [DVec2; 4] {
     )
 }
 
-/// The ids of the first two cars whose boxes overlap, if any.
-pub(crate) fn overlapping(cars: &[Vehicle]) -> Option<(u32, u32)> {
-    for (i, a) in cars.iter().enumerate() {
-        for b in &cars[i + 1..] {
-            if a.pos.distance_squared(b.pos) < 36.0 && boxes_overlap(body(a), body(b)) {
-                return Some((a.id, b.id));
-            }
-        }
+/// The pairs of cars whose boxes overlap, on the same level.
+pub(crate) fn touching(cars: &[Vehicle]) -> Vec<(u32, u32)> {
+    let mut order: Vec<&Vehicle> = cars.iter().collect();
+    order.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x));
+    let mut found = Vec::new();
+    for (i, a) in order.iter().enumerate() {
+        let near = order[i + 1..]
+            .iter()
+            .take_while(|b| b.pos.x - a.pos.x < 17.0);
+        let hit =
+            |b: &&&Vehicle| (a.pos.y - b.pos.y).abs() < 3.0 && boxes_overlap(body(a), body(b));
+        found.extend(near.filter(hit).map(|b| (a.id, b.id)));
     }
-    None
+    found
+}
+
+/// The first of them.
+pub(crate) fn overlapping(cars: &[Vehicle]) -> Option<(u32, u32)> {
+    touching(cars).first().copied()
 }
