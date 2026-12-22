@@ -4,8 +4,8 @@
 //! `PITSTOP_ROADS=<osm/roads.bin> cargo test --release -p pitstop-traffic downtown -- --ignored --nocapture`
 
 use super::*;
-use crate::net::yaw_of;
-use crate::signals::Way;
+use crate::net::{flat, yaw_of};
+use crate::signals::{pt_seg, Way};
 use crate::vehicle::{Cause, Edge};
 use pitstop_map::pack::{write_manifest, Manifest, Pack, PACK_VERSION};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -235,4 +235,88 @@ fn downtown_ten_minutes() {
 #[ignore]
 fn downtown_afternoon() {
     downtown_at(14.0);
+}
+
+/// Ramps that end at one light, for ten minutes of evening traffic each, seen
+/// by a player parked beside them: how long cars stand on them, and for whom.
+#[test]
+#[ignore]
+fn ramps_at_one_light() {
+    let Some(g) = downtown() else { return };
+    let mut slow = 0;
+    for (ways, x, z) in [
+        ([8_924_062, 393_896_052], 1130.0, 879.0),
+        ([393_896_051, 26_378_951], 1206.0, 938.0),
+    ] {
+        // Off the lanes and off the ways through the junctions between them.
+        let clear = |p: DVec2| {
+            let lanes = g.lanes.iter().map(|l| &l.path);
+            let mut paths = lanes.chain(g.connections.iter().map(|c| &c.path));
+            paths.all(|path| {
+                let mut parts = path.windows(2);
+                parts.all(|w| pt_seg(p, flat(w[0]), flat(w[1])) > 8.0)
+            })
+        };
+        let around = (1..40).flat_map(|r| (0..16).map(move |k| (f64::from(r), f64::from(k))));
+        let spot = around
+            .map(|(r, k)| DVec2::new(x, z) + DVec2::from_angle(k * 0.3927) * r * 5.0)
+            .find(|&p| clear(p))
+            .unwrap();
+        let mut player = player_at(spot.x, spot.y);
+        player.pos.y = 30.0;
+        let (mut waits, mut most) = (Vec::new(), 0);
+        let mut why: BTreeMap<String, u32> = BTreeMap::new();
+        for seed in 1..=3 {
+            let cfg = TrafficConfig {
+                // As the game sets it.
+                radius_m: 400.0,
+                max_vehicles: 250,
+                seed,
+                ..config(TrafficLevel::Real)
+            };
+            let mut sim = TrafficSim::new(g.clone(), cfg);
+            let mut stood: HashMap<u32, f64> = HashMap::new();
+            for k in 0..600 * 60 {
+                let t = f64::from(k) * DT;
+                sim.step(DT, t, 17.0, &player);
+                if k % 15 != 0 {
+                    continue;
+                }
+                let cars = sim.vehicles();
+                let mut stopped = 0;
+                for (i, v) in cars.iter().enumerate() {
+                    let Edge::Lane(l) = v.d.edge else { continue };
+                    let way = g.segments[g.lanes[l as usize].segment as usize].way_id;
+                    if !ways.contains(&way) {
+                        continue;
+                    }
+                    let waited = stood.entry(v.id).or_default();
+                    if v.speed < 0.3 {
+                        *waited += 0.25;
+                        stopped += 1;
+                        let (spot, what) = root(&sim, i, t);
+                        *why.entry(format!("{what} at {spot}")).or_default() += 1;
+                    }
+                }
+                most = most.max(stopped);
+            }
+            waits.extend(stood.into_values());
+        }
+        waits.sort_by(f64::total_cmp);
+        let at = |q: f64| waits[((waits.len() - 1) as f64 * q) as usize];
+        println!(
+            "ways {ways:?}: {} cars, at most {most} stopped at once, waits {:.0} s in the middle, {:.0} s for one in ten, {:.0} s at worst",
+            waits.len(), at(0.5), at(0.9), at(1.0),
+        );
+        let mut why: Vec<_> = why.into_iter().collect();
+        why.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (what, n) in why.iter().take(6) {
+            println!("    {:.1} car-minutes for {what}", f64::from(*n) / 240.0);
+        }
+        slow += usize::from(at(0.9) > 160.0);
+    }
+    assert_eq!(
+        slow, 0,
+        "ramps where one in ten waits two turns of the light"
+    );
 }
