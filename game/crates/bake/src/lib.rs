@@ -179,7 +179,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         return Err(format!("road heights: {}", breaches.join("; ")));
     }
     let shared = Arc::new(graph.clone());
-    let roads = MapGround::new(shared.clone());
+    let roads = MapGround::for_land(shared.clone());
     // Survey points the lanes could not fit around move behind the curb.
     let roadway = roads::Roadway::new(&graph);
     let trees = raw.trees.iter().map(|t| t.pos);

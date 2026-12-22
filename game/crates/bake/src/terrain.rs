@@ -1,7 +1,7 @@
 //! Terrain tiles resampled from the USGS elevation grid.
 
 use glam::DVec2;
-use pitstop_map::ground::{MapGround, REACH, VERGE};
+use pitstop_map::ground::MapGround;
 use pitstop_map::tile::{HeightGrid, TILE_SIZE};
 
 use crate::sources::Dem;
@@ -28,11 +28,6 @@ pub fn height(dem: &Dem, p: DVec2) -> f64 {
     north + (south - north) * v
 }
 
-/// Meters past a road edge where the terrain still takes the road's height,
-/// and the meters after that over which it blends back to the elevation.
-const SHOULDER: f64 = 1.0;
-const BLEND: f64 = 8.0;
-
 /// The terrain of tile `(tx, tz)`, sampled at whole multiples of `CELL` in
 /// world meters and fitted to the roads at ground level, so it neither pokes
 /// through a road nor leaves one floating.
@@ -43,7 +38,8 @@ pub fn tile_terrain(dem: &Dem, tx: i32, tz: i32, roads: &MapGround) -> HeightGri
     let corner = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE - CELL;
     let at = |k: usize| corner + DVec2::new((k % side) as f64, (k / side) as f64) * CELL;
     let laid: Vec<(f64, f64)> = (0..side * side)
-        .map(|k| lay(at(k), height(dem, at(k)), roads))
+        .map(at)
+        .map(|p| roads.land(p.x, p.y, height(dem, p)))
         .collect();
     let mut lower = vec![0.0_f64; side * side];
     for k in (0..side * (side - 1)).filter(|k| k % side < side - 1) {
@@ -63,36 +59,27 @@ pub fn tile_terrain(dem: &Dem, tx: i32, tz: i32, roads: &MapGround) -> HeightGri
     }
 }
 
-/// The height of the land at `p`, `ground` before the roads, and how far it
-/// lies past the edge of one. The ground under bridges keeps its own height,
-/// as far as it stays under them.
-fn lay(p: DVec2, ground: f64, roads: &MapGround) -> (f64, f64) {
-    let (mut h, mut past) = (ground, f64::INFINITY);
-    if let Some((road, outside)) = roads.verge_near(p.x, p.y, ground, REACH) {
-        let t = ((outside - SHOULDER) / BLEND).clamp(0.0, 1.0);
-        (h, past) = (road + (ground - road) * t, outside);
-    }
-    let top = roads.ceiling(p.x, p.y, h, SHOULDER + VERGE);
-    (top.map_or(h, |top| h.min(top)), past)
-}
-
 /// How far the land in the cell at `corner`, straight between the heights of
 /// its corners, comes up over a road that dips or bends there.
-fn over(corner: DVec2, [nw, ne, sw, se]: [f64; 4], roads: &MapGround) -> f64 {
-    let steps = CELL as usize;
+fn over(corner: DVec2, corners: [f64; 4], roads: &MapGround) -> f64 {
+    let steps = 2 * CELL as usize;
     let inside = (1..steps * steps).filter_map(|k| {
-        let (u, v) = ((k % steps) as f64 / CELL, (k / steps) as f64 / CELL);
-        // As drawn, in two halves, and as one curved piece.
-        let split = nw
-            + if v > u {
-                (sw - nw) * v + (se - sw) * u
-            } else {
-                (ne - nw) * u + (se - ne) * v
-            };
-        let curved = (nw * (1.0 - u) + ne * u) * (1.0 - v) + (sw * (1.0 - u) + se * u) * v;
-        let (h, p) = (split.max(curved), corner + DVec2::new(u, v) * CELL);
+        let part = DVec2::new((k % steps) as f64, (k / steps) as f64) / steps as f64;
+        let (h, p) = (top(corners, part), corner + part * CELL);
         let road = roads.road_near(p.x, p.y, h, f64::MIN_POSITIVE)?.0;
         Some(h - road)
     });
     inside.fold(0.0, f64::max)
+}
+
+/// The land at `(u, v)`, 0 to 1 across a cell with these corners: the higher
+/// of what is drawn, in two halves, and what is felt, one curved piece.
+fn top([nw, ne, sw, se]: [f64; 4], DVec2 { x: u, y: v }: DVec2) -> f64 {
+    let split = if v > u {
+        (sw - nw) * v + (se - sw) * u
+    } else {
+        (ne - nw) * u + (se - ne) * v
+    };
+    let curved = (nw * (1.0 - u) + ne * u) * (1.0 - v) + (sw * (1.0 - u) + se * u) * v;
+    (nw + split).max(curved)
 }
