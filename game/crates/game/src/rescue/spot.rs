@@ -1,26 +1,31 @@
 //! Finds a place on the road for the car: which stretches of lane suit,
-//! nearest first, and whether the car can stand on one and drive on.
+//! best first, and whether the car can stand on one and drive on.
 
 use crate::ground::WorldGround;
 use crate::route;
 use crate::session::Spot;
 use bevy::math::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Ground, Surface};
-use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, Turn};
+use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, SegId, Turn};
 use pitstop_map::index::LaneIndex;
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls};
+use std::collections::HashMap;
 
 /// Places are looked at this far apart along a lane, and this far from its
 /// ends, where the junctions are, m.
 const EVERY: f64 = 8.0;
 const FROM_END: f64 = 12.0;
-/// A place is as good as one this much further away when it is, m: a
-/// freeway's main lane, or a street where a freeway is wanted; a ramp, a
-/// lane that leads nowhere else, steeper than `STEEP`, a drive or an alley,
-/// on another level than the car, facing back the way it came, not in the
-/// right-hand lane, or where it was put last and has not left; and for each
-/// unit of slope.
+/// A car put back on the road stays on its own street or carriageway, facing
+/// the way it goes, wherever that is clear up to this far ahead or else
+/// behind, m.
+const KEEP: f64 = 150.0;
+/// Otherwise a place is as good as one this much further away when it is,
+/// m: a freeway's main lane, or a street where a freeway is wanted; a ramp,
+/// a lane that leads nowhere else, steeper than `STEEP`, a drive or an
+/// alley, on another level than the car, facing back the way it came, not
+/// in the right-hand lane, or where it was put last and has not left; and
+/// for each unit of slope.
 const FREEWAY: f64 = 1_000.0;
 const OFF_FREEWAY: f64 = 60.0;
 const RAMP: f64 = 2_000.0;
@@ -28,7 +33,7 @@ const DEAD_END: f64 = 500.0;
 const HILL: f64 = 500.0;
 const SERVICE: f64 = 40.0;
 const OTHER_LEVEL: f64 = 60.0;
-const BACK: f64 = 15.0;
+const BACK: f64 = 300.0;
 const OUTSIDE_RIGHT: f64 = 10.0;
 const AGAIN: f64 = 200.0;
 const SLOPE: f64 = 1_000.0;
@@ -90,31 +95,120 @@ pub fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
 }
 
+/// The drive lanes within `ON` meters of `at`, on the level of `height` where
+/// one is given: how far away each is, and how far along it that is.
+fn near(
+    graph: &RoadGraph,
+    at: DVec2,
+    height: Option<f64>,
+) -> impl Iterator<Item = (f64, LaneId, f64)> + '_ {
+    let lanes = graph.lanes.iter().enumerate();
+    let lanes = lanes.filter(|(_, l)| l.kind == LaneKind::Drive);
+    lanes.filter_map(move |(id, lane)| {
+        let (mut best, mut start) = ((ON, None), 0.0);
+        for w in lane.path.windows(2) {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            let length = a.distance(b);
+            let t = ((at - a).dot(b - a) / (length * length).max(1e-9)).clamp(0.0, 1.0);
+            let away = at.distance(a.lerp(b, t));
+            if away < best.0 && height.is_none_or(|y| (w[0].y - y).abs() < LEVEL) {
+                best = (away, Some(start + t * length));
+            }
+            start += length;
+        }
+        best.1.map(|along| (best.0, id as LaneId, along))
+    })
+}
+
 /// Whether the drive lane nearest `at`, within `ON` meters, is a freeway's:
 /// of those on the level of `height` where one is given.
 pub fn on_freeway(graph: &RoadGraph, at: DVec2, height: Option<f64>) -> bool {
-    let near = graph.lanes.iter().filter(|l| l.kind == LaneKind::Drive);
-    let near = near.filter_map(|l| {
-        let level = |p: &DVec3| height.is_none_or(|y| (p.y - y).abs() < LEVEL);
-        let pieces = l.path.windows(2).filter(|w| level(&w[0]));
-        let d = pieces.map(|w| to_piece(at, flat(w[0]), flat(w[1])));
-        let d = d.fold(f64::INFINITY, f64::min);
-        (d < ON).then_some((d, graph.segments[l.segment as usize].class))
-    });
-    near.min_by(|a, b| a.0.total_cmp(&b.0))
-        .is_some_and(|(_, class)| class == RoadClass::Motorway)
+    near(graph, at, height)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .is_some_and(|(_, lane, _)| class(graph, lane) == RoadClass::Motorway)
 }
 
-fn to_piece(p: DVec2, a: DVec2, b: DVec2) -> f64 {
-    let d = b - a;
-    let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-    p.distance(a + d * t)
+fn class(graph: &RoadGraph, lane: LaneId) -> RoadClass {
+    graph.segments[graph.lanes[lane as usize].segment as usize].class
+}
+
+/// The lanes of a segment that run one way.
+type Side = (SegId, bool);
+
+/// The street a car at `at`, at the height and yaw `from`, is on, followed
+/// straight on and back the way it came for `KEEP`: where each stretch of it
+/// starts, m ahead of the car, and the way it goes at the car. Its side is
+/// the one the car faces along, or the only one of a one-way road.
+fn own_street(
+    graph: &RoadGraph,
+    at: DVec2,
+    from: (f64, f64),
+) -> Option<(HashMap<Side, f64>, DVec3)> {
+    let (height, yaw) = from;
+    let facing = DQuat::from_rotation_y(yaw) * DVec3::NEG_Z;
+    let dir = |lane: LaneId, along| route::at(&graph.lanes[lane as usize].path, along).1;
+    let against = |&(away, lane, along): &(f64, LaneId, f64)| {
+        let oneway = graph.segments[graph.lanes[lane as usize].segment as usize].oneway;
+        let back = !oneway && dir(lane, along).dot(facing) < 0.0;
+        away + if back { ON } else { 0.0 }
+    };
+    let (_, lane, along) =
+        near(graph, at, Some(height)).min_by(|a, b| against(a).total_cmp(&against(b)))?;
+    let side = |lane: LaneId| {
+        let l = &graph.lanes[lane as usize];
+        (l.segment, l.forward)
+    };
+    let length = |lane: LaneId| f64::from(graph.lanes[lane as usize].length);
+    let mut street = HashMap::from([(side(lane), -along)]);
+    // Of the ways straight on, the one that stays the same road.
+    let named = |k: LaneId| &graph.segments[graph.lanes[k as usize].segment as usize].name;
+    let other = |k: LaneId| {
+        (
+            class(graph, k) != class(graph, lane),
+            named(k) != named(lane),
+        )
+    };
+    let straight = || {
+        graph
+            .connections
+            .iter()
+            .filter(|c| c.turn == Turn::Straight)
+    };
+    let (mut last, mut start) = (lane, -along);
+    while start + length(last) < KEEP {
+        let on = straight().filter(|c| side(c.from) == side(last));
+        let Some(on) = on.min_by_key(|c| other(c.to)) else {
+            break;
+        };
+        start += length(last) + f64::from(on.length);
+        last = on.to;
+        if street.contains_key(&side(last)) {
+            break;
+        }
+        street.insert(side(last), start);
+    }
+    let (mut first, mut start) = (lane, -along);
+    while start > -KEEP {
+        let into = straight().filter(|c| side(c.to) == side(first));
+        let Some(into) = into.min_by_key(|c| other(c.from)) else {
+            break;
+        };
+        first = into.from;
+        start -= length(first) + f64::from(into.length);
+        if street.contains_key(&side(first)) {
+            break;
+        }
+        street.insert(side(first), start);
+    }
+    Some((street, dir(lane, along)))
 }
 
 /// The places on drive lanes that suit `want`, best first. `dead_ends` marks
 /// the lanes that lead nowhere (`pitstop_traffic::dead_ends`).
 pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> {
-    let mut found: Vec<(f64, Place)> = Vec::new();
+    let own = want.from.and_then(|from| own_street(graph, want.at, from));
+    // Those on its own street ahead first, then behind, then all others.
+    let mut found: Vec<((u8, f64), Place)> = Vec::new();
     // Outward until no place further out could be better.
     for reach in [1_000.0, f64::INFINITY] {
         found.clear();
@@ -144,6 +238,11 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
             if dead_ends[id] {
                 cost += DEAD_END;
             }
+            let freeway = segment.class == RoadClass::Motorway;
+            let suits =
+                !dead_ends[id] && segment.class != RoadClass::Ramp && freeway == want.freeway;
+            let start = own.as_ref().filter(|_| suits);
+            let start = start.and_then(|(street, _)| street.get(&(lane.segment, lane.forward)));
             if side.iter().filter(drives).next_back() != Some(&(id as LaneId)) {
                 cost += OUTSIDE_RIGHT;
             }
@@ -156,33 +255,47 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
                 }
                 let yaw = route::yaw_of(dir);
                 let mut cost = cost + distance + SLOPE * dir.y.abs();
-                if dir.y.abs() > STEEP {
+                let again = want.avoid.is_some_and(|p| p.distance(flat(pos)) < SAME);
+                let steep = dir.y.abs() > STEEP;
+                if steep {
                     cost += HILL;
                 }
                 if let Some((y, was)) = want.from {
                     if (pos.y - y).abs() > LEVEL {
                         cost += OTHER_LEVEL;
                     }
-                    if (yaw - was).cos() < 0.0 {
+                    let went = own
+                        .as_ref()
+                        .map_or(DQuat::from_rotation_y(was) * DVec3::NEG_Z, |(_, dir)| *dir);
+                    if dir.dot(went) < 0.0 {
+                        if want.freeway && freeway {
+                            continue;
+                        }
                         cost += BACK;
                     }
                 }
-                if want.avoid.is_some_and(|p| p.distance(flat(pos)) < SAME) {
+                if again {
                     cost += AGAIN;
                 }
+                let ahead = start.map(|s| s + along).filter(|_| !steep && !again);
+                let rank = match ahead {
+                    Some(m) if (0.0..KEEP).contains(&m) => 0,
+                    Some(m) if (-KEEP..0.0).contains(&m) => 1,
+                    _ => 2,
+                };
                 let place = Place {
                     spot: Spot { pos, yaw },
                     lane: id as LaneId,
                     along,
                 };
-                found.push((cost, place));
+                found.push(((rank, cost), place));
             }
         }
-        if found.iter().any(|(cost, _)| *cost <= reach) {
+        if found.iter().any(|((_, cost), _)| *cost <= reach) {
             break;
         }
     }
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.sort_by(|((a, m), _), ((b, n), _)| a.cmp(b).then(m.total_cmp(n)));
     found.into_iter().map(|(_, place)| place).collect()
 }
 
@@ -392,7 +505,7 @@ pub fn stand(world: &WorldGround, spec: &CarSpec, spot: Spot, paved: bool) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rescue::tests::city;
+    use crate::rescue::tests::{city, ALL};
     use pitstop_map::{fixtures::grid_city, tile::Building};
 
     #[test]
@@ -455,6 +568,64 @@ mod tests {
         };
         let other = places(&graph, &dead_ends, &want)[0];
         assert!(flat(other.spot.pos).distance(flat(place.spot.pos)) >= SAME);
+    }
+
+    /// A block across the eastbound lane of the street at z = -180.
+    fn block(x: f64) -> Building {
+        let (z, d) = (-178.35, 1.5);
+        Building {
+            footprint: [(x, z - d), (x + 2.0, z - d), (x + 2.0, z + d), (x, z + d)]
+                .map(|(x, z)| DVec2::new(x, z))
+                .to_vec(),
+            base_y: 0.0,
+            height: 3.0,
+            kind: Default::default(),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn a_car_put_back_keeps_its_street_and_its_way() {
+        let east = -std::f64::consts::FRAC_PI_2;
+        let put = |blocks: &[f64], yaw: f64, freeway: bool, oneway: bool| {
+            let mut city = city(&ALL, blocks.iter().map(|&x| block(x)).collect());
+            let graph = std::sync::Arc::make_mut(&mut city.graph);
+            for s in &mut graph.segments {
+                if s.centerline.iter().all(|p| (p.z + 180.0).abs() < 1.0) {
+                    s.oneway = oneway;
+                    if freeway {
+                        s.class = RoadClass::Motorway;
+                    }
+                }
+            }
+            let want = Want {
+                at: DVec2::new(-120.0, -178.35),
+                from: Some((0.0, yaw)),
+                freeway,
+                avoid: None,
+            };
+            let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
+            let spec = pitstop_vehicle::coupe90();
+            let car = pick(&city.world, &city.graph, &spec, &[], &places).unwrap();
+            let t = car.telemetry();
+            let fwd = t.rot * DVec3::NEG_Z;
+            assert!(
+                (t.pos.z + 178.35).abs() < 0.5 && fwd.x > 0.99,
+                "{:?}",
+                t.pos
+            );
+            t.pos.x
+        };
+        for freeway in [false, true] {
+            // Something close ahead: past it, though the other side is clear.
+            assert!(put(&[-108.0], east, freeway, false) > -108.0);
+            // The way ahead shut as far as it looks: behind.
+            let shut = [-108.0, -85.0, -60.0, -22.0, 12.0, 45.0];
+            assert!(put(&shut, east, freeway, false) < -130.0);
+            // Aslant, or spun right round on a one-way road: its way.
+            assert!(put(&[-108.0], east + 1.4, freeway, false) > -108.0);
+            assert!(put(&[-108.0], -east, freeway, true) > -108.0);
+        }
     }
 
     #[test]

@@ -424,7 +424,7 @@ pub(crate) mod tests {
         }
     }
 
-    const ALL: [(i32, i32); 4] = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
+    pub const ALL: [(i32, i32); 4] = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
 
     /// Runs the move under way to its end, the ground having `loaded` or
     /// not, and returns how long the picture was not clear, s.
