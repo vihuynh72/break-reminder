@@ -55,6 +55,9 @@ const REACT: f64 = 1.5;
 const OVERHEAD: f64 = 40.0;
 /// A car at the curb is back in its lane this much further on, m.
 const PULL_OUT: f64 = 12.0;
+/// Further above its lane than this it stands on a ledge, and grounds itself
+/// driving off, m.
+const LEDGE: f64 = 0.3;
 /// Places tried on their wheels at once.
 const TRIES: usize = 24;
 
@@ -305,15 +308,16 @@ pub fn way_out(
     let path = &graph.lanes[lane as usize].path;
     let beside = |s: f64| route::at(path, f64::from(along) + s);
     let aside = spot.pos - beside(0.0).0;
-    (1..=4).all(|k| {
-        let part = f64::from(k) / 4.0;
-        let (pos, dir) = beside(part * PULL_OUT);
-        let there = Spot {
-            pos: world.settle(pos + aside * (1.0 - part)),
-            yaw: route::yaw_of(dir),
-        };
-        fits(world, spec, there, false)
-    })
+    aside.y.abs() < LEDGE
+        && (1..=4).all(|k| {
+            let part = f64::from(k) / 4.0;
+            let (pos, dir) = beside(part * PULL_OUT);
+            let there = Spot {
+                pos: world.settle(pos + aside * (1.0 - part)),
+                yaw: route::yaw_of(dir),
+            };
+            fits(world, spec, there, false)
+        })
 }
 
 /// Whether the segment from `a` to `b` reaches into the box round the origin
@@ -467,5 +471,20 @@ mod tests {
         assert!(fits(east, 0.0));
         assert!(!fits(0.0, 0.0) && !fits(std::f64::consts::PI, 0.0));
         assert!(!fits(east + 0.8, 0.0));
+    }
+
+    #[test]
+    fn there_is_no_way_out_from_up_on_a_ledge() {
+        let city = city(&[(-1, -1)], Vec::new());
+        let lanes = LaneIndex::new(&city.graph);
+        let spec = pitstop_vehicle::coupe90();
+        // Beside the eastbound lane of the street at z = -180.
+        let out = |up: f64| {
+            let pos = city.world.settle(DVec3::new(-130.0, 0.0, -178.0)) + DVec3::Y * up;
+            let yaw = -std::f64::consts::FRAC_PI_2;
+            super::way_out(&city.world, &lanes, &city.graph, &spec, Spot { pos, yaw })
+        };
+        assert!(out(0.0) && out(0.15));
+        assert!(!out(0.48));
     }
 }
