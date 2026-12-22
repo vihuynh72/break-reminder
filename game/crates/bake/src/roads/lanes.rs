@@ -32,6 +32,12 @@ impl Layout {
         self.0.iter().map(|s| s.width).sum()
     }
 
+    /// The width of the drive lanes alone.
+    pub fn drive_width(&self) -> f64 {
+        let drive = self.0.iter().filter(|s| s.kind == Some(LaneKind::Drive));
+        drive.map(|s| f64::from(s.width)).sum()
+    }
+
     /// Where lanes line up when their count changes along a road, in meters
     /// right of its middle: the line between the two directions, or on a
     /// one-way road the left edge of its drive lanes.

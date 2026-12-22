@@ -1,9 +1,12 @@
 //! Where freeways and ramps join, part and gain or lose lanes.
 //!
-//! The road past a merge or before an exit is as wide as all the lanes that
-//! meet there, and lanes open and close away from it.
+//! OpenStreetMap draws a ramp's line to the middle of the freeway it joins.
+//! Here the ramp comes alongside instead, its lanes next to the freeway's at
+//! the joint, and the road past a merge or before an exit is as wide as all
+//! the lanes that meet there, so every lane runs straight on through a joint
+//! and lanes open and close over a taper of their own, away from it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec2;
 use pitstop_map::graph::{LaneKind, RoadClass};
@@ -21,8 +24,36 @@ const BESIDE: [f64; 2] = [150.0, 80.0];
 /// What splitting off such a stretch leaves of a road at least, and the
 /// shortest road that is split at its middle instead.
 const REST: f64 = 60.0;
+/// A road moves sideways into line with the next over this many meters.
+const EASE: f64 = 100.0;
+/// A ramp comes alongside over at least and at most this many meters...
+const ALONGSIDE: [f64; 2] = [60.0, 180.0];
+/// ...starting where its lanes are this far from the freeway's.
+const APART: f64 = 4.0;
+/// Meters a lane opens or closes over on a freeway, and on a ramp, and a
+/// change of the shoulders alone.
+const TAPERS: [f64; 3] = [60.0, 30.0, 10.0];
 /// Ramps shorter than this between splits lie inside a junction.
 const INSIDE: f64 = 20.0;
+/// How far each road is cut back where three or more meet.
+const CUT: f64 = 1.0;
+
+/// How the roads at a joint line up, by node.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Joint {
+    /// Two pieces of one road, with lanes added or dropped on the right, or
+    /// on the left when `true`.
+    Change(bool),
+    /// Three roads or more, each lane running into the one it lies behind.
+    Meet,
+}
+
+#[derive(Default)]
+pub struct Joints {
+    /// The middle of the pavement of each edge laid here.
+    pub lines: Vec<Option<Vec<DVec2>>>,
+    pub at: HashMap<i64, Joint>,
+}
 
 /// The edges into and out of a joint, each side from left to right, and
 /// which of each runs straight through.
@@ -204,7 +235,7 @@ fn find(edges: &[Edge], ways: &[Way], road: &Road) -> BTreeMap<i64, Arms> {
     at
 }
 
-/// Gives the freeways and ramps among `edges` the lanes they need at their
+/// Lays the freeways and ramps among `edges` so they line up at their
 /// joints, splitting some where lanes a ramp adds begin or end. `placed`
 /// grows with `edges`.
 pub fn lay(
@@ -212,7 +243,7 @@ pub fn lay(
     layouts: &mut Vec<Layout>,
     placed: &mut Vec<Option<f64>>,
     ways: &[Way],
-) {
+) -> Joints {
     let mut road = Road {
         edges,
         layouts,
@@ -223,8 +254,149 @@ pub fn lay(
         .map(|e| -road.width(e).0 / 2.0)
         .collect();
     let mut at = find(road.edges, ways, &road);
-    even_out(&mut road, &mut at, &mut BTreeMap::new(), ways);
+    let mut added: BTreeMap<i64, bool> = BTreeMap::new();
+    even_out(&mut road, &mut at, &mut added, ways);
     placed.resize(road.edges.len(), None);
+
+    // Where the left edge of each road's lanes lies at each of its ends, and
+    // the way the joint there heads.
+    let mut ends: Vec<[Option<(f64, DVec2)>; 2]> = vec![[None; 2]; road.edges.len()];
+    let mut joints = Joints {
+        lines: vec![None; road.edges.len()],
+        at: HashMap::new(),
+    };
+    for (&n, arms) in &at {
+        let [i, o] = arms.main;
+        let last = |e: usize| {
+            let p = &road.edges[e].points;
+            p[p.len() - 1] - out(&road.edges[e], true, STEP)
+        };
+        let first = out(&road.edges[o], false, STEP) - road.edges[o].points[0];
+        let ahead = (last(i).normalize_or_zero() + first.normalize_or_zero()).normalize_or_zero();
+        let meet = arms.ins.len() + arms.outs.len() > 2;
+        // Lanes line up from the side no ramp is on.
+        let from_right = if meet {
+            arms.on_left()
+        } else {
+            added.get(&n).copied().unwrap_or(false)
+        };
+        joints.at.insert(
+            n,
+            if meet {
+                Joint::Meet
+            } else {
+                Joint::Change(from_right)
+            },
+        );
+        // The outer edge of all lanes on each side, by where its main road
+        // would lie on its own; both meet in the middle.
+        let widths =
+            |side: &[usize]| -> Vec<f64> { side.iter().map(|&e| road.width(e).0).collect() };
+        let edge = |k: usize| {
+            let (side, main) = (arms.sides()[k], arms.main[k]);
+            let w = widths(side);
+            let m = side.iter().position(|&e| e == main).unwrap_or(0);
+            let start = road.left[main] - w[..m].iter().sum::<f64>();
+            if from_right {
+                start + w.iter().sum::<f64>()
+            } else {
+                start
+            }
+        };
+        let line = (edge(0) + edge(1)) / 2.0;
+        for (k, side) in arms.sides().into_iter().enumerate() {
+            let w = widths(side);
+            let mut x = if from_right {
+                line - w.iter().sum::<f64>()
+            } else {
+                line
+            };
+            for (&e, w) in side.iter().zip(w) {
+                ends[e][1 - k] = Some((x, ahead));
+                x += w;
+            }
+        }
+    }
+
+    // The left edge of each road's lanes: along its own line, easing into
+    // place at the joints it runs through.
+    let through = |e: usize, to: bool| {
+        let n = if to {
+            road.edges[e].to()
+        } else {
+            road.edges[e].from()
+        };
+        at.get(&n).is_some_and(|a| a.main[usize::from(!to)] == e)
+    };
+    let mut lines: Vec<Vec<DVec2>> = vec![Vec::new(); road.edges.len()];
+    for e in 0..road.edges.len() {
+        let way = &ways[road.edges[e].way];
+        if !freeway(way.class) || !way.oneway {
+            continue;
+        }
+        let points = smooth(geom::resample(&road.edges[e].points, STEP));
+        let len = geom::length(&points);
+        let ease = EASE.min(len).max(1e-9);
+        let own = road.left[e];
+        let start = ends[e][0].filter(|_| through(e, false));
+        let end = ends[e][1].filter(|_| through(e, true));
+        let mut s = 0.0;
+        lines[e] = (0..points.len())
+            .map(|k| {
+                if k > 0 {
+                    s += points[k].distance(points[k - 1]);
+                }
+                let mut off = own;
+                for (end, far) in [(start, s), (end, len - s)] {
+                    off += end.map_or(0.0, |(x, _)| (x - own) * (1.0 - step(far / ease)));
+                }
+                let dir = match (k, start, end) {
+                    (0, Some((_, d)), _) => d,
+                    (k, _, Some((_, d))) if k == points.len() - 1 => d,
+                    _ => {
+                        let (a, b) = (k.saturating_sub(1), (k + 1).min(points.len() - 1));
+                        (points[b] - points[a]).normalize_or_zero()
+                    }
+                };
+                points[k] + right(dir) * off
+            })
+            .collect();
+    }
+    // Ramps come alongside, those joining a freeway first, as ramps joining
+    // one another follow where those went.
+    let mut order: Vec<(&i64, &Arms)> = at
+        .iter()
+        .filter(|(_, a)| a.ins.len() + a.outs.len() > 2)
+        .collect();
+    let main_class = |a: &Arms| ways[road.edges[a.main[0]].way].class != RoadClass::Motorway;
+    order.sort_by_key(|(_, a)| main_class(a));
+    for (_, arms) in order {
+        for (k, side) in arms.sides().into_iter().enumerate() {
+            for &e in side.iter().filter(|&&e| e != arms.main[k]) {
+                let (ramp, main) = (ends[e][1 - k], ends[arms.main[k]][1 - k]);
+                if let (Some((x, _)), Some((x0, _))) = (ramp, main) {
+                    let beside = run(&at, road.edges, arms.main[k], k == 0, true);
+                    let ramp = run(&at, road.edges, e, k == 0, false);
+                    alongside(&mut lines, &ramp, &beside, k == 0, x - x0);
+                }
+            }
+        }
+    }
+    // The middle of the pavement, from the left edge of the lanes.
+    for (e, line) in lines.iter().enumerate().filter(|(_, l)| l.len() > 1) {
+        let (_, shoulder) = road.width(e);
+        let off = f64::from(road.layouts[e].width()) / 2.0 - shoulder;
+        let mut middle = geom::offset(line, off);
+        let last = middle.len() - 1;
+        for (k, end) in [(0, ends[e][0]), (last, ends[e][1])] {
+            if let Some((_, d)) = end {
+                middle[k] = line[k] + right(d) * off;
+            }
+        }
+        joints.lines[e] = Some(middle);
+        placed[e] = Some(0.0);
+    }
+    joints
 }
 
 /// Gives the narrower side of every joint of three roads or more the lanes
@@ -290,4 +462,191 @@ fn even_out(
             break;
         }
     }
+}
+
+/// From 0 to 1 as `t` does, level at both ends.
+fn step(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Rounds off the corners of a line drawn from point to point, without
+/// cutting its bends short, and keeps its ends.
+fn smooth(mut p: Vec<DVec2>) -> Vec<DVec2> {
+    for by in [0.5, -0.53].repeat(8) {
+        let q = p.clone();
+        for k in 1..p.len().saturating_sub(1) {
+            p[k] += ((q[k - 1] + q[k + 1]) / 2.0 - q[k]) * by;
+        }
+    }
+    p
+}
+
+/// The edges from a joint out along `e`, against the traffic when
+/// `upstream`: on through joints of two pieces, and through any joint `e`
+/// runs straight through when `main`.
+fn run(
+    at: &BTreeMap<i64, Arms>,
+    edges: &[Edge],
+    mut e: usize,
+    upstream: bool,
+    main: bool,
+) -> Vec<usize> {
+    let (mut found, mut len) = (vec![e], geom::length(&edges[e].points));
+    while len < 2.0 * ALONGSIDE[1] {
+        let n = if upstream {
+            edges[e].from()
+        } else {
+            edges[e].to()
+        };
+        let Some(arms) = at.get(&n) else { break };
+        let (here, next) = if upstream { (1, 0) } else { (0, 1) };
+        let on = arms.main[here] == e && (main || arms.ins.len() + arms.outs.len() == 2);
+        if !on || found.contains(&arms.main[next]) {
+            break;
+        }
+        e = arms.main[next];
+        found.push(e);
+        len += geom::length(&edges[e].points);
+    }
+    found
+}
+
+/// Moves the end of a ramp, whose pieces from the joint out are `ramp`, to
+/// come alongside the road made of the pieces `main`, its lanes `beside`
+/// meters right of that road's at the joint.
+fn alongside(
+    lines: &mut [Vec<DVec2>],
+    ramp: &[usize],
+    main: &[usize],
+    upstream: bool,
+    beside: f64,
+) {
+    let mut base: Vec<DVec2> = Vec::new();
+    for &e in main {
+        let mut l = lines[e].clone();
+        if upstream {
+            l.reverse();
+        }
+        base.extend(&l[usize::from(!base.is_empty())..]);
+    }
+    let reach = geom::length(&base) - 5.0;
+    // Right of the traffic, which runs against `base` upstream of a joint.
+    let sign = if upstream { -1.0 } else { 1.0 };
+    let place = |q: DVec2| {
+        let (s, _) = geom::project(&base, q);
+        let (p, d) = geom::at(&base, s);
+        (s, (q - p).dot(right(d)) * sign)
+    };
+    let ids: Vec<(usize, usize)> = ramp
+        .iter()
+        .flat_map(|&e| {
+            let n = lines[e].len();
+            (0..n).map(move |k| (e, if upstream { n - 1 - k } else { k }))
+        })
+        .collect();
+    let spots: Vec<(f64, f64)> = ids.iter().map(|&(e, k)| place(lines[e][k])).collect();
+    let far = spots.iter().map(|s| s.0).fold(0.0, f64::max);
+    let most = ALONGSIDE[1].min(reach).min(0.9 * far);
+    let side = beside.signum();
+    let past = |&(s, x): &(f64, f64)| s >= ALONGSIDE[0].min(most) && side * (x - beside) >= APART;
+    let Some(last) = spots
+        .iter()
+        .position(|p| past(p) || p.0 >= most)
+        .filter(|&k| k > 0)
+    else {
+        return;
+    };
+    let ((s0, x0), (s1, x1)) = (spots[last - 1], spots[last]);
+    // Leaves the ramp's own line at its slant there, but never swings out
+    // past it.
+    let steepest = 3.0 * (x1 - beside) / s1.max(1e-9);
+    let slant = (x1 - x0) / (s1 - s0).max(1.0);
+    let slant = slant.clamp(steepest.min(0.0), steepest.max(0.0));
+    for (&(e, k), &(s, _)) in ids.iter().zip(&spots).take(last) {
+        let t = (s / s1.max(1e-9)).clamp(0.0, 1.0);
+        let x = beside + (x1 - beside) * step(t) + slant * s1 * t * t * (t - 1.0);
+        let (p, d) = geom::at(&base, s);
+        lines[e][k] = p + right(d) * x * sign;
+    }
+}
+
+/// One road's end at a joint: its middle line and half width, from the
+/// joint out against the traffic when `into`.
+pub struct End<'a> {
+    pub line: &'a [DVec2],
+    pub half: f64,
+    pub into: bool,
+}
+
+/// Meters over which the road changes where two pieces with these `drive`
+/// widths and `whole` widths meet.
+pub fn taper(class: RoadClass, drive: [f64; 2], whole: [f64; 2]) -> f64 {
+    if (drive[0] - drive[1]).abs() > 1.0 {
+        TAPERS[usize::from(class == RoadClass::Ramp)]
+    } else if (whole[0] - whole[1]).abs() > 0.05 {
+        TAPERS[2]
+    } else {
+        0.0
+    }
+}
+
+/// How far back to cut each road at a joint, at least `least` where given,
+/// and the pavement between the cuts: its left edge, then its right edge
+/// back.
+pub fn shape(ends: &[End], least: &[f64]) -> (Vec<f64>, Vec<DVec2>) {
+    let cut = |i: usize| {
+        let least = least.get(i).copied().unwrap_or(0.0);
+        let own = if ends.len() == 2 { CUT / 2.0 } else { CUT };
+        own.max(least).min(geom::length(ends[i].line) * 0.45)
+    };
+    let cuts: Vec<f64> = (0..ends.len()).map(cut).collect();
+    // The two edges of a road's pavement `s` meters out, left first.
+    let across = |end: &End, s: f64| {
+        let (p, d) = geom::at(end.line, s);
+        let r = right(if end.into { -d } else { d }) * end.half;
+        [p - r, p + r]
+    };
+    let (mut left, mut back) = (Vec::new(), Vec::new());
+    let pair: Vec<usize> = [true, false]
+        .iter()
+        .filter_map(|&into| ends.iter().position(|e| e.into == into))
+        .collect();
+    if let (2, [i, o]) = (ends.len(), &pair[..]) {
+        // Each side eases from one road's edge to the other's.
+        let (a, b) = (&ends[*i], &ends[*o]);
+        let (ta, tb) = (cuts[*i], cuts[*o]);
+        let (ea, eb) = (across(a, 0.0), across(b, 0.0));
+        let n = ((ta + tb) / STEP).ceil().max(1.0) as usize;
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let s = t * (ta + tb) - ta;
+            let (p, share) = if s < 0.0 {
+                (across(a, -s), step(t))
+            } else {
+                (across(b, s), step(t) - 1.0)
+            };
+            left.push(p[0] + (eb[0] - ea[0]) * share);
+            back.push(p[1] + (eb[1] - ea[1]) * share);
+        }
+    } else {
+        for into in [true, false] {
+            let side: Vec<[DVec2; 2]> = (ends.iter().zip(&cuts))
+                .filter(|(e, _)| e.into == into)
+                .map(|(e, &t)| across(e, t))
+                .collect();
+            let end = ends.iter().find(|e| e.into == into);
+            let Some(d) = end.map(|e| geom::at(e.line, 0.0).1 * if into { -1.0 } else { 1.0 })
+            else {
+                continue;
+            };
+            let x = |p: &DVec2| p.dot(right(d));
+            let by = |a: &DVec2, b: &DVec2| x(a).total_cmp(&x(b));
+            left.extend(side.iter().map(|p| p[0]).min_by(by));
+            back.extend(side.iter().map(|p| p[1]).max_by(by));
+        }
+    }
+    back.reverse();
+    left.extend(back);
+    (cuts, left)
 }

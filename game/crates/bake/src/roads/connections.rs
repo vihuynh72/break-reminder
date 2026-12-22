@@ -7,6 +7,7 @@ use pitstop_map::graph::{
     path_length, ConnId, Connection, LaneId, LaneKind, NodeId, RoadGraph, SegId, Turn,
 };
 
+use super::joints::Joint;
 use super::{ends_at, geom, Context};
 use crate::sources::Osm;
 
@@ -198,6 +199,9 @@ fn movements(
     if k == 0 {
         return Vec::new();
     }
+    if let Some(joint) = ctx.joints[n as usize] {
+        return straight_on(graph, joint, a, apps);
+    }
     let dead_end = apps.len() == 1;
     let rule: Vec<&Rule> = ctx.node_keys[n as usize]
         .iter()
@@ -329,6 +333,34 @@ fn movements(
     pairs.sort_unstable_by_key(|p| (p.0, p.1));
     pairs.dedup_by_key(|p| (p.0, p.1));
     pairs
+}
+
+/// The lanes `a`'s lanes run on into at a joint of freeways and ramps.
+fn straight_on(
+    graph: &RoadGraph,
+    joint: Joint,
+    a: &Approach,
+    apps: &[Approach],
+) -> Vec<(LaneId, LaneId, Turn)> {
+    let on: Vec<LaneId> = apps.iter().flat_map(|b| b.lanes_out.clone()).collect();
+    let end = |l: LaneId| {
+        let p = &graph.lanes[l as usize].path;
+        (flat(p[p.len() - 1]), flat(p[0]))
+    };
+    let (k, m) = (a.lanes_in.len(), on.len());
+    (a.lanes_in.iter().enumerate())
+        .filter_map(|(i, &from)| {
+            let to = match joint {
+                Joint::Change(false) => *on.get(i.min(m - 1))?,
+                Joint::Change(true) => *on.get((i + m).saturating_sub(k))?,
+                Joint::Meet => *on.iter().min_by(|&&x, &&y| {
+                    let far = |l| end(l).1.distance(end(from).0);
+                    far(x).total_cmp(&far(y))
+                })?,
+            };
+            Some((from, to, Turn::Straight))
+        })
+        .collect()
 }
 
 /// A smooth path from the end of lane `from` to the start of lane `to`.

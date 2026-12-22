@@ -62,7 +62,9 @@ pub fn cut(p: &[DVec2], a: f64, b: f64) -> Vec<DVec2> {
     let mut s = 0.0;
     for w in p.windows(2) {
         s += w[0].distance(w[1]);
-        if s > a && s < b {
+        // A point right at either end would leave a piece too short to have
+        // a direction.
+        if s > a + 0.1 && s < b - 0.1 {
             out.push(w[1]);
         }
     }
