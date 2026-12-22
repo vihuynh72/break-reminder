@@ -79,6 +79,24 @@ final class GameSessionTests: XCTestCase {
             try String(contentsOf: received, encoding: .utf8), try ToGame.settings(settings).line() + "\n")
     }
 
+    func testACancelledBreakLoadsOnAndShowsNothing() throws {
+        let received = folder.appendingPathComponent("received")
+        let session = GameSession(executable: try stub("""
+            sleep 1
+            echo '{"type":"ready"}'
+            read line
+            printf '%s\\n' "$line" > '\(received.path)'
+            """), readyTimeout: 5)
+        let ready = expectation(description: "ready")
+        session.onEvent = { if $0 == .ready { ready.fulfill() } }
+        session.onFailure = { XCTFail("failure reported") }
+        session.show(mode: .break, breakSeconds: 300, graceSeconds: 300)
+        session.cancelShow()
+        wait(for: [ready], timeout: 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: received.path))
+        session.quit()
+    }
+
     func testLoadsThenShowsWhereAsked() throws {
         let received = folder.appendingPathComponent("received")
         let session = GameSession(executable: try stub("""

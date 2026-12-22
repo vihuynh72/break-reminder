@@ -20,7 +20,8 @@ final class BlackoutWindows {
         window.isReleasedWhenClosed = false
         window.contentView =
             isGame
-            ? NSHostingView(rootView: Loading(progress: progress)) : NSHostingView(rootView: TimeLeft(end: end))
+            ? FirstClickHostingView(rootView: Loading(progress: progress))
+            : NSHostingView(rootView: TimeLeft(end: end))
         window.orderFrontRegardless()
         log.info("blackout window=\(window.windowNumber) display=\(screen.id) game=\(isGame)")
         return window
@@ -60,9 +61,12 @@ private struct TimeLeft: View {
 
 final class LoadProgress: ObservableObject {
     @Published var done = 0.0
+    /// This build of the game has not loaded on this Mac before, so the start will be slow.
+    var firstLoad = false
+    var onCancel = {}
 }
 
-private struct Loading: View {
+struct Loading: View {
     @ObservedObject var progress: LoadProgress
     @State private var shown = Date()
 
@@ -79,15 +83,19 @@ private struct Loading: View {
                 }
                 .frame(width: 280, height: 4)
                 .animation(.linear(duration: 0.3), value: progress.done)
-            // Only a slow start needs the reason.
+            // Only a slow start needs the reason: a first load at once, else one that drags.
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text("The first drive after an install or update prepares the graphics for this Mac.")
                     .font(.system(size: 14))
                     .foregroundStyle(.gray)
-                    .opacity(context.date.timeIntervalSince(shown) > 6 ? 1 : 0)
+                    .opacity(progress.firstLoad || context.date.timeIntervalSince(shown) > 6 ? 1 : 0)
             }
+            Button("Cancel") { progress.onCancel() }
+                .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black)
+        // The window is black whatever the Mac's appearance.
+        .environment(\.colorScheme, .dark)
     }
 }

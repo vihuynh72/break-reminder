@@ -151,6 +151,18 @@ public final class GameSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + readyTimeout, execute: work)
     }
 
+    /// The break is over before the game showed. A load is left to finish, and shows nothing.
+    public func cancelShow() {
+        if warming {
+            afterWarmUp = nil
+            return
+        }
+        onBreak = false
+        pendingShow = nil
+        pendingSettings = nil
+        timeout?.cancel()
+    }
+
     /// Asks the game to save and close, and stops it if it has not within 5 seconds. Ends a warm-up.
     public func quit() {
         if warming { return endWarmUp(then: nil) }

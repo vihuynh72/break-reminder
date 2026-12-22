@@ -56,7 +56,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { switched(to: app) }
         }
         game?.onEvent = { [unowned self] event in
-            if event != .ready { act(.breakEnded) }
+            if event != .ready { return act(.breakEnded) }
+            // Loading for a break fills the shader cache just as a warm-up does.
+            if let game, let build = WarmUp.build(of: game.executable) { warmUp.ended(build: build, status: 0) }
+        }
+        blackouts.progress.onCancel = { [unowned self] in
+            game?.cancelShow()
+            act(.breakEnded)
         }
         game?.onFailure = { [unowned self] in showFallback() }
         game?.onProgress = { [unowned self] in blackouts.progress.done = $0 }
@@ -211,6 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         breakEnd = end
         gameAway = false
         breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
+        let build = game.flatMap { WarmUp.build(of: $0.executable) }
+        blackouts.progress.firstLoad = build.map { !warmUp.warmed($0) } ?? false
         if settings.display != .window { blackouts.show(until: breakEnd, game: breakScreen?.id) }
         // The click on Start lets the app become active, and only the active app can let the
         // game take over (`yieldToGame`).
