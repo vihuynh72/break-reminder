@@ -47,6 +47,11 @@ Map packs are baked from open data and keep each source's terms:
 - Building footprints and heights: County of Santa Clara open data.
 - Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
 
+The hills on the horizon, `horizon/horizon.bin` and
+`horizon/horizon.surface.jpg`, are made by `horizon/build.py` from U.S.
+Geological Survey 3D Elevation Program elevation and the National Land Cover
+Database of 2019 (both public domain).
+
 The university campus's ground plans, `game/crates/game/src/world/campus/osm.rs`
 for the main campus and `south.rs` beside it for the South Campus, are
 derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
