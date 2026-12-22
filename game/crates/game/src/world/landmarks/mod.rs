@@ -145,6 +145,7 @@ mod rec_center;
 mod science_building;
 mod scottish_rite;
 mod second_street;
+mod security_building;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
@@ -284,6 +285,7 @@ const LANDMARKS: &[Landmark] = &[
     hammer_theatre::HAMMER_THEATRE,
     new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
+    security_building::SECURITY_BUILDING,
 ];
 
 pub struct Landmark {
