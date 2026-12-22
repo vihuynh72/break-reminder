@@ -352,13 +352,53 @@ fn limit(graph: &RoadGraph, lane: LaneId) -> f64 {
     f64::from(graph.segments[segment as usize].speed_limit)
 }
 
-pub fn toggle(keys: Res<ButtonInput<KeyCode>>, mut auto: ResMut<Autodrive>) {
-    auto.on ^= keys.just_pressed(KeyCode::KeyP);
+/// P lets the car drive itself and takes over again, as does any key that
+/// drives, but for those that work the menu while the drive is paused.
+pub fn toggle(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time<Virtual>>,
+    mut auto: ResMut<Autodrive>,
+) {
+    if keys.just_pressed(KeyCode::KeyP) {
+        auto.on = !auto.on;
+    } else if !time.is_paused() && crate::input::takes_over(&keys) {
+        auto.on = false;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_drives_takes_over_but_one_held_or_in_the_menu_does_not() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time<Virtual>>()
+            .insert_resource(Autodrive::new(false))
+            .add_systems(Update, toggle);
+        let mut press = |key: KeyCode, paused: bool| {
+            let mut time = app.world_mut().resource_mut::<Time<Virtual>>();
+            if paused {
+                time.pause();
+            } else {
+                time.unpause();
+            }
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(key);
+            keys.clear();
+            keys.press(key);
+            app.update();
+            app.world().resource::<Autodrive>().on
+        };
+        // With W held on from before.
+        assert!(!press(KeyCode::KeyW, false) && press(KeyCode::KeyP, false));
+        assert!(press(KeyCode::KeyV, false) && press(KeyCode::ArrowDown, true));
+        assert!(!press(KeyCode::KeyS, false));
+        for key in [KeyCode::Space, KeyCode::ArrowLeft] {
+            assert!(press(KeyCode::KeyP, false) && !press(key, false));
+        }
+    }
 
     #[test]
     fn slows_to_keep_its_distance_and_stops_behind_what_stands() {

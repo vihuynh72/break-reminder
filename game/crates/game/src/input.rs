@@ -70,6 +70,13 @@ pub fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
     }
 }
 
+/// Whether a key that drives went down this frame.
+pub fn takes_over(keys: &ButtonInput<KeyCode>) -> bool {
+    let mut fresh = ButtonInput::default();
+    keys.get_just_pressed().for_each(|&key| fresh.press(key));
+    controls(&fresh) != Controls::default()
+}
+
 /// Slower than this the car stands, m/s; and slower than `ROLL` it may creep,
 /// or shake against a wall, with S held for `WAIT` s, before it reverses.
 const STANDS: f64 = 0.3;

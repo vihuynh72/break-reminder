@@ -14,14 +14,15 @@
 //! 2. the car is being put somewhere else, and where it now is;
 //! 3. how to get back on the road;
 //! 4. where to start;
-//! 5. lessons: how to go, steer and slow down, then the blue line;
+//! 5. that the car drives itself; or lessons: how to go, steer and slow
+//!    down, then the blue line;
 //! 6. the next turn;
 //! 7. the arrival;
 //! 8. the offer of a place to drive to;
 //! 9. tips: the key to get back on the road, and the menu.
 //!
 //! Behind the menu, the search box and the full map the coach is silent, and
-//! so it is while the car drives itself.
+//! it teaches nothing while the car drives itself.
 
 pub mod start;
 
@@ -329,6 +330,8 @@ enum Line {
     Manual,
     /// Where the car was put.
     Moved,
+    /// The car drives itself.
+    Auto,
 }
 
 /// The words of a line that are known only as it goes up.
@@ -374,7 +377,8 @@ fn teach(
     learned.rescue |= rescue.busy() && !coach.moving && keys.pressed(KeyCode::KeyR);
     learned.menu |= menu.open;
     let mut step = None;
-    let teaching = coach.on && coach.under_way && !rescue.busy() && !auto.on;
+    let drives = coach.on && coach.under_way && !rescue.busy();
+    let teaching = drives && !auto.on;
     if teaching {
         let moved = coach.lessons.moved;
         step = coach.lessons.step(&mut learned, &seen);
@@ -393,15 +397,19 @@ fn teach(
     let moving = floor.ask(Voice::Moving, rescue.busy() || moved.is_some());
     let moved = moved.filter(|_| moving);
     let step = step.filter(|_| !covered);
+    let news = (drives && !covered && auto.on).then_some(Line::Auto);
+    let step = step.filter(|_| news.is_none());
     let wants = |voice| step.is_some_and(|s| s.voice() == voice);
     // Between two lessons nothing else gets a word in.
     let between = teaching && !covered && coach.lessons.gap < GAP;
-    let lesson = floor.ask(Voice::Lesson, wants(Voice::Lesson) || between);
+    let speaks = news.is_some() || wants(Voice::Lesson) || between;
+    let lesson = floor.ask(Voice::Lesson, speaks);
     *heard = floor.ask(Voice::Tip, wants(Voice::Tip)) || lesson && wants(Voice::Lesson);
     let line = step.filter(|_| *heard).map(|step| match step {
         Step::Go if !player.assists.auto_shift && player.now.gear == 0 => Line::Manual,
         step => Line::Step(step),
     });
+    let line = line.or(news.filter(|_| lesson));
     let line = moved.map_or(line, |_| Some(Line::Moved));
     let name = match line {
         Some(Line::Moved) => moved,
@@ -427,7 +435,7 @@ fn teach(
     let done = coach.lessons.ticked();
     // Only a lesson asks for something now, to be ticked off.
     if line.is_some() {
-        show(&mut node, lesson);
+        show(&mut node, lesson && news.is_none());
     }
     fill.set_if_neq(BackgroundColor(if done { DONE } else { Color::NONE }));
     ring.set_if_neq(BorderColor::all(if done { DONE } else { TO_DO }));
@@ -456,7 +464,7 @@ enum Piece {
 
 use Piece::{Blue, Key, Name, Say};
 
-const LINES: [(Line, &[Piece]); 8] = [
+const LINES: [(Line, &[Piece]); 9] = [
     (Line::Step(Step::Go), &[Say("Hold"), Key("W"), Say("to go")]),
     (
         Line::Manual,
@@ -489,6 +497,10 @@ const LINES: [(Line, &[Piece]); 8] = [
         &[Key("Esc"), Say("for the menu, your car, and to stop")],
     ),
     (Line::Moved, &[Name]),
+    (
+        Line::Auto,
+        &[Say("The car is driving."), Key("P"), Say("to take over")],
+    ),
 ];
 
 /// A key drawn as its cap, `size` points tall lettering.
