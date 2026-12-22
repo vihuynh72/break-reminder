@@ -11,6 +11,7 @@ mod proof;
 pub mod spot;
 
 use crate::car::{Lanes, Player, PlayerState};
+use crate::coach::start::PLACES;
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::READY;
@@ -200,7 +201,7 @@ impl Rescue {
     /// What to say of the move, if anything, from when the picture is black.
     pub fn says(&self) -> Option<&str> {
         let told = match self.stage {
-            Stage::Idle => self.rested < TOLD,
+            Stage::Idle => self.rested < TOLD && self.title == BACK_ON,
             Stage::Out => false,
             _ => true,
         };
@@ -277,8 +278,15 @@ impl Rescue {
             }
             Ask::Near(at) => want(a.graph, at),
         };
+        let places = spot::places(a.graph, &self.dead_ends, &want);
+        if let Ask::Near(at) = ask {
+            // A start by its name, any other place by its street's.
+            let start = PLACES.iter().find(|(_, _, start)| *start == at);
+            let street = places.first().map_or("", |p| p.street(a.graph));
+            self.title += start.map_or(street, |(name, ..)| name);
+        }
         let mut search = Search {
-            places: spot::places(a.graph, &self.dead_ends, &want),
+            places,
             picked: matches!(ask, Ask::Near(_)),
             areas: 0,
             back: [home].into_iter().chain(self.good).collect(),
@@ -474,9 +482,16 @@ pub(crate) mod tests {
     pub const ALL: [(i32, i32); 4] = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
 
     /// Runs the move under way to its end, the ground having `loaded` or
-    /// not, and returns how long the picture was not clear, s.
-    fn run(rescue: &mut Rescue, player: &mut Player, city: &City, loaded: bool) -> f64 {
+    /// not, and returns how long the picture was not clear, s, and what was
+    /// said on the black.
+    fn run(
+        rescue: &mut Rescue,
+        player: &mut Player,
+        city: &City,
+        loaded: bool,
+    ) -> (f64, Option<String>) {
         let mut time = 0.0;
+        let mut said = None;
         let mut darkest = 0.0_f64;
         while rescue.busy() || rescue.shade > 0.0 {
             let mut around = Around {
@@ -489,11 +504,14 @@ pub(crate) mod tests {
             };
             rescue.tick(DT, &mut around);
             darkest = darkest.max(rescue.shade);
+            if rescue.shade == 1.0 {
+                said = rescue.says().map(String::from);
+            }
             time += DT;
             assert!(time < 20.0, "black for ever");
         }
         assert_eq!(darkest, 1.0);
-        time
+        (time, said)
     }
 
     /// Standing on a lane, upright, at rest and in neutral.
@@ -516,7 +534,9 @@ pub(crate) mod tests {
         let at = DVec2::new(20.0, 50.0);
         rescue.move_to(at);
         rescue.back_on_road();
-        let time = run(&mut rescue, &mut player, &city, true);
+        let (street, _) = rescue.road_near(&city.graph, at).unwrap();
+        let (time, said) = run(&mut rescue, &mut player, &city, true);
+        assert_eq!(said, Some(street), "the black says where it goes");
         let end = flat(player.now.pos);
         assert!(end.distance(at) < 30.0, "at {end}: the first ask holds");
         assert!(on_the_road(&player, &city) && rescue.moves() == 1);
@@ -526,6 +546,10 @@ pub(crate) mod tests {
         run(&mut rescue, &mut player, &city, true);
         assert!(flat(player.now.pos).distance(end) > 30.0);
         assert!(on_the_road(&player, &city) && rescue.moves() == 2);
+        let (name, _, at) = PLACES[1];
+        rescue.move_to(at);
+        let (_, said) = run(&mut rescue, &mut player, &city, true);
+        assert_eq!(said.as_deref(), Some(name));
     }
 
     #[test]
@@ -592,7 +616,7 @@ pub(crate) mod tests {
                 let mut rescue = Rescue::new(&city.graph);
                 rescue.good = noted;
                 rescue.move_to(DVec2::new(20.0, 50.0));
-                let time = run(&mut rescue, &mut player, &city, loaded);
+                let (time, _) = run(&mut rescue, &mut player, &city, loaded);
                 let end = player.now.pos;
                 assert!(end.distance(back) < 0.5, "ends at {end}");
                 assert!(player.now.wheels.iter().all(|w| w.contact));

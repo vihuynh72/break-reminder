@@ -14,14 +14,15 @@
 //! 2. the car is being put somewhere else, and where it now is;
 //! 3. how to get back on the road;
 //! 4. where to start;
-//! 5. lessons: how to go, steer and slow down, then the blue line;
+//! 5. which gearbox was just chosen; or that the car drives itself; or
+//!    lessons: how to go, steer and slow down, then the blue line;
 //! 6. the next turn;
 //! 7. the arrival;
 //! 8. the offer of a place to drive to;
 //! 9. tips: the key to get back on the road, and the menu.
 //!
 //! Behind the menu, the search box and the full map the coach is silent, and
-//! so it is while the car drives itself.
+//! it teaches nothing while the car drives itself.
 
 pub mod start;
 
@@ -29,6 +30,7 @@ use crate::autodrive::Autodrive;
 use crate::car::Player;
 use crate::gps::{FullMap, Nav, Offer, SearchBox, ROUTE};
 use crate::hud::{tabular, BOLD, PANEL};
+use crate::input::GEARBOX;
 use crate::ipc::{Received, READY};
 use crate::menu::Menu;
 use crate::rescue::Rescue;
@@ -120,6 +122,8 @@ const FOLLOWED: f64 = 120.0;
 /// The blue line's hint and the tips, which need nothing done at once, stay
 /// up this long, s.
 const READ: f64 = 6.0;
+/// And so long the gearbox chosen.
+const CHOSEN: f64 = 5.0;
 /// A hint done shows its tick this long, s, and the next waits this long.
 const TICK: f64 = 0.9;
 const GAP: f64 = 0.5;
@@ -248,6 +252,8 @@ pub struct Coach {
     /// somewhere to go once they can, without asking.
     first: bool,
     lessons: Lessons,
+    /// How much longer to say which gearbox was chosen, s.
+    chosen: f64,
 }
 
 impl Coach {
@@ -329,6 +335,10 @@ enum Line {
     Manual,
     /// Where the car was put.
     Moved,
+    /// The car drives itself.
+    Auto,
+    /// The gearbox just chosen: the automatic or not.
+    Gearbox(bool),
 }
 
 /// The words of a line that are known only as it goes up.
@@ -337,6 +347,15 @@ struct Named(Line);
 
 #[derive(Component)]
 struct Tick;
+
+/// What to say of the car before any lesson: the gearbox, `automatic` or
+/// not, for `chosen` s more, then as long as it is so that it drives `itself`.
+fn news(chosen: f64, automatic: bool, itself: bool) -> Option<Line> {
+    if chosen > 0.0 {
+        return Some(Line::Gearbox(automatic));
+    }
+    itself.then_some(Line::Auto)
+}
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn teach(
@@ -374,7 +393,8 @@ fn teach(
     learned.rescue |= rescue.busy() && !coach.moving && keys.pressed(KeyCode::KeyR);
     learned.menu |= menu.open;
     let mut step = None;
-    let teaching = coach.on && coach.under_way && !rescue.busy() && !auto.on;
+    let drives = coach.on && coach.under_way && !rescue.busy();
+    let teaching = drives && !auto.on;
     if teaching {
         let moved = coach.lessons.moved;
         step = coach.lessons.step(&mut learned, &seen);
@@ -393,18 +413,29 @@ fn teach(
     let moving = floor.ask(Voice::Moving, rescue.busy() || moved.is_some());
     let moved = moved.filter(|_| moving);
     let step = step.filter(|_| !covered);
+    coach.chosen = if keys.just_pressed(GEARBOX) {
+        CHOSEN
+    } else {
+        coach.chosen - time.delta_secs_f64()
+    };
+    let news = news(coach.chosen, player.assists.auto_shift, auto.on);
+    let news = news.filter(|_| drives && !covered);
+    let step = step.filter(|_| news.is_none());
     let wants = |voice| step.is_some_and(|s| s.voice() == voice);
     // Between two lessons nothing else gets a word in.
     let between = teaching && !covered && coach.lessons.gap < GAP;
-    let lesson = floor.ask(Voice::Lesson, wants(Voice::Lesson) || between);
+    let speaks = news.is_some() || wants(Voice::Lesson) || between;
+    let lesson = floor.ask(Voice::Lesson, speaks);
     *heard = floor.ask(Voice::Tip, wants(Voice::Tip)) || lesson && wants(Voice::Lesson);
     let line = step.filter(|_| *heard).map(|step| match step {
         Step::Go if !player.assists.auto_shift && player.now.gear == 0 => Line::Manual,
         step => Line::Step(step),
     });
+    let line = line.or(news.filter(|_| lesson));
     let line = moved.map_or(line, |_| Some(Line::Moved));
     let name = match line {
         Some(Line::Moved) => moved,
+        Some(Line::Step(Step::Route)) => nav.trip.as_ref().map(|t| t.name.as_str()),
         _ => None,
     };
     for (of, mut text) in &mut names {
@@ -427,7 +458,7 @@ fn teach(
     let done = coach.lessons.ticked();
     // Only a lesson asks for something now, to be ticked off.
     if line.is_some() {
-        show(&mut node, lesson);
+        show(&mut node, lesson && news.is_none());
     }
     fill.set_if_neq(BackgroundColor(if done { DONE } else { Color::NONE }));
     ring.set_if_neq(BorderColor::all(if done { DONE } else { TO_DO }));
@@ -456,7 +487,7 @@ enum Piece {
 
 use Piece::{Blue, Key, Name, Say};
 
-const LINES: [(Line, &[Piece]); 8] = [
+const LINES: [(Line, &[Piece]); 11] = [
     (Line::Step(Step::Go), &[Say("Hold"), Key("W"), Say("to go")]),
     (
         Line::Manual,
@@ -478,7 +509,7 @@ const LINES: [(Line, &[Piece]); 8] = [
     ),
     (
         Line::Step(Step::Route),
-        &[Say("Follow the"), Blue("blue line")],
+        &[Say("Follow the"), Blue("blue line"), Say("to"), Name],
     ),
     (
         Line::Step(Step::Rescue),
@@ -489,6 +520,26 @@ const LINES: [(Line, &[Piece]); 8] = [
         &[Key("Esc"), Say("for the menu, your car, and to stop")],
     ),
     (Line::Moved, &[Name]),
+    (
+        Line::Auto,
+        &[Say("The car is driving."), Key("P"), Say("to take over")],
+    ),
+    (
+        Line::Gearbox(false),
+        &[
+            Say("Manual gearbox:"),
+            Key("E"),
+            Say("and"),
+            Key("Q"),
+            Say("to shift,"),
+            Key("G"),
+            Say("for automatic"),
+        ],
+    ),
+    (
+        Line::Gearbox(true),
+        &[Say("Automatic gearbox:"), Key("G"), Say("for manual")],
+    ),
 ];
 
 /// A key drawn as its cap, `size` points tall lettering.
@@ -595,7 +646,20 @@ fn spawn(mut commands: Commands) {
                                     Say(text) => row.spawn(words(text, SIZE, Color::WHITE)),
                                     Blue(text) => row.spawn(words(text, SIZE, ROUTE.lighter(0.18))),
                                     Key(name) => row.spawn(cap(name, SIZE * 0.9)),
-                                    Name => row.spawn((Named(line), words("", SIZE, Color::WHITE))),
+                                    Name => {
+                                        let mut name =
+                                            row.spawn((Named(line), words("", SIZE, Color::WHITE)));
+                                        // A long one runs on below itself, not over
+                                        // the map and the gauges at the sides.
+                                        name.insert((
+                                            TextLayout::default(),
+                                            Node {
+                                                max_width: px(600.0),
+                                                ..default()
+                                            },
+                                        ));
+                                        name
+                                    }
                                 };
                             }
                         });
@@ -745,6 +809,37 @@ mod tests {
             lessons.step(&mut learned, &unheard);
         }
         assert!(!learned.rescue && matches!(lessons.up, Some((Step::Rescue, ..))));
+    }
+
+    /// The words of `line`, its keys and its name among them.
+    fn text(line: Line) -> String {
+        let (_, pieces) = LINES.into_iter().find(|(l, _)| *l == line).unwrap();
+        let words = pieces.iter().map(|piece| match piece {
+            Say(text) | Blue(text) | Key(text) => *text,
+            Name => "...",
+        });
+        words.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_gearbox_chosen_is_told_for_a_while_then_who_drives() {
+        let said = |chosen, automatic, itself| news(chosen, automatic, itself).map(text);
+        assert_eq!(
+            said(CHOSEN, false, true).unwrap(),
+            "Manual gearbox: E and Q to shift, G for automatic"
+        );
+        assert_eq!(
+            said(CHOSEN, true, false).unwrap(),
+            "Automatic gearbox: G for manual"
+        );
+        assert_eq!(
+            said(-0.1, false, true).unwrap(),
+            "The car is driving. P to take over"
+        );
+        assert_eq!(said(-0.1, false, false), None);
+        let route = text(Line::Step(Step::Route));
+        assert_eq!(route, "Follow the blue line to ...");
+        assert!(crate::input::KEYS.iter().any(|(key, _)| *key == "G"));
     }
 
     #[test]

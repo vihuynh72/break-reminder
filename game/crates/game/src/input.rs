@@ -6,9 +6,9 @@ use pitstop_vehicle::Controls;
 
 /// Every key and what it does, as the menu shows them. Keep it in step with
 /// the keys.
-pub const KEYS: [(&str, &str); 18] = [
+pub const KEYS: [(&str, &str); 19] = [
     ("W", "Accelerate"),
-    ("S", "Brake"),
+    ("S", "Brake, and reverse once stopped"),
     ("A  D", "Steer"),
     ("Space", "Handbrake"),
     ("V", "Cockpit or chase view"),
@@ -16,6 +16,7 @@ pub const KEYS: [(&str, &str); 18] = [
     ("Hold R", "Back on the road"),
     ("Esc", "Menu, park and all keys"),
     ("Arrows", "Drive, as W A S D"),
+    ("G", "Automatic or manual gearbox"),
     ("E  Q", "Shift up, down to reverse (manual)"),
     ("1 to 6", "Pick a gear (manual gearbox)"),
     ("Shift", "Clutch (manual clutch)"),
@@ -68,6 +69,13 @@ pub fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
             .find(|(key, _)| keys.pressed(*key))
             .map(|&(_, gear)| gear),
     }
+}
+
+/// Whether a key that drives went down this frame.
+pub fn takes_over(keys: &ButtonInput<KeyCode>) -> bool {
+    let mut fresh = ButtonInput::default();
+    keys.get_just_pressed().for_each(|&key| fresh.press(key));
+    controls(&fresh) != Controls::default()
 }
 
 /// Slower than this the car stands, m/s; and slower than `ROLL` it may creep,
