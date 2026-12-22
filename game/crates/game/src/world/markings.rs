@@ -32,7 +32,8 @@ const SHARED_LANE: (f64, f64) = (1.5, 4.8);
 const STOP_LINE: f64 = 0.6;
 /// Crosswalk bars run along the road, this wide with as much between them.
 const BAR: f64 = 0.6;
-/// Room at least as wide as this that no lane of a direction uses is a bus lane.
+/// Room on a street at least as wide as this that no lane of a direction
+/// uses is a bus lane.
 const BUS_LANE: f64 = 2.5;
 /// Word markings: 8 ft letters stretched along the road, lines of words
 /// this far apart, at most this wide per unit of cap height, in strokes
@@ -86,7 +87,8 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
         if let (Some(&(f, _)), Some(&(b, _))) = (fwd.first(), back.first()) {
             center(geometry, f, b);
         }
-        if matches!(segment.class, RoadClass::Motorway | RoadClass::Ramp) {
+        let freeway = matches!(segment.class, RoadClass::Motorway | RoadClass::Ramp);
+        if freeway {
             for lanes in [&fwd, &back] {
                 if let Some(&(last, _)) = lanes.last() {
                     solid(geometry, &last.path, f64::from(last.width) / 2.0, WHITE);
@@ -100,8 +102,11 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
         }
         let half = f64::from(segment.width) / 2.0;
         let mut buses = Vec::new();
-        for lanes in [&fwd, &back] {
-            buses.extend(bus_lanes(lanes, half, back.is_empty()));
+        // The room beside a freeway's lanes is its shoulders.
+        if !freeway {
+            for lanes in [&fwd, &back] {
+                buses.extend(bus_lanes(lanes, half, back.is_empty()));
+            }
         }
         for &(lane, offset, width) in &buses {
             bus(geometry, lane, offset, width);
@@ -579,5 +584,22 @@ mod tests {
         assert!((found[0].2 - 3.3).abs() < 1e-6);
         // A two-way road's middle belongs to both directions.
         assert_eq!(bus_lanes(&lanes, 6.6, false).len(), 1);
+    }
+
+    #[test]
+    fn a_freeways_shoulders_are_not_bus_lanes() {
+        let painted_beside_lanes = |class| {
+            let mut road = one_way();
+            let segment = &mut road.segments[0];
+            segment.class = class;
+            segment.lanes_fwd = vec![0, 1];
+            segment.width = 2.0 * (3.3 + 3.0);
+            let mut g = Geometry::new(DVec3::ZERO);
+            build(&mut g, &road, &[0]);
+            g.positions.iter().any(|p| p[0].abs() > 3.5)
+        };
+        assert!(painted_beside_lanes(RoadClass::Arterial));
+        assert!(!painted_beside_lanes(RoadClass::Motorway));
+        assert!(!painted_beside_lanes(RoadClass::Ramp));
     }
 }
