@@ -6,7 +6,10 @@ use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Segment, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
-use pitstop_map::{ground::MapGround, pack::Pack};
+use pitstop_map::{
+    ground::{inside, MapGround},
+    pack::Pack,
+};
 
 use super::{build_graph, check, lanes, ways};
 use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
@@ -368,6 +371,34 @@ fn a_freeway_bank_keeps_off_the_street_through_it() {
             let road = ground.contact(x, f64::from(z), 20.0).unwrap().height;
             let (what, top) = ground.drawn(x, f64::from(z), road).unwrap();
             assert!(top - road < 0.02, "{what:?} {top} over {road} at {x}, {z}");
+        }
+    }
+}
+
+#[test]
+fn the_pavement_of_a_fork_reaches_each_road() {
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let exit = [("highway", "motorway_link"), ("lanes", "2")];
+    let graph = build_graph(&map(
+        &[
+            (&freeway, &[(1, -240.0, 0.0), (2, 0.0, 0.0)]),
+            (&exit, &[(2, 0.0, 0.0), (3, 240.0, 70.0)]),
+            (&exit, &[(2, 0.0, 0.0), (4, 240.0, -50.0)]),
+        ],
+        &[],
+    ));
+    let fork = graph.nodes.iter().find(|n| n.segments.len() == 3).unwrap();
+    for &s in &fork.segments {
+        let road = &graph.segments[s as usize];
+        let line = road.centerline.iter().map(|p| DVec2::new(p.x, p.z));
+        let mut line: Vec<DVec2> = line.collect();
+        if graph.nodes[road.from as usize] != *fork {
+            line.reverse();
+        }
+        let out = (line[1] - line[0]).normalize();
+        for side in [-0.95, -0.5, 0.0, 0.5, 0.95] {
+            let p = line[0] - out * 0.02 + out.perp() * side * f64::from(road.width) / 2.0;
+            assert!(inside(&fork.outline, p), "{p} of way {}", road.way_id);
         }
     }
 }

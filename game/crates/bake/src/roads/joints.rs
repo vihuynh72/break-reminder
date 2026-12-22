@@ -597,7 +597,7 @@ pub fn taper(class: RoadClass, drive: [f64; 2], whole: [f64; 2]) -> f64 {
 
 /// How far back to cut each road at a joint, at least `least` where given,
 /// and the pavement between the cuts: its left edge, then its right edge
-/// back.
+/// back, or where more than two roads meet all that lies between them.
 pub fn shape(ends: &[End], least: &[f64]) -> (Vec<f64>, Vec<DVec2>) {
     let cut = |i: usize| {
         let least = least.get(i).copied().unwrap_or(0.0);
@@ -634,21 +634,8 @@ pub fn shape(ends: &[End], least: &[f64]) -> (Vec<f64>, Vec<DVec2>) {
             back.push(p[1] + (eb[1] - ea[1]) * share);
         }
     } else {
-        for into in [true, false] {
-            let side: Vec<[DVec2; 2]> = (ends.iter().zip(&cuts))
-                .filter(|(e, _)| e.into == into)
-                .map(|(e, &t)| across(e, t))
-                .collect();
-            let end = ends.iter().find(|e| e.into == into);
-            let Some(d) = end.map(|e| geom::at(e.line, 0.0).1 * if into { -1.0 } else { 1.0 })
-            else {
-                continue;
-            };
-            let x = |p: &DVec2| p.dot(right(d));
-            let by = |a: &DVec2, b: &DVec2| x(a).total_cmp(&x(b));
-            left.extend(side.iter().map(|p| p[0]).min_by(by));
-            back.extend(side.iter().map(|p| p[1]).max_by(by));
-        }
+        let corners = ends.iter().zip(&cuts).flat_map(|(e, &t)| across(e, t));
+        left = pitstop_map::ground::hull(corners.collect());
     }
     back.reverse();
     left.extend(back);

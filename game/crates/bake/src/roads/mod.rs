@@ -527,7 +527,7 @@ fn cut(
             .collect();
         let (cut, outline) = intersections::shape(&arms, least);
         // Off a deck's pavement there is no ground for a turn to cut across.
-        let deck = ends.len() > 2 && ends.iter().all(|&(s, _)| graph.segments[s as usize].bridge);
+        let deck = ends.len() > 2 && ends.iter().any(|&(s, _)| graph.segments[s as usize].bridge);
         (
             cut,
             if deck {
