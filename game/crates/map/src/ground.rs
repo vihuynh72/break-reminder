@@ -3,7 +3,7 @@
 //! loaded tiles. Bridge decks are levels of their own above that ground.
 //! Paved, it is the street as drawn: the pavement, and walks behind curbs.
 
-use crate::graph::{NodeId, RoadGraph};
+use crate::graph::{NodeId, RoadGraph, SegId};
 use crate::index::{flat, Grid};
 use crate::street::{Paving, LIFT};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
@@ -60,6 +60,14 @@ const SAME_LEVEL: f64 = 1.0;
 /// under a wheel: a tire that has dipped a few centimeters into a deck at a
 /// seam keeps it rather than dropping to the ground just under it, m.
 const CLIMB: f64 = 0.5;
+/// How far a road goes on past its cut end as if it was not cut: the outline
+/// of the intersection there may start that much late, m.
+const SEAM: f64 = 0.25;
+/// What is drawn this far over a wheel or more passes over the car, m.
+const HEADROOM: f64 = 2.0;
+/// Added to the distance from a road's centerline past its cut end: more than
+/// any road is wide.
+const PAST_END: f64 = 1e3;
 
 pub struct MapGround {
     graph: Arc<RoadGraph>,
@@ -77,18 +85,33 @@ pub struct MapGround {
 
 /// One straight piece of a segment's centerline. The road is level across.
 struct Piece {
+    segment: SegId,
     a: DVec3,
     b: DVec3,
     half: f64,
     bridge: bool,
+    /// Whether the road ends at `a` and at `b`, cut off square, and does not
+    /// bend into its next piece there.
+    cut: [bool; 2],
 }
 
 impl Piece {
-    /// The road height beside `p`, and how far `p` lies from the centerline.
-    fn at(&self, p: DVec2) -> (f64, f64) {
+    /// The road height beside `p`, how far past the road's edge `p` lies, 0
+    /// inside, and how far from the centerline. Past a cut end the road still
+    /// holds a wheel where nothing else does, half its width on, but any
+    /// other pavement is nearer.
+    fn at(&self, p: DVec2) -> (f64, f64, f64) {
         let (a, d) = (flat(self.a), flat(self.b) - flat(self.a));
-        let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-        (self.a.y + (self.b.y - self.a.y) * t, p.distance(a + d * t))
+        let t = (p - a).dot(d) / d.length_squared().max(1e-9);
+        let on = t.clamp(0.0, 1.0);
+        let center = p.distance(a + d * on);
+        let seam = SEAM / d.length().max(1e-6);
+        let past = self.cut[0] && t < -seam || self.cut[1] && t > 1.0 + seam;
+        (
+            self.a.y + (self.b.y - self.a.y) * on,
+            (center - self.half).max(0.0),
+            if past { center + PAST_END } else { center },
+        )
     }
 
     fn normal(&self) -> DVec3 {
@@ -182,7 +205,8 @@ struct Near {
     height: f64,
     /// Meters past its edge; 0 inside.
     outside: f64,
-    /// Meters from its centerline; 0 for an intersection.
+    /// Meters from its centerline, as [`Piece::at`] has them; 0 for an
+    /// intersection.
     center: f64,
 }
 
@@ -202,13 +226,16 @@ impl MapGround {
     /// loaded yet, so no height anywhere.
     pub fn new(graph: Arc<RoadGraph>) -> MapGround {
         let mut pieces = Vec::new();
-        for segment in &graph.segments {
-            for w in segment.centerline.windows(2) {
+        for (id, segment) in graph.segments.iter().enumerate() {
+            let last = segment.centerline.len().saturating_sub(2);
+            for (k, w) in segment.centerline.windows(2).enumerate() {
                 pieces.push(Piece {
+                    segment: id as SegId,
                     a: w[0],
                     b: w[1],
                     half: f64::from(segment.width) / 2.0,
                     bridge: segment.bridge,
+                    cut: [k == 0, k == last],
                 });
             }
         }
@@ -319,12 +346,12 @@ impl MapGround {
         };
         for &i in self.roads.at(x, z) {
             let piece = &self.pieces[i as usize];
-            let (height, center) = piece.at(p);
-            if !piece.bridge && center - piece.half < reach {
+            let (height, outside, center) = piece.at(p);
+            if !piece.bridge && outside < reach {
                 consider(Near {
                     road: Road::Piece(i),
                     height,
-                    outside: (center - piece.half).max(0.0),
+                    outside,
                     center,
                 });
             }
@@ -350,6 +377,39 @@ impl MapGround {
         let (tx, tz) = tile_of(x, z);
         let grid = self.terrain.get(&(tx, tz))?;
         Some(grid.sample(x - f64::from(tx) * TILE_SIZE, z - f64::from(tz) * TILE_SIZE))
+    }
+
+    /// What is drawn at `(x, z)` where a wheel stands at `felt`, and its
+    /// height: the highest road, intersection, walk or land there, but for
+    /// what passes over a car.
+    pub fn drawn(&self, x: f64, z: f64, felt: f64) -> Option<(Surface, f64)> {
+        let p = DVec2::new(x, z);
+        // Of each road the piece that `p` lies beside, as it is one strip.
+        let mut roads: Vec<(SegId, f64, f64)> = (self.roads.at(x, z).iter())
+            .map(|&i| &self.pieces[i as usize])
+            .map(|piece| (piece.segment, piece.at(p), piece.half))
+            .filter(|(_, (_, _, center), half)| center <= half)
+            .map(|(segment, (height, _, center), _)| (segment, center, height))
+            .collect();
+        roads.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        roads.dedup_by_key(|road| road.0);
+        let roads = (roads.into_iter()).map(|(_, _, y)| (Surface::Asphalt, y + self.lift()));
+        let patches = self.junction_grid.at(x, z).iter().filter_map(|&n| {
+            let on = inside(&self.graph.nodes[n as usize].outline, p);
+            on.then(|| {
+                (
+                    Surface::Asphalt,
+                    self.patches[n as usize].height(p) + self.lift(),
+                )
+            })
+        });
+        let walks = self.paving.iter().flat_map(|paving| paving.drawn(p));
+        roads
+            .chain(patches)
+            .chain(walks)
+            .chain(self.terrain(x, z).map(|y| (Surface::Grass, y)))
+            .filter(|&(_, y)| y < felt + HEADROOM)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The height of the ground level: road surface, the blend past a road
@@ -384,7 +444,13 @@ impl Ground for MapGround {
         let terrain = self.terrain(x, z)?;
         let p = DVec2::new(x, z);
         let lift = self.lift();
-        let mut best = match self.near(x, z, near_y, SKIRT) {
+        let near = self.near(x, z, near_y, SKIRT);
+        // Meters from the middle of the road the best level belongs to.
+        let mut middle = match near {
+            Some(near) if near.outside <= 0.0 => near.center,
+            _ => f64::INFINITY,
+        };
+        let mut best = match near {
             Some(near) if near.outside <= 0.0 => Contact {
                 height: near.height + lift,
                 normal: match near.road {
@@ -415,21 +481,31 @@ impl Ground for MapGround {
             best = paving.felt(p, best, SAME_LEVEL);
         }
         // The highest level no more than `CLIMB` above `near_y`; with none
-        // that low, the nearest.
-        let better =
-            |height: f64, best: f64| match (height <= near_y + CLIMB, best <= near_y + CLIMB) {
-                (true, true) => height > best,
-                (ok, best_ok) if ok != best_ok => ok,
+        // that low, the nearest. Of roads on one level, such as where a piece's
+        // end overlaps the next, the nearest centerline wins, and a deck lies
+        // over the grass of a slope it runs into. A deck is on one level with
+        // the ground only where it meets it: some pass less than a meter over.
+        let mut deck = false;
+        let better = |height: f64, center: f64, best: f64, middle: f64, deck: bool| {
+            let level = if deck { SAME_LEVEL } else { CLIMB };
+            let low = [height, best].map(|y| y <= near_y + CLIMB);
+            match low {
+                [true, true] if middle.is_infinite() => height > best - CLIMB,
+                _ if middle.is_finite() && (height - best).abs() < level => center < middle,
+                [true, true] => height > best,
+                [ok, best_ok] if ok != best_ok => ok,
                 _ => (height - near_y).abs() < (best - near_y).abs(),
-            };
+            }
+        };
         for &i in self.roads.at(x, z) {
             let piece = &self.pieces[i as usize];
             if !piece.bridge {
                 continue;
             }
-            let (height, center) = piece.at(p);
+            let (height, outside, center) = piece.at(p);
             let height = height + lift;
-            if center <= piece.half && better(height, best.height) {
+            if outside <= 0.0 && better(height, center, best.height, middle, deck) {
+                (middle, deck) = (center, true);
                 best = Contact {
                     height,
                     normal: piece.normal(),
@@ -444,7 +520,8 @@ impl Ground for MapGround {
                 continue;
             }
             let height = self.patches[n as usize].height(p) + lift;
-            if better(height, best.height) {
+            if better(height, 0.0, best.height, middle, deck) {
+                (middle, deck) = (0.0, true);
                 best = Contact {
                     height,
                     normal: slope_normal(|dx, dz| {
@@ -490,6 +567,7 @@ pub fn inside(polygon: &[DVec2], p: DVec2) -> bool {
 mod tests {
     use super::*;
     use crate::fixtures::grid_city;
+    use crate::graph::{RoadClass, Segment};
 
     fn flat_tile(tx: i32, tz: i32) -> Tile {
         Tile {
@@ -506,6 +584,72 @@ mod tests {
             areas: Vec::new(),
             rails: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_wide_sloping_deck_is_smooth_where_its_pieces_meet() {
+        // The first street, 20 m wide, as a bridge up at 8% in 10 m pieces.
+        let mut graph = grid_city(1);
+        let street = &mut graph.segments[0];
+        (street.bridge, street.width) = (true, 20.0);
+        street.centerline = (-5..=5)
+            .map(|k| DVec3::new(f64::from(k) * 10.0, 10.0 + 0.8 * f64::from(k), -60.0))
+            .collect();
+        let mut ground = MapGround::new(Arc::new(graph));
+        for (tx, tz) in [(-1, -1), (0, -1)] {
+            ground.add_tile(&flat_tile(tx, tz));
+        }
+        for k in 0..=160 {
+            let x = -40.0 + 0.5 * f64::from(k);
+            let y = 10.0 + 0.08 * x;
+            let c = ground.contact(x, -53.0, y).unwrap();
+            assert!((c.height - y).abs() < 1e-9, "{} at {x}, not {y}", c.height);
+        }
+    }
+
+    #[test]
+    fn a_deck_just_over_a_street_keeps_the_car_on_it() {
+        // A bridge 70 cm over the first street, straight across it.
+        let mut graph = grid_city(1);
+        let deck = Segment {
+            bridge: true,
+            width: 10.0,
+            centerline: vec![DVec3::new(0.0, 0.7, -100.0), DVec3::new(0.0, 0.7, -20.0)],
+            ..graph.segments[0].clone()
+        };
+        graph.segments.push(deck);
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        for k in 0..=60 {
+            let z = -75.0 + 0.5 * f64::from(k);
+            assert_eq!(ground.contact(3.0, z, 0.7).unwrap().height, 0.7, "at {z}");
+        }
+        assert_eq!(ground.contact(3.0, -60.0, 0.0).unwrap().height, 0.0);
+    }
+
+    #[test]
+    fn a_road_past_its_cut_end_gives_way_to_the_road_there() {
+        // The first street, 6.6 m wide, ends at x = 52, z = -60. A ramp 30 cm
+        // lower passes 1 m from that end, from x = 53 on.
+        let mut graph = grid_city(1);
+        let ramp = Segment {
+            class: RoadClass::Ramp,
+            width: 5.0,
+            centerline: vec![
+                DVec3::new(55.5, -0.3, -100.0),
+                DVec3::new(55.5, -0.3, -20.0),
+            ],
+            ..graph.segments[0].clone()
+        };
+        graph.segments.push(ramp);
+        // Only the two roads, with no intersection over them.
+        graph.nodes.iter_mut().for_each(|n| n.outline.clear());
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        let at = |x: f64| ground.contact(x, -60.0, 0.0).unwrap();
+        assert_eq!((at(51.9).height, at(53.5).height), (0.0, -0.3));
+        // Between them, where nothing else does, the street holds a wheel.
+        assert_eq!(at(52.6).surface, Surface::Asphalt);
     }
 
     #[test]
