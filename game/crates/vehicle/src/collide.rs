@@ -23,13 +23,43 @@ impl Wall {
             top: f64::INFINITY,
         }
     }
+
+    /// Whether a car with its ground point at height `ground` meets it.
+    pub fn meets(&self, ground: f64) -> bool {
+        meets(self.base, self.top, ground)
+    }
 }
 
-/// A round post standing at `at` (x, z), such as a tree trunk or a pole.
+/// A round post standing at `at` (x, z), such as a tree trunk or a pole,
+/// from height `base` to `top`, m.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Post {
     pub at: DVec2,
     pub radius: f64,
+    pub base: f64,
+    pub top: f64,
+}
+
+impl Post {
+    /// A post `height` tall with its foot at `foot`, met by a car a little
+    /// below it too, as on a slope.
+    pub fn standing(foot: DVec3, radius: f64, height: f64) -> Self {
+        Self {
+            at: xz(foot),
+            radius,
+            base: foot.y - FOOTING,
+            top: foot.y + height,
+        }
+    }
+
+    /// Whether a car with its ground point at height `ground` meets it.
+    pub fn meets(&self, ground: f64) -> bool {
+        meets(self.base, self.top, ground)
+    }
+}
+
+fn meets(base: f64, top: f64, ground: f64) -> bool {
+    base < ground + ROOF && top > ground
 }
 
 /// Another car's footprint and motion, such as a traffic car.
@@ -58,6 +88,8 @@ const MAX_OTHER: f64 = 40.0;
 
 /// The car meets walls up to this far above its ground point, m: its roof.
 const ROOF: f64 = 1.4;
+/// How far a post reaches into the ground, m.
+const FOOTING: f64 = 1.0;
 
 /// A box on the ground plane: center, right and forward axes, half extents.
 struct Footprint {
@@ -100,17 +132,19 @@ fn flat(v: DVec2) -> DVec3 {
     DVec3::new(v.x, 0.0, v.y)
 }
 
+/// The height of the car's ground point.
+fn level(car: &Car) -> f64 {
+    (car.body.pos - car.body.rot * DVec3::Y * car.spec.cg_height).y
+}
+
 /// Pushes the car out of each wall it overlaps, back toward the side its
 /// center was on when the last step began, and takes away the speed into it.
 /// A wall wholly above or below the car, as a bridge's barrier is from the
 /// street under it, is passed by. Call after each `Car::step` with the walls
 /// near the car.
 pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
-    let ground = (car.body.pos - car.body.rot * DVec3::Y * car.spec.cg_height).y;
-    for wall in walls
-        .iter()
-        .filter(|w| w.base < ground + ROOF && w.top > ground)
-    {
+    let ground = level(car);
+    for wall in walls.iter().filter(|w| w.meets(ground)) {
         let shape = Footprint::of_car(car);
         if let Some((depth, dir, point)) = wall_contact(&shape, wall, xz(car.start)) {
             car.body.pos += flat(dir) * depth;
@@ -120,10 +154,11 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
 }
 
 /// Pushes the car off each post it overlaps, out the side it came in by,
-/// and takes away the speed into it. Call after each `Car::step` with the
-/// posts near the car.
+/// and takes away the speed into it. One wholly above or below the car is
+/// passed by. Call after each `Car::step` with the posts near the car.
 pub fn resolve_posts(car: &mut Car, posts: &[Post]) {
-    for post in posts {
+    let ground = level(car);
+    for post in posts.iter().filter(|p| p.meets(ground)) {
         let shape = Footprint::of_car(car);
         // The footprint's middle when the step began.
         let start = shape.center + xz(car.start - car.body.pos);
@@ -415,10 +450,7 @@ mod tests {
     /// `post_z`, `offset` meters right of the car's middle line, checking
     /// at every step that the post stays out of the car.
     fn into_post(speed: f64, offset: f64) -> Car {
-        let post = Post {
-            at: DVec2::new(offset, post_z(speed)),
-            radius: 0.25,
-        };
+        let post = Post::standing(DVec3::new(offset, 0.0, post_z(speed)), 0.25, 5.0);
         let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
         car.roll(speed, (speed / 9.0).ceil().clamp(1.0, 5.0) as i8);
         // Clutch down, so the engine does not drive the car on after the hit.
@@ -439,6 +471,23 @@ mod tests {
             );
         }
         car
+    }
+
+    #[test]
+    fn a_post_on_another_level_is_passed_by() {
+        // A light pole in the car's way: on its level, on a deck over it,
+        // and on the street under the deck it is on.
+        for (foot, held) in [(0.0, true), (6.0, false), (-10.0, false)] {
+            let pole = Post::standing(DVec3::new(0.0, foot, -30.0), 0.12, 9.0);
+            let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+            car.roll(20.0, 2);
+            for _ in 0..240 {
+                car.step(DT, &Controls::default(), &Assists::OFF, &GROUND);
+                resolve_posts(&mut car, &[pole]);
+            }
+            let z = car.telemetry().pos.z;
+            assert_eq!(z > -30.0, held, "pole from {foot} m: car at z {z}");
+        }
     }
 
     #[test]

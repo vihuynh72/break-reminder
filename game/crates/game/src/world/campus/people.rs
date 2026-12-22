@@ -400,12 +400,14 @@ fn step(
         .people()
         .iter()
         .filter(|p| p.pos.distance(DVec2::new(at.x, at.z)) < REACH)
-        .map(|p| Post {
-            at: p.pos,
-            radius: match p.doing {
+        .map(|p| {
+            let walker = people.drawn.get(&p.id).and_then(|d| walkers.get(d.0).ok());
+            let y = walker.map_or(at.y, |w| w.now.0.y);
+            let radius = match p.doing {
                 Doing::Sit(h) if h < 0.2 => 0.4,
                 _ => 0.25,
-            },
+            };
+            Post::standing(DVec3::new(p.pos.x, y, p.pos.y), radius, p.height)
         })
         .collect();
     if !posts.is_empty() {

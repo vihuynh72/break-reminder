@@ -39,6 +39,8 @@ const WARM_UP: f64 = 15.0;
 const FLASH: f64 = 0.7;
 /// The sharpest the front wheels are drawn turned, radians.
 const LOCK: f64 = 0.6;
+/// Cars further than this above or below the player's are on another road, m.
+const LEVEL: f64 = 2.5;
 
 pub struct TrafficViewPlugin;
 
@@ -317,11 +319,13 @@ fn mass(kind: Kind) -> f64 {
 
 /// Pushes the player's car out of every traffic car it overlaps and returns
 /// the push each of those cars takes, by id. A touch too light to change a
-/// car's speed is left out, so a car merely brushed keeps driving.
+/// car's speed is left out, so a car merely brushed keeps driving. Cars on
+/// another level, over or under the player's, are passed by.
 fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
     let at = player.now.pos;
     let near = cars
         .iter()
+        .filter(|v| (v.pos.y - at.y).abs() < LEVEL)
         .filter(|v| v.pos.with_y(0.0).distance(at.with_y(0.0)) < 8.0);
     let (mut hits, mut touched) = (Vec::new(), false);
     for v in near {
@@ -554,6 +558,21 @@ mod tests {
         let wanted = (2.8_f64 / 10.0).atan();
         assert!((c.steer - wanted).abs() < 0.02, "{} not {wanted}", c.steer);
         assert!((c.rolled - 20.0).abs() < 0.05, "{}", c.rolled);
+    }
+
+    #[test]
+    fn only_cars_on_the_players_level_touch_it() {
+        let graph = Arc::new(pitstop_map::fixtures::grid_city(3));
+        let mut traffic = Traffic::new(graph, TrafficLevel::default());
+        traffic.sim.step(1.0 / 60.0, 0.0, HOUR, &Default::default());
+        let other = traffic.sim.vehicles()[0].clone();
+        // Half a meter off its middle, over it on a deck and under it.
+        for (y, touched) in [(0.0, true), (6.0, false), (-6.0, false)] {
+            let from = other.pos + DVec3::new(0.5, y, 0.0);
+            let mut player = Player::new(from, other.yaw);
+            contact(&mut player, std::slice::from_ref(&other));
+            assert_eq!(player.now.pos != from, touched, "{y} m over it");
+        }
     }
 
     #[test]
