@@ -4,7 +4,7 @@
 use crate::ground::WorldGround;
 use crate::route;
 use crate::session::Spot;
-use bevy::math::{DVec2, DVec3};
+use bevy::math::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, Turn};
 use pitstop_map::index::LaneIndex;
@@ -45,6 +45,10 @@ const SAME: f64 = 40.0;
 const ROOM: f64 = 0.3;
 const AHEAD: f64 = 35.0;
 const STEP: f64 = 3.0;
+/// Off a start it looks for a step in the ground too, this high within this
+/// far, m: no street is as steep.
+const BUMP: f64 = 0.1;
+const FINE: f64 = 0.25;
 /// The cosine of the sharpest bend to face on that way.
 const SHARP: f64 = 0.5;
 /// Traffic keeps this far ahead and behind, m, and those behind the way
@@ -318,6 +322,22 @@ pub fn way_out(
             };
             fits(world, spec, there, false)
         })
+}
+
+/// Whether a car at `spot` driven off without steering stays on the road and
+/// clear of everything for `AHEAD`, with no step in the ground on the way.
+pub fn straight_ahead(world: &WorldGround, spec: &CarSpec, spot: Spot) -> bool {
+    let fwd = DQuat::from_rotation_y(spot.yaw) * DVec3::NEG_Z;
+    let mut pos = spot.pos;
+    let mut smooth = |k: usize| {
+        let last = pos;
+        pos = world.settle(spot.pos.with_y(last.y) + fwd * FINE * k as f64);
+        (pos.y - last.y).abs() < BUMP && {
+            let whole = k % (STEP / FINE) as usize == 0;
+            !whole || fits(world, spec, Spot { pos, ..spot }, true)
+        }
+    };
+    (0..=(AHEAD / FINE) as usize).all(|k| smooth(k))
 }
 
 /// Whether the segment from `a` to `b` reaches into the box round the origin

@@ -16,7 +16,7 @@ use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
 use crate::rescue::{
-    spot::{self, Want},
+    spot::{self, Place, Want},
     Rescue,
 };
 use crate::session::{curbside, Spot};
@@ -279,7 +279,10 @@ impl Player {
     /// Sets the car on the ground where it was left, or at the curb beside
     /// it when that is in the road; but by the nearest street that suits
     /// when it was left off the road, on a freeway or a ramp, against
-    /// something or over no ground, as a save from another map can be.
+    /// something or over no ground, as a save from another map can be. A
+    /// place it was not left at has a clear road straight ahead, as a
+    /// driver's first press is the throttle: in the lane if no curb near it
+    /// has.
     fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
         self.arrived = true;
         let half_width = self.spec.half_extents.x;
@@ -297,11 +300,13 @@ impl Player {
                 && q.with_y(0.0).distance(p.with_y(0.0)) < ROADSIDE
         });
         let here = curb(p, yaw);
+        let left_there = spot::flat(here.pos).distance(spot::flat(p)) < 0.01;
         let clear = by_street
             && world.ground.contact(p.x, p.z, p.y).is_some()
             && !walled_in(world, p)
             && spot::fits(world, &self.spec, here, false)
-            && spot::way_out(world, lanes, graph, &self.spec, here);
+            && spot::way_out(world, lanes, graph, &self.spec, here)
+            && (left_there || spot::straight_ahead(world, &self.spec, here));
         let stands = || spot::stand(world, &self.spec, here, false);
         if let Some(car) = clear.then(stands).flatten() {
             return self.put(car);
@@ -314,10 +319,19 @@ impl Player {
         let at_curb = places.iter().take(CURBS).find_map(|place| {
             let spot = curb(place.spot.pos, place.spot.yaw);
             let fits = spot::fits(world, &self.spec, spot, true)
-                && spot::way_out(world, lanes, graph, &self.spec, spot);
+                && spot::way_out(world, lanes, graph, &self.spec, spot)
+                && spot::straight_ahead(world, &self.spec, spot);
             fits.then(|| spot::stand(world, &self.spec, spot, true))?
         });
-        match at_curb.or_else(|| spot::pick(world, graph, &self.spec, &[], &places)) {
+        let in_lane = || {
+            let straight = |p: &&Place| {
+                let pos = world.settle(p.spot.pos);
+                spot::straight_ahead(world, &self.spec, Spot { pos, ..p.spot })
+            };
+            let places = places.iter().filter(straight);
+            spot::pick(world, graph, &self.spec, &[], places)
+        };
+        match at_curb.or_else(in_lane) {
             Some(car) => self.put(car),
             None => self.stray = true,
         }
@@ -919,6 +933,41 @@ mod tests {
         let curb = lane.path[0] + DVec3::new(40.0, 0.5, 0.45);
         let (pos, _) = from_lane(curb, -FRAC_PI_2);
         assert!(pos.distance(curb.with_y(LIFT)) < 0.05, "{pos}");
+    }
+
+    #[test]
+    fn a_start_the_game_picks_has_a_clear_road_ahead() {
+        // Something standing at every curb, 30 m apart, as parked cars do.
+        let bare = city(Vec::new(), &[]);
+        let trees: Vec<DVec3> = bare
+            .0
+            .lanes
+            .iter()
+            .enumerate()
+            .flat_map(|(id, lane)| {
+                (1..(lane.length / 30.0) as usize).map(move |k| (id as u32, k as f64 * 30.0))
+            })
+            .map(|(id, s)| route::curb_spot(&bare.0, id, s, 0.0, 0.9).0)
+            .collect();
+        let (graph, lanes, world) = city(Vec::new(), &trees);
+        // With no save, and with one from off the road.
+        let (first, yaw) = start(&graph, &lanes);
+        for (pos, yaw) in [(first, yaw), (DVec3::new(-120.0, 0.0, -120.0), 0.3)] {
+            let mut player = Player::new(pos, yaw);
+            player.assists.auto_shift = true;
+            player.step(DT, Controls::default(), &world, &lanes, &graph);
+            let from = player.now.pos;
+            // The first thing a driver does: the throttle down, no steering.
+            for _ in 0..240 {
+                let go = Controls {
+                    throttle: 1.0,
+                    ..default()
+                };
+                player.step(DT, go, &world, &lanes, &graph);
+            }
+            let gone = from.distance(player.now.pos);
+            assert!(gone > 30.0, "{gone:.1} m on from {from:.1}");
+        }
     }
 
     /// On the map pack at `PITSTOP_PACK`, logs to `PITSTOP_RUNS` climbing a
