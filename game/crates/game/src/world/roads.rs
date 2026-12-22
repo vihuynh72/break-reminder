@@ -445,7 +445,7 @@ fn walks(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: 
 
 /// A flat-shaded four-sided face through the corners, each with its uv and
 /// color, turned to show its lit side toward `toward`.
-fn face(geometry: &mut Geometry, corners: [(DVec3, Vec2, Color); 4], toward: DVec3) {
+pub fn face(geometry: &mut Geometry, corners: [(DVec3, Vec2, Color); 4], toward: DVec3) {
     let [a, b, c, d] = corners.map(|(p, _, _)| p);
     let mut normal = (b - a).cross(c - a) + (c - a).cross(d - a);
     if normal.length_squared() < 1e-18 {
