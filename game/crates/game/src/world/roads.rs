@@ -118,12 +118,28 @@ fn patch(geometry: &mut Geometry, decks: &mut Geometry, graph: &RoadGraph, id: N
     let area: f64 = (0..outline.len())
         .map(|k| outline[k].perp_dot(next(k)))
         .sum();
+    // Whether one of its roads runs on over `p`: the pavement has no side
+    // there, which would show as a line across the road.
+    let runs_on = |p: DVec2| {
+        arms.iter().any(|&s| {
+            let segment = &graph.segments[s as usize];
+            segment.centerline.windows(2).any(|w| {
+                let [a, b] = [w[0], w[1]].map(|p| DVec2::new(p.x, p.z));
+                let t = (p - a).dot(b - a) / a.distance_squared(b);
+                let off = p.distance(a.lerp(b, t));
+                (0.0..=1.0).contains(&t) && off < f64::from(segment.width) / 2.0
+            })
+        })
+    };
     for (k, &a) in outline.iter().enumerate() {
         let b = next(k);
         let out = (b - a).perp() * -area.signum();
         // In four pieces, to keep to the pavement's edge where it curves.
         for q in 0..4 {
             let [a, b] = [q, q + 1].map(|q| a.lerp(b, f64::from(q) / 4.0));
+            if runs_on((a + b) / 2.0 + out.normalize_or_zero() * 0.1) {
+                continue;
+            }
             let corners = [at(a, LIFT), at(b, LIFT), at(b, -DECK), at(a, -DECK)];
             let along = [0.0, a.distance(b) as f32, a.distance(b) as f32, 0.0];
             face(
@@ -594,6 +610,19 @@ mod tests {
     #[test]
     fn every_face_shows_its_lit_side() {
         lit_side_out(&city().1);
+    }
+
+    #[test]
+    fn a_joint_has_no_side_across_the_roads_that_run_on() {
+        let graph = crate::world::freeway::rail::tests::bridges(12.0);
+        let (mut g, mut decks) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
+        patch(&mut g, &mut decks, &graph, 0);
+        let facing = |way: Vec3| {
+            let normals = decks.normals.iter();
+            normals.filter(|&&n| Vec3::from(n).dot(way) > 0.9).count()
+        };
+        assert_eq!(facing(Vec3::Z) + facing(Vec3::NEG_Z), 0);
+        assert!(facing(Vec3::X) > 0 && facing(Vec3::NEG_X) > 0);
     }
 
     #[test]
