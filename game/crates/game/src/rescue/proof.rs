@@ -25,6 +25,11 @@ const ON: f64 = 30.0;
 const CURB_ON: f64 = 10.0;
 /// And with the throttle held for 4 s from a start the game chose, m.
 const FIRST: f64 = 25.0;
+/// On freeways and ramps: how long each drive is, s, how far apart they begin
+/// on the main lanes, m, and the longest a wheel may leave the road, s.
+const DRIVE: f64 = 30.0;
+const APART: f64 = 300.0;
+const HOP: f64 = 0.3;
 
 struct Map {
     graph: Arc<RoadGraph>,
@@ -187,6 +192,55 @@ impl Map {
         (!stands).then(|| format!("crept {crept:.2} m, at {:.2} m/s", player.now.speed))
     }
 
+    /// The street a car at `pos` facing `yaw` is on.
+    fn street(&self, pos: DVec3, yaw: f64) -> &str {
+        let lane = self.lanes.nearest(pos, yaw).map(|(lane, _)| lane);
+        lane.map_or("", |l| {
+            let segment = self.graph.lanes[l as usize].segment;
+            &self.graph.segments[segment as usize].name
+        })
+    }
+
+    /// What goes wrong first in a drive of `DRIVE` s down the lanes from
+    /// `pos`, and where, if anything does.
+    fn rough(&self, pos: DVec3, yaw: f64) -> Option<(DVec3, &'static str)> {
+        let mut player = Player::new(pos, yaw);
+        player.arrived = true;
+        let mut auto = Autodrive::new(true);
+        let (mut air, mut still) = ([0.0; 4], 0.0);
+        for _ in 0..(DRIVE / DT) as usize {
+            let controls = auto.drive(&player, &self.graph, &self.lanes);
+            // The same step with nothing solid beside the road.
+            let mut free = player.car.clone();
+            free.step(DT, &controls, &player.assists, &self.world.ground);
+            player.step(DT, controls, &self.world, &self.lanes, &self.graph);
+            let t = &player.now;
+            for (air, wheel) in air.iter_mut().zip(&t.wheels) {
+                *air = if wheel.contact { 0.0 } else { *air + DT };
+            }
+            still = if t.speed < 0.5 { still + DT } else { 0.0 };
+            if player.stray || (t.rot * DVec3::Y).y < 0.8 {
+                return Some((t.pos, "thrown"));
+            }
+            if free.telemetry().pos.distance(t.pos) > 1e-6 {
+                return Some((t.pos, "touches a wall or a post"));
+            }
+            if air.iter().any(|&s| s > HOP) {
+                return Some((t.pos, "a wheel in the air"));
+            }
+            if still > 3.0 {
+                // At the end of a road that leads nowhere there is no more.
+                let lane = self.lanes.nearest(t.pos, player.yaw());
+                let over = lane.is_none_or(|(l, _)| {
+                    let onward = &self.graph.lanes[l as usize].outgoing;
+                    self.dead_ends[l as usize] || onward.is_empty()
+                });
+                return (!over).then_some((t.pos, "stands still"));
+            }
+        }
+        None
+    }
+
     /// What stops the car driving `on` meters down the lane from where it
     /// stands, if anything.
     fn stuck(&self, player: &mut Player, on: f64) -> Option<String> {
@@ -224,11 +278,18 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
     // An exit whose bend has the end of a barrier straight ahead.
     let exit = [("an exit".to_string(), DVec2::new(-916.7, -663.6))];
     let asked: Vec<(String, DVec2)> = scatter.chain(sights).chain(exit).collect();
+    // Those where the map names a road, and where the car ends on another.
+    let (named, others) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let mut bad = each(asked.len(), |i| {
         let (name, at) = &asked[i];
         let mut player = Player::new(DVec3::ZERO, 0.0);
-        map.carry(&mut player, |r| r.move_to(*at));
+        let rescue = map.carry(&mut player, |r| r.move_to(*at));
         let (end, yaw) = (player.now.pos, player.yaw());
+        if let Some((road, _)) = rescue.road_near(&map.graph, *at) {
+            named.fetch_add(1, Ordering::Relaxed);
+            let other = map.street(end, yaw) != road;
+            others.fetch_add(usize::from(other), Ordering::Relaxed);
+        }
         let here = Spot { pos: end, yaw };
         let ahead = if name == "an exit" {
             spot::FAR
@@ -310,6 +371,11 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
         let fault = map.fault(&mut player);
         Some(fault.map(|f| format!("across a ramp at {pos:.1}: ends at {end:.1}: {f}")))
     });
+    let (named, others) = (named.into_inner(), others.into_inner());
+    println!("{others} of {named} on another road than the map names");
+    if others * 20 > named {
+        bad.push("the map often names another road".into());
+    }
     println!(
         "{} places, {} starts blocked ahead and {} ramps in {:.0?}",
         asked.len(),
@@ -319,6 +385,65 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
     );
     bad.extend(across.into_iter().flatten());
     assert!(bad.is_empty(), "{} bad\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+#[ignore]
+fn freeways_and_ramps_drive_through_without_a_touch_or_a_hop() {
+    let map = map();
+    let started = std::time::Instant::now();
+    // Every ramp from its start, and the main lanes every so often.
+    let mut starts = Vec::new();
+    let mut since = 0.0;
+    for (id, lane) in map.graph.lanes.iter().enumerate() {
+        let class = map.graph.segments[lane.segment as usize].class;
+        let length = f64::from(lane.length);
+        if lane.kind != LaneKind::Drive || map.dead_ends[id] {
+            continue;
+        }
+        if class == RoadClass::Ramp {
+            starts.push((id, 0.0));
+        } else if class == RoadClass::Motorway {
+            starts.extend(
+                std::iter::successors(Some(APART - since), |s| Some(s + APART))
+                    .take_while(|s| *s < length)
+                    .map(|s| (id, s)),
+            );
+            since = (since + length) % APART;
+        }
+    }
+    let mut faults = each(starts.len(), |i| {
+        let (id, along) = starts[i];
+        let (pos, dir) = crate::route::at(&map.graph.lanes[id].path, along);
+        map.rough(pos, crate::route::yaw_of(dir))
+    });
+    let bad = faults.len();
+    // One line for each spot, those most drives fail at first.
+    let mut spots: Vec<(DVec3, &str, usize)> = Vec::new();
+    for (at, what) in faults.drain(..) {
+        let same = |s: &&mut (DVec3, &str, usize)| s.1 == what && s.0.distance(at) < 25.0;
+        match spots.iter_mut().find(same) {
+            Some(spot) => spot.2 += 1,
+            None => spots.push((at, what, 1)),
+        }
+    }
+    spots.sort_by_key(|s| std::cmp::Reverse(s.2));
+    let lines = spots.iter().map(|(at, what, n)| {
+        let near = map.lanes.nearest(*at, 0.0).map(|(l, _)| l);
+        let near = near.or_else(|| map.lanes.nearest(*at, std::f64::consts::PI).map(|n| n.0));
+        let on = near.map_or("no road", |l| {
+            &map.graph.segments[map.graph.lanes[l as usize].segment as usize].name
+        });
+        format!("{n:>3} {what} at {at:.1}, by {on:?}")
+    });
+    let lines: Vec<String> = lines.collect();
+    println!("{} drives in {:.0?}", starts.len(), started.elapsed());
+    assert!(
+        bad == 0,
+        "{bad} go wrong, at {} spots\n{}",
+        spots.len(),
+        lines.join("\n")
+    );
 }
 
 /// How far along the piece from `a` to `b` is nearest `p`, 0 to 1.
