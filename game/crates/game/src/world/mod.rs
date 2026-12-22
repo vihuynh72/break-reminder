@@ -110,6 +110,7 @@ impl Plugin for WorldPlugin {
             .add_plugins((
                 facade::FacadePlugin,
                 ground::GroundPlugin,
+                trees::TreePlugin,
                 materials::MaterialsPlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))

@@ -48,8 +48,9 @@ const FULL: f64 = 32.0;
 const CHASE_FOV: (f64, f64) = (56.0, 12.0);
 const DRIVER_FOV: (f64, f64) = (44.0, 6.0);
 /// Nearest the views draw, m. From the seat the roof lining is a hand's
-/// width above the eye.
-const CHASE_NEAR: f32 = 0.1;
+/// width above the eye. Trees thin out in the one view with the chase
+/// camera's (see `foliage.wesl`), so no other may have it.
+pub(crate) const CHASE_NEAR: f32 = 0.2;
 const SEAT_NEAR: f32 = 0.03;
 
 /// How briskly each spring follows, rad/s: a critically damped spring settles
