@@ -11,6 +11,7 @@ mod model;
 pub(crate) mod paint;
 
 use crate::autodrive::{self, Autodrive};
+use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
@@ -77,6 +78,10 @@ impl Plugin for CarPlugin {
             .init_resource::<PlayerState>()
             .init_resource::<mirrors::MirrorQuality>()
             .add_plugins(MaterialPlugin::<glass::Glass>::default())
+            .add_sample(Sample {
+                show: glass::sample,
+                hide: nothing_to_hide,
+            })
             .add_systems(FixedUpdate, drive)
             .add_systems(
                 Update,

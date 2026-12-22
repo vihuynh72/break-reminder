@@ -88,6 +88,32 @@ pub fn inside(glass: &StandardMaterial) -> StandardMaterial {
     }
 }
 
+/// One window as the wedge's cabin has it, both faces: colored by vertex,
+/// which the other cars' glass is not. The first change to that car froze
+/// the frame it appeared in.
+pub fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
+    let pane = Plane3d::default().mesh().build();
+    let white = vec![[1.0f32; 4]; pane.count_vertices()];
+    let pane = pane.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, white);
+    let pane = world.resource_mut::<Assets<Mesh>>().add(pane);
+    let mut out = StandardMaterial::default();
+    outside(&mut out);
+    let face = inside(&out);
+    let mut glass = world.resource_mut::<Assets<Glass>>();
+    let faces = [out, face].map(|m| glass.add(own_normals(m)));
+    for stand in stands {
+        for face in &faces {
+            world.spawn((
+                Mesh3d(pane.clone()),
+                MeshMaterial3d(face.clone()),
+                NotShadowCaster,
+                ChildOf(stand),
+            ));
+        }
+    }
+    true
+}
+
 /// Finishes the model's glass, and gives each window its inside face.
 pub fn tag(
     ready: On<WorldInstanceReady>,

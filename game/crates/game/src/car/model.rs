@@ -113,8 +113,13 @@ pub fn build(
 fn take_place(
     ready: On<WorldInstanceReady>,
     shown: Query<Entity, (With<Body>, Without<Loading>)>,
+    bodies: Query<&Body>,
     mut commands: Commands,
 ) {
+    // `first-use.sh` reads this to know that each car was drawn.
+    if let Ok(body) = bodies.get(ready.entity) {
+        info!("showing {} in paint {}", body.car, body.paint);
+    }
     for old in shown.iter().filter(|&old| old != ready.entity) {
         commands.entity(old).despawn();
     }
@@ -310,6 +315,28 @@ mod tests {
                     "{id}: {name}"
                 );
                 assert!(at.scale.distance(Vec3::ONE) < 1e-4, "{id}: {name}");
+            }
+
+            // Glass is warmed up in two kinds, plain with the first car and
+            // colored by vertex in `glass::sample`; another would freeze the
+            // frame it is first drawn in.
+            let materials = &json["materials"];
+            let primitives = json["meshes"].as_array().unwrap().iter();
+            for p in primitives.flat_map(|m| m["primitives"].as_array().unwrap()) {
+                if materials[p["material"].as_u64().unwrap() as usize]["name"] != "glass" {
+                    continue;
+                }
+                let has: Vec<&str> = p["attributes"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                assert!(
+                    has == ["NORMAL", "POSITION"]
+                        || has == ["COLOR_0", "NORMAL", "POSITION", "TEXCOORD_0"],
+                    "{id}: glass with {has:?}"
+                );
             }
 
             // The eye in a head room clear of every part of the car.
