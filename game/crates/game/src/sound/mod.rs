@@ -337,7 +337,7 @@ fn feed(
     for (t, now, event) in events {
         let cue = match event {
             // An automatic's lever stays in drive.
-            Cue::Shift(_) if p.assists.auto_shift => continue,
+            Cue::Shift(_) | Cue::Gate if p.assists.auto_shift => continue,
             Cue::Hit { strength, pan, .. } => {
                 let what = match bumped.take() {
                     Some(_) => Struck::Car,

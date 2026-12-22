@@ -56,7 +56,7 @@ fn record(
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 // As the game leaves out an automatic's lever.
-                if !(assists.auto_shift && matches!(c, Cue::Shift(_))) {
+                if !(assists.auto_shift && matches!(c, Cue::Shift(_) | Cue::Gate)) {
                     cues.push(c)
                 }
             });
@@ -549,7 +549,7 @@ fn drives() {
 }
 
 #[test]
-fn tapping_the_key_does_not_bang() {
+fn tapping_the_key_and_stopping_do_not_bang() {
     let spec = coupe90();
     // From just before the first tap.
     let (sound, _) = render(&tapped(&spec)[480..], false, &spec, &VOICES[0]);
@@ -568,8 +568,9 @@ fn tapping_the_key_does_not_bang() {
         let steps = levels[from * 20..to * 20].windows(2);
         steps.map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
     };
-    let taps = jump(1, 5);
+    let (taps, stop) = (jump(1, 5), jump(7, 12));
     assert!(taps < 8.5, "a tap jumps {taps} dB");
+    assert!(stop < 4.5, "slowing to a stop jumps {stop} dB");
 }
 
 #[test]

@@ -85,8 +85,9 @@ pub struct Frame {
 pub enum Cue {
     /// The gear lever leaving its gate, 0 to 1.
     Shift(f32),
-    /// The lever clicking into the new gate and the clutch taking up the
-    /// drive, 0 to 1.
+    /// The lever clicking into the new gate.
+    Gate,
+    /// The clutch taking up the drive, 0 to 1.
     Clunk(f32),
     /// The signal stalk clicking into a detent, or the hazard button.
     Switch {
@@ -256,10 +257,8 @@ impl Synth {
         let later = |after: f32| clock + f64::from(after);
         let new = match cue {
             Cue::Shift(s) => Knock::unlatch(s, [1.0; 2]),
-            Cue::Clunk(s) => {
-                self.knock(Knock::lever(1.0, [1.0; 2]));
-                Knock::clunk(s, [1.0; 2])
-            }
+            Cue::Gate => Knock::lever(1.0, [1.0; 2]),
+            Cue::Clunk(s) => Knock::clunk(s, [1.0; 2]),
             Cue::Switch { stalk } => Knock::switch(stalk, place(if stalk { STALK } else { DASH })),
             Cue::Handbrake(true) => {
                 for (k, after) in PAWLS.iter().enumerate() {

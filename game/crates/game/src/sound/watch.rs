@@ -76,7 +76,11 @@ impl Watch {
         }
         let shifting = now.shift_progress > 0.0 || now.gear != now.shift_from;
         if self.shifting && !shifting && now.gear != 0 {
-            send(Cue::Clunk((0.4 + 0.6 * throttle) as f32));
+            send(Cue::Gate);
+            // With nothing pulling, as when slowing to a stop, or the clutch
+            // slipping to pull away, the slack is taken up all but silently.
+            let pull = if last.shift_from == 0 { 0.0 } else { throttle };
+            send(Cue::Clunk((0.08 + 0.92 * pull) as f32));
         }
         self.shifting = shifting;
         let wheels = before.wheels.iter().zip(&now.wheels);
