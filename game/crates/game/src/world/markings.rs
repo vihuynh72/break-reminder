@@ -5,15 +5,15 @@
 //! lanes, and at signals and stop signs a stop line where the lanes end
 //! and a crosswalk beyond it, outside the intersection.
 
+mod freeway;
+
 use super::shape::{band, length, right_of};
 use super::{roads, Geometry};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use pitstop_map::graph::{
-    Control, Lane, LaneId, LaneKind, NodeId, RoadClass, RoadGraph, SegId, Segment,
-};
+use pitstop_map::graph::{Control, Lane, LaneId, LaneKind, NodeId, RoadGraph, SegId, Segment};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 
 const LIFT: f64 = roads::LIFT + 0.01;
@@ -21,8 +21,11 @@ const LINE: f64 = 0.12;
 /// A bus lane's solid line, 8 in.
 const WIDE_LINE: f64 = 0.2;
 /// Broken lines: 10 ft dashes with 30 ft gaps.
-const DASH: f64 = 3.0;
-const GAP: f64 = 9.0;
+const BROKEN: Dashes = Dashes {
+    on: 3.0,
+    off: 9.0,
+    width: LINE,
+};
 /// Between the two lines of a double line.
 const DOUBLE_GAP: f64 = 0.1;
 /// Space between the directions' inner lanes narrower than this is one
@@ -54,22 +57,15 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
     for &id in segments {
         let segment = &graph.segments[id as usize];
         let line = &segment.centerline;
-        // Each direction's lanes from left to right as its drivers see them;
-        // the lists themselves are not in that order.
-        let order = |ids: &[LaneId], sign: f64| {
-            let mut lanes: Vec<(&Lane, f64)> = ids
-                .iter()
-                .map(|&l| &graph.lanes[l as usize])
-                .map(|l| (l, sign * side(line, at(&l.path, length(&l.path) / 2.0))))
-                .collect();
-            lanes.sort_by(|a, b| a.1.total_cmp(&b.1));
-            lanes
-        };
         let (fwd, back) = (
-            order(&segment.lanes_fwd, 1.0),
-            order(&segment.lanes_back, -1.0),
+            ordered(graph, line, &segment.lanes_fwd, 1.0),
+            ordered(graph, line, &segment.lanes_back, -1.0),
         );
-        for lanes in [&fwd, &back] {
+        let freeway = freeway::is_freeway(segment);
+        if freeway {
+            freeway::along(geometry, graph, id);
+        }
+        for lanes in [&fwd, &back].into_iter().filter(|_| !freeway) {
             for pair in lanes.windows(2) {
                 let ((a, x), (b, y)) = (pair[0], pair[1]);
                 // Only lanes side by side; a gap between them is no lane's.
@@ -86,19 +82,6 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
         }
         if let (Some(&(f, _)), Some(&(b, _))) = (fwd.first(), back.first()) {
             center(geometry, f, b);
-        }
-        let freeway = matches!(segment.class, RoadClass::Motorway | RoadClass::Ramp);
-        if freeway {
-            for lanes in [&fwd, &back] {
-                if let Some(&(last, _)) = lanes.last() {
-                    solid(geometry, &last.path, f64::from(last.width) / 2.0, WHITE);
-                }
-            }
-            if back.is_empty() {
-                if let Some(&(first, _)) = fwd.first() {
-                    solid(geometry, &first.path, -f64::from(first.width) / 2.0, YELLOW);
-                }
-            }
         }
         let half = f64::from(segment.width) / 2.0;
         let mut buses = Vec::new();
@@ -138,6 +121,24 @@ pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
             }
         }
     }
+}
+
+/// One direction's lanes from left to right as its drivers see them, each
+/// with how far right of the centerline `line` it lies; the map does not list
+/// them in that order. `sign` is -1 for the lanes that run against the line.
+fn ordered<'a>(
+    graph: &'a RoadGraph,
+    line: &[DVec3],
+    ids: &[LaneId],
+    sign: f64,
+) -> Vec<(&'a Lane, f64)> {
+    let mut lanes: Vec<(&Lane, f64)> = ids
+        .iter()
+        .map(|&l| &graph.lanes[l as usize])
+        .map(|l| (l, sign * side(line, at(&l.path, length(&l.path) / 2.0))))
+        .collect();
+    lanes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    lanes
 }
 
 /// Where `segment` meets `node`, and the level way into the node there.
@@ -327,27 +328,43 @@ fn solid(geometry: &mut Geometry, line: &[DVec3], offset: f64, color: Color) {
     band(geometry, line, 0.0, length(line), offset, LINE, LIFT, color);
 }
 
-/// A broken line whose rhythm follows the world position along the road,
-/// so the pieces a road is split into keep one pattern.
 fn dashed(geometry: &mut Geometry, line: &[DVec3], offset: f64, color: Color) {
-    let len = length(line);
-    let dir = (line[line.len() - 1] - line[0])
-        .with_y(0.0)
-        .normalize_or_zero();
-    let period = DASH + GAP;
-    let mut s = -line[0].dot(dir).rem_euclid(period);
-    while s < len {
-        band(
-            geometry,
-            line,
-            s.max(0.0),
-            (s + DASH).min(len),
-            offset,
-            LINE,
-            LIFT,
-            color,
-        );
-        s += period;
+    broken(geometry, line, [0.0, length(line)], offset, &BROKEN, color);
+}
+
+/// The dashes of a broken line and the gaps between them, m.
+struct Dashes {
+    on: f64,
+    off: f64,
+    width: f64,
+}
+
+impl Dashes {
+    /// Where the dashes start along `line`, without end. Their rhythm follows
+    /// the world position along the road, so the pieces a road is split into
+    /// keep one pattern.
+    fn starts(&self, line: &[DVec3]) -> impl Iterator<Item = f64> {
+        let dir = (line[line.len() - 1] - line[0])
+            .with_y(0.0)
+            .normalize_or_zero();
+        let period = self.on + self.off;
+        let first = -line[0].dot(dir).rem_euclid(period);
+        (0..).map(move |k| first + f64::from(k) * period)
+    }
+}
+
+/// A broken line along `line` from one arc length to another.
+fn broken(
+    geometry: &mut Geometry,
+    line: &[DVec3],
+    [from, to]: [f64; 2],
+    offset: f64,
+    dashes: &Dashes,
+    color: Color,
+) {
+    for s in dashes.starts(line).take_while(|&s| s < to) {
+        let (a, b) = (s.max(from), (s + dashes.on).min(to));
+        band(geometry, line, a, b, offset, dashes.width, LIFT, color);
     }
 }
 
@@ -392,7 +409,7 @@ fn distance(line: &[DVec3], p: DVec3) -> f64 {
 mod tests {
     use super::*;
     use pitstop_map::fixtures::grid_city;
-    use pitstop_map::graph::{Node, Segment};
+    use pitstop_map::graph::{Node, RoadClass, Segment};
     use std::collections::BTreeMap;
 
     /// A one-way road 60 m long running north along x = 0: parking, two
