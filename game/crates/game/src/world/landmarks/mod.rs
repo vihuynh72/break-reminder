@@ -135,6 +135,7 @@ mod macquarrie_hall;
 mod moorhead_hall;
 mod museum_of_art;
 mod music;
+mod new_century_block;
 mod old_courthouse;
 mod old_science_building;
 mod park_avenue_towers;
@@ -281,6 +282,7 @@ const LANDMARKS: &[Landmark] = &[
     st_james_square::EAGLES_HALL,
     first_street::HOTEL_MONTGOMERY,
     hammer_theatre::HAMMER_THEATRE,
+    new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
 ];
 

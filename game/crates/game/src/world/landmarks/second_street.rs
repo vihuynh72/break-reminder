@@ -37,7 +37,7 @@ fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
 
 /// Plain neighbours, each its spans along the street and out to it, its
 /// height and its walls.
-fn neighbours(kit: &mut Kit, all: &[([f64; 2], [f64; 2], f64, Finish)]) {
+pub(super) fn neighbours(kit: &mut Kit, all: &[([f64; 2], [f64; 2], f64, Finish)]) {
     for &(u, v, top, walls) in all {
         let outline = block(u, v);
         kit.solid(&outline);
@@ -46,7 +46,7 @@ fn neighbours(kit: &mut Kit, all: &[([f64; 2], [f64; 2], f64, Finish)]) {
 }
 
 /// Rows of windows on a neighbour's walls, over shops.
-const fn rows(kind: Kind, look: u8) -> Finish {
+pub(super) const fn rows(kind: Kind, look: u8) -> Finish {
     Finish::Windows {
         kind,
         look,
