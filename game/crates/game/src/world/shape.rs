@@ -1,4 +1,4 @@
-//! Flat shapes on the ground: bands along polylines and filled polygons.
+//! Flat shapes on the ground: bands along polylines, and polygons as triangles.
 //! Seen from above (X east, Z south), counter-clockwise outlines have a
 //! negative signed area in (x, z).
 
@@ -191,31 +191,6 @@ pub fn triangulate(points: &[DVec2]) -> Vec<[usize; 3]> {
     triangles
 }
 
-/// The convex hull of (x, z) points.
-pub fn hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup();
-    if points.len() < 3 {
-        return points;
-    }
-    let mut chain: Vec<DVec2> = Vec::new();
-    for pass in [points.clone(), points.into_iter().rev().collect()] {
-        let start = chain.len();
-        for p in pass {
-            while chain.len() >= start + 2 {
-                let (a, b) = (chain[chain.len() - 2], chain[chain.len() - 1]);
-                if (b - a).perp_dot(p - a) > 0.0 {
-                    break;
-                }
-                chain.pop();
-            }
-            chain.push(p);
-        }
-        chain.pop();
-    }
-    chain
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,17 +218,5 @@ mod tests {
             .collect();
         assert!(areas.iter().all(|&a| a < 0.0), "all face up: {areas:?}");
         assert!((areas.iter().sum::<f64>() + 3.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn hull_drops_inner_points() {
-        let points = vec![
-            DVec2::new(0.0, 0.0),
-            DVec2::new(1.0, 1.0),
-            DVec2::new(2.0, 0.0),
-            DVec2::new(2.0, 2.0),
-            DVec2::new(0.0, 2.0),
-        ];
-        assert_eq!(hull(points).len(), 4);
     }
 }

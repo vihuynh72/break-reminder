@@ -1,7 +1,7 @@
 //! Terrain tiles resampled from the USGS elevation grid.
 
 use glam::DVec2;
-use pitstop_map::ground::MapGround;
+use pitstop_map::ground::{MapGround, REACH, VERGE};
 use pitstop_map::tile::{HeightGrid, TILE_SIZE};
 
 use crate::sources::Dem;
@@ -51,8 +51,8 @@ const SHOULDER: f64 = 1.0;
 const BLEND: f64 = 8.0;
 
 /// Fits the terrain of tile `(tx, tz)` to the roads at ground level, so it
-/// neither pokes through a road nor leaves one floating. Bridges are left out,
-/// so the ground under them keeps its own height.
+/// neither pokes through a road nor leaves one floating. The ground under
+/// bridges keeps its own height, as far as it stays under them.
 pub fn fit_to_roads(grid: &mut HeightGrid, tx: i32, tz: i32, roads: &MapGround) {
     let corner = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE;
     let n = usize::from(grid.n);
@@ -60,9 +60,12 @@ pub fn fit_to_roads(grid: &mut HeightGrid, tx: i32, tz: i32, roads: &MapGround) 
     for (k, h) in grid.heights.iter_mut().enumerate() {
         let p = corner + DVec2::new((k % n) as f64, (k / n) as f64) * cell;
         let ground = f64::from(*h);
-        if let Some((road, outside)) = roads.road_near(p.x, p.y, ground, SHOULDER + BLEND) {
+        if let Some((road, outside)) = roads.verge_near(p.x, p.y, ground, REACH) {
             let t = ((outside - SHOULDER) / BLEND).clamp(0.0, 1.0);
             *h = (road + (ground - road) * t) as f32;
+        }
+        if let Some(top) = roads.ceiling(p.x, p.y, SHOULDER + VERGE) {
+            *h = h.min(top as f32);
         }
     }
 }

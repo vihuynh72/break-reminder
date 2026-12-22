@@ -7,7 +7,7 @@
 //! the shader draws the wear on them.
 
 use super::ground::{self, Surface};
-use super::shape::{hull, length, polygon, right_of, triangulate};
+use super::shape::{length, polygon, right_of, triangulate};
 use super::Geometry;
 use crate::ground::{DeckEdge, BARRIER};
 use bevy::{
@@ -15,7 +15,7 @@ use bevy::{
     prelude::*,
 };
 use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
-use pitstop_map::ground::Patch;
+use pitstop_map::ground::{hull, Patch};
 pub use pitstop_map::street::LIFT;
 use pitstop_map::street::{self, stations, Walks, WALK};
 

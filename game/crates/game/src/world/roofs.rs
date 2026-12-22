@@ -7,12 +7,13 @@
 //! draw them.
 
 use super::facade::{tag, Surface};
-use super::shape::{hull, triangulate};
+use super::shape::triangulate;
 use super::Geometry;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use pitstop_map::ground::hull;
 
 /// A footprint's smallest rotated bounding box.
 #[derive(Clone, Copy, Debug, PartialEq)]

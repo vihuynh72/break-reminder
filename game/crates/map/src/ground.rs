@@ -3,7 +3,7 @@
 //! loaded tiles. Bridge decks are levels of their own above that ground.
 //! Paved, it is the street as drawn: the pavement, and walks behind curbs.
 
-use crate::graph::{NodeId, RoadGraph, SegId};
+use crate::graph::{NodeId, RoadClass, RoadGraph, SegId, Segment};
 use crate::index::{flat, Grid};
 use crate::street::{Paving, LIFT};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
@@ -51,7 +51,10 @@ impl TilePlanner {
 /// Meters past a road edge over which the road surface blends into the terrain.
 pub const SKIRT: f64 = 3.0;
 /// The farthest past a road edge that [`MapGround::road_near`] looks.
-pub const REACH: f64 = 10.0;
+pub const REACH: f64 = 14.0;
+/// Meters past the edge of a freeway or ramp over which the ground keeps its
+/// height.
+pub const VERGE: f64 = 4.7;
 /// Meters between the points used to measure a slope.
 const PROBE: f64 = 0.5;
 /// Road surfaces closer in height than this are one level, not stacked roads.
@@ -90,6 +93,7 @@ struct Piece {
     b: DVec3,
     half: f64,
     bridge: bool,
+    verge: f64,
     /// Whether the road ends at `a` and at `b`, cut off square, and does not
     /// bend into its next piece there.
     cut: [bool; 2],
@@ -123,11 +127,14 @@ impl Piece {
 }
 
 /// The end of a road where it meets an intersection: the middle of the cut,
-/// the vector from there to the road edge, and the road height.
+/// the vector from there to the road edge, and the road height. Where only
+/// freeways and ramps meet, each goes on at the slope it comes in with: how
+/// much the road rises for each meter east and south.
 struct Arm {
     end: DVec2,
     edge: DVec2,
     y: f64,
+    rise: DVec2,
 }
 
 /// The pavement of an intersection, or of a joint between two pieces of road.
@@ -136,59 +143,94 @@ pub struct Patch {
     y: f64,
     /// Every road meeting here is a bridge, so this is a deck too.
     pub elevated: bool,
+    verge: f64,
 }
 
 impl Patch {
     pub fn new(graph: &RoadGraph, n: NodeId) -> Patch {
         let node = &graph.nodes[n as usize];
-        let (mut arms, mut bridges) = (Vec::new(), 0);
+        let (mut arms, mut bridges, mut verge) = (Vec::new(), 0, VERGE);
+        let laid = |&s: &SegId| {
+            let segment = &graph.segments[s as usize];
+            segment.oneway && self::verge(segment) > 0.0
+        };
+        // An intersection with a street is level, not a run of slopes.
+        let joint = node.segments.iter().all(laid);
         for (k, &s) in node.segments.iter().enumerate() {
             let segment = &graph.segments[s as usize];
             let c = &segment.centerline;
             if node.segments[..k].contains(&s) || c.len() < 2 {
                 continue;
             }
-            let ends = [
-                (segment.from, c[0], c[1]),
-                (segment.to, c[c.len() - 1], c[c.len() - 2]),
-            ];
-            for (at, end, next) in ends {
-                if at == n {
-                    let along = (flat(next) - flat(end)).normalize_or_zero();
-                    arms.push(Arm {
-                        end: flat(end),
-                        edge: along.perp() * f64::from(segment.width) / 2.0,
-                        y: end.y,
-                    });
-                    bridges += usize::from(segment.bridge);
+            verge = verge.min(self::verge(segment));
+            for (at, out) in [(segment.from, true), (segment.to, false)] {
+                if at != n {
+                    continue;
                 }
+                let from = |k: usize| if out { c[k] } else { c[c.len() - 1 - k] };
+                let (end, next) = (from(0), from(1));
+                let along = (flat(next) - flat(end)).normalize_or_zero();
+                // Its slope over a few meters, as pieces may be short.
+                let far = (1..c.len()).map(from).find(|p| p.distance(end) > 2.0);
+                let far = far.unwrap_or(from(c.len() - 1));
+                let run = flat(far).distance(flat(end)).max(0.5);
+                arms.push(Arm {
+                    end: flat(end),
+                    edge: along.perp() * f64::from(segment.width) / 2.0,
+                    y: end.y,
+                    rise: if joint {
+                        along * (far.y - end.y) / run
+                    } else {
+                        DVec2::ZERO
+                    },
+                });
+                bridges += usize::from(segment.bridge);
             }
         }
         Patch {
             elevated: bridges > 0 && bridges == arms.len(),
             arms,
             y: node.pos.y,
+            verge,
         }
     }
 
     /// The height at `p`, blended from the roads meeting here, each weighted
     /// by the inverse square of the distance to its cut end, so the surface
-    /// meets every road exactly.
+    /// meets every road exactly. Between two roads it curves from the slope
+    /// of one to that of the other.
     pub fn height(&self, p: DVec2) -> f64 {
+        let across = |arm: &Arm| segment_distance(arm.end - arm.edge, arm.end + arm.edge, p);
+        if let [a, b] = &self.arms[..] {
+            let (from, to) = (across(a), across(b));
+            let t = from / (from + to).max(1e-9);
+            let (u, way) = (1.0 - t, b.end - a.end);
+            return u * u * ((1.0 + 2.0 * t) * a.y + t * a.rise.dot(way))
+                + t * t * ((1.0 + 2.0 * u) * b.y - u * b.rise.dot(way));
+        }
         let (mut sum, mut weight) = (0.0, 0.0);
         for arm in &self.arms {
-            let d = segment_distance(arm.end - arm.edge, arm.end + arm.edge, p);
+            let d = across(arm);
+            let y = arm.y + arm.rise.dot(p - arm.end);
             if d < 1e-6 {
-                return arm.y;
+                return y;
             }
             let w = 1.0 / (d * d);
-            (sum, weight) = (sum + w * arm.y, weight + w);
+            (sum, weight) = (sum + w * y, weight + w);
         }
         if weight > 0.0 {
             sum / weight
         } else {
             self.y
         }
+    }
+}
+
+/// How far past its edge a road's ground keeps its height.
+fn verge(segment: &Segment) -> f64 {
+    match segment.class {
+        RoadClass::Motorway | RoadClass::Ramp => VERGE,
+        _ => 0.0,
     }
 }
 
@@ -235,6 +277,7 @@ impl MapGround {
                     b: w[1],
                     half: f64::from(segment.width) / 2.0,
                     bridge: segment.bridge,
+                    verge: verge(segment),
                     cut: [k == 0, k == last],
                 });
             }
@@ -327,6 +370,41 @@ impl MapGround {
     pub fn road_near(&self, x: f64, z: f64, near_y: f64, reach: f64) -> Option<(f64, f64)> {
         self.near(x, z, near_y, reach)
             .map(|near| (near.height, near.outside))
+    }
+
+    /// The same for the ground that is laid to the road: how far past the
+    /// verge kept level with the road the point lies.
+    pub fn verge_near(&self, x: f64, z: f64, near_y: f64, reach: f64) -> Option<(f64, f64)> {
+        self.near(x, z, near_y, reach).map(|near| {
+            let verge = match near.road {
+                Road::Piece(i) => self.pieces[i as usize].verge,
+                Road::Junction(n) => self.patches[n as usize].verge,
+            };
+            (near.height, (near.outside - verge).max(0.0))
+        })
+    }
+
+    /// The height the ground at or near `(x, z)` stays under so none of it
+    /// shows on a freeway, a ramp or a bridge: that of the lowest whose edge
+    /// lies within `reach` meters, or a little less for a bridge, inside its
+    /// deck.
+    pub fn ceiling(&self, x: f64, z: f64, reach: f64) -> Option<f64> {
+        let p = DVec2::new(x, z);
+        let under = |y: f64, bridge: bool| if bridge { y - 0.3 } else { y };
+        let pieces = self.roads.at(x, z).iter().filter_map(|&i| {
+            let piece = &self.pieces[i as usize];
+            let (y, outside, _) = piece.at(p);
+            let there = outside < reach && (piece.bridge || piece.verge > 0.0);
+            there.then(|| under(y, piece.bridge))
+        });
+        let patches = self.junction_grid.at(x, z).iter().filter_map(|&n| {
+            let patch = &self.patches[n as usize];
+            let outline = &self.graph.nodes[n as usize].outline;
+            let there =
+                (patch.elevated || patch.verge > 0.0) && outline_distance(outline, p) < reach;
+            there.then(|| under(patch.height(p), patch.elevated))
+        });
+        pieces.chain(patches).reduce(f64::min)
     }
 
     fn near(&self, x: f64, z: f64, near_y: f64, reach: f64) -> Option<Near> {
@@ -582,6 +660,31 @@ pub fn inside(polygon: &[DVec2], p: DVec2) -> bool {
     inside
 }
 
+/// The convex hull of (x, z) points.
+pub fn hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    let mut chain: Vec<DVec2> = Vec::new();
+    for pass in [points.clone(), points.into_iter().rev().collect()] {
+        let start = chain.len();
+        for p in pass {
+            while chain.len() >= start + 2 {
+                let (a, b) = (chain[chain.len() - 2], chain[chain.len() - 1]);
+                if (b - a).perp_dot(p - a) > 0.0 {
+                    break;
+                }
+                chain.pop();
+            }
+            chain.push(p);
+        }
+        chain.pop();
+    }
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,6 +706,33 @@ mod tests {
             areas: Vec::new(),
             rails: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_joint_carries_a_freeway_on_from_one_slope_to_the_next() {
+        // Up at 4% to a joint 40 m long, then on level.
+        let mut graph = RoadGraph::default();
+        let piece = |from: u32, x0: f64, x1: f64, y: f64| Segment {
+            from,
+            to: from + 1,
+            class: RoadClass::Motorway,
+            oneway: true,
+            centerline: vec![DVec3::new(x0, y, 0.0), DVec3::new(x1, 10.0, 0.0)],
+            width: 12.0,
+            ..grid_city(2).segments[0].clone()
+        };
+        graph.segments = vec![piece(0, -120.0, -20.0, 6.0), piece(1, 20.0, 120.0, 10.0)];
+        graph.nodes = grid_city(2).nodes[..3].to_vec();
+        graph.nodes[1].segments = vec![0, 1];
+        let patch = Patch::new(&graph, 1);
+        let height = |x: f64, z: f64| patch.height(DVec2::new(x, z));
+        assert_eq!((height(-20.0, 3.0), height(20.0, 3.0)), (10.0, 10.0));
+        let slope = |x: f64| (height(x + 0.05, 0.0) - height(x - 0.05, 0.0)) / 0.1;
+        assert!((slope(-19.9) - 0.04).abs() < 0.001, "{}", slope(-19.9));
+        assert!(slope(19.9).abs() < 0.001, "{}", slope(19.9));
+        // Level across, and higher in the middle, as a road over a crest is.
+        assert!((height(0.0, 5.0) - height(0.0, -5.0)).abs() < 1e-9);
+        assert!(height(0.0, 0.0) > 10.1 && height(0.0, 0.0) < 10.3);
     }
 
     #[test]
@@ -938,5 +1068,17 @@ mod tests {
         assert!((at(edge + SKIRT / 2.0).height - 2.5).abs() < 1e-6);
         assert_eq!(at(edge + SKIRT / 2.0).surface, Surface::Grass);
         assert_eq!(at(edge + SKIRT + 0.1).height, 0.0);
+    }
+
+    #[test]
+    fn hull_drops_inner_points() {
+        let points = vec![
+            DVec2::new(0.0, 0.0),
+            DVec2::new(1.0, 1.0),
+            DVec2::new(2.0, 0.0),
+            DVec2::new(2.0, 2.0),
+            DVec2::new(0.0, 2.0),
+        ];
+        assert_eq!(hull(points).len(), 4);
     }
 }
