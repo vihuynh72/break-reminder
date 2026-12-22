@@ -1092,6 +1092,64 @@ fn a_deck_clears_the_junction_below_it() {
     assert!(over.y - node.pos.y > 6.0, "{} over {}", over.y, node.pos.y);
 }
 
+/// Every lane a freeway or ramp opens is reached from the lane beside it.
+#[test]
+fn lanes_that_open_on_a_freeway_are_reached() {
+    let g = build_graph(&interchange());
+    let mut reached = vec![false; g.lanes.len()];
+    for c in &g.connections {
+        reached[c.to as usize] = true;
+    }
+    for (l, lane) in g.lanes.iter().enumerate() {
+        let s = &g.segments[lane.segment as usize];
+        let begins = g.nodes[s.from as usize].segments.len() == 1;
+        let freeway = matches!(s.class, RoadClass::Motorway | RoadClass::Ramp);
+        assert!(
+            reached[l] || begins || !freeway,
+            "way {} lane {l}",
+            s.way_id
+        );
+    }
+}
+
+/// Straight off a ramp whose left lanes turn, the right lane keeps right.
+#[test]
+fn the_right_lane_of_a_ramp_goes_on_clear_of_those_that_turn() {
+    let ramp = [
+        ("highway", "motorway_link"),
+        ("lanes", "3"),
+        ("turn:lanes", "left|left|through"),
+    ];
+    let street = [("highway", "secondary"), ("lanes", "4")];
+    let on = [
+        ("highway", "residential"),
+        ("oneway", "yes"),
+        ("lanes", "2"),
+    ];
+    let g = build_graph(&map(
+        &[
+            (&ramp, &[(1, 0.0, 200.0), (2, 0.0, 0.0)]),
+            (&street, &[(3, -200.0, 0.0), (2, 0.0, 0.0), (4, 200.0, 0.0)]),
+            (&on, &[(2, 0.0, 0.0), (5, 0.0, -200.0)]),
+        ],
+        &[],
+    ));
+    let lanes = |way: i64| {
+        &g.segments
+            .iter()
+            .find(|s| s.way_id == way)
+            .unwrap()
+            .lanes_fwd
+    };
+    let drive = |l: &&u32| g.lanes[**l as usize].kind == LaneKind::Drive;
+    let right = lanes(1000)[2];
+    let to: Vec<u32> = (g.connections.iter())
+        .filter(|c| c.from == right && lanes(1002).contains(&c.to))
+        .map(|c| c.to)
+        .collect();
+    assert_eq!(to, [*lanes(1002).iter().filter(drive).next_back().unwrap()]);
+}
+
 /// The halves of a freeway drawn so close that their lanes overlap move apart
 /// to leave a barrier and a meter of shoulder each.
 #[test]
