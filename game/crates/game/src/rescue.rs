@@ -306,7 +306,7 @@ impl Search {
             self.places = far;
             self.areas += 1;
             let near: Vec<Place> = near;
-            if let Some(car) = spot::pick(world, a.graph, spec, a.cars, &near) {
+            if let Some(car) = spot::best(world, a.graph, spec, a.cars, &near) {
                 return Some(car);
             }
             if let Some(next) = self.places.first().map(|p| p.spot) {
