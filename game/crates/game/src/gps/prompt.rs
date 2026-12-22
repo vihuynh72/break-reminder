@@ -8,8 +8,8 @@ use super::guide::{instruction, Move};
 use super::panel::{lane_row, Arrows, LANE};
 use super::{Nav, ROUTE};
 use crate::car::Player;
+use crate::coach::{Floor, Voice};
 use crate::hud::{tabular, BOLD};
-use crate::session::{Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::street_names::distance;
 use bevy::{math::DVec3, prelude::*};
@@ -160,7 +160,7 @@ pub(super) fn show(
     mut commands: Commands,
     nav: Res<Nav>,
     player: Res<Player>,
-    session: Res<Session>,
+    mut floor: ResMut<Floor>,
     arrows: Res<Arrows>,
     mut showing: Local<Showing>,
     mut chimed: Local<Option<DVec3>>,
@@ -179,9 +179,7 @@ pub(super) fn show(
     >,
 ) {
     let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
-    // The parking message takes the top of the view at the end of a break.
-    let parking = matches!(session.phase, Phase::Parking { .. } | Phase::Fading { .. });
-    let due = plan.filter(|_| !parking).and_then(|p| {
+    let due = plan.and_then(|p| {
         let next = p.next();
         let left = next.at - p.done;
         let from = match showing.0 {
@@ -190,7 +188,8 @@ pub(super) fn show(
         };
         (left <= from).then_some((next, left, from, p.line.at(next.at)))
     });
-    let Some((next, left, from, place)) = due else {
+    let speaks = floor.ask(Voice::Turn, due.is_some());
+    let Some((next, left, from, place)) = due.filter(|_| speaks) else {
         if showing.0.take().is_some() {
             root.display = Display::None;
         }

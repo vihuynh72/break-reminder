@@ -4,6 +4,7 @@
 //! Barlow Semi Condensed, drawn from California's road signs and plates.
 
 use crate::car::Player;
+use crate::coach::{Floor, Voice};
 use crate::minimap::MARGIN;
 use crate::session::{Phase, Session, FADE};
 use crate::street_names::Whereabouts;
@@ -276,6 +277,7 @@ fn update(
     player: Res<Player>,
     whereabouts: Res<Whereabouts>,
     time: Res<Time<Real>>,
+    mut floor: ResMut<Floor>,
     mut texts: Query<(&Hud, &mut Text, &mut TextColor)>,
     mut sign: Single<&mut Visibility, (With<LimitSign>, Without<Banner>)>,
     mut banner: Single<&mut Visibility, With<Banner>>,
@@ -317,9 +319,11 @@ fn update(
     } else {
         Visibility::Hidden
     });
-    banner.set_if_neq(match session.phase {
-        Phase::Parking { .. } | Phase::Fading { .. } => Visibility::Inherited,
-        _ => Visibility::Hidden,
+    let over = matches!(session.phase, Phase::Parking { .. } | Phase::Fading { .. });
+    banner.set_if_neq(if floor.ask(Voice::BreakOver, over) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
     });
     let engine = &player.spec.engine;
     let share = (t.rpm / engine.redline_rpm).clamp(0.0, 1.0) as f32;

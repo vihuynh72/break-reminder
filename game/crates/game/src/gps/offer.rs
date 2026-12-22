@@ -8,6 +8,7 @@ use super::places::Kind;
 use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
+use crate::coach::{Floor, Voice};
 use crate::session::{Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
@@ -30,9 +31,12 @@ const CHIME: f32 = 0.8;
 
 #[derive(Resource, Default)]
 pub(super) struct Offer {
-    /// The place offered, when it was and how many seconds away it is.
-    place: Option<(usize, f64, f64)>,
+    /// The place offered and how many seconds away it is.
+    place: Option<(usize, f64)>,
     made: bool,
+    /// Whether the card is up, and how long it has been, s.
+    up: bool,
+    shown: f64,
 }
 
 #[derive(Component)]
@@ -130,7 +134,6 @@ pub(super) fn spawn(mut commands: Commands) {
 pub(super) fn make(
     args: Res<Args>,
     windows: Query<&Window>,
-    time: Res<Time<Real>>,
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     nav: Res<Nav>,
@@ -174,7 +177,7 @@ pub(super) fn make(
         .map_or(0, |d| d.subsec_nanos() as usize);
     if let Some((k, seconds)) = pick(&away, seed) {
         info!("offering {}, {seconds:.0} s away", places.list[k].name);
-        offer.place = Some((k, time.elapsed_secs_f64(), seconds));
+        offer.place = Some((k, seconds));
     }
 }
 
@@ -194,8 +197,9 @@ fn driving(phase: Phase) -> bool {
     matches!(phase, Phase::Free | Phase::Driving { .. })
 }
 
-/// Return takes the offer while it shows. The key counts when it goes
-/// down, as a script holds it, too.
+/// Return takes the offer while its card is up, for as long as nothing more
+/// important speaks. The key counts when it goes down, as a script holds
+/// it, too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn take(
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -206,22 +210,27 @@ pub(super) fn take(
     mut nav: ResMut<Nav>,
     mut offer: ResMut<Offer>,
     session: Res<Session>,
+    mut floor: ResMut<Floor>,
 ) {
     let down = keys.pressed(KeyCode::Enter);
     let tapped = down && !*held;
     *held = down;
-    let now = time.elapsed_secs_f64();
-    let Some((k, at, _)) = offer.place else {
+    if nav.trip.is_some() || offer.shown > OFFER_FOR || !driving(session.phase) {
+        offer.place = None;
+    }
+    offer.up = floor.ask(Voice::Offer, offer.place.is_some());
+    let Some((k, _)) = offer.place else {
         return;
     };
-    if nav.trip.is_some() || now - at > OFFER_FOR || !driving(session.phase) {
-        offer.place = None;
-        return;
+    if offer.up {
+        offer.shown += time.delta_secs_f64();
     }
-    if tapped {
+    if tapped && offer.up {
+        let now = time.elapsed_secs_f64();
         keys.reset(KeyCode::Enter);
         choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
         offer.place = None;
+        offer.up = false;
     }
 }
 
@@ -232,6 +241,7 @@ pub(super) fn show(
     offer: Res<Offer>,
     session: Res<Session>,
     player: Res<Player>,
+    mut floor: ResMut<Floor>,
     mut cues: MessageWriter<SoundCue>,
     time: Res<Time<Real>>,
     mut card: Single<&mut Node, With<Card>>,
@@ -241,8 +251,12 @@ pub(super) fn show(
 ) {
     let now = time.elapsed_secs_f64();
     let places = nav.places.as_deref();
-    let words = match (&offer.place, &nav.arrived, places) {
-        (Some((k, _, seconds)), _, Some(places)) => {
+    let arrived = nav.arrived.as_ref().filter(|a| now - a.2 < ARRIVED_FOR);
+    let arrived = arrived.filter(|_| driving(session.phase));
+    let greets = floor.ask(Voice::Arrival, arrived.is_some());
+    let offered = offer.place.as_ref().filter(|_| offer.up);
+    let words = match (offered, arrived.filter(|_| greets), places) {
+        (Some((k, seconds)), _, Some(places)) => {
             let place = &places.list[*k];
             Some([
                 "TAKE A DRIVE".to_string(),
@@ -250,7 +264,7 @@ pub(super) fn show(
                 format!("{} · {} from here", place.kind.label(), minutes(*seconds)),
             ])
         }
-        (None, Some((name, side, at)), _) if now - at < ARRIVED_FOR => Some([
+        (None, Some((name, side, _)), _) => Some([
             ARRIVED.to_string(),
             name.clone(),
             if side.is_empty() {
@@ -260,8 +274,7 @@ pub(super) fn show(
             },
         ]),
         _ => None,
-    }
-    .filter(|_| driving(session.phase));
+    };
     if *shown == words {
         return;
     }
@@ -277,7 +290,7 @@ pub(super) fn show(
     } else {
         Display::None
     };
-    keys.display = if offer.place.is_some() {
+    keys.display = if offer.up {
         Display::Flex
     } else {
         Display::None
