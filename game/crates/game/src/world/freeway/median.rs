@@ -409,7 +409,10 @@ pub fn build(geometry: &mut Geometry, pieces: &[Piece]) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::ground::deck_edges;
     use crate::world::freeway::rail::tests::bridges;
+    use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
 
     fn all(graph: &RoadGraph) -> Vec<Piece> {
         let tiles = (-2..=1).flat_map(|x| (-2..=1).map(move |z| (x, z)));
@@ -420,6 +423,66 @@ pub mod tests {
     fn crosses([p, q]: [DVec2; 2], [a, b]: [DVec2; 2]) -> bool {
         let side = |a: DVec2, b: DVec2, p: DVec2| (b - a).perp_dot(p - a) > 0.0;
         side(a, b, p) != side(a, b, q) && side(p, q, a) != side(p, q, b)
+    }
+
+    /// Places along the left edges of a map's freeways, where the other side
+    /// is close.
+    pub struct Place {
+        /// The edge of this side's pavement, and of the other's.
+        pub edge: DVec3,
+        pub across: DVec3,
+        /// The way traffic goes.
+        pub ahead: DVec3,
+        wide: f64,
+        walled: bool,
+        /// The left edge of the other side for as far as a car gets, along
+        /// the way of its own traffic.
+        other: Vec<[DVec3; 2]>,
+    }
+
+    impl Place {
+        /// Whether `p` is on the other side of the freeway.
+        pub fn crossed(&self, p: DVec3) -> bool {
+            let beside = self.other.iter().filter_map(|&[a, b]| {
+                let (d, to) = (flat(b - a), flat(p - a));
+                let t = to.dot(d) / d.length_squared();
+                let off = flat(p - a.lerp(b, t)).dot(flat(right_of(a, b)));
+                ((0.0..=1.0).contains(&t) && (p.y - a.y).abs() < LEVEL).then_some(off)
+            });
+            let nearest = beside.min_by(|a, b| a.abs().total_cmp(&b.abs()));
+            nearest.is_some_and(|off| off > 0.5)
+        }
+    }
+
+    pub fn places(graph: &RoadGraph, every: f64) -> Vec<Place> {
+        let (lo, hi) = (DVec2::NEG_INFINITY, DVec2::INFINITY);
+        let joints = joints(graph, lo, hi);
+        let map = Around::new(graph, &joints, lo, hi);
+        let sides = Sides::new(graph, lo, hi);
+        let mut places = Vec::new();
+        let mut to = 0.0;
+        for edge in &sides.0 {
+            let long = flat(edge.b - edge.a).length();
+            while to < long {
+                let near = map.near(flat(edge.at(to / long).0), 40.0);
+                if let Some(gap) = sides.gap(&near, edge, to / long) {
+                    let other = sides.0.iter().filter(|e| {
+                        e.left[0].dot(edge.left[0]) < 0.0 && e.a.distance(gap.edge) < 120.0
+                    });
+                    places.push(Place {
+                        other: other.map(|e| [e.a, e.b]).collect(),
+                        edge: gap.edge,
+                        across: gap.across,
+                        ahead: (edge.b - edge.a).with_y(0.0).normalize(),
+                        wide: gap.wide,
+                        walled: gap.walls[0] || gap.walls[1],
+                    });
+                }
+                to += every;
+            }
+            to -= long;
+        }
+        places
     }
 
     #[test]
@@ -468,5 +531,77 @@ pub mod tests {
             .iter()
             .filter(|p| p.end && (p.a.z + 150.0).abs() < 20.0);
         assert_eq!(down.count(), 2, "one end to each side of it");
+    }
+
+    /// On the map pack at `PITSTOP_PACK`: how much of the freeways whose
+    /// sides run close together is open between them, without the barrier and
+    /// with it, and that it stands in no car's way. Run with
+    /// `PITSTOP_PACK=<pack> cargo test -p pitstop-game medians_on_the_map
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn medians_on_the_map() {
+        let pack = std::env::var("PITSTOP_PACK").unwrap();
+        let graph = pitstop_map::pack::Pack::open(pack).unwrap().graph();
+        let places = places(&graph, 10.0);
+        let near = |p: &Place| {
+            let (x, z) = tile_of(p.edge.x, p.edge.z);
+            (-1..=1).flat_map(move |i| (-1..=1).map(move |k| (x + i, z + k)))
+        };
+        let tiles: BTreeSet<TileId> = places.iter().flat_map(near).collect();
+        let (mut pieces, mut walls, mut slowest) = (Vec::new(), Vec::new(), Duration::ZERO);
+        for &tile in &tiles {
+            let start = Instant::now();
+            pieces.extend(barriers(&graph, tile));
+            slowest = slowest.max(start.elapsed());
+            walls.extend(
+                deck_edges(&graph, tile)
+                    .iter()
+                    .map(|e| [flat(e.a), flat(e.b)]),
+            );
+        }
+        let km = pieces.iter().map(|p| length(&[p.a, p.b])).sum::<f64>() / 1000.0;
+        println!(
+            "{} pieces, {km:.1} km; the slowest tile {slowest:?}",
+            pieces.len()
+        );
+
+        let solid = pieces.iter().filter(|p| !p.end);
+        let solid: Vec<_> = solid.map(|p| [flat(p.a), flat(p.b)]).collect();
+        let shut = |by: &[[DVec2; 2]], place: &Place| {
+            let left = flat(DVec3::Y.cross(place.ahead));
+            // A little past the edges, where a wall may stand on them.
+            let line = [
+                flat(place.edge) - left * 1.6,
+                flat(place.across) + left * 1.6,
+            ];
+            by.iter().any(|&wall| crosses(line, wall))
+        };
+        let [mut before, mut after] = [0, 0];
+        for place in &places {
+            let wall = shut(&walls, place);
+            before += usize::from(!wall);
+            if !wall && !shut(&solid, place) {
+                after += 1;
+                let Place {
+                    edge, wide, walled, ..
+                } = place;
+                println!("open at {edge:.0}, {wide:.1} m wide, a bridge: {walled}");
+            }
+        }
+        println!(
+            "of {} places, open before {before}, after {after}",
+            places.len()
+        );
+
+        let joints = joints(&graph, DVec2::NEG_INFINITY, DVec2::INFINITY);
+        let map = Around::new(&graph, &joints, DVec2::NEG_INFINITY, DVec2::INFINITY);
+        for piece in pieces.iter().filter(|p| !p.end) {
+            for t in [0.0, 0.5, 1.0] {
+                let p = piece.a.lerp(piece.b, t);
+                let near = map.near(flat(p), BY);
+                assert!(near.clear(flat(p), p.y), "in a car's way at {p}");
+            }
+        }
     }
 }
