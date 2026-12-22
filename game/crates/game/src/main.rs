@@ -29,6 +29,7 @@ mod bench;
 mod camera;
 mod car;
 mod clock;
+mod coach;
 mod film;
 mod gps;
 mod ground;
@@ -275,6 +276,7 @@ fn main() -> AppExit {
         street_names::StreetNamesPlugin,
         gps::GpsPlugin(source),
     ))
+    .add_plugins(coach::CoachPlugin)
     .add_plugins(world::campus::people::PeoplePlugin)
     .add_plugins((bench::BenchPlugin, film::FilmPlugin))
     .add_observer(car::mirrors::show_in_mirrors)
