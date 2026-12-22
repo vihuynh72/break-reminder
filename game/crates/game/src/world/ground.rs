@@ -91,6 +91,8 @@ pub enum Surface {
     Track = 6,
     /// Asphalt with no pipes below it: no covers, no cuts, no tarred cracks.
     Freeway = 7,
+    /// The galvanized steel of a guard rail; uv.y runs along it.
+    Rail = 8,
 }
 
 /// What a campus vertex's color holds: in red the surface, in green and

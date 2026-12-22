@@ -56,6 +56,7 @@ const S_STRIP: u32 = 4u;
 const S_DECK: u32 = 5u;
 const S_TRACK: u32 = 6u;
 const S_FREEWAY: u32 = 7u;
+const S_RAIL: u32 = 8u;
 
 // A drive lane's wheels run this far either side of its middle; a vertex
 // further than NO_LANE from any lane's middle has none.
@@ -345,6 +346,12 @@ fn deck(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> Look {
     let streaks = noise(vec2(p.x, p.y * 0.1), 0.5, 44u);
     look.albedo *= (0.7 + 0.25 * noise(p, 4.0, 45u)) * (1.0 - 0.3 * smoothstep(0.55, 0.85, streaks));
     return look;
+}
+
+// Galvanized steel, dulled by weather, `p` along it and up.
+fn steel(p: vec2<f32>) -> Look {
+    let streaks = noise(vec2(p.x * 0.6, p.y * 4.0), 1.0, 47u);
+    return Look(vec3(0.27, 0.28, 0.29) * (0.7 + 0.5 * streaks), vec2(0.0), 0.5, 0.35);
 }
 
 // A track, `x` meters across from its middle and `s` along it, `w` how far
@@ -1017,6 +1024,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             } else {
                 look = deck(flat, fdx, fdy);
             }
+        } else if surface == S_RAIL {
+            look = steel(side);
         } else {
             look = strip(flat, fdx, fdy, in.uv.x, age, uvw);
         }

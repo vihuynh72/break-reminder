@@ -6,7 +6,7 @@
 //! columns.
 
 use crate::street_names::signs;
-use crate::world::{campus, landmarks, props, signals, Roads, TileId};
+use crate::world::{campus, freeway::rail, landmarks, props, signals, Roads, TileId};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
@@ -42,7 +42,7 @@ const EDGE_STEP: f64 = 2.0;
 /// Just past a deck's edge, another road this close in height carries the
 /// deck on, as where a ramp joins it, m.
 const SAME_DECK: f64 = 1.5;
-const PAST_EDGE: f64 = 0.6;
+pub const PAST_EDGE: f64 = 0.6;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct GroundPlugin;
@@ -81,7 +81,7 @@ impl TileGround {
         outlines.extend(walls);
         columns.extend(more);
         let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
-            deck_edges(graph, (tile.tx, tile.tz))
+            barriers(graph, (tile.tx, tile.tz))
                 .into_iter()
                 .map(|e| e.wall()),
         );
@@ -399,6 +399,16 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
     edges
 }
 
+/// All that the car meets along the roads of tile `tile`: the walls of its
+/// bridges and the guard rails before them.
+fn barriers(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
+    let rails = rail::rails(graph, tile).into_iter();
+    let edges = deck_edges(graph, tile).into_iter();
+    edges
+        .chain(rails.filter(|r| !r.end).map(|r| r.edge))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,7 +512,7 @@ mod tests {
         outlines.extend(walls);
         columns.extend(posts);
         let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
-            deck_edges(world.ground.graph(), (tile.tx, tile.tz))
+            barriers(world.ground.graph(), (tile.tx, tile.tz))
                 .into_iter()
                 .map(|e| e.wall()),
         );

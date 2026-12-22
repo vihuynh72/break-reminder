@@ -7,6 +7,7 @@ pub(crate) mod decks;
 pub mod demo;
 mod facade;
 mod foliage;
+pub mod freeway;
 mod fronts;
 mod furniture;
 mod ground;
@@ -379,6 +380,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
         tile.terrain.sample(x - corner.x, z - corner.z)
     });
     roads::parapets(&mut decks, &crate::ground::deck_edges(graph, id));
+    freeway::rail::build(&mut decks, &freeway::rail::rails(graph, id));
     landcover::rails(&mut road, tile, corner, graph);
     add(Part::Road, road);
     add(Part::Deck, decks);
