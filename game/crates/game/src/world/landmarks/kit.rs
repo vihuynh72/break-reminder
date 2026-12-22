@@ -2046,7 +2046,11 @@ pub(super) mod tests {
     fn a_flight_climbs_from_its_foot_to_the_edge() {
         let mut s = shapes();
         s.flight([4.0, 0.0], 90.0, 6.0, [1.2, 0.3], 4, PAINT);
-        assert_eq!(s.doors, [([5.2, 0.0, 0.0], 90.0, 6.0, Door::Entrance)]);
+        let [(foot, facing, width, Door::Entrance)] = s.doors[..] else {
+            panic!("{:?}", s.doors);
+        };
+        assert!(DVec3::from(foot).distance(DVec3::new(5.2, 0.0, 0.0)) < 1e-9);
+        assert_eq!([facing, width], [90.0, 6.0]);
         // The highest anything stands `x` m along the way down.
         let p = local(&s);
         let top = |x: f64| {
