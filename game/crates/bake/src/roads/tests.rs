@@ -1268,6 +1268,19 @@ fn nobody_parks_on_another_road() {
     }
 }
 
+#[test]
+fn streets_whose_pavement_touches_lie_level() {
+    let heights = |apart: f64| {
+        let (g, between) = divided_street(apart);
+        between.map(|s| g.segments[s].centerline[20].y)
+    };
+    // The ground under one is 0.6 m lower than under the other, or 1.4 m.
+    let [a, b] = heights(6.0);
+    assert!((a - b).abs() < 0.05, "{a} and {b}");
+    let [a, b] = heights(14.0);
+    assert!((a - b).abs() > 1.2, "{a} and {b}");
+}
+
 /// Where a ramp leaves or joins, each lane has a lane straight ahead of it,
 /// the ramp's lies against the freeway's outer one, and the lane the ramp
 /// adds begins and ends well away from the ramp.
