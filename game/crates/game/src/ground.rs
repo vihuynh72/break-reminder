@@ -414,6 +414,7 @@ mod tests {
     use super::*;
     use crate::car::Player;
     use crate::route;
+    use pitstop_core::ground::Surface;
     use pitstop_map::{
         fixtures::grid_city,
         graph::LaneKind,
@@ -488,6 +489,18 @@ mod tests {
 
     /// Drives on straight from `from` toward `dir` at `speed` for `seconds`.
     fn drive(city: &City, from: DVec3, dir: DVec3, speed: f64, seconds: f64) -> Player {
+        drive_past(city, from, dir, speed, seconds, |_| {})
+    }
+
+    /// The same, showing `see` where the car is after each step.
+    fn drive_past(
+        city: &City,
+        from: DVec3,
+        dir: DVec3,
+        speed: f64,
+        seconds: f64,
+        mut see: impl FnMut(DVec3),
+    ) -> Player {
         let (graph, lanes, world) = city;
         let mut player = Player::new(world.settle(from), route::yaw_of(dir));
         // From `from` as given, even off a lane.
@@ -498,6 +511,7 @@ mod tests {
         player.car.apply_impulse(dir * speed * mass, cg);
         for _ in 0..(seconds / DT) as usize {
             player.step(DT, Controls::default(), world, lanes, graph);
+            see(player.now.pos);
         }
         player
     }
@@ -723,5 +737,78 @@ mod tests {
             let end = under(&city, -140.0);
             assert!(end.z > -172.0, "held under it at {end}");
         }
+    }
+
+    /// How many of the cars that leave the road before `wall` at 65 mph get
+    /// behind it, and not onto the road beside the bridge.
+    fn behind(city: &City, wall: &rail::tests::Wall) -> usize {
+        let gets_behind = |&&(from, dir): &&(DVec3, DVec3)| {
+            let mut behind = false;
+            drive_past(city, from, dir, 29.0, 5.0, |p| {
+                let on_road = city.2.ground.contact(p.x, p.z, p.y).is_some_and(|c| {
+                    c.surface == Surface::Asphalt && (c.height - wall.at.y).abs() < 3.0
+                });
+                behind |= wall.behind(p) && !on_road;
+            });
+            behind
+        };
+        wall.cars.iter().filter(gets_behind).count()
+    }
+
+    #[test]
+    fn a_car_leaving_the_road_does_not_get_behind_a_bridges_wall() {
+        let graph = Arc::new(rail::tests::bridges(8.0));
+        let mut world = WorldGround::new(graph.clone());
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            let tile = Tile {
+                tx,
+                tz,
+                terrain: HeightGrid {
+                    n: 2,
+                    cell: 512.0,
+                    heights: vec![0.0; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
+            };
+            let part = world.ground.tile_part(&tile);
+            world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+        }
+        let city = (graph.clone(), LaneIndex::new(&graph), world);
+        let walls = rail::tests::walls(&graph);
+        assert_eq!(walls.len(), 4);
+        for wall in &walls {
+            assert_eq!(behind(&city, wall), 0, "of 20 at {}", wall.at);
+        }
+    }
+
+    /// The same before the bridges of the freeways and ramps of the map pack
+    /// at `PITSTOP_PACK`. Run with `PITSTOP_PACK=<pack> cargo test -p
+    /// pitstop-game leaving_the_road_on_the_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn leaving_the_road_on_the_map() {
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let walls = rail::tests::walls(&graph);
+        let (mut runs, mut lost) = (0, 0);
+        // A dozen of them, from all over the map.
+        for wall in walls.iter().step_by(walls.len() / 12) {
+            let mut world = WorldGround::new(graph.clone());
+            let (tx, tz) = tile_of(wall.at.x, wall.at.z);
+            let near = (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z)));
+            for tile in near.filter_map(|(x, z)| pack.tile(x, z)) {
+                let part = world.ground.tile_part(&tile);
+                world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+            }
+            let city = (graph.clone(), LaneIndex::new(&graph), world);
+            let found = behind(&city, wall);
+            println!("{found:2} of 20 behind the wall at {:.0}", wall.at);
+            (runs, lost) = (runs + 20, lost + found);
+        }
+        println!("{lost} of {runs}");
     }
 }
