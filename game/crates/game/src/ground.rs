@@ -20,7 +20,7 @@ use pitstop_map::{
     graph::{NodeId, RoadGraph},
     ground::{inside, MapGround, Patch, TilePart},
     street::LIFT,
-    tile::{self, tile_of, Building, Tile, TILE_SIZE},
+    tile::{self, tile_of, Area, AreaKind, Building, Tile, TILE_SIZE},
 };
 use pitstop_vehicle::collide::{Post, Wall};
 use std::collections::HashMap;
@@ -90,10 +90,14 @@ impl TileGround {
             .chain(barriers(graph, (tile.tx, tile.tz)));
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
         let posts = props::posts(tile).into_iter().chain(columns).chain(posts);
+        let mut solids = Solids::new(walls.collect(), posts.collect());
+        let paved = |a: &&Area| matches!(a.kind, AreaKind::Parking | AreaKind::Plaza);
+        let paving = tile.areas.iter().filter(paved);
+        solids.paving = paving.map(|a| a.outline.clone()).collect();
         TileGround {
             id: (tile.tx, tile.tz),
             map,
-            solids: Solids::new(walls.collect(), posts.collect()),
+            solids,
         }
     }
 }
@@ -145,12 +149,14 @@ fn rise(tile: &Tile, outline: &[DVec2]) -> (f64, f64) {
     (low - FOUNDATION, top.max(high + ROOFLESS))
 }
 
-/// Walls and posts, filed by the squares of side `CELL` they reach into.
+/// Walls and posts, filed by the squares of side `CELL` they reach into, and
+/// the outlines of a tile's car parks and squares.
 #[derive(Default, Debug, PartialEq)]
 struct Solids {
     walls: Vec<Wall>,
     posts: Vec<Post>,
     cells: HashMap<(i32, i32), (Vec<u32>, Vec<u32>)>,
+    paving: Vec<Vec<DVec2>>,
 }
 
 impl Solids {
@@ -170,6 +176,7 @@ impl Solids {
             walls,
             posts,
             cells,
+            paving: Vec::new(),
         }
     }
 
@@ -249,6 +256,14 @@ impl WorldGround {
     /// `p` moved onto the ground level nearest it, where there is ground.
     pub fn settle(&self, p: DVec3) -> DVec3 {
         p.with_y(self.ground.contact(p.x, p.z, p.y).map_or(p.y, |c| c.height))
+    }
+
+    /// Whether `(x, z)` is off the streets but on paving to drive on: in a car
+    /// park, on a square or on the campus.
+    pub fn on_paving(&self, x: f64, z: f64) -> bool {
+        let p = DVec2::new(x, z);
+        let tile = self.tiles.get(&tile_of(x, z));
+        tile.is_some_and(|t| t.paving.iter().any(|ring| inside(ring, p))) || campus::on_grounds(p)
     }
 
     /// The tiles whose walls may reach `(x, z)`: a building belongs to the
@@ -614,6 +629,39 @@ mod tests {
     fn under(city: &City, x: f64) -> DVec3 {
         let from = DVec3::new(x, 0.0, -195.0);
         drive(city, from, DVec3::Z, 10.0, 3.0).now.pos
+    }
+
+    #[test]
+    fn car_parks_squares_and_the_campus_are_paving_and_lawns_are_not() {
+        let square = |kind: AreaKind, x: f64| {
+            let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
+            Area {
+                kind,
+                outline: corners.map(|(a, b)| DVec2::new(x + a, 90.0 + b)).to_vec(),
+                name: None,
+            }
+        };
+        let kinds = [AreaKind::Parking, AreaKind::Plaza, AreaKind::Grass];
+        let mut world = WorldGround::new(Arc::new(grid_city(3)));
+        world.add(&Tile {
+            tx: 0,
+            tz: 0,
+            terrain: HeightGrid {
+                n: 2,
+                cell: 512.0,
+                heights: vec![0.0; 4],
+            },
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: (kinds.into_iter().zip([100.0, 150.0, 200.0]))
+                .map(|(kind, x)| square(kind, x))
+                .collect(),
+            rails: Vec::new(),
+        });
+        let paved = [110.0, 160.0, 210.0, 250.0].map(|x| world.on_paving(x, 100.0));
+        assert_eq!(paved, [true, true, false, false]);
+        assert!(world.on_paving(1940.0, 1600.0), "the campus");
     }
 
     #[test]
