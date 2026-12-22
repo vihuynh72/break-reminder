@@ -289,7 +289,7 @@ impl Player {
     /// place it was not left at has a clear road straight ahead, as a
     /// driver's first press is the throttle: in the lane if no curb near it
     /// has.
-    fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
+    pub(crate) fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
         self.arrived = true;
         let half_width = self.spec.half_extents.x;
         let curb = |pos: DVec3, yaw: f64| {
