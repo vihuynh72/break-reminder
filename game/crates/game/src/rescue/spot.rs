@@ -49,8 +49,11 @@ const SAME: f64 = 40.0;
 /// Room to either side and end of the car, m, and how far down the road it
 /// must find the way clear, looked at every `STEP`.
 const ROOM: f64 = 0.3;
-const AHEAD: f64 = 35.0;
+pub const AHEAD: f64 = 35.0;
 const STEP: f64 = 3.0;
+/// The same straight ahead on a freeway or a ramp, for a place picked for the
+/// player, who may not be ready to steer, m.
+pub const FAR: f64 = 70.0;
 /// Off a start it looks for a step in the ground too, this high within this
 /// far, m: no street is as steep.
 const BUMP: f64 = 0.1;
@@ -308,37 +311,44 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
 
 /// The car standing at the best of `places`: on its own street before any
 /// other, and there where the road is clear straight ahead before where it
-/// bends.
+/// bends. For a place `picked` for the player that is `FAR` ahead first.
 pub fn best(
     world: &WorldGround,
     graph: &RoadGraph,
     spec: &CarSpec,
     cars: &[Vehicle],
     places: &[Place],
+    picked: bool,
 ) -> Option<Car> {
-    [(true, true), (true, false), (false, true), (false, false)]
-        .into_iter()
-        .find_map(|(own, straight)| {
+    let looks = &[FAR, AHEAD, 0.0][usize::from(!picked)..];
+    [true, false].into_iter().find_map(|own| {
+        looks.iter().find_map(|&ahead| {
             let places = places.iter().filter(|p| p.own == own);
-            pick(world, graph, spec, cars, places, straight)
+            pick(world, graph, spec, cars, places, ahead)
         })
+    })
 }
 
 /// The first of `places` where the car can stand and drive on, with the road
-/// clear `straight` ahead too where asked, and the car standing there on its
-/// wheels.
+/// clear straight ahead too for `ahead` meters, on a street no more than
+/// `AHEAD`, and the car standing there on its wheels.
 pub fn pick<'a>(
     world: &WorldGround,
     graph: &RoadGraph,
     spec: &CarSpec,
     cars: &[Vehicle],
     places: impl IntoIterator<Item = &'a Place>,
-    straight: bool,
+    ahead: f64,
 ) -> Option<Car> {
+    let look = |p: &Place| match class(graph, p.lane) {
+        RoadClass::Motorway | RoadClass::Ramp => ahead,
+        _ => ahead.min(AHEAD),
+    };
     places
         .into_iter()
-        .filter_map(|p| open(world, graph, spec, cars, p))
-        .filter(|spot| !straight || straight_ahead(world, spec, *spot))
+        .filter_map(|p| Some((look(p), open(world, graph, spec, cars, p)?)))
+        .filter(|(ahead, spot)| straight_ahead(world, spec, *spot, *ahead))
+        .map(|(_, spot)| spot)
         .take(TRIES)
         .find_map(|spot| stand(world, spec, spot, true))
 }
@@ -466,8 +476,9 @@ pub fn way_out(
 }
 
 /// Whether a car at `spot` driven off without steering stays on the road and
-/// clear of everything for `AHEAD`, with no step in the ground on the way.
-pub fn straight_ahead(world: &WorldGround, spec: &CarSpec, spot: Spot) -> bool {
+/// clear of everything for `ahead` meters, with no step in the ground on the
+/// way.
+pub fn straight_ahead(world: &WorldGround, spec: &CarSpec, spot: Spot, ahead: f64) -> bool {
     let fwd = DQuat::from_rotation_y(spot.yaw) * DVec3::NEG_Z;
     let mut pos = spot.pos;
     let mut smooth = |k: usize| {
@@ -478,7 +489,7 @@ pub fn straight_ahead(world: &WorldGround, spec: &CarSpec, spot: Spot) -> bool {
             !whole || fits(world, spec, Spot { pos, ..spot }, true)
         }
     };
-    (0..=(AHEAD / FINE) as usize).all(|k| smooth(k))
+    (0..=(ahead / FINE) as usize).all(|k| smooth(k))
 }
 
 /// Whether the segment from `a` to `b` reaches into the box round the origin
@@ -634,7 +645,7 @@ mod tests {
             };
             let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
             let spec = pitstop_vehicle::coupe90();
-            let car = best(&city.world, &city.graph, &spec, &[], &places).unwrap();
+            let car = best(&city.world, &city.graph, &spec, &[], &places, false).unwrap();
             let t = car.telemetry();
             let fwd = t.rot * DVec3::NEG_Z;
             assert!(
@@ -656,9 +667,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_road_clear_straight_ahead_comes_before_one_that_bends() {
-        // The eastbound lane at z = -178.35 swings round something in it.
+    /// The city with the eastbound lane at z = -178.35 swinging round
+    /// something in it at x = -100.
+    fn swinging() -> crate::rescue::tests::City {
         let mut city = city(&ALL, vec![block(-100.0)]);
         let graph = std::sync::Arc::make_mut(&mut city.graph);
         let lane = graph.lanes.iter_mut().find(|l| {
@@ -678,6 +689,54 @@ mod tests {
             .windows(2)
             .map(|w| w[0].distance(w[1]))
             .sum::<f64>() as f32;
+        city
+    }
+
+    /// How the car stands.
+    fn standing(car: &Car) -> Spot {
+        let t = car.telemetry();
+        let yaw = route::yaw_of(t.rot * DVec3::NEG_Z);
+        Spot { pos: t.pos, yaw }
+    }
+
+    #[test]
+    fn a_place_picked_on_a_freeway_is_clear_further_ahead() {
+        let spec = pitstop_vehicle::coupe90();
+        for freeway in [true, false] {
+            let mut city = swinging();
+            let graph = std::sync::Arc::make_mut(&mut city.graph);
+            for s in &mut graph.segments {
+                if freeway && s.centerline.iter().all(|p| (p.z + 180.0).abs() < 1.0) {
+                    s.class = RoadClass::Motorway;
+                }
+            }
+            // 50 m short of the thing in the lane.
+            let want = Want {
+                at: DVec2::new(-150.0, -178.35),
+                freeway,
+                ..Default::default()
+            };
+            let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
+            let put = |places: &[Place], picked: bool| {
+                let car = best(&city.world, &city.graph, &spec, &[], places, picked).unwrap();
+                standing(&car)
+            };
+            let clear = |spot: Spot| straight_ahead(&city.world, &spec, spot, FAR);
+            let near = |spot: Spot| flat(spot.pos).distance(want.at) < 10.0;
+            let back = put(&places, false);
+            assert!(near(back) && !clear(back));
+            // On a street no further than for the car put back.
+            let picked = put(&places, true);
+            assert_eq!((near(picked), clear(picked)), (!freeway, freeway));
+            // Where none is clear so far, the one that was.
+            let few: Vec<Place> = places.iter().filter(|p| near(p.spot)).copied().collect();
+            assert!(near(put(&few, true)));
+        }
+    }
+
+    #[test]
+    fn a_road_clear_straight_ahead_comes_before_one_that_bends() {
+        let city = swinging();
         let spec = pitstop_vehicle::coupe90();
         let east = -std::f64::consts::FRAC_PI_2;
         for from in [Some((0.0, east)), None] {
@@ -688,11 +747,8 @@ mod tests {
             };
             let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
             let put = |places: &[Place]| {
-                let car = best(&city.world, &city.graph, &spec, &[], places)?;
-                let (pos, rot) = (car.telemetry().pos, car.telemetry().rot);
-                let fwd = rot * DVec3::NEG_Z;
-                let yaw = route::yaw_of(fwd);
-                Some(straight_ahead(&city.world, &spec, Spot { pos, yaw }))
+                let car = best(&city.world, &city.graph, &spec, &[], places, false)?;
+                Some(straight_ahead(&city.world, &spec, standing(&car), AHEAD))
             };
             assert_eq!(put(&places), Some(true));
             // With none such, one the road bends away from.

@@ -230,8 +230,13 @@ fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
         map.carry(&mut player, |r| r.move_to(*at));
         let (end, yaw) = (player.now.pos, player.yaw());
         let here = Spot { pos: end, yaw };
-        let clear =
-            spot::straight_ahead(&map.world, &player.spec, here) && map.held(end, yaw) > FIRST;
+        let ahead = if name == "an exit" {
+            spot::FAR
+        } else {
+            spot::AHEAD
+        };
+        let clear = spot::straight_ahead(&map.world, &player.spec, here, ahead)
+            && map.held(end, yaw) > FIRST;
         let bends = (!clear).then(|| "not clear straight ahead".into());
         let fault = bends.or_else(|| map.fault(&mut player));
         fault.map(|f| format!("{name}: at {end:.1}: {f}"))

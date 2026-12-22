@@ -16,7 +16,7 @@ use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
 use crate::rescue::{
-    spot::{self, Place, Want},
+    spot::{self, Place, Want, AHEAD, FAR},
     Rescue,
 };
 use crate::session::{curbside, Spot};
@@ -314,7 +314,7 @@ impl Player {
             && !walled_in(world, p)
             && spot::fits(world, &self.spec, here, false)
             && spot::way_out(world, lanes, graph, &self.spec, here)
-            && (left_there || spot::straight_ahead(world, &self.spec, here));
+            && (left_there || spot::straight_ahead(world, &self.spec, here, AHEAD));
         let stands = || spot::stand(world, &self.spec, here, false);
         if let Some(car) = clear.then(stands).flatten() {
             return self.put(car);
@@ -329,20 +329,22 @@ impl Player {
             let spot = curb(place.spot.pos, place.spot.yaw);
             let fits = spot::fits(world, &self.spec, spot, true)
                 && spot::way_out(world, lanes, graph, &self.spec, spot)
-                && spot::straight_ahead(world, &self.spec, spot);
+                && spot::straight_ahead(world, &self.spec, spot, AHEAD);
             fits.then(|| spot::stand(world, &self.spec, spot, true))?
         };
-        let in_lane = |places: &[Place]| spot::pick(world, graph, &self.spec, &[], places, true);
+        let in_lane =
+            |places: &[Place], ahead| spot::pick(world, graph, &self.spec, &[], places, ahead);
         let (mut own, others): (Vec<Place>, Vec<Place>) = places.into_iter().partition(|p| p.own);
         let away = |place: &Place| spot::flat(place.spot.pos).distance(want.at);
         own.sort_by(|a, b| away(a).total_cmp(&away(b)));
         let by_curb = own.iter().find_map(|p| Some((away(p), at_curb(p)?)));
         let nearer = by_curb.as_ref().map_or(f64::INFINITY, |(d, _)| d - TO_CURB);
         let nearer = own.partition_point(|p| away(p) < nearer);
-        let car = in_lane(&own[..nearer])
+        let car = in_lane(&own[..nearer], AHEAD)
             .or(by_curb.map(|(_, car)| car))
             .or_else(|| others.iter().take(CURBS).find_map(at_curb))
-            .or_else(|| in_lane(&others));
+            .or_else(|| in_lane(&others, FAR))
+            .or_else(|| in_lane(&others, AHEAD));
         match car {
             Some(car) => self.put(car),
             None => self.stray = true,
