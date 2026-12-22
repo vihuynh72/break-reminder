@@ -8,6 +8,7 @@ use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Segment, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{
+    fixtures::grid_city,
     ground::{inside, MapGround},
     pack::Pack,
     tile::Tile,
@@ -15,7 +16,7 @@ use pitstop_map::{
 
 use super::{build_graph, check, lanes, ways};
 use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
-use crate::terrain::over_pavement;
+use crate::terrain::{over_pavement, tile_terrain};
 use crate::Raw;
 
 /// Lanes the city's widths give, against the `lanes` tag, on each edge of a
@@ -490,14 +491,57 @@ fn no_land_lies_over_pavement() {
         &[],
     );
     let (_, mut baked) = bake(&raw, "over");
-    let roads = MapGround::for_land(Arc::new(baked.graph.clone()));
-    let over = |tiles: &[Tile]| over_pavement(&baked.graph, &roads, tiles);
+    let over = |tiles: &[Tile]| over_pavement(&baked.graph, tiles);
     assert_eq!(over(&baked.tiles), []);
     // Land 6 cm higher shows on the roads.
     for tile in &mut baked.tiles {
         tile.terrain.heights.iter_mut().for_each(|h| *h += 0.06);
     }
     assert!(over(&baked.tiles).len() > 1000);
+}
+
+#[test]
+fn land_between_two_levels_stays_under_the_lower_road() {
+    let dem = Dem {
+        origin: DVec2::splat(-300.0),
+        spacing: 300.0,
+        cols: 3,
+        rows: 3,
+        heights: vec![30.0; 9],
+    };
+    let any = grid_city(2).segments.remove(0);
+    // A ramp 4 m under a freeway, in a cut: under its edge, and beside it.
+    for apart in [9.0, 11.0, 12.5, 14.0] {
+        let road = |class: RoadClass, y: f64, z: f64| Segment {
+            class,
+            centerline: [-200.0, 200.0].map(|x| DVec3::new(x, y, z)).to_vec(),
+            width: 12.0,
+            ..any.clone()
+        };
+        let graph = Arc::new(RoadGraph {
+            segments: vec![
+                road(RoadClass::Motorway, 24.0, 0.3),
+                road(RoadClass::Ramp, 20.0, 0.3 + apart),
+            ],
+            ..Default::default()
+        });
+        let roads = MapGround::for_land(graph.clone());
+        let tiles = [(-1, -1), (-1, 0), (0, -1), (0, 0)].map(|(tx, tz)| Tile {
+            tx,
+            tz,
+            terrain: tile_terrain(&dem, tx, tz, &roads),
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        });
+        assert_eq!(over_pavement(&graph, &tiles), [], "{apart} m apart");
+        // And no lower than that.
+        let lowest = tiles.iter().flat_map(|t| &t.terrain.heights);
+        let lowest = lowest.copied().fold(f32::INFINITY, f32::min);
+        assert!((lowest - 20.0).abs() < 0.01, "{lowest}, {apart} m apart");
+    }
 }
 
 #[test]
