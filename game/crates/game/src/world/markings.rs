@@ -53,7 +53,11 @@ const LEGEND_EVERY: f64 = 90.0;
 const WHITE: Color = Color::srgb(0.86, 0.86, 0.83);
 const YELLOW: Color = Color::srgb(0.9, 0.64, 0.12);
 
-pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId]) {
+pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) {
+    for &id in nodes {
+        let y = graph.nodes[id as usize].pos.y;
+        freeway::through(geometry, graph, id, |_| y);
+    }
     for &id in segments {
         let segment = &graph.segments[id as usize];
         let line = &segment.centerline;
@@ -476,7 +480,7 @@ mod tests {
     #[test]
     fn lanes_are_lined_where_they_meet_whatever_order_the_map_lists_them() {
         let mut g = Geometry::new(DVec3::ZERO);
-        build(&mut g, &one_way(), &[0]);
+        build(&mut g, &one_way(), &[0], &[]);
         let lines = lines(&g);
         assert_eq!(lines.keys().copied().collect::<Vec<_>>(), [-330, 0, 330]);
         // Solid beside the parking, broken between the two drive lanes.
@@ -517,7 +521,7 @@ mod tests {
         }
         let all: Vec<SegId> = (0..graph.segments.len() as SegId).collect();
         let mut g = Geometry::new(DVec3::ZERO);
-        build(&mut g, &graph, &all);
+        build(&mut g, &graph, &all, &[]);
         let boxes: Vec<(DVec2, DVec2)> = (0..graph.nodes.len() as NodeId)
             .map(|id| {
                 let outline = roads::outline(&graph, id);
@@ -612,7 +616,7 @@ mod tests {
             segment.lanes_fwd = vec![0, 1];
             segment.width = 2.0 * (3.3 + 3.0);
             let mut g = Geometry::new(DVec3::ZERO);
-            build(&mut g, &road, &[0]);
+            build(&mut g, &road, &[0], &[]);
             g.positions.iter().any(|p| p[0].abs() > 3.5)
         };
         assert!(painted_beside_lanes(RoadClass::Arterial));
