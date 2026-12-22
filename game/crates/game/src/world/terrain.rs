@@ -1,6 +1,8 @@
 //! Terrain: one grid of heights per tile, drawn twice, from every sample for
-//! near tiles and from every fourth for far ones. A skirt hangs from the
-//! edges of both, so where a near tile meets a far one no crack opens.
+//! near tiles and from every fourth for far ones, which lie on or under the
+//! near ones so that they never rise through a road between their samples. A
+//! skirt hangs from the edges of both, so where a near tile meets a far one
+//! no crack opens.
 
 use super::landcover::Cover;
 use super::Geometry;
@@ -14,32 +16,37 @@ pub const FAR_STEP: usize = 4;
 const SKIRT: f64 = 6.0;
 
 /// One drawing of a tile's ground: `m` by `m` vertices `cell` meters apart.
-struct Grid<'a> {
-    heights: &'a HeightGrid,
+struct Grid {
+    heights: Vec<f64>,
     corner: DVec3,
-    step: usize,
     m: usize,
     cell: f64,
 }
 
-impl<'a> Grid<'a> {
+impl Grid {
     /// From every `step`th sample, or from every one when `step` does not
-    /// divide the grid.
-    fn new(heights: &'a HeightGrid, corner: DVec3, step: usize) -> Self {
-        let n = usize::from(heights.n);
+    /// divide the grid. Each takes the lowest sample of the cells round it.
+    fn new(raw: &HeightGrid, corner: DVec3, step: usize) -> Self {
+        let n = usize::from(raw.n);
         let step = if (n - 1) % step == 0 { step } else { 1 };
+        let m = (n - 1) / step + 1;
+        let reach = step - 1;
+        let near = |k: usize| (k * step).saturating_sub(reach)..=(k * step + reach).min(n - 1);
+        let lowest = |i: usize, j: usize| {
+            near(j)
+                .flat_map(|z| near(i).map(move |x| f64::from(raw.heights[z * n + x])))
+                .fold(f64::INFINITY, f64::min)
+        };
         Self {
-            heights,
+            heights: (0..m * m).map(|k| lowest(k % m, k / m)).collect(),
             corner,
-            step,
-            m: (n - 1) / step + 1,
-            cell: f64::from(heights.cell) * step as f64,
+            m,
+            cell: f64::from(raw.cell) * step as f64,
         }
     }
 
     fn height(&self, i: usize, j: usize) -> f64 {
-        let n = usize::from(self.heights.n);
-        f64::from(self.heights.heights[(j * n + i) * self.step])
+        self.heights[j * self.m + i]
     }
 
     fn point(&self, i: usize, j: usize) -> DVec3 {
@@ -176,16 +183,24 @@ mod tests {
     }
 
     #[test]
-    fn far_edges_lie_on_near_edges() {
-        let (near, far) = (ground(1), ground(FAR_STEP));
-        // The ground's vertices come before the skirt's.
-        let on_edge = |p: &&[f32; 3]| [p[0], p[2]].iter().any(|&c| c == 0.0 || c == 64.0);
-        let edge: Vec<_> = far.positions[..25].iter().filter(on_edge).collect();
-        assert_eq!(edge.len(), 16);
-        for p in edge {
+    fn far_ground_lies_on_or_under_near_ground_within_its_skirt() {
+        let (raw, step) = (grid(), FAR_STEP as f64);
+        let far = Grid::new(&raw, DVec3::ZERO, FAR_STEP);
+        for (k, &near) in raw.heights.iter().enumerate() {
+            let (x, z) = ((k % 17) as f64 / step, (k / 17) as f64 / step);
+            let (i, j) = ((x as usize).min(3), (z as usize).min(3));
+            let (u, v) = (x - i as f64, z - j as f64);
+            // As drawn: two triangles from the north-west corner.
+            let h = |a: usize, b: usize| far.height(i + a, j + b);
+            let drawn = if v > u {
+                h(0, 0) + (h(0, 1) - h(0, 0)) * v + (h(1, 1) - h(0, 1)) * u
+            } else {
+                h(0, 0) + (h(1, 0) - h(0, 0)) * u + (h(1, 1) - h(1, 0)) * v
+            };
+            let under = f64::from(near) - drawn;
             assert!(
-                near.positions[..289].contains(p),
-                "{p:?} is off the near edge"
+                (-1e-6..SKIRT).contains(&under),
+                "{under} under at sample {k}"
             );
         }
     }
