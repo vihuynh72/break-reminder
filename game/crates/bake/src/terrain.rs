@@ -1,8 +1,12 @@
 //! Terrain tiles resampled from the USGS elevation grid.
 
-use glam::DVec2;
-use pitstop_map::ground::MapGround;
-use pitstop_map::tile::{HeightGrid, TILE_SIZE};
+use std::collections::HashMap;
+
+use glam::{DVec2, DVec3};
+use pitstop_map::graph::RoadGraph;
+use pitstop_map::ground::{inside, MapGround, Patch};
+use pitstop_map::street::LIFT;
+use pitstop_map::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
 
 use crate::sources::Dem;
 
@@ -82,4 +86,69 @@ fn top([nw, ne, sw, se]: [f64; 4], DVec2 { x: u, y: v }: DVec2) -> f64 {
     };
     let curved = (nw * (1.0 - u) + ne * u) * (1.0 - v) + (sw * (1.0 - u) + se * u) * v;
     (nw + split).max(curved)
+}
+
+/// Where the land of `tiles` comes up over the drawn pavement of a road, a
+/// bridge or an intersection, looked at every meter or less: the place and by
+/// how much.
+pub fn over_pavement(graph: &RoadGraph, roads: &MapGround, tiles: &[Tile]) -> Vec<(DVec3, f64)> {
+    let tiles: HashMap<_, _> = (tiles.iter())
+        .map(|tile| ((tile.tx, tile.tz), &tile.terrain))
+        .collect();
+    let land = |p: DVec2| {
+        let (tx, tz) = tile_of(p.x, p.y);
+        let grid = tiles.get(&(tx, tz))?;
+        let at = (p - DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE) / CELL;
+        let cell = at.floor().min(DVec2::splat(f64::from(grid.n) - 2.0));
+        let k = cell.y as usize * usize::from(grid.n) + cell.x as usize;
+        let corners = [0, 1, grid.n.into(), usize::from(grid.n) + 1];
+        Some(top(
+            corners.map(|c| f64::from(grid.heights[k + c])),
+            at - cell,
+        ))
+    };
+    let mut found = Vec::new();
+    let mut look = |p: DVec2, y: f64| {
+        let Some(h) = land(p).filter(|h| h - y > LIFT) else {
+            return;
+        };
+        // Another road may lie over this one.
+        let on = roads.road_near(p.x, p.y, h, f64::MIN_POSITIVE);
+        if on.is_none_or(|(road, _)| h - road > LIFT) {
+            found.push((DVec3::new(p.x, h, p.y), h - y));
+        }
+    };
+    for segment in &graph.segments {
+        let half = f64::from(segment.width) / 2.0 - 0.05;
+        let lanes = half.ceil();
+        for w in segment.centerline.windows(2) {
+            let (a, along) = (w[0], w[1] - w[0]);
+            let right = DVec2::new(-along.z, along.x).normalize_or_zero();
+            let steps = along.length().ceil();
+            for k in 0..=steps as usize {
+                let on = a + along * (k as f64 / steps.max(1.0));
+                for side in -(lanes as i32)..=lanes as i32 {
+                    let off = right * half * f64::from(side) / lanes;
+                    look(DVec2::new(on.x, on.z) + off, on.y);
+                }
+            }
+        }
+    }
+    for (n, node) in graph.nodes.iter().enumerate() {
+        let Some(&first) = node.outline.first() else {
+            continue;
+        };
+        let patch = Patch::new(graph, n as u32);
+        let (lo, hi) =
+            (node.outline.iter()).fold((first, first), |(a, b), &p| (a.min(p), b.max(p)));
+        let across = (hi - lo).ceil();
+        for k in 0..((across.x + 1.0) * (across.y + 1.0)) as usize {
+            let wide = across.x as usize + 1;
+            let p = lo + DVec2::new((k % wide) as f64, (k / wide) as f64);
+            if inside(&node.outline, p) {
+                look(p, patch.height(p));
+            }
+        }
+    }
+    found
 }
