@@ -6,7 +6,7 @@
 use crate::car::Player;
 use crate::coach::{cap, words, Floor, Voice};
 use crate::minimap::MARGIN;
-use crate::session::{Phase, Session, FADE};
+use crate::session::{Phase, Session, Spot, FADE};
 use crate::street_names::Whereabouts;
 use bevy::{asset::uuid_handle, prelude::*, text::FontFeatureTag};
 
@@ -47,6 +47,9 @@ enum Panel {
     /// The message once the break is over, and under it what to do.
     Banner,
     Ask,
+    /// How to finish: in the bay while it is in reach, or by the key alone.
+    Bay,
+    Finish,
     /// The time left, and beside it the key to park once the banner is away.
     Timer,
     ParkKey,
@@ -314,8 +317,15 @@ fn spawn(mut commands: Commands) {
                                 ..default()
                             },
                             children![
+                                (
+                                    Panel::Bay,
+                                    words("Stop in the green bay, or press", 30.0, Color::WHITE)
+                                ),
                                 cap("RETURN", 26.0),
-                                words("to park and finish", 30.0, Color::WHITE)
+                                (
+                                    Panel::Finish,
+                                    words("to park and finish", 30.0, Color::WHITE)
+                                )
                             ],
                         ),
                         text(Hud::Grace, 26.0, false),
@@ -406,10 +416,17 @@ fn update(
         }
     };
     let banner = floor.ask(Voice::BreakOver, told);
+    let car = Spot {
+        pos: t.pos,
+        yaw: player.yaw(),
+    };
+    let bay = matches!(session.phase, Phase::Parking { spot, .. } if spot.in_reach(car));
     for (panel, mut node) in &mut panels {
         let on = match panel {
             Panel::Banner => banner,
             Panel::Ask => parking,
+            Panel::Bay => bay,
+            Panel::Finish => !bay,
             Panel::Timer => matches!(session.phase, Phase::Driving { .. }) || parking && !banner,
             Panel::ParkKey => parking,
         };

@@ -639,7 +639,7 @@ mod tests {
             pos: bevy::math::DVec3::ZERO,
             yaw: 0.0,
         };
-        session.tick(1.0, false, || unreachable!(), || here);
+        session.tick(1.0, (here, false), || unreachable!(), || here);
         assert!(matches!(
             session.phase,
             Phase::Fading {
