@@ -2,7 +2,9 @@
 //! scripts beside it, see `assets/cars/README.md`), placed from the
 //! telemetry: the body from the car's pose, and the wheels where the
 //! suspension holds them, steered and turning. It is built again when the
-//! player chooses another car or paint.
+//! player chooses another car or paint: the new model loads while the old
+//! one stays, and takes its place once its scene is ready, so a car is
+//! always drawn and is only taken away in the frame its successor arrives.
 
 use super::{cockpit, glass, lights, mirrors, paint, Player};
 use crate::origin::WorldPos;
@@ -46,6 +48,10 @@ pub struct Body {
     paint: usize,
 }
 
+/// A body whose scene has not loaded yet: it holds nothing but its root.
+#[derive(Component)]
+pub struct Loading;
+
 #[derive(Component)]
 pub struct Wheel(usize);
 
@@ -56,27 +62,42 @@ pub fn origin(spec: &CarSpec) -> DVec3 {
 }
 
 /// Builds the model of the player's car, and builds it again, saving the
-/// choice, once the car or its paint changes.
+/// choice, once the car or its paint changes. A newer choice replaces a
+/// model still loading; the one shown stays until [`take_place`].
 pub fn build(
     mut commands: Commands,
     assets: Res<AssetServer>,
     player: Res<Player>,
-    body: Option<Single<(Entity, &Body)>>,
+    bodies: Query<(Entity, &Body, Has<Loading>)>,
 ) {
     let (car, paint) = (player.entry.id.as_str(), player.paint);
-    if let Some((old, shown)) = body.as_deref() {
-        if (shown.car, shown.paint) == (car, paint) {
-            return;
-        }
-        commands.entity(*old).despawn();
+    let shows = |body: &Body| (body.car, body.paint) == (car, paint);
+    // The newest: the one loading, else the one shown.
+    let newest = bodies.iter().max_by_key(|&(.., loading)| loading);
+    if newest.is_some_and(|(_, body, _)| shows(body)) {
+        return;
+    }
+    if newest.is_some() {
         crate::save::store(&player);
+    }
+    for (loading, ..) in bodies.iter().filter(|&(.., loading)| loading) {
+        commands.entity(loading).despawn();
+    }
+    // Chosen again before the newer one loaded.
+    if bodies
+        .iter()
+        .any(|(_, body, loading)| !loading && shows(body))
+    {
+        return;
     }
     commands
         .spawn((
             Body { car, paint },
+            Loading,
             WorldPos(player.now.pos),
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path(car)))),
         ))
+        .observe(take_place)
         .observe(tag)
         .observe(cockpit::tag)
         .observe(lights::tag)
@@ -84,6 +105,20 @@ pub fn build(
         .observe(paint::tag)
         .observe(glass::tag)
         .observe(mirrors::fit);
+}
+
+/// Shows a model whose scene is ready in place of the one shown. Its scene
+/// is ready during the scene spawner's own schedule, after every system of
+/// `Update` has applied its commands, so none still aims at the old model.
+fn take_place(
+    ready: On<WorldInstanceReady>,
+    shown: Query<Entity, (With<Body>, Without<Loading>)>,
+    mut commands: Commands,
+) {
+    for old in shown.iter().filter(|&old| old != ready.entity) {
+        commands.entity(old).despawn();
+    }
+    commands.entity(ready.entity).remove::<Loading>();
 }
 
 /// The cabin of the model under `root`, if it has one.
@@ -132,14 +167,16 @@ fn tag(
 pub fn place(
     player: Res<Player>,
     time: Res<Time<Fixed>>,
-    mut body: Single<(&mut WorldPos, &mut Transform), With<Body>>,
+    mut bodies: Query<(&mut WorldPos, &mut Transform), With<Body>>,
     mut wheels: Query<(&Wheel, &mut Transform), Without<Body>>,
 ) {
     let a = time.overstep_fraction_f64();
     let (pos, rot) = player.pose(a);
     let at = pos + rot * origin(&player.spec);
-    body.0 .0 = at;
-    body.1.rotation = rot.as_quat();
+    for (mut world_pos, mut transform) in &mut bodies {
+        world_pos.0 = at;
+        transform.rotation = rot.as_quat();
+    }
     let step = time.timestep().as_secs_f64();
     for (wheel, mut transform) in &mut wheels {
         let (before, now) = (&player.before.wheels[wheel.0], &player.now.wheels[wheel.0]);
@@ -357,5 +394,105 @@ mod tests {
             let lines = materials.contains(&"heater_line");
             assert_eq!(lines, rear > 0.4, "{id}: {rear} m² of rear glass");
         }
+    }
+
+    /// Stands in for the mirrors' camera, which each model brings.
+    #[derive(Component)]
+    struct View;
+
+    /// Stands in for a system that finishes setting up each camera the frame
+    /// after it appears, as the sky's does.
+    fn set_up(added: Query<Entity, Added<View>>, mut commands: Commands) {
+        for view in &added {
+            commands.entity(view).insert(Name::new("set up"));
+        }
+    }
+
+    /// Frames a model takes to load.
+    #[derive(Resource)]
+    struct Delay(u32);
+
+    /// Readies each model `Delay` frames after it was asked for, in the
+    /// schedule the scene spawner readies scenes in.
+    fn load(
+        mut commands: Commands,
+        delay: Res<Delay>,
+        loading: Query<Entity, With<Loading>>,
+        mut waited: Local<bevy::platform::collections::HashMap<Entity, u32>>,
+    ) {
+        use bevy::world_serialization::{WorldAsset, WorldInstanceSpawner};
+        for body in &loading {
+            let frames = waited.entry(body).or_default();
+            if *frames >= delay.0 {
+                let instance_id =
+                    WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default());
+                commands.trigger(WorldInstanceReady {
+                    entity: body,
+                    instance_id,
+                });
+            }
+            *frames += 1;
+        }
+    }
+
+    #[test]
+    fn choices_made_while_a_model_loads_end_in_the_last_one_alone() {
+        use bevy::{app::SpawnScene, ecs::schedule::ScheduleBuildSettings};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy::world_serialization::WorldAsset>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<glass::Glass>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_resource::<mirrors::MirrorQuality>()
+            .insert_resource(Player::new(DVec3::ZERO, 0.0))
+            .insert_resource(Delay(0))
+            // The worst order the executor may take: a system that read the
+            // world before the model's commands applied has its own applied after.
+            .edit_schedule(Update, |s| {
+                s.set_build_settings(ScheduleBuildSettings {
+                    auto_insert_apply_deferred: false,
+                    ..default()
+                });
+            })
+            .add_systems(Update, (build, set_up.after(build)))
+            .add_systems(SpawnScene, load)
+            .add_observer(|ready: On<WorldInstanceReady>, mut commands: Commands| {
+                commands.spawn((View, ChildOf(ready.entity)));
+            });
+        let cars: Vec<_> = catalogue().iter().filter(|e| !e.fixture).collect();
+        let shown = |app: &mut App| {
+            let mut bodies = app.world_mut().query::<(&Body, Has<Loading>)>();
+            let world = app.world();
+            let shown: Vec<_> = bodies.iter(world).filter(|(_, l)| !l).collect();
+            assert_eq!(shown.len(), 1, "{} models drawn", shown.len());
+            (shown[0].0.car, shown[0].0.paint)
+        };
+        app.update();
+        // Each car and paint in turn, a choice every frame or every few,
+        // with models that load at once or take a few frames.
+        let mut last = ("", 0);
+        for (k, delay) in [0, 1, 3, 0, 2, 1, 0, 4].into_iter().enumerate() {
+            app.world_mut().resource_mut::<Delay>().0 = delay;
+            for every in 1..4 {
+                let entry = cars[(k + every) % cars.len()];
+                let paint = every % entry.paints.len();
+                let mut player = app.world_mut().resource_mut::<Player>();
+                assert!(player.choose(&entry.id, paint));
+                last = (entry.id.as_str(), paint);
+                for _ in 0..every {
+                    app.update();
+                    shown(&mut app);
+                }
+            }
+        }
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(shown(&mut app), last);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&Body>().iter(world).count(), 1);
+        assert_eq!(world.query::<&View>().iter(world).count(), 1);
     }
 }

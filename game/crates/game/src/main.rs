@@ -21,7 +21,8 @@
 //! without saving, so the pipelines the next break needs are in the
 //! system's shader cache (see `startup`). It exits 0 at `ready` and 4 if
 //! it is told to quit, or its input closes, before then. With `--strict` a
-//! run that made any pipeline after `ready` exits 9 when it ends.
+//! run that made any pipeline after `ready` exits 9 when it ends, and a
+//! command to an entity already gone ends it (see `late_command`).
 
 mod autodrive;
 mod bench;
@@ -50,6 +51,10 @@ mod traffic_view;
 mod world;
 
 use bevy::{
+    ecs::{
+        error::{self, ErrorContext},
+        world::error::EntityMutableFetchError,
+    },
     prelude::*,
     render::{
         settings::{Backends, WgpuSettings},
@@ -218,6 +223,9 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
+    if !args.strict {
+        app.set_error_handler(late_command);
+    }
     // `assets` sits in the game's app bundle, in Contents/Resources beside
     // its Contents/MacOS, or else in the repo.
     let bundled = std::env::current_exe().map(|exe| exe.with_file_name("../Resources/assets"));
@@ -280,6 +288,16 @@ fn main() -> AppExit {
     app.run()
 }
 
+/// A command to an entity that went in the same frame does nothing, so it is
+/// a warning, where the engine would end the game over it. Every other error
+/// is handled as the engine does.
+fn late_command(err: BevyError, ctx: ErrorContext) {
+    match err.downcast_ref::<EntityMutableFetchError>() {
+        Some(EntityMutableFetchError::NotSpawned(_)) => error::warn(err, ctx),
+        _ => error::match_severity(err, ctx),
+    }
+}
+
 /// The GPU through Metal alone. Bevy keeps wgpu's check of every indirect
 /// draw, a pass of its own for each pass that draws, whenever the backends
 /// it may use include DX12, as its defaults do on every platform.
@@ -337,6 +355,18 @@ fn screenshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_to_an_entity_gone_is_only_a_warning() {
+        let mut app = App::new();
+        app.set_error_handler(late_command);
+        let gone = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(gone);
+        app.add_systems(Update, move |mut commands: Commands| {
+            commands.entity(gone).insert(Name::new("late"));
+        });
+        app.update();
+    }
 
     #[test]
     fn parses_flags() {

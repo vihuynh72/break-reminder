@@ -283,7 +283,8 @@ pub fn lend_sky_light(
     bare: Query<Entity, (With<AtmosphereSettings>, Without<EnvironmentMapLight>)>,
 ) {
     for camera in &bare {
-        commands.entity(camera).insert(light.0.clone());
+        // A mirrors' camera goes with its car.
+        commands.entity(camera).try_insert(light.0.clone());
     }
 }
 
@@ -382,7 +383,8 @@ pub fn apply(
     });
     for (camera, is_main) in &added {
         let mut camera = commands.entity(camera);
-        camera.insert((metering.0.clone(), light.0.clone()));
+        // A mirrors' camera goes with its car.
+        camera.try_insert((metering.0.clone(), light.0.clone()));
         if is_main {
             // Its sky fills the shared maps the camera already has.
             camera.insert((
