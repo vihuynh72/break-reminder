@@ -20,6 +20,11 @@ const BARRIER: f64 = 0.6;
 const MARGIN: f64 = 1.0;
 /// Lanes that overlap by more than this lie at different heights.
 const STACKED: f64 = -1.0;
+/// The least room between the lanes of two halves of a freeway: a barrier, and
+/// a meter of shoulder each. OpenStreetMap draws some closer, even so that
+/// their lanes overlap by up to `PINCHED` meters, and those move apart.
+const MEDIAN: f64 = BARRIER + 2.0;
+const PINCHED: f64 = 4.0;
 /// Roads joined within this many meters run together before they part.
 const JOINED: f64 = 200.0;
 
@@ -75,14 +80,15 @@ fn cell(p: DVec2) -> (i32, i32) {
 /// Adds shoulders to the `layouts` of the freeways and ramps among `edges`,
 /// each side as wide as wanted or as its tightest spot leaves: clear of the
 /// roads and `rails` beside it and the walls of `buildings`, half the room
-/// between two carriageways each.
+/// between two carriageways each. Gives how far each edge has to move to the
+/// right of its line to leave the other half of its freeway room.
 pub fn add(
     layouts: &mut [Layout],
     edges: &[Edge],
     ways: &[Way],
     rails: &[Vec<DVec2>],
     buildings: &[&[DVec2]],
-) {
+) -> Vec<f64> {
     let mut marks: HashMap<(i32, i32), Vec<Mark>> = HashMap::new();
     let mut mark = |line: &[DVec2], half: f64, runs: bool, owner: usize| {
         for w in line.windows(2) {
@@ -113,6 +119,7 @@ pub fn add(
         at.entry(edge.from()).or_default().push(e);
         at.entry(edge.to()).or_default().push(e);
     }
+    let mut moved = vec![0.0f64; edges.len()];
     let widths: Vec<Option<[f64; 2]>> = (0..edges.len())
         .map(|e| {
             let way = &ways[edges[e].way];
@@ -124,6 +131,8 @@ pub fn add(
             let mine = f64::from(layouts[e].width()) / 2.0;
             // The least room beside each neighbour, by side.
             let mut room: HashMap<usize, [f64; 2]> = HashMap::new();
+            // The least gap to the lanes of the other half of the freeway.
+            let mut halves: HashMap<usize, f64> = HashMap::new();
             for w in geom::resample(&edges[e].points, STEP).windows(2) {
                 let (p, d) = ((w[0] + w[1]) / 2.0, (w[1] - w[0]).normalize_or_zero());
                 let (cx, cy) = cell(p);
@@ -148,6 +157,14 @@ pub fn add(
                         if shares || along > Some(0.0) && joined.contains(&m.owner) {
                             continue;
                         }
+                        let halved = [way, &ways[other.way]]
+                            .iter()
+                            .all(|w| w.class == RoadClass::Motorway && w.oneway);
+                        if halved && along < Some(0.0) && side < 0.0 {
+                            let least = halves.entry(m.owner).or_insert(f64::INFINITY);
+                            *least = least.min(gap);
+                            continue;
+                        }
                         // Two carriageways share the room by what each wants.
                         let theirs = wanted(&ways[other.way]);
                         let i = usize::from(side > 0.0);
@@ -166,10 +183,13 @@ pub fn add(
                 }
             }
             let mut widths = want;
+            for gap in halves.into_values().filter(|&gap| gap > -PINCHED) {
+                moved[e] = moved[e].max((MEDIAN - gap) / 2.0);
+                widths[0] = widths[0].min((gap.max(MEDIAN) - BARRIER) / 2.0);
+            }
             for r in room.values().filter(|r| r[0].min(r[1]) > STACKED) {
-                for i in [0, 1] {
-                    widths[i] = widths[i].min(r[i]).max(0.0);
-                }
+                widths[0] = widths[0].min(r[0]).max(0.0);
+                widths[1] = widths[1].min(r[1] - moved[e]).max(0.0);
             }
             Some(widths)
         })
@@ -188,6 +208,7 @@ pub fn add(
         layout.0.insert(0, slot(left, false));
         layout.0.push(slot(right, true));
     }
+    moved
 }
 
 /// The freeways and ramps reached from edge `e` over freeways and ramps

@@ -113,8 +113,8 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .iter()
         .filter_map(|b| b.rings.first().map(|r| &r[..]))
         .collect();
-    shoulders::add(&mut all_layouts, &edges, &ways, &rails, &buildings);
-    let joints = joints::lay(&mut edges, &mut all_layouts, &mut sideways, &ways);
+    let apart = shoulders::add(&mut all_layouts, &edges, &ways, &rails, &buildings);
+    let joints = joints::lay(&mut edges, &mut all_layouts, &mut sideways, &apart, &ways);
     let merged = clusters::merge(
         &edges,
         &all_layouts
@@ -306,7 +306,8 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         cut(&mut graph, &ctx, &lines, &mut trims, n, &[]);
     }
     // Where lanes change, both pieces give up to the taper between them,
-    // each keeping room for a car beyond what its other end took.
+    // each keeping room for a car beyond what its other end took. A bridge
+    // gives only what the road it leads onto has no room for.
     for n in (0..graph.nodes.len()).filter(|&n| taper[n] > 0.0) {
         let ends = ends_at(&graph.segments, n as u32, &graph.nodes[n].segments);
         let room = |(s, at_to): (u32, bool)| {
@@ -314,8 +315,14 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             (lens[s] - trims[s][usize::from(!at_to)] - KEEP).max(0.5)
         };
         let (ra, rb) = (room(ends[0]), room(ends[1]));
-        let a = ra.min((taper[n] / 2.0).max(taper[n] - rb));
-        let b = rb.min((taper[n] / 2.0).max(taper[n] - a));
+        let bridge = |(s, _): (u32, bool)| graph.segments[s as usize].bridge;
+        let half = match (bridge(ends[0]), bridge(ends[1])) {
+            (true, false) => 0.0,
+            (false, true) => taper[n],
+            _ => taper[n] / 2.0,
+        };
+        let a = ra.min(half.max(taper[n] - rb));
+        let b = rb.min((taper[n] - half).max(taper[n] - a));
         cut(&mut graph, &ctx, &lines, &mut trims, n, &[a, b]);
     }
 
@@ -509,7 +516,17 @@ fn cut(
                 half_width: half(s),
             })
             .collect();
-        intersections::shape(&arms, least)
+        let (cut, outline) = intersections::shape(&arms, least);
+        // Off a deck's pavement there is no ground for a turn to cut across.
+        let deck = ends.len() > 2 && ends.iter().all(|&(s, _)| graph.segments[s as usize].bridge);
+        (
+            cut,
+            if deck {
+                pitstop_map::ground::hull(outline)
+            } else {
+                outline
+            },
+        )
     };
     for (&(s, at_to), t) in ends.iter().zip(cut) {
         trims[s as usize][usize::from(at_to)] = t;

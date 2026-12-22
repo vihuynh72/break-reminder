@@ -1052,8 +1052,70 @@ fn freeway_heights_are_gentle_over_rough_ground() {
     let ramp = g.segments.iter_mut().find(|s| s.class == RoadClass::Ramp);
     ramp.unwrap().centerline[2].y += 1.0;
     let found = super::breaches(&g).join("; ");
-    for what in ["free between", "climbs", "bends"] {
+    for what in ["free between", "climbs", "bends", "apart in height"] {
         assert!(found.contains(what), "{what} not in: {found}");
+    }
+}
+
+/// A freeway's deck clears the pavement in the middle of a junction, not only
+/// the roads that lead into it.
+#[test]
+fn a_deck_clears_the_junction_below_it() {
+    let street = [("highway", "secondary"), ("lanes", "4")];
+    let mut deck = tags(&[("highway", "motorway"), ("lanes", "3"), ("bridge", "yes")]);
+    deck.insert("layer".into(), "1".into());
+    let mut raw = map(
+        &[
+            (&street, &[(1, -200.0, 0.0), (2, 0.0, 0.0), (3, 200.0, 0.0)]),
+            (&street, &[(4, 0.0, -200.0), (2, 0.0, 0.0), (5, 0.0, 200.0)]),
+            (
+                &[("highway", "motorway"), ("lanes", "3")],
+                &[(6, -300.0, -299.0), (7, -200.0, -199.0)],
+            ),
+            (&[], &[(7, -200.0, -199.0), (8, 200.0, 201.0)]),
+            (
+                &[("highway", "motorway"), ("lanes", "3")],
+                &[(8, 200.0, 201.0), (9, 300.0, 301.0)],
+            ),
+        ],
+        &[],
+    );
+    raw.osm.ways[3].tags = deck;
+    let g = build_graph(&raw);
+    let deck = g.segments.iter().find(|s| s.bridge).unwrap();
+    let over = deck
+        .centerline
+        .iter()
+        .min_by(|a, b| a.with_y(0.0).length().total_cmp(&b.with_y(0.0).length()))
+        .unwrap();
+    let node = &g.nodes[nodes_near(&g, 0.0, 0.0, 5.0)[0]];
+    assert!(over.y - node.pos.y > 6.0, "{} over {}", over.y, node.pos.y);
+}
+
+/// The halves of a freeway drawn so close that their lanes overlap move apart
+/// to leave a barrier and a meter of shoulder each.
+#[test]
+fn halves_of_a_freeway_move_apart_where_their_lanes_would_overlap() {
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let g = build_graph(&map(
+        &[
+            (
+                &freeway,
+                &[(1, 300.0, -5.0), (11, 0.0, -5.0), (2, -300.0, -5.0)],
+            ),
+            (
+                &freeway,
+                &[(3, -300.0, 5.0), (13, 0.0, 5.0), (4, 300.0, 5.0)],
+            ),
+        ],
+        &[],
+    ));
+    for way in [1000, 1001] {
+        assert!((beside(&g, way)[0] - 1.0).abs() < 0.05);
+        let s = g.segments.iter().find(|s| s.way_id == way).unwrap();
+        let middle = s.centerline[s.centerline.len() / 2].z.abs();
+        let edge = middle - f64::from(s.width) / 2.0;
+        assert!((edge - 0.3).abs() < 0.05, "way {way} begins at {edge}");
     }
 }
 

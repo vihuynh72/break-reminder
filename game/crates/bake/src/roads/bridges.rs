@@ -62,21 +62,11 @@ pub fn tops(graph: &RoadGraph, plan: &Plan) -> Vec<(usize, f64)> {
     found
 }
 
-/// Where each bridge crosses roads at lower levels. At a joint a road goes on
-/// to the node, as the pavement there is part of it.
+/// Where each bridge crosses roads at lower levels, and the pavement of the
+/// junctions they lead into.
 pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
-    let trim = |s: usize, to: usize| {
-        let segment = &graph.segments[s];
-        let n = [segment.from, segment.to][to] as usize;
-        if plan.through[n].is_some() {
-            0.0
-        } else {
-            plan.trims[s][to]
-        }
-    };
-    let lines: Vec<Vec<DVec2>> = (plan.lines.iter().enumerate())
-        .map(|(s, line)| geom::cut(line, trim(s, 0), geom::length(line) - trim(s, 1)))
-        .collect();
+    let lines = plan.lines;
+
     let boxes: Vec<_> = lines.iter().map(|l| bounds(l)).collect();
 
     let mut found = Vec::new();
@@ -85,9 +75,9 @@ pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
             if plan.levels[under] >= plan.levels[over] || !overlap(boxes[over], boxes[under]) {
                 continue;
             }
-            let mut u = trim(over, 0);
+            let mut u = 0.0;
             for p in lines[over].windows(2) {
-                let mut v = trim(under, 0);
+                let mut v = 0.0;
                 for q in lines[under].windows(2) {
                     let crossed = intersect(p[0], p[1], q[0], q[1])
                         .filter(|&(s, _)| !beside_joint(graph, over, under, p[0].lerp(p[1], s)));
