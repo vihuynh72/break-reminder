@@ -1,0 +1,409 @@
+//! Finds a place on the road for the car: which stretches of lane suit,
+//! nearest first, and whether the car can stand on one and drive on.
+
+use crate::ground::WorldGround;
+use crate::route;
+use crate::session::Spot;
+use bevy::math::{DVec2, DVec3};
+use pitstop_core::ground::{Ground, Surface};
+use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, Turn};
+use pitstop_map::index::LaneIndex;
+use pitstop_traffic::Vehicle;
+use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls};
+
+/// Places are looked at this far apart along a lane, and this far from its
+/// ends, where the junctions are, m.
+const EVERY: f64 = 8.0;
+const FROM_END: f64 = 12.0;
+/// A place is as good as one this much further away when it is, m: a
+/// freeway's main lane, or a street where a freeway is wanted; a ramp, a
+/// lane that leads nowhere else, steeper than `STEEP`, a drive or an alley,
+/// on another level than the car, facing back the way it came, not in the
+/// right-hand lane, or where it was put last and has not left; and for each
+/// unit of slope.
+const FREEWAY: f64 = 1_000.0;
+const OFF_FREEWAY: f64 = 60.0;
+const RAMP: f64 = 2_000.0;
+const DEAD_END: f64 = 500.0;
+const HILL: f64 = 500.0;
+const SERVICE: f64 = 40.0;
+const OTHER_LEVEL: f64 = 60.0;
+const BACK: f64 = 15.0;
+const OUTSIDE_RIGHT: f64 = 10.0;
+const AGAIN: f64 = 200.0;
+const SLOPE: f64 = 1_000.0;
+const STEEP: f64 = 0.1;
+/// Heights further apart than this are different levels, m.
+const LEVEL: f64 = 3.0;
+/// Around the place last put down at, `AGAIN` holds, m.
+const SAME: f64 = 40.0;
+
+/// Room to either side and end of the car, m, and how far down the road it
+/// must find the way clear, looked at every `STEP`.
+const ROOM: f64 = 0.3;
+const AHEAD: f64 = 35.0;
+const STEP: f64 = 3.0;
+/// The cosine of the sharpest bend to face on that way.
+const SHARP: f64 = 0.5;
+/// Traffic keeps this far ahead and behind, m, and those behind the way
+/// they go in `REACT` s more.
+const TRAFFIC: f64 = 12.0;
+const REACT: f64 = 1.5;
+/// A deck lower than this over the road counts, m.
+const OVERHEAD: f64 = 40.0;
+/// A car at the curb is back in its lane this much further on, m.
+const PULL_OUT: f64 = 12.0;
+/// Places tried on their wheels at once.
+const TRIES: usize = 24;
+
+/// What a place is wanted for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Want {
+    /// Near this ground point, `(x, z)`.
+    pub at: DVec2,
+    /// For a car put back on the road: its height and yaw.
+    pub from: Option<(f64, f64)>,
+    /// On a freeway's main lanes rather than the streets.
+    pub freeway: bool,
+    /// Where it was put last, and has not got away from.
+    pub avoid: Option<DVec2>,
+}
+
+/// A place on a lane, `along` meters from its start.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub spot: Spot,
+    lane: LaneId,
+    along: f64,
+}
+
+pub fn flat(p: DVec3) -> DVec2 {
+    DVec2::new(p.x, p.z)
+}
+
+/// The places on drive lanes that suit `want`, best first. `dead_ends` marks
+/// the lanes that lead nowhere (`pitstop_traffic::dead_ends`).
+pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> {
+    let mut found: Vec<(f64, Place)> = Vec::new();
+    // Outward until no place further out could be better.
+    for reach in [1_000.0, f64::INFINITY] {
+        found.clear();
+        for (id, lane) in graph.lanes.iter().enumerate() {
+            let length = f64::from(lane.length);
+            let far = lane.kind != LaneKind::Drive
+                || length < 2.0 * FROM_END
+                || flat(lane.path[0]).distance(want.at) > reach + length;
+            if far {
+                continue;
+            }
+            let segment = &graph.segments[lane.segment as usize];
+            let side = if lane.forward {
+                &segment.lanes_fwd
+            } else {
+                &segment.lanes_back
+            };
+            let drives = |&&k: &&LaneId| graph.lanes[k as usize].kind == LaneKind::Drive;
+            let mut cost = match segment.class {
+                RoadClass::Ramp => RAMP,
+                RoadClass::Motorway if want.freeway => 0.0,
+                RoadClass::Motorway => FREEWAY,
+                _ if want.freeway => OFF_FREEWAY,
+                RoadClass::Service => SERVICE,
+                _ => 0.0,
+            };
+            if dead_ends[id] {
+                cost += DEAD_END;
+            }
+            if side.iter().filter(drives).next_back() != Some(&(id as LaneId)) {
+                cost += OUTSIDE_RIGHT;
+            }
+            let n = ((length - 2.0 * FROM_END) / EVERY) as usize;
+            for along in (0..=n).map(|i| FROM_END + i as f64 * EVERY) {
+                let (pos, dir) = route::at(&lane.path, along);
+                let distance = flat(pos).distance(want.at);
+                if distance > reach {
+                    continue;
+                }
+                let yaw = route::yaw_of(dir);
+                let mut cost = cost + distance + SLOPE * dir.y.abs();
+                if dir.y.abs() > STEEP {
+                    cost += HILL;
+                }
+                if let Some((y, was)) = want.from {
+                    if (pos.y - y).abs() > LEVEL {
+                        cost += OTHER_LEVEL;
+                    }
+                    if (yaw - was).cos() < 0.0 {
+                        cost += BACK;
+                    }
+                }
+                if want.avoid.is_some_and(|p| p.distance(flat(pos)) < SAME) {
+                    cost += AGAIN;
+                }
+                let place = Place {
+                    spot: Spot { pos, yaw },
+                    lane: id as LaneId,
+                    along,
+                };
+                found.push((cost, place));
+            }
+        }
+        if found.iter().any(|(cost, _)| *cost <= reach) {
+            break;
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, place)| place).collect()
+}
+
+/// The first of `places` where the car can stand and drive on, and the car
+/// standing there on its wheels.
+pub fn pick<'a>(
+    world: &WorldGround,
+    graph: &RoadGraph,
+    spec: &CarSpec,
+    cars: &[Vehicle],
+    places: impl IntoIterator<Item = &'a Place>,
+) -> Option<Car> {
+    places
+        .into_iter()
+        .filter_map(|p| open(world, graph, spec, cars, p))
+        .take(TRIES)
+        .find_map(|spot| stand(world, spec, spot, true))
+}
+
+/// `place` on the ground there, if it is paved and level under the car, with
+/// no deck over it and nothing in the way of the car or of the road ahead.
+fn open(
+    world: &WorldGround,
+    graph: &RoadGraph,
+    spec: &CarSpec,
+    cars: &[Vehicle],
+    place: &Place,
+) -> Option<Spot> {
+    let Spot { pos, yaw } = place.spot;
+    let ground = world.ground.contact(pos.x, pos.z, pos.y)?;
+    let top = world.ground.contact(pos.x, pos.z, pos.y + OVERHEAD)?;
+    if (ground.height - pos.y).abs() > 1.0 || top.height > ground.height + 2.0 {
+        return None;
+    }
+    let here = Spot {
+        pos: pos.with_y(ground.height),
+        yaw,
+    };
+    let fwd = DVec2::new(-yaw.sin(), -yaw.cos());
+    let blocked = cars.iter().any(|v| {
+        let to = flat(v.pos) - flat(pos);
+        let (ahead, aside) = (to.dot(fwd), to.dot(fwd.perp()).abs());
+        let with = (v.yaw - yaw).cos().max(0.0);
+        let behind = TRAFFIC + v.speed * with * REACT;
+        (v.pos.y - pos.y).abs() < LEVEL
+            && aside < 3.0
+            && ahead < TRAFFIC + f64::from(v.length) / 2.0
+            && ahead > -behind - f64::from(v.length) / 2.0
+    });
+    if blocked || !fits(world, spec, here, true) {
+        return None;
+    }
+    // Down the lane, and straight on where it ends, but not back round.
+    let mut lane = place.lane;
+    let mut way = graph.lanes[lane as usize].path.clone();
+    let mut length = f64::from(graph.lanes[lane as usize].length);
+    let end = place.along + AHEAD;
+    while length < end {
+        let on = route::next(graph, lane, 0).filter(|c| c.turn != Turn::UTurn)?;
+        lane = on.to;
+        let next = &graph.lanes[lane as usize];
+        way.extend(on.path.iter().chain(&next.path));
+        length += f64::from(on.length + next.length);
+    }
+    let (mut along, mut y) = (place.along + STEP, ground.height);
+    while along <= end {
+        let (pos, dir) = route::at(&way, along);
+        y = world.ground.contact(pos.x, pos.z, y)?.height;
+        let there = Spot {
+            pos: pos.with_y(y),
+            yaw: route::yaw_of(dir),
+        };
+        let bends = (there.yaw - yaw).cos() < SHARP;
+        if bends || !fits(world, spec, there, true) {
+            return None;
+        }
+        along += STEP;
+    }
+    Some(here)
+}
+
+/// Whether the car at `spot` has ground on one level under all of it, `paved`
+/// where asked, and `ROOM` to every wall and post.
+pub fn fits(world: &WorldGround, spec: &CarSpec, spot: Spot, paved: bool) -> bool {
+    let Spot { pos, yaw } = spot;
+    let fwd = DVec2::new(-yaw.sin(), -yaw.cos());
+    let middle = flat(pos) - fwd * spec.box_offset;
+    let local = |p: DVec2| DVec2::new((p - middle).dot(fwd.perp()), (p - middle).dot(fwd));
+    let half = spec.half_extents;
+    // The wheels stand just inside the corners.
+    let corners = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+        .map(|(x, z)| middle + fwd.perp() * x * (half.x - 0.1) + fwd * z * (half.y - 0.6));
+    let ground = corners.map(|p| world.ground.contact(p.x, p.y, pos.y));
+    let stands = ground.iter().all(|c| {
+        c.is_some_and(|c| {
+            (c.height - pos.y).abs() < 0.5 && (!paved || c.surface == Surface::Asphalt)
+        })
+    });
+    let reach = half.length() + ROOM;
+    let hits = |w: &collide::Wall| {
+        w.meets(pos.y) && crosses(local(w.a), local(w.b), half + DVec2::splat(ROOM))
+    };
+    let touches = |p: &collide::Post| {
+        let gap = (local(p.at).abs() - half).max(DVec2::ZERO).length();
+        p.meets(pos.y) && gap < p.radius + ROOM
+    };
+    stands
+        && !world.walls_near(middle.x, middle.y, reach).iter().any(hits)
+        && !world
+            .posts_near(middle.x, middle.y, reach)
+            .iter()
+            .any(touches)
+}
+
+/// Whether nothing stands in the way of a car at the curb at `spot` pulling
+/// out into the lane beside it.
+pub fn way_out(
+    world: &WorldGround,
+    lanes: &LaneIndex,
+    graph: &RoadGraph,
+    spec: &CarSpec,
+    spot: Spot,
+) -> bool {
+    let Some((lane, along)) = lanes.nearest(spot.pos, spot.yaw) else {
+        return false;
+    };
+    let path = &graph.lanes[lane as usize].path;
+    let beside = |s: f64| route::at(path, f64::from(along) + s);
+    let aside = spot.pos - beside(0.0).0;
+    (1..=4).all(|k| {
+        let part = f64::from(k) / 4.0;
+        let (pos, dir) = beside(part * PULL_OUT);
+        let there = Spot {
+            pos: world.settle(pos + aside * (1.0 - part)),
+            yaw: route::yaw_of(dir),
+        };
+        fits(world, spec, there, false)
+    })
+}
+
+/// Whether the segment from `a` to `b` reaches into the box round the origin
+/// with half extents `half`.
+fn crosses(a: DVec2, b: DVec2, half: DVec2) -> bool {
+    let d = b - a;
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (a, d, half) in [(a.x, d.x, half.x), (a.y, d.y, half.y)] {
+        if d.abs() < 1e-12 {
+            if a.abs() >= half {
+                return false;
+            }
+            continue;
+        }
+        let (s, t) = ((-half - a) / d, (half - a) / d);
+        (from, to) = (from.max(s.min(t)), to.min(s.max(t)));
+    }
+    from < to
+}
+
+/// The car at rest at `spot`, once it has stood there a second braked: none
+/// if it does not stay there, upright on all four wheels, on the road where
+/// `paved`.
+pub fn stand(world: &WorldGround, spec: &CarSpec, spot: Spot, paved: bool) -> Option<Car> {
+    const DT: f64 = 1.0 / 60.0;
+    let mut car = Car::new(spec.clone(), spot.pos, spot.yaw);
+    let hold = Controls {
+        brake: 1.0,
+        handbrake: true,
+        ..Default::default()
+    };
+    let reach = spec.half_extents.length() + 1.0;
+    let (walls, posts) = (
+        world.walls_near(spot.pos.x, spot.pos.z, reach),
+        world.posts_near(spot.pos.x, spot.pos.z, reach),
+    );
+    for _ in 0..60 {
+        car.step(DT, &hold, &Assists::default(), &world.ground);
+        collide::resolve_static(&mut car, &walls);
+        collide::resolve_posts(&mut car, &posts);
+    }
+    let t = car.telemetry();
+    let stays = t.pos.distance(spot.pos) < 0.5 && t.speed < 0.2;
+    let upright = (t.rot * DVec3::Y).y > 0.9;
+    let wheels = t.wheels.iter().all(|w| {
+        let ground = world.ground.contact(w.center.x, w.center.z, w.center.y);
+        w.contact && w.load > 0.0 && ground.is_some_and(|c| !paved || c.surface == Surface::Asphalt)
+    });
+    (stays && upright && wheels).then_some(car)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_map::fixtures::grid_city;
+
+    #[test]
+    fn a_line_crosses_a_box_only_where_it_enters_it() {
+        let half = DVec2::new(1.0, 2.0);
+        let crosses = |ax, ay, bx, by| super::crosses(DVec2::new(ax, ay), DVec2::new(bx, by), half);
+        assert!(crosses(-5.0, 0.0, 5.0, 0.0) && crosses(0.0, 0.0, 0.1, 0.1));
+        assert!(!crosses(-5.0, 2.1, 5.0, 2.1) && !crosses(1.1, -9.0, 1.1, 9.0));
+        // Past a corner, and short of the box.
+        assert!(!crosses(0.5, 3.0, 2.5, 1.0) && !crosses(-5.0, 0.0, -1.1, 0.0));
+    }
+
+    #[test]
+    fn streets_come_before_freeways_and_ramps_unless_a_freeway_is_asked_for() {
+        // The street at z = -180 a ramp, the one at z = -60 a freeway.
+        let mut graph = grid_city(3);
+        let row = |s: &pitstop_map::graph::Segment, z: f64| {
+            s.centerline.iter().all(|p| (p.z - z).abs() < 1.0)
+        };
+        for s in &mut graph.segments {
+            if row(s, -180.0) {
+                s.class = RoadClass::Ramp;
+            } else if row(s, -60.0) {
+                s.class = RoadClass::Motorway;
+            }
+        }
+        let dead_ends = vec![false; graph.lanes.len()];
+        let class = |p: &Place| {
+            let lane = &graph.lanes[p.lane as usize];
+            graph.segments[lane.segment as usize].class
+        };
+        let first = |at: DVec2, freeway: bool| {
+            let want = Want {
+                at,
+                freeway,
+                ..Default::default()
+            };
+            places(&graph, &dead_ends, &want)[0]
+        };
+        let (ramp, freeway) = (DVec2::new(-120.0, -180.0), DVec2::new(-120.0, -60.0));
+        for at in [ramp, freeway] {
+            let place = first(at, false);
+            assert!(!matches!(
+                class(&place),
+                RoadClass::Ramp | RoadClass::Motorway
+            ));
+            assert!(flat(place.spot.pos).distance(at) < 90.0);
+        }
+        let place = first(freeway, true);
+        assert_eq!(class(&place), RoadClass::Motorway);
+        assert!(flat(place.spot.pos).distance(freeway) < 10.0);
+        // Where it was just put and did not get away from: somewhere else.
+        let want = Want {
+            at: freeway,
+            freeway: true,
+            avoid: Some(flat(place.spot.pos)),
+            ..Default::default()
+        };
+        let other = places(&graph, &dead_ends, &want)[0];
+        assert!(flat(other.spot.pos).distance(flat(place.spot.pos)) >= SAME);
+    }
+}

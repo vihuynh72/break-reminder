@@ -1,6 +1,8 @@
 //! Puts the car down safely somewhere else: back on the road where it is,
 //! or near any point of the map.
 
+pub mod spot;
+
 use crate::car::{drive, Lanes, Player};
 use crate::ground::WorldGround;
 use crate::route;
