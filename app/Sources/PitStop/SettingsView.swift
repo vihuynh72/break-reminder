@@ -2,7 +2,7 @@ import AppKit
 import PitStopCore
 import SwiftUI
 
-/// The rows of spec 5.5 that phase 1 uses. Every change is passed on at once.
+/// The settings window's rows. Every change is passed on at once.
 struct SettingsView: View {
     @State var settings: Settings
     let onChange: (Settings) -> Void

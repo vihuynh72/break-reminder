@@ -1,6 +1,6 @@
 import Foundation
 
-/// Keeps `Settings` in `UserDefaults` as JSON and clamps them to the ranges in spec 5.5 on load.
+/// Keeps `Settings` in `UserDefaults` as JSON and clamps each to its allowed range on load.
 public struct SettingsStore {
     private static let key = "settings"
     private let defaults: UserDefaults
