@@ -14,7 +14,7 @@ Needs an Apple silicon Mac with macOS 14 or later, the Xcode command line tools 
 ./build.sh
 ```
 
-This produces `build/Pit Stop.app`, signed ad hoc.
+This produces `build/Pit Stop.app`, signed ad hoc. It needs the map in `data/packs/downtown`, which the repository does not hold; `pitstop-bake` (`game/crates/bake`) makes it. `./build.sh --test-city` builds without it, and the game then draws a small test city.
 
 ## Tests
 
@@ -24,13 +24,39 @@ This produces `build/Pit Stop.app`, signed ad hoc.
 
 Runs the Rust format check and tests, then the Swift tests. CI runs the same checks.
 
+## Requirements
+
+- An Apple silicon Mac with macOS 14 or later.
+- About 160 MB of disk space, plus about 150 MB of prepared graphics that macOS keeps in its cache.
+- A new build prepares its graphics the first time the game starts, which can take about a minute. The menu-bar app tries to do this ahead of the first break.
+
 ## Opening the app
 
-The app is not notarized by Apple, so macOS blocks it the first time. Right-click `Pit Stop.app` and choose Open, or go to System Settings, Privacy & Security, and click Open Anyway.
+These steps are for a copy of the app that came from the internet or another Mac. It is not notarized by Apple, so macOS blocks it the first time ([Apple's instructions](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)):
 
-## Data credits
+1. Open `Pit Stop.app`, and close the warning without moving the app to the Trash.
+2. Open System Settings, choose Privacy & Security, and scroll down to Security.
+3. Click Open Anyway. The button is there for about an hour after you tried to open the app.
+4. Click Open Anyway again in the warning that follows, and enter your login password.
 
-- Road data: OpenStreetMap contributors, under the Open Database License (ODbL).
+macOS then remembers the app, and it opens like any other. Only do this for a copy you trust.
+
+## Removing the app
+
+Choose Quit Pit Stop from its menu, move `Pit Stop.app` to the Trash, and then delete what it saved, in Terminal:
+
+```sh
+rm -rf ~/Library/"Application Support/Pit Stop"                  # the car, where it is parked, and any map put there
+defaults delete app.pitstop.PitStop                              # the settings
+rm -rf "$(getconf DARWIN_USER_CACHE_DIR)"app.pitstop.PitStop*    # the prepared graphics
+```
+
+## Licenses and data
+
+The code is under the MIT license (`LICENSE`). The map data is not: what is derived from OpenStreetMap is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/) (ODbL). The other map layers keep their sources' terms:
+
 - Street data: City of San José open data portal.
 - Building outlines: Santa Clara County.
 - Elevation: USGS 3D Elevation Program.
+
+`assets/CREDITS.md` has the full credits. The app's menu has a Credits item, which also shows the licenses of the libraries the game is built from.
