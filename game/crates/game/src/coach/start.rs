@@ -5,9 +5,9 @@
 use super::{cap, words, Coach, Floor, Voice};
 use crate::car::Player;
 use crate::gps::{FullMap, Offer, SearchBox, LANDMARK};
+use crate::hud::CARD;
 use crate::menu::{self, Menu};
 use crate::rescue::Rescue;
-use crate::session::{Phase, Session};
 use bevy::{
     ecs::message::MessageCursor,
     input::{
@@ -113,16 +113,15 @@ pub(super) fn build(app: &mut App) {
 /// While the choice is up it takes the keys before anything else reads
 /// them, each press once, though the queue keeps it until a fixed step has
 /// run. Esc, the view and Command's keys go through, and all do behind the
-/// menu and once the break is over.
+/// menu.
 fn choose(
     mut typed: ResMut<Messages<KeyboardInput>>,
     mut seen: Local<MessageCursor<KeyboardInput>>,
-    (menu, session): (Res<Menu>, Res<Session>),
+    menu: Res<Menu>,
     mut coach: ResMut<Coach>,
 ) {
     let new: Vec<_> = seen.read(&typed).cloned().collect();
-    let mine = !menu.open && matches!(session.phase, Phase::Free | Phase::Driving { .. });
-    let Some(picker) = coach.picker.as_mut().filter(|_| mine) else {
+    let Some(picker) = coach.picker.as_mut().filter(|_| !menu.open) else {
         return;
     };
     typed.clear();
@@ -228,7 +227,7 @@ fn spawn(mut commands: Commands) {
                     border_radius: BorderRadius::all(px(14.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.9)),
+                BackgroundColor(CARD),
             ))
             .with_children(|card| {
                 card.spawn(words("Where do you want to start?", 34.0, Color::WHITE));
@@ -338,7 +337,7 @@ mod tests {
                 .init_resource::<Time>()
                 .init_resource::<Time<Real>>()
                 .init_resource::<Time<Virtual>>()
-                .init_resource::<Session>()
+                .init_resource::<crate::session::Session>()
                 .init_resource::<Floor>()
                 .init_resource::<Rescue>()
                 .init_resource::<Offer>()

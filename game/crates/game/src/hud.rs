@@ -1,10 +1,10 @@
 //! The overlays both views share: speed, the road's limit, gear and revs
-//! bottom left, the break time left top right, the parking message with its
-//! keys, and the fade to black as the drive ends. All on-screen text is set in
+//! bottom left, the time left top right, what happens once the break is over,
+//! and the fade to black as the drive ends. All on-screen text is set in
 //! Barlow Semi Condensed, drawn from California's road signs and plates.
 
 use crate::car::Player;
-use crate::coach::{Floor, Voice};
+use crate::coach::{cap, words, Floor, Voice};
 use crate::minimap::MARGIN;
 use crate::session::{Phase, Session, FADE};
 use crate::street_names::Whereabouts;
@@ -26,8 +26,8 @@ pub enum Hud {
     Gear,
     Clock,
     Message,
-    /// The keys for what the message asks.
-    Hint,
+    /// When the car parks itself.
+    Grace,
 }
 
 /// The speed limit's sign, out of sight until the car has been on a street.
@@ -41,16 +41,38 @@ struct Revs;
 #[derive(Component)]
 pub struct Fade;
 
-/// The panel the message and its keys sit on.
-#[derive(Component)]
-struct Banner;
+/// What comes and goes with the break.
+#[derive(Component, Clone, Copy)]
+enum Panel {
+    /// The message once the break is over, and under it what to do.
+    Banner,
+    Ask,
+    /// The time left, and beside it the key to park once the banner is away.
+    Timer,
+    ParkKey,
+}
 
-const PARK: &str = "Break's over. Time to park.";
-const PARK_KEYS: &str =
-    "Stop anywhere and pull the handbrake (Space)   ·   Return parks for you   ·   Esc menu";
+const OVER: &str = "Break's over";
 const PARKING: &str = "Parking";
+/// The end of the break is told in full this long, s, and again for the last
+/// seconds before the car parks itself.
+const TOLD: f64 = 12.0;
+const LAST: f64 = 15.0;
+/// Whether the end of the break is told in full, `over` s after it with
+/// `left` s to go on driving, or only with the time left.
+fn in_full(over: f64, left: f64) -> bool {
+    over < TOLD || left < LAST
+}
+
+fn clock(left: f64) -> String {
+    let left = left.max(0.0).ceil() as u64;
+    format!("{}:{:02}", left / 60, left % 60)
+}
+
 /// The dark panel under text over the view.
 pub const PANEL: Color = Color::srgba(0.03, 0.035, 0.045, 0.78);
+/// The same under a card with something to read, whatever is behind it.
+pub const CARD: Color = Color::srgba(0.03, 0.035, 0.045, 0.9);
 /// The speed turns this far over the limit, mph.
 const WELL_OVER: u32 = 10;
 /// The rev bar's height, points, and the colors below and near the redline.
@@ -226,15 +248,34 @@ fn spawn(mut commands: Commands) {
                     BackgroundColor(AMBER),
                 ));
         });
-    commands.spawn((
-        text(Hud::Clock, 28.0, true),
-        Node {
-            position_type: PositionType::Absolute,
-            right: px(32.0),
-            top: px(24.0),
-            ..default()
-        },
-    ));
+    commands
+        .spawn((
+            Panel::Timer,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(MARGIN),
+                top: px(MARGIN),
+                align_items: AlignItems::Center,
+                column_gap: px(18.0),
+                padding: UiRect::axes(px(16.0), px(6.0)),
+                border_radius: BorderRadius::all(px(10.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PANEL),
+        ))
+        .with_children(|timer| {
+            timer.spawn((
+                Panel::ParkKey,
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(10.0),
+                    ..default()
+                },
+                children![cap("RETURN", 20.0), words("to park", 24.0, Color::WHITE)],
+            ));
+            timer.spawn(text(Hud::Clock, 28.0, true));
+        });
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
@@ -244,19 +285,43 @@ fn spawn(mut commands: Commands) {
             ..default()
         })
         .with_child((
-            Banner,
+            Panel::Banner,
             Node {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: px(6.0),
-                padding: UiRect::axes(px(28.0), px(12.0)),
-                border_radius: BorderRadius::all(px(12.0)),
+                row_gap: px(10.0),
+                padding: UiRect::axes(px(32.0), px(18.0)),
+                border_radius: BorderRadius::all(px(14.0)),
+                display: Display::None,
                 ..default()
             },
-            // Readable over a bright sky.
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.6)),
-            Visibility::Hidden,
-            children![text(Hud::Message, 34.0, true), text(Hud::Hint, 21.0, false)],
+            BackgroundColor(CARD),
+            children![
+                text(Hud::Message, 44.0, true),
+                (
+                    Panel::Ask,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(10.0),
+                        ..default()
+                    },
+                    children![
+                        (
+                            Node {
+                                align_items: AlignItems::Center,
+                                column_gap: px(12.0),
+                                ..default()
+                            },
+                            children![
+                                cap("RETURN", 26.0),
+                                words("to park and finish", 30.0, Color::WHITE)
+                            ],
+                        ),
+                        text(Hud::Grace, 26.0, false),
+                    ],
+                )
+            ],
         ));
     commands.spawn((
         Fade,
@@ -280,8 +345,9 @@ fn update(
     time: Res<Time<Real>>,
     mut floor: ResMut<Floor>,
     mut texts: Query<(&Hud, &mut Text, &mut TextColor)>,
-    mut sign: Single<&mut Visibility, (With<LimitSign>, Without<Banner>)>,
-    mut banner: Single<&mut Visibility, With<Banner>>,
+    mut sign: Single<&mut Visibility, With<LimitSign>>,
+    mut panels: Query<(&Panel, &mut Node), Without<Revs>>,
+    mut over_at: Local<Option<f64>>,
     mut revs: Single<(&mut Node, &mut BackgroundColor), (With<Revs>, Without<Fade>)>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
 ) {
@@ -295,12 +361,18 @@ fn update(
             (Hud::Speed, _) => speed.to_string(),
             (Hud::Limit, _) => limit.to_string(),
             (Hud::Gear, _) => crate::car::gear_label(&player),
-            (Hud::Clock, Phase::Driving { ends }) => {
-                let left = (ends - now).max(0.0).ceil() as u64;
-                format!("{}:{:02}", left / 60, left % 60)
-            }
-            (Hud::Message, Phase::Parking { .. }) => PARK.to_string(),
-            (Hud::Hint, Phase::Parking { .. }) => PARK_KEYS.to_string(),
+            (
+                Hud::Clock,
+                Phase::Driving { ends }
+                | Phase::Parking {
+                    grace_ends: ends, ..
+                },
+            ) => format!("{} left", clock(ends - now)),
+            (Hud::Message, Phase::Parking { .. }) => OVER.to_string(),
+            (Hud::Grace, Phase::Parking { grace_ends, .. }) => format!(
+                "Or keep driving. The car parks itself in {}.",
+                clock(grace_ends - now)
+            ),
             (Hud::Message, Phase::Fading { .. }) => PARKING.to_string(),
             _ => String::new(),
         };
@@ -320,12 +392,30 @@ fn update(
     } else {
         Visibility::Hidden
     });
-    let over = matches!(session.phase, Phase::Parking { .. } | Phase::Fading { .. });
-    banner.set_if_neq(if floor.ask(Voice::BreakOver, over) {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
+    let parking = matches!(session.phase, Phase::Parking { .. });
+    let told = match session.phase {
+        Phase::Parking { grace_ends, .. } => {
+            in_full(now - *over_at.get_or_insert(now), grace_ends - now)
+        }
+        Phase::Fading { .. } => true,
+        _ => {
+            *over_at = None;
+            false
+        }
+    };
+    let banner = floor.ask(Voice::BreakOver, told);
+    for (panel, mut node) in &mut panels {
+        let on = match panel {
+            Panel::Banner => banner,
+            Panel::Ask => parking,
+            Panel::Timer => matches!(session.phase, Phase::Driving { .. }) || parking && !banner,
+            Panel::ParkKey => parking,
+        };
+        let display = if on { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     let engine = &player.spec.engine;
     let share = (t.rpm / engine.redline_rpm).clamp(0.0, 1.0) as f32;
     let (node, color) = &mut *revs;
@@ -337,4 +427,20 @@ fn update(
         _ => 0.0,
     };
     fade.0 = Color::BLACK.with_alpha(dark.max(rescue.shade()) as f32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_the_break_is_told_as_it_comes_and_before_the_car_parks() {
+        let grace = 300.0;
+        let told = |over: f64| in_full(over, grace - over);
+        assert!(told(0.0) && told(TOLD - 0.1));
+        assert!(!told(TOLD) && !told(grace - LAST));
+        assert!(told(grace - LAST + 0.1) && told(grace));
+        assert_eq!(clock(271.2), "4:32");
+        assert_eq!(clock(-1.0), "0:00");
+    }
 }

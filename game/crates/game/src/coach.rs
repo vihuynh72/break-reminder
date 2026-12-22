@@ -32,6 +32,7 @@ use crate::hud::{tabular, BOLD, PANEL};
 use crate::ipc::{Received, READY};
 use crate::menu::Menu;
 use crate::rescue::Rescue;
+use crate::session::{Phase, Session};
 use crate::Args;
 use bevy::prelude::*;
 use pitstop_core::{ipc::ToGame, save::Learned};
@@ -286,8 +287,7 @@ fn begin(
     args: Res<Args>,
     windows: Query<&Window>,
     mut received: MessageReader<Received>,
-    player: Res<Player>,
-    rescue: Res<Rescue>,
+    (player, rescue, session): (Res<Player>, Res<Rescue>, Res<Session>),
     mut floor: ResMut<Floor>,
     mut shown: Local<bool>,
     mut coach: ResMut<Coach>,
@@ -310,6 +310,10 @@ fn begin(
         }
         coach.lessons.away =
             player.driven_at > 0 && today().saturating_sub(player.driven_at) > AWAY_DAYS * 86_400;
+    }
+    // Too late to choose once the break is over.
+    if !matches!(session.phase, Phase::Free | Phase::Driving { .. }) {
+        coach.picker = None;
     }
     coach.moving &= rescue.busy();
     coach.under_way = (coach.on || args.offscreen()) && coach.picker.is_none() && !coach.moving;
@@ -467,7 +471,7 @@ const LINES: [(Line, &[Piece]); 7] = [
 ];
 
 /// A key drawn as its cap, `size` points tall lettering.
-fn cap(name: &str, size: f32) -> impl Bundle {
+pub fn cap(name: &str, size: f32) -> impl Bundle {
     (
         Node {
             min_width: Val::Px(size * 1.5),
@@ -483,7 +487,7 @@ fn cap(name: &str, size: f32) -> impl Bundle {
     )
 }
 
-fn words(words: &str, size: f32, color: Color) -> impl Bundle {
+pub fn words(words: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(words),
         TextFont {
