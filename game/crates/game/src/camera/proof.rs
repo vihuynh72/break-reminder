@@ -1,10 +1,11 @@
 //! The middle of the map at `PITSTOP_PACK`: how much of the time the chase
-//! view loses the car, and behind what. It stands at the curbs, on the walks
-//! under the trees and backed up against walls, and looks from the camera at
-//! the car's body through every leaf card, trunk, post, car and wall there
-//! is, as they are drawn.
+//! view loses the car, and behind what. It drives the streets in traffic,
+//! stands at the curbs, on the walks under the trees and backed up against
+//! walls, and looks from the camera at the car's body through every leaf
+//! card, trunk, post, car and wall there is, as they are drawn.
 
 use super::*;
+use crate::autodrive::Autodrive;
 use crate::ground::TileGround;
 use crate::rescue::spot::fits;
 use crate::session::Spot;
@@ -17,6 +18,7 @@ use pitstop_map::{
     index::LaneIndex,
     tile::{tile_of, Tile},
 };
+use pitstop_traffic::{TrafficConfig, TrafficSim};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -26,9 +28,12 @@ use std::sync::{
 const DT: f64 = 1.0 / 60.0;
 /// The window's width over its height.
 const ASPECT: f64 = 1512.0 / 982.0;
-/// The middle of downtown, and how far from it the stops are, m.
+/// The middle of downtown, and how far from it drives and stops begin, m.
 const MIDDLE: DVec2 = DVec2::new(350.0, 50.0);
 const REACH: f64 = 900.0;
+/// How long each drive is, s, and the steps between looks at the car.
+const DRIVE: f64 = 40.0;
+const LOOK: usize = 6;
 /// What is nearer the camera than this covers the view, m.
 const CLOSE: f64 = 4.0;
 /// Trees are filed by squares this wide, m.
@@ -411,7 +416,19 @@ struct Tally {
     partly: usize,
     /// Looks at which a quarter of the view or more was covered from close by.
     covered: usize,
+    /// The longest the car stayed hidden, in looks, and where.
+    longest: (usize, DVec3, usize),
+    run: usize,
+    /// The camera's quickest move against the car, m/s, where, and the
+    /// moves quicker than `SNAP`.
+    quickest: (f64, DVec3),
+    snaps: usize,
+    steps: usize,
+    last: Option<DVec3>,
 }
+
+/// A camera moving faster than this against the car jumps, m/s.
+const SNAP: f64 = 12.0;
 
 impl Tally {
     fn look(&mut self, m: &Motion, shot: &Shot, scene: &Scene) {
@@ -442,6 +459,12 @@ impl Tally {
         self.partly += usize::from(share >= 0.25);
         if share >= 0.5 {
             self.hidden[most] += 1;
+            self.run += 1;
+            if self.run > self.longest.0 {
+                self.longest = (self.run, m.pos, most);
+            }
+        } else {
+            self.run = 0;
         }
         let (mut close, mut all) = (0.0, 0.0);
         for i in 0..12 {
@@ -457,12 +480,32 @@ impl Tally {
         self.covered += usize::from(close / all >= 0.25);
     }
 
+    fn step(&mut self, m: &Motion, shot: &Shot) {
+        let at = m.rot.inverse() * (shot.at - m.pos);
+        if let Some(last) = self.last.replace(at) {
+            let speed = at.distance(last) / DT;
+            self.steps += 1;
+            self.snaps += usize::from(speed > SNAP);
+            if speed > self.quickest.0 {
+                self.quickest = (speed, m.pos);
+            }
+        }
+    }
+
     fn add(mut self, o: &Tally) -> Tally {
         self.looks += o.looks;
         self.seen += o.seen;
         (0..7).for_each(|k| self.hidden[k] += o.hidden[k]);
         self.partly += o.partly;
         self.covered += o.covered;
+        self.snaps += o.snaps;
+        self.steps += o.steps;
+        if o.longest.0 > self.longest.0 {
+            self.longest = o.longest;
+        }
+        if o.quickest.0 > self.quickest.0 {
+            self.quickest = o.quickest;
+        }
         self
     }
 
@@ -487,6 +530,18 @@ impl Tally {
         {
             println!("    {:>5.1}% by {what}", share(self.hidden[k]));
         }
+        if self.steps > 0 {
+            let (n, at, what) = self.longest;
+            println!(
+                "    longest {:.1} s by {} at {at:.0}; {} jumps in {:.0} s, quickest {:.0} m/s at {:.0}",
+                (n * LOOK) as f64 * DT,
+                COVERS[what],
+                self.snaps,
+                self.steps as f64 * DT,
+                self.quickest.0,
+                self.quickest.1
+            );
+        }
     }
 }
 
@@ -498,6 +553,54 @@ impl City {
         let posts = self.world.posts_near(m.pos.x, m.pos.z, ARM);
         let cars = solids(m.pos, traffic, &posts);
         rig.chase(m, (0.0, 0.0), &self.world.ground, &walls, &cars, DT)
+    }
+
+    /// Down the lanes from `pos` for `DRIVE` s in traffic.
+    fn drive(&self, pos: DVec3, yaw: f64) -> Tally {
+        let (mut player, mut auto) = (Player::new(pos, yaw), Autodrive::new(true));
+        player.arrived = true;
+        // The game's own traffic.
+        let mut sim = TrafficSim::new(
+            self.graph.clone(),
+            TrafficConfig {
+                radius_m: 400.0,
+                max_vehicles: 250,
+                ..default()
+            },
+        );
+        let (mut rig, mut tally) = (Rig::default(), Tally::default());
+        let switches = crate::input::Switches::default();
+        for k in 0..900 {
+            sim.step(DT, f64::from(k) * DT, 14.0, &player.observe(&switches));
+        }
+        for k in 0..(DRIVE / DT) as usize {
+            let t = 15.0 + k as f64 * DT;
+            let controls = auto.drive(&player, &self.graph, &self.lanes);
+            player.step(DT, controls, &self.world, &self.lanes, &self.graph);
+            if player.stray {
+                break;
+            }
+            sim.step(DT, t, 14.0, &player.observe(&switches));
+            auto.see(&player, sim.vehicles(), &self.graph, t);
+            let m = Motion::of(&player, 1.0, DT);
+            let shot = self.chase(&mut rig, &m, sim.vehicles());
+            // The game pushes cars that touch apart; here they drive on through
+            // the player's, which is nothing to look at.
+            let own = |v: &Vehicle| {
+                let apart = m.rot.inverse() * (v.pos - m.pos);
+                apart.x.abs() < 1.8 && apart.z.abs() < 2.3 + f64::from(v.length) / 2.0
+            };
+            if sim.vehicles().iter().any(own) {
+                (tally.last, tally.run) = (None, 0);
+                continue;
+            }
+            tally.step(&m, &shot);
+            if k % LOOK == 0 {
+                let scene = Scene::at(self, m.pos, sim.vehicles());
+                tally.look(&m, &shot, &scene);
+            }
+        }
+        tally
     }
 
     /// Standing at `spot` once the view has settled.
@@ -532,6 +635,26 @@ fn the_chase_view_keeps_the_car_in_sight() {
         let step = (list.len() / n).max(1);
         list.into_iter().step_by(step).collect()
     };
+    // From the middle of every lane, streets and freeways apart.
+    let lanes = |freeway: bool| -> Vec<(DVec3, f64)> {
+        let lanes = city.graph.lanes.iter();
+        lanes
+            .filter(|l| {
+                let class = city.graph.segments[l.segment as usize].class;
+                let fast = matches!(class, RoadClass::Motorway | RoadClass::Ramp);
+                l.kind == LaneKind::Drive && fast == freeway && l.length > 30.0
+            })
+            .map(|l| route::at(&l.path, f64::from(l.length) / 2.0))
+            .map(|(p, d)| (p, route::yaw_of(d)))
+            .filter(|(p, _)| near(*p))
+            .collect()
+    };
+    let drive = |name: &str, starts: Vec<(DVec3, f64)>| {
+        let tallies = each(starts.len(), |i| Some(city.drive(starts[i].0, starts[i].1)));
+        sum(name, &tallies)
+    };
+    let streets = drive("streets", spread(lanes(false), 90));
+    let freeways = drive("freeways", spread(lanes(true), 20));
     let stand = |name: &str, spots: Vec<(DVec3, f64)>| {
         let tallies = each(spots.len(), |i| {
             let (pos, yaw) = spots[i];
@@ -599,7 +722,12 @@ fn the_chase_view_keeps_the_car_in_sight() {
     }
     let wall = stand("backed up to a wall", backed);
     println!("in {:.0?}", started.elapsed());
-    // At the curb and under the trees the car is in sight.
+    // On the move, at the curb and under the trees the car is in sight, and
+    // the camera never jumps.
+    for (name, tally) in [("streets", &streets), ("freeways", &freeways)] {
+        assert!(tally.hidden() < 0.002, "{name}");
+        assert!(tally.quickest.0 < 20.0, "{name}: {:?}", tally.quickest);
+    }
     assert!(curb.hidden() < 0.01 && walk.hidden() < 0.02);
     // That near a wall the car's tail is below the picture, but nothing
     // stands before the rest.
