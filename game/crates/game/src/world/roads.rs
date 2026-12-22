@@ -243,30 +243,15 @@ fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, bridge:
 
 /// A concrete parapet along each open deck edge (`ground::deck_edges`), as
 /// high as the barrier the car meets there, its outer face on the edge and
-/// its body on the deck: toward the middle of the nearest bridge.
-pub fn parapets(geometry: &mut Geometry, graph: &RoadGraph, edges: &[DeckEdge]) {
-    let flat = |q: DVec3| DVec2::new(q.x, q.z);
+/// its body on the deck.
+pub fn parapets(geometry: &mut Geometry, edges: &[DeckEdge]) {
     let color = ground::road(Surface::Deck, 0, 0.5, 0.0, 0.0);
     for edge in edges {
-        let middle = flat((edge.a + edge.b) / 2.0);
-        let nearest = graph
-            .segments
-            .iter()
-            .filter(|s| s.bridge)
-            .flat_map(|s| s.centerline.windows(2))
-            .map(|w| {
-                let (a, d) = (flat(w[0]), flat(w[1]) - flat(w[0]));
-                a + d * ((middle - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
-            })
-            .min_by(|p, q| p.distance(middle).total_cmp(&q.distance(middle)));
-        let Some(inward) = nearest.map(|c| (c - middle).normalize_or_zero()) else {
-            continue;
-        };
-        let inward = DVec3::new(inward.x, 0.0, inward.y);
+        let inward = edge.inward;
         let up = DVec3::Y * BARRIER;
         let (a, b) = (edge.a, edge.b);
         let (c, d) = (a + inward * PARAPET, b + inward * PARAPET);
-        let length = flat(b - a).length() as f32;
+        let length = (b - a).with_y(0.0).length() as f32;
         for (quad, toward) in [
             ([a, b, b + up, a + up], -inward),
             ([c, d, d + up, c + up], inward),
@@ -636,7 +621,7 @@ mod tests {
         let edges = crate::ground::deck_edges(&graph, tile);
         assert!(!edges.is_empty());
         let mut walls = Geometry::new(DVec3::ZERO);
-        parapets(&mut walls, &graph, &edges);
+        parapets(&mut walls, &edges);
         lit_side_out(&walls);
         let half = f64::from(graph.segments[0].width) / 2.0;
         let from_middle = |q: DVec2| {
