@@ -439,3 +439,54 @@ fn a_queue_at_a_light_holds_still() {
         "{early:.1} m then {late:.1} m"
     );
 }
+
+/// A car that a player ran into at a light, knocked past the line, drives on
+/// when the light turns green: it does not back away from the player who
+/// stands against it, by then where it waited itself.
+#[test]
+fn a_struck_car_does_not_back_into_the_player_behind_it() {
+    let mut g = chain_to_red(1, 120.0);
+    g.signals[0].phases[0].connections = vec![0];
+    g.signals[0].offset = 5.0;
+    let mut sim = manual(g);
+    let id = place(&mut sim, 0, 119.0, 0.0, calm(), Some(0));
+    run(&mut sim, 5.0, 1.0, &player_far(), |_, _| {});
+    sim.bump(id, DVec3::new(9000.0, 0.0, 0.0));
+    run(&mut sim, 6.0, 1.5, &player_far(), |_, _| {});
+    let v = car(&sim, id);
+    let at = v.pos.x;
+    assert!(at + f64::from(v.length) / 2.0 > 121.0, "not past the line");
+    let player = player_east(at - f64::from(v.length) / 2.0 - 2.31, 1.65, 0.0);
+    run(&mut sim, 7.5, 60.0, &player, |sim, t| {
+        let x = sim.vehicles().iter().find(|v| v.id == id).map(|v| v.pos.x);
+        assert!(x.is_none_or(|x| x > at - 0.01), "back to {x:?} at {t:.1} s");
+    });
+    assert!(
+        sim.vehicles().iter().all(|v| v.pos.x > at + 20.0),
+        "never left"
+    );
+}
+
+/// A car makes way for one backing up ahead of it, but not onto the player
+/// standing behind it, however far to its side.
+#[test]
+fn a_car_does_not_back_into_the_player() {
+    let mut sim = manual(two_lane_road());
+    let ahead = place(&mut sim, 1, 106.0, 0.0, calm(), None);
+    let id = place(&mut sim, 1, 100.0, 0.0, calm(), None);
+    run(&mut sim, 0.0, DT, &player_far(), |_, _| {});
+    let find = |id| sim.vehicles.iter().position(|v| v.id == id).unwrap();
+    let (i, first) = (find(id), find(ahead));
+    sim.vehicles[first].d.back = 1.5;
+    let back = |player: &PlayerObs| {
+        let ahead = (1.0, crate::vehicle::Cause::Car(ahead));
+        sim.make_way(i, 1.0, player, None, ahead).1
+    };
+    let rear = 100.0 - f64::from(sim.vehicles[i].length);
+    assert!(back(&player_far()) > 0.0);
+    assert!(back(&player_east(rear - 8.0, 1.65, 0.0)) > 0.0);
+    for aside in [-1.7, -0.9, 0.0, 0.9, 1.7] {
+        let player = player_east(rear - 2.31, 1.65 + aside, 0.0);
+        assert_eq!(back(&player), 0.0, "{aside} m to its side");
+    }
+}
