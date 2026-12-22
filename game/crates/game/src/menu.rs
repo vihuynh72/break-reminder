@@ -13,6 +13,7 @@ use crate::input::{CARD, KEYS};
 use crate::ipc::{Received, READY};
 use crate::session::{self, Phase, Session};
 use bevy::{
+    ecs::message::MessageCursor,
     input::{keyboard::KeyboardInput, ButtonState, InputSystems},
     picking::events::{PointerClick, PointerOver},
     prelude::*,
@@ -145,18 +146,23 @@ impl Plugin for MenuPlugin {
 /// While the menu is open it takes every key before anything else reads
 /// them: its own keys move through it, Command-Q still ends the drive, and
 /// no other key drives, types into the search box or is left held after.
+/// Each key counts once, though the queue keeps it until a fixed step has
+/// run: over a few frames at a high frame rate, and all through the pause.
 fn choose(
     mut typed: ResMut<Messages<KeyboardInput>>,
+    mut seen: Local<MessageCursor<KeyboardInput>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
     mut session: ResMut<Session>,
     mut player: ResMut<Player>,
 ) {
+    let new: Vec<_> = seen.read(&typed).cloned().collect();
     if !menu.open {
         return;
     }
+    typed.clear();
     let mut passed = Vec::new();
-    for key in typed.drain() {
+    for key in new {
         let down = key.state == ButtonState::Pressed;
         match key.key_code {
             _ if !menu.open => passed.push(key),
@@ -186,6 +192,7 @@ fn choose(
         keys.reset(key);
     }
     typed.write_batch(passed);
+    seen.clear(&typed);
 }
 
 fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut<Menu>) {
@@ -586,6 +593,33 @@ mod tests {
 
     fn paused(app: &App) -> bool {
         app.world().resource::<Time<Virtual>>().is_paused()
+    }
+
+    /// The engine keeps messages until a fixed step has run: at more than 60
+    /// frames a second for some frames, and for as long as the drive is paused.
+    #[test]
+    fn a_key_still_in_the_queue_is_taken_once() {
+        use bevy::ecs::message::{MessageRegistry, ShouldUpdateMessages};
+        let mut app = app();
+        let mode = Mode::Break;
+        app.world_mut()
+            .resource_mut::<Session>()
+            .show(mode, 300, 300, 0.0);
+        app.world_mut()
+            .resource_mut::<MessageRegistry>()
+            .should_update = ShouldUpdateMessages::Waiting;
+        let open = |app: &mut App| {
+            app.update();
+            app.update();
+            app.world().resource::<Menu>().open
+        };
+        tap(&mut app, KeyCode::Escape);
+        assert!(open(&mut app), "it stays open");
+        tap(&mut app, KeyCode::ArrowDown);
+        app.update();
+        assert_eq!(app.world().resource::<Menu>().pick, 1);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!open(&mut app), "it stays closed");
     }
 
     #[test]
