@@ -121,8 +121,10 @@ mod event_center;
 mod faculty_offices;
 mod family_justice_center;
 mod first_church;
+mod first_street;
 mod first_unitarian;
 mod gillis_hall;
+mod hammer_theatre;
 mod hotel_de_anza;
 mod industrial_studies;
 mod joe_west_hall;
@@ -276,6 +278,8 @@ const LANDMARKS: &[Landmark] = &[
     first_church::FIRST_CHURCH,
     st_james_square::POST_OFFICE,
     st_james_square::EAGLES_HALL,
+    first_street::HOTEL_MONTGOMERY,
+    hammer_theatre::HAMMER_THEATRE,
 ];
 
 pub struct Landmark {
