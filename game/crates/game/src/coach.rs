@@ -435,6 +435,7 @@ fn teach(
     let line = moved.map_or(line, |_| Some(Line::Moved));
     let name = match line {
         Some(Line::Moved) => moved,
+        Some(Line::Step(Step::Route)) => nav.trip.as_ref().map(|t| t.name.as_str()),
         _ => None,
     };
     for (of, mut text) in &mut names {
@@ -508,7 +509,7 @@ const LINES: [(Line, &[Piece]); 11] = [
     ),
     (
         Line::Step(Step::Route),
-        &[Say("Follow the"), Blue("blue line")],
+        &[Say("Follow the"), Blue("blue line"), Say("to"), Name],
     ),
     (
         Line::Step(Step::Rescue),
@@ -645,7 +646,20 @@ fn spawn(mut commands: Commands) {
                                     Say(text) => row.spawn(words(text, SIZE, Color::WHITE)),
                                     Blue(text) => row.spawn(words(text, SIZE, ROUTE.lighter(0.18))),
                                     Key(name) => row.spawn(cap(name, SIZE * 0.9)),
-                                    Name => row.spawn((Named(line), words("", SIZE, Color::WHITE))),
+                                    Name => {
+                                        let mut name =
+                                            row.spawn((Named(line), words("", SIZE, Color::WHITE)));
+                                        // A long one runs on below itself, not over
+                                        // the map and the gauges at the sides.
+                                        name.insert((
+                                            TextLayout::default(),
+                                            Node {
+                                                max_width: px(600.0),
+                                                ..default()
+                                            },
+                                        ));
+                                        name
+                                    }
                                 };
                             }
                         });
@@ -823,6 +837,8 @@ mod tests {
             "The car is driving. P to take over"
         );
         assert_eq!(said(-0.1, false, false), None);
+        let route = text(Line::Step(Step::Route));
+        assert_eq!(route, "Follow the blue line to ...");
         assert!(crate::input::KEYS.iter().any(|(key, _)| *key == "G"));
     }
 
