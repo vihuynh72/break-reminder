@@ -1023,6 +1023,28 @@ fn a_ramp_stops_only_at_its_street() {
     assert_eq!(g.signals.len(), 1);
 }
 
+/// Where a ramp leaves or joins, as many lanes run into the joint as out of
+/// it, and the lane the ramp adds begins and ends well away from the ramp.
+#[test]
+fn no_lane_ends_at_a_joint() {
+    let g = build_graph(&interchange());
+    for x in [-120.0, 120.0] {
+        let n = nodes_near(&g, x, -60.0, 5.0)[0];
+        let here: Vec<_> = (g.nodes[n].segments.iter())
+            .map(|&s| &g.segments[s as usize])
+            .collect();
+        assert_eq!(here.len(), 3);
+        let lanes = |into: bool| -> usize {
+            let side = here.iter().filter(|s| (s.to as usize == n) == into);
+            side.map(|s| s.lanes_fwd.len()).sum()
+        };
+        assert_eq!((lanes(true), lanes(false)), (5, 5), "at {x}");
+        let wide = here.iter().find(|s| s.lanes_fwd.len() == 5).unwrap();
+        let long = g.lanes[wide.lanes_fwd[0] as usize].length;
+        assert!(long > 30.0, "{long} m at {x}");
+    }
+}
+
 /// The room left and right of the drive lanes of the segments of way `id`.
 fn beside(g: &RoadGraph, id: i64) -> [f64; 2] {
     let s = g.segments.iter().find(|s| s.way_id == id).unwrap();

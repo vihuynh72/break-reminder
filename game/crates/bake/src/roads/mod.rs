@@ -11,6 +11,7 @@ mod connections;
 mod controls;
 mod geom;
 mod intersections;
+mod joints;
 mod lanes;
 mod shoulders;
 mod timing;
@@ -83,7 +84,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let dem = &raw.dem;
     let lo = dem.origin - DVec2::splat(dem.spacing / 2.0);
     let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
-    let edges = topology::edges(&raw.osm, &ways, lo, hi);
+    let mut edges = topology::edges(&raw.osm, &ways, lo, hi);
     let city = lanes::CityIndex::new(&raw.streets);
     // Street trees and rail tracks stand behind the curbs: the road fits
     // between their rows, around a median where trees line its middle.
@@ -93,7 +94,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .map(|r| r.path)
         .collect();
     let trees = lanes::Trees::new(&raw.trees.iter().map(|t| t.pos).collect::<Vec<_>>(), &rails);
-    let (mut all_layouts, sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
+    let (mut all_layouts, mut sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
         .iter()
         .map(|e| {
             let way = &ways[e.way];
@@ -116,6 +117,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .filter_map(|b| b.rings.first().map(|r| &r[..]))
         .collect();
     shoulders::add(&mut all_layouts, &edges, &ways, &rails, &buildings);
+    joints::lay(&mut edges, &mut all_layouts, &mut sideways, &ways);
     let merged = clusters::merge(
         &edges,
         &all_layouts
