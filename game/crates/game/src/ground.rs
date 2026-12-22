@@ -14,7 +14,7 @@ use bevy::{
 use pitstop_core::ground::Ground;
 use pitstop_map::{
     graph::{NodeId, RoadGraph},
-    ground::{MapGround, TilePart},
+    ground::{inside, MapGround, Patch, TilePart},
     street::LIFT,
     tile::{self, tile_of, Building, Tile, TILE_SIZE},
 };
@@ -291,6 +291,8 @@ impl WorldGround {
 pub struct DeckEdge {
     pub a: DVec3,
     pub b: DVec3,
+    /// The level way from it onto the deck.
+    pub inward: DVec3,
 }
 
 impl DeckEdge {
@@ -307,14 +309,16 @@ impl DeckEdge {
 }
 
 /// The open edges of the bridge decks in tile `tile`, that is of the bridge
-/// pieces whose middle lies in it: each side of the deck, piece by piece,
-/// wherever no other road at the deck's height lies just past it. The car
+/// pieces and the joints between them whose edges' middles lie in it,
+/// wherever no other road at the deck's height lies just past them. The car
 /// meets a barrier along each (see `DeckEdge::wall`), and the same edges are
 /// for drawing it.
-pub fn deck_edges(graph: &RoadGraph, (tx, tz): TileId) -> Vec<DeckEdge> {
-    let corner = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE;
+pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let corner = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE;
     let (lo, hi) = (corner - 60.0, corner + TILE_SIZE + 60.0);
-    // Every road piece near the tile, with its half width.
+    let near = |a: DVec2, b: DVec2| a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all();
+    // Every road piece near the tile, with its half width, and every joint.
     let pieces: Vec<(DVec3, DVec3, f64)> = graph
         .segments
         .iter()
@@ -322,49 +326,74 @@ pub fn deck_edges(graph: &RoadGraph, (tx, tz): TileId) -> Vec<DeckEdge> {
             let half = f64::from(s.width) / 2.0;
             s.centerline.windows(2).map(move |w| (w[0], w[1], half))
         })
-        .filter(|(a, b, _)| {
-            let (a, b) = (DVec2::new(a.x, a.z), DVec2::new(b.x, b.z));
-            a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all()
-        })
+        .filter(|(a, b, _)| near(flat(*a), flat(*b)))
+        .collect();
+    let joints: Vec<(Patch, &[DVec2])> = (graph.nodes.iter().enumerate())
+        .filter(|(_, n)| near(flat(n.pos), flat(n.pos)))
+        .map(|(id, n)| (Patch::new(graph, id as NodeId), &n.outline[..]))
         .collect();
     let paved = |p: DVec2, y: f64| {
+        let level = |height: f64| (height + LIFT - y).abs() < SAME_DECK;
         pieces.iter().any(|&(a, b, half)| {
-            let (a2, d) = (DVec2::new(a.x, a.z), DVec2::new(b.x - a.x, b.z - a.z));
+            let (a2, d) = (flat(a), flat(b - a));
             let t = ((p - a2).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-            let height = a.y + (b.y - a.y) * t + LIFT;
-            p.distance(a2 + d * t) < half && (height - y).abs() < SAME_DECK
-        })
+            p.distance(a2 + d * t) < half && level(a.y + (b.y - a.y) * t)
+        }) || (joints.iter()).any(|(patch, o)| inside(o, p) && level(patch.height(p)))
     };
+
     let mut edges = Vec::new();
+    // Adds the open parts of a side from `a` to `b`, which faces `out`.
+    let mut side = |a: DVec2, b: DVec2, out: DVec2, height: &dyn Fn(DVec2, f64) -> f64| {
+        let middle = (a + b) / 2.0;
+        if tile_of(middle.x, middle.y) != tile || a.distance(b) < 1e-6 {
+            return;
+        }
+        let steps = (a.distance(b) / EDGE_STEP).ceil();
+        let edge = |k: u32| {
+            let t = f64::from(k) / steps;
+            let e = a.lerp(b, t);
+            let y = height(e, t) + LIFT;
+            // Tested just short of the ends, where another road may start.
+            let inset = 0.1 / a.distance(b).max(0.2);
+            let past = a.lerp(b, t.clamp(inset, 1.0 - inset)) + out * PAST_EDGE;
+            (DVec3::new(e.x, y, e.y), !paved(past, y))
+        };
+        let mut last = edge(0);
+        for k in 1..=steps as u32 {
+            let next = edge(k);
+            if last.1 && next.1 {
+                edges.push(DeckEdge {
+                    a: last.0,
+                    b: next.0,
+                    inward: -DVec3::new(out.x, 0.0, out.y),
+                });
+            }
+            last = next;
+        }
+    };
     for segment in graph.segments.iter().filter(|s| s.bridge) {
         let half = f64::from(segment.width) / 2.0;
         for w in segment.centerline.windows(2) {
-            let mid = (w[0] + w[1]) / 2.0;
-            let along = DVec2::new(w[1].x - w[0].x, w[1].z - w[0].z);
-            if tile_of(mid.x, mid.z) != (tx, tz) || along.length() < 1e-6 {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            if !near(a, b) {
                 continue;
             }
-            let out = along.normalize().perp();
-            let steps = (along.length() / EDGE_STEP).ceil() as u32;
-            for side in [-1.0, 1.0] {
-                let edge = |k: u32| {
-                    let c = w[0].lerp(w[1], f64::from(k) / f64::from(steps));
-                    let e = DVec2::new(c.x, c.z) + out * side * half;
-                    let open = !paved(e + out * side * PAST_EDGE, c.y + LIFT);
-                    (DVec3::new(e.x, c.y + LIFT, e.y), open)
-                };
-                let mut last = edge(0);
-                for k in 1..=steps {
-                    let next = edge(k);
-                    if last.1 && next.1 {
-                        edges.push(DeckEdge {
-                            a: last.0,
-                            b: next.0,
-                        });
-                    }
-                    last = next;
-                }
+            let right = (b - a).normalize_or_zero().perp();
+            for out in [-right, right] {
+                side(a + out * half, b + out * half, out, &|_, t| {
+                    w[0].y + (w[1].y - w[0].y) * t
+                });
             }
+        }
+    }
+    for (patch, outline) in joints.iter().filter(|(patch, _)| patch.elevated) {
+        let next = |k: usize| outline[(k + 1) % outline.len()];
+        let area: f64 = (0..outline.len())
+            .map(|k| outline[k].perp_dot(next(k)))
+            .sum();
+        for (k, &a) in outline.iter().enumerate() {
+            let out = -(next(k) - a).normalize_or_zero().perp() * area.signum();
+            side(a, next(k), out, &|p, _| patch.height(p));
         }
     }
     edges
@@ -377,6 +406,7 @@ mod tests {
     use crate::route;
     use pitstop_map::{
         fixtures::grid_city,
+        graph::LaneKind,
         index::LaneIndex,
         tile::{HeightGrid, LightPole},
     };
@@ -568,6 +598,66 @@ mod tests {
         // Both sides, the whole way along.
         let along: f64 = edges.iter().map(|e| e.a.distance(e.b)).sum();
         assert!((along - 2.0 * 104.0).abs() < 1.0, "{along} m");
+    }
+
+    /// Where the ways cars follow, lanes and turns, run into a barrier on the
+    /// deck edges in `tile`.
+    fn barred(graph: &RoadGraph, tile: TileId) -> Vec<DVec3> {
+        let flat = |p: DVec3| DVec2::new(p.x, p.z);
+        let side = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
+        let lo = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE - EDGE_STEP;
+        let hi = lo + TILE_SIZE + 2.0 * EDGE_STEP;
+        let edges = deck_edges(graph, tile);
+        let drive = |l: u32| graph.lanes[l as usize].kind == LaneKind::Drive;
+        let lanes = graph.lanes.iter().filter(|l| l.kind == LaneKind::Drive);
+        let turns = (graph.connections.iter()).filter(|c| drive(c.from) && drive(c.to));
+        let ways = lanes.map(|l| &l.path).chain(turns.map(|c| &c.path));
+        let mut found = Vec::new();
+        for w in ways.flat_map(|path| path.windows(2)) {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            if !(a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all()) {
+                continue;
+            }
+            found.extend(edges.iter().filter_map(|e| {
+                let (c, d) = (flat(e.a), flat(e.b));
+                let across = side(a, b, c) * side(a, b, d) < 0.0;
+                if !across || side(c, d, a) * side(c, d, b) >= 0.0 {
+                    return None;
+                }
+                let t = side(c, d, a) / (side(c, d, a) - side(c, d, b));
+                let at = w[0].lerp(w[1], t);
+                ((at.y + LIFT - e.a.y).abs() < SAME_DECK).then_some(at)
+            }));
+        }
+        found
+    }
+
+    #[test]
+    fn a_joint_between_decks_is_barred_at_its_sides_and_open_to_its_roads() {
+        // Every street a bridge, so that each intersection joins decks.
+        let mut graph = grid_city(3);
+        graph.segments.iter_mut().for_each(|s| s.bridge = true);
+        let (n, tile) = (&graph.nodes[0], tile_of(-180.0, -180.0));
+        let sides = deck_edges(&graph, tile);
+        // At the corner of the city two sides of its 16 m square are open.
+        let on = |p: DVec3| (p - n.pos).with_y(0.0).abs().max_element() < 8.01;
+        let open = sides.iter().filter(|e| on(e.a) && on(e.b));
+        let along: f64 = open.map(|e| e.a.distance(e.b)).sum();
+        assert!(along > 30.0, "{along} m");
+        assert_eq!(barred(&graph, tile), []);
+    }
+
+    /// On the map pack at `PITSTOP_PACK` no barrier stands across a lane or
+    /// turn: `cargo test -p pitstop-game no_barrier_on_the_map -- --ignored`.
+    #[test]
+    #[ignore = "needs a map pack"]
+    fn no_barrier_on_the_map_stands_across_a_way() {
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let points = graph.segments.iter().flat_map(|s| &s.centerline);
+        let tiles: std::collections::HashSet<TileId> = points.map(|p| tile_of(p.x, p.z)).collect();
+        let found: Vec<DVec3> = tiles.iter().flat_map(|&t| barred(&graph, t)).collect();
+        assert!(found.is_empty(), "{} at {found:.1?}", found.len());
     }
 
     #[test]
