@@ -212,11 +212,11 @@ pub struct Walk {
 
 impl Walk {
     /// Whether the walk runs on between cross-sections `k` and `k + 1`:
-    /// where it was cut away at either, pavement takes its place.
+    /// where it was cut away at either, or passes from one side of a road
+    /// that crosses it to the other, pavement takes its place.
     pub fn kept(&self, k: usize) -> bool {
-        [k, k + 1]
-            .iter()
-            .all(|&j| self.across[j][2] - self.across[j][0] > 1e-6)
+        let [a, b] = [k, k + 1].map(|j| self.across[j]);
+        a[2] - a[0] > 1e-6 && b[2] - b[0] > 1e-6 && a[0].max(b[0]) < a[2].min(b[2])
     }
 }
 
@@ -649,6 +649,33 @@ impl Paving {
         self.tiles.remove(&(tx, tz));
     }
 
+    /// The heights of the walks drawn over `p`, and of the pavement before them.
+    pub(crate) fn drawn(&self, p: DVec2) -> Vec<(Surface, f64)> {
+        let near = self.near(p);
+        let near = near.iter().filter_map(|id| self.tiles.get(id));
+        near.flat_map(|(pieces, grid)| grid.at(p.x, p.y).iter().map(|&i| &pieces[i as usize]))
+            .filter_map(|piece| {
+                let (gap, _, base) = piece.reach(p);
+                if piece.kept && gap <= 0.0 {
+                    Some((Surface::Sidewalk, base + WALK))
+                } else {
+                    inside(&piece.apron, p).then_some((Surface::Asphalt, base + LIFT))
+                }
+            })
+            .collect()
+    }
+
+    /// The tiles whose walks may reach `p`: a piece reaches less than
+    /// `BEYOND` plus half a station from its middle.
+    fn near(&self, p: DVec2) -> Vec<(i32, i32)> {
+        let mut near = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .map(|(x, z)| tile_of(p.x + x * 2.0 * BEYOND, p.y + z * 2.0 * BEYOND))
+            .to_vec();
+        near.sort_unstable();
+        near.dedup();
+        near
+    }
+
     /// `ground`, the surface at `p` on the ground level, or a walk where a
     /// wheel there rests on one: on top of it, or on its edge when the
     /// wheel's middle is past the edge but within `WHEEL` of it. Walks more
@@ -657,20 +684,19 @@ impl Paving {
         let mut best = ground;
         // The height of the wheel's middle resting at `p`.
         let mut rest = ground.height + WHEEL;
-        // A piece reaches less than `BEYOND` plus half a station from its middle.
-        let mut near: Vec<(i32, i32)> = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
-            .map(|(x, z)| tile_of(p.x + x * 2.0 * BEYOND, p.y + z * 2.0 * BEYOND))
-            .to_vec();
-        near.sort_unstable();
-        near.dedup();
-        for (pieces, grid) in near.iter().filter_map(|id| self.tiles.get(id)) {
+        for (pieces, grid) in self.near(p).iter().filter_map(|id| self.tiles.get(id)) {
             for &i in grid.at(p.x, p.y) {
                 let piece = &pieces[i as usize];
                 let (gap, near, base) = piece.reach(p);
                 if (base - ground.height).abs() > level {
                     continue;
                 }
-                if base + LIFT > best.height && inside(&piece.apron, p) {
+                // On a road already, such as a ramp that comes in beside the
+                // street, its own pavement holds.
+                if ground.surface != Surface::Asphalt
+                    && base + LIFT > best.height
+                    && inside(&piece.apron, p)
+                {
                     best = Contact {
                         height: base + LIFT,
                         normal: piece.normal,
@@ -918,6 +944,52 @@ mod tests {
         // Off the walk's back the wheel rolls down its edge again.
         let behind = at(out + WHEEL / 2.0).height;
         assert!(behind < WALK && behind > at(out + WHEEL + 0.01).height);
+    }
+
+    /// The first street, along z = -60, as an arterial, with a ramp 3.3 m
+    /// wide, `y` high, that comes in over its wider walk at 11 degrees.
+    fn with_a_ramp(y: f64) -> MapGround {
+        let mut graph = grid_city(1);
+        graph.segments[0].class = RoadClass::Arterial;
+        let ramp = crate::graph::Segment {
+            class: RoadClass::Ramp,
+            width: 3.3,
+            centerline: vec![DVec3::new(-20.0, y, -50.0), DVec3::new(20.0, y, -58.0)],
+            ..graph.segments[0].clone()
+        };
+        graph.segments.push(ramp);
+        paved(graph)
+    }
+
+    /// The heights under a car's middle and wheels along that ramp, up to
+    /// where the street's own pavement starts.
+    fn along_the_ramp(ground: &MapGround) -> Vec<f64> {
+        let points = (0..150).flat_map(|k| [-0.8, 0.0, 0.8].map(|side| (k, side)));
+        let points = points.map(|(k, side)| (-20.0 + 0.2 * f64::from(k), side));
+        let points = points.map(|(x, side)| (x, -50.0 - 0.2 * (x + 20.0) + side));
+        points
+            .filter(|&(_, z)| z > -56.6)
+            .map(|(x, z)| ground.contact(x, z, 0.1).unwrap().height)
+            .collect()
+    }
+
+    #[test]
+    fn a_walk_stops_where_a_ramp_comes_in_over_it() {
+        let heights = along_the_ramp(&with_a_ramp(0.0));
+        assert!(
+            heights.iter().all(|h| (h - LIFT).abs() < 1e-6),
+            "{heights:?}"
+        );
+    }
+
+    #[test]
+    fn a_streets_pavement_before_a_walk_does_not_lie_over_a_ramp() {
+        let heights = along_the_ramp(&with_a_ramp(-0.2));
+        let low = LIFT - 0.2;
+        assert!(
+            heights.iter().all(|h| (h - low).abs() < 1e-6),
+            "{heights:?}"
+        );
     }
 
     #[test]
