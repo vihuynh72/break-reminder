@@ -29,12 +29,11 @@ keys="$keys,2:v,6:v,19:z,20:z,21:c,22:c,23:x,24:x,25:f,26:f,27:t,28:t,30:m,33:es
 keys="$keys,35:slash,36:a,36.5:n,37:down,38:esc"
 # Stopped, as only a car at rest changes: every car in the chase view, long
 # enough apart that each one loads and is drawn, and a paint; then every car
-# from the seat.
-keys="$keys,38.5-39.8:space,40:esc,41:down,42:right,47:right,52:right,57:right,62:down,63:right,65:left,67:esc"
+# from the seat. Held keys count the time driven, which the map stopped for 3 s.
+keys="$keys,35.5-36.8:space,40:esc,41:down,42:right,47:right,52:right,57:right,62:down,63:right,65:left,67:esc"
 keys="$keys,69:v,71:esc,72:down,73:right,78:right,83:right,88:right,93:esc,95:v,100:p"
-# Then back on the road. Held keys count the time driven, which stopped for the
-# 49 s the menu was open.
-keys="$keys,47-48.5:r"
+# Then back on the road, the menu having stopped the drive for 49 s more.
+keys="$keys,44-45.5:r"
 show='{"type":"show","mode":"break","break_seconds":200,"grace_seconds":15}'
 failed=0
 for quality in "${@:-medium}"; do
