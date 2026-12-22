@@ -102,7 +102,8 @@ impl Streaming {
                         };
                         let loaded = source.tile(id.0, id.1).map(|tile| {
                             let built = super::build(&tile, &graph, &index, id);
-                            let posts = built.props.posts();
+                            let mut posts = built.props.posts();
+                            posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
                             let ground =
                                 TileGround::build(planner.part(&tile), &graph, &tile, posts);
                             (built, ground, Arc::new(tile))

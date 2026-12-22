@@ -5,7 +5,7 @@
 //! lanes, and at signals and stop signs a stop line where the lanes end
 //! and a crosswalk beyond it, outside the intersection.
 
-mod freeway;
+pub(super) mod freeway;
 
 use super::shape::{band, length, right_of};
 use super::{roads, Geometry};
