@@ -35,6 +35,10 @@ const BREAK: f64 = 30.0;
 /// Its foot goes this far below the lower of the two roads, and where it
 /// ends its last piece goes this far down.
 const FOOT: f64 = 1.0;
+/// Two sides this far apart in height have it at the edge of the higher one,
+/// this far off its pavement, m.
+const RETAINED: f64 = 0.4;
+const AT_EDGE: f64 = 0.2;
 const DOWN: f64 = 1.3;
 /// Its outline above the foot, up one face: how far from its middle and how
 /// high over the road, m.
@@ -199,8 +203,19 @@ impl Sides {
         let (wide, (q, back), other) = other.min_by(|a, b| a.0.total_cmp(&b.0))?;
         let high = e.y.max(q.y);
         let way = left - back;
+        // Where one side lies higher, at its edge, as on a retaining wall: a
+        // car that leans on it there has its wheels on the pavement.
+        let apart = ((e.y - q.y).abs() / RETAINED).min(1.0);
+        let half = wide / 2.0;
+        let by = (half - AT_EDGE).max(0.0) * apart * if e.y > q.y { -1.0 } else { 1.0 };
+        let middle = (e + left * half).with_y(high);
+        let edge_of_higher = middle + left * by;
+        let near = around.near(flat(edge_of_higher), BY);
+        let free = by != 0.0
+            && near.clear(flat(edge_of_higher), high)
+            && near.under(flat(edge_of_higher), high).is_none();
         Some(Gap {
-            middle: (e + left * wide / 2.0).with_y(high),
+            middle: if free { edge_of_higher } else { middle },
             foot: high - e.y.min(q.y) + FOOT,
             edge: e,
             across: q,
