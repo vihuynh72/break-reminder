@@ -2,13 +2,13 @@
 //! faster, the gaps there are safe, and the car it pulls in front of need not
 //! brake hard. Polite drivers weigh that car's braking more.
 
-use crate::idm::{self, S0};
+use crate::idm::S0;
 use crate::net::{flat_dist, pick_next};
 use crate::sim::TrafficSim;
 use crate::vehicle::Edge;
 use crate::PlayerObs;
 use glam::DVec3;
-use pitstop_map::graph::{LaneId, LaneKind};
+use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
 
 /// The hardest a lane change may make the new follower brake, m/s².
 const B_SAFE: f64 = 3.0;
@@ -16,6 +16,12 @@ const B_SAFE: f64 = 3.0;
 const GAIN: f64 = 0.3;
 /// Drivers lean toward the right lane by this much, m/s².
 const KEEP_RIGHT: f64 = 0.1;
+/// On a motorway they lean this much toward the lane for their speed, enough
+/// to go there for its own sake, and this much toward staying once there.
+const OWN_LANE: f64 = 0.35;
+const STAY: f64 = 0.3;
+/// And this much out of a lane that ends or takes them off at an exit, m/s².
+const GO_ON: f64 = 1.5;
 
 impl TrafficSim {
     /// The drive lanes beside `lane` going the same way: left, then right.
@@ -55,7 +61,12 @@ impl TrafficSim {
         let (speed, s, len, me) = (v.speed, v.d.s, f64::from(v.length), v.d.me);
         let lane_len = self.net.len(v.d.edge);
         let settled = v.d.offset.length() < 0.3 && v.d.held.is_empty() && v.d.bumped.is_none();
-        if !settled || speed < 5.0 || lane_len - s < 50.0 || s < len + 10.0 {
+        // Ramps are short, and their lanes fill unevenly.
+        let left = match self.net.class(lane) {
+            RoadClass::Ramp => 20.0,
+            _ => 50.0,
+        };
+        if !settled || speed < 4.0 || lane_len - s < left || s < len + 10.0 {
             return None;
         }
         // The car behind must have room while this one still straddles the lanes.
@@ -64,10 +75,15 @@ impl TrafficSim {
         if behind.is_some_and(|e| s - len - e.s < 5.0) {
             return None;
         }
-        let v0 = self.desired(v);
+        let (v0, follow) = (self.desired(v), self.net.follow(v.d.edge));
+        let on = !v.exits();
+        let freeway = &self.net.freeway;
+        let leaving = |l: LaneId| freeway.ending(l) || on && freeway.leaving(l);
         let mut best: Option<(f64, LaneId, f64, f64, f64)> = None;
         for (side, target) in self.beside(lane).into_iter().enumerate() {
-            let Some(target) = target else { continue };
+            let Some(target) = target.filter(|&l| !leaving(l)) else {
+                continue;
+            };
             let s_t = s * self.net.len(Edge::Lane(target)) / lane_len;
             let cars = self.range(Edge::Lane(target));
             let n = cars.partition_point(|e| e.s > s_t);
@@ -80,7 +96,7 @@ impl TrafficSim {
             if let Some(e) = cars.get(n) {
                 let f = self.car(e);
                 let back = s_t - len - e.s;
-                braked = idm::accel(f.speed, self.desired(f), f.d.me.time_gap, back, speed);
+                braked = follow(f.speed, self.desired(f), f.d.me.time_gap, back, speed);
                 if back < S0 + 1.0 {
                     continue;
                 }
@@ -89,8 +105,14 @@ impl TrafficSim {
             if gap < S0 + 1.0 || braked < -B_SAFE || near_player {
                 continue;
             }
-            let acc = idm::accel(speed, v0, me.time_gap, gap, v_lead);
-            let lean = if side == 1 { KEEP_RIGHT } else { -KEEP_RIGHT };
+            let acc = follow(speed, v0, me.time_gap, gap, v_lead);
+            let right = if side == 1 { 1.0 } else { -1.0 };
+            let lean = match self.net.own_lane(lane, me.rank()) {
+                Some(_) if leaving(lane) => GO_ON,
+                Some(0) => -STAY,
+                Some(way) => OWN_LANE * f64::from(way) * right,
+                None => KEEP_RIGHT * right,
+            };
             let gain = acc - follow_acc - me.politeness * (-braked).max(0.0) + lean;
             if gain > GAIN && best.is_none_or(|b| gain > b.0) {
                 best = Some((gain, target, s_t, acc, gap));
@@ -109,7 +131,7 @@ impl TrafficSim {
         d.from_lane = Some(lane);
         d.stopped_at = None;
         d.route.clear();
-        d.route.extend(pick_next(net, rng, target));
+        d.route.extend(pick_next(net, rng, target, &|_| false));
         d.offset = DVec3::ZERO;
         net.pose(v);
         // Start where the car was and ease over.

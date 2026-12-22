@@ -1,19 +1,31 @@
 //! Freeways, where nothing stops the traffic: which lane leads on to which
-//! at forks and merges so that no car cuts across another lane, and cars
-//! merging in turn at speed.
+//! at forks and merges so that no car cuts across another lane, cars
+//! merging in turn at speed, and the pace of the ramps.
 
 use crate::idm::{self, B_COMF, DECEL_MAX, S0};
-use crate::net::{curvature, flat, Net};
+use crate::net::{curvature, flat, Net, TURN_ACCEL};
 use crate::sim::TrafficSim;
 use crate::vehicle::Edge;
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{ConnId, Control, LaneId, RoadClass, RoadGraph, SegId};
+use pitstop_map::graph::{ConnId, Control, LaneId, LaneKind, RoadClass, RoadGraph, SegId};
 use std::collections::BTreeMap;
 
 /// How far from a node roads are compared to tell which lies on the left, m.
 const APART: f64 = 40.0;
 /// Drivers look this far up the roads that merge with theirs, m.
 const MERGE: f64 = 250.0;
+/// Over this much of a ramp after an exit cars slow to its limit, and over
+/// this much before a merge they gain speed, m.
+const SLOWING: f64 = 120.0;
+const GAINING: f64 = 200.0;
+/// Drivers going on leave a lane that ends or turns into an exit within
+/// this, m.
+const LEAVING: f64 = 700.0;
+/// The share of drivers in such a lane who take the exit.
+pub(crate) const EXITS: f64 = 0.15;
+/// How hard they slow or gain speed there, m/s².
+const EASE: f64 = 1.5;
+
 /// The road one group of cars that must merge with another comes down: each
 /// edge, and how far its end is from the end of the merging connection.
 type Stretch = Vec<(Edge, f64)>;
@@ -36,6 +48,21 @@ pub(crate) struct Freeway {
     pub barred: Vec<bool>,
     /// The cars that merge with this connection's.
     rivals: Vec<Vec<Rival>>,
+    pace: Vec<Pace>,
+    /// How far from its end a motorway lane, followed as long as it goes,
+    /// turns into an exit, and how far until it is gone, joined to the next
+    /// lane, m.
+    exits: Vec<f64>,
+    ends: Vec<f64>,
+}
+
+/// How far a ramp's start is from the exit before it and its end from the
+/// merge after it, m, and the speeds of the freeway there and of its curve.
+#[derive(Clone, Copy)]
+struct Pace {
+    from_exit: f64,
+    to_merge: f64,
+    most: f64,
 }
 
 fn class(g: &RoadGraph, l: LaneId) -> RoadClass {
@@ -73,6 +100,9 @@ impl Freeway {
             }
         }
         Self {
+            pace: paces(g, &open),
+            exits: until(g, &barred, &|l| exit(g, &barred, l)),
+            ends: until(g, &barred, &|l| squeezed(g, &barred, l)),
             rivals: vec![Vec::new(); open.len()],
             open,
             barred,
@@ -126,6 +156,30 @@ impl Freeway {
                 }
             }
         }
+    }
+
+    /// Whether staying in a motorway lane soon takes a car off at an exit.
+    pub fn leaving(&self, lane: LaneId) -> bool {
+        self.exits[lane as usize] < LEAVING
+    }
+
+    /// Whether a motorway lane is soon gone.
+    pub fn ending(&self, lane: LaneId) -> bool {
+        self.ends[lane as usize] < LEAVING
+    }
+
+    /// The speed limit `s` meters along a lane of limit `limit`: a ramp's
+    /// gives way to the freeway's near where they join.
+    pub fn limit(&self, lane: LaneId, s: f64, len: f64, limit: f64) -> f64 {
+        let p = self.pace[lane as usize];
+        let near = (SLOWING - p.from_exit - s).max(GAINING - p.to_merge - (len - s));
+        if near <= 0.0 {
+            return limit;
+        }
+        (limit * limit + 2.0 * EASE * near)
+            .sqrt()
+            .min(p.most)
+            .max(limit)
     }
 }
 
@@ -246,6 +300,109 @@ fn off(path: &[DVec3], back: bool) -> DVec3 {
     found.unwrap_or(path[if back { 0 } else { n - 1 }])
 }
 
+/// The lanes a lane leads on to.
+fn next<'a>(g: &'a RoadGraph, barred: &'a [bool], l: LaneId) -> impl Iterator<Item = LaneId> + 'a {
+    let ways = g.lanes[l as usize].outgoing.iter();
+    let ways = ways.filter(|&&c| !barred[c as usize]);
+    ways.map(|&c| g.connections[c as usize].to)
+}
+
+/// Whether every way on from a lane leaves the motorway.
+fn exit(g: &RoadGraph, barred: &[bool], l: LaneId) -> bool {
+    let mut ways = next(g, barred, l).peekable();
+    ways.peek().is_some() && ways.all(|to| class(g, to) == RoadClass::Ramp)
+}
+
+/// Whether a lane's way on is that of the lane beside it on the left too, so
+/// the two become one; on the far left it is the leftmost that goes.
+fn squeezed(g: &RoadGraph, barred: &[bool], l: LaneId) -> bool {
+    let lane = &g.lanes[l as usize];
+    let seg = &g.segments[lane.segment as usize];
+    let side = if lane.forward {
+        &seg.lanes_fwd
+    } else {
+        &seg.lanes_back
+    };
+    let k = side.iter().position(|&x| x == l).unwrap_or(0);
+    let shares =
+        |a: LaneId, b: LaneId| next(g, barred, a).any(|x| next(g, barred, b).any(|y| x == y));
+    let pair = |k: usize| k > 0 && k < side.len() && shares(side[k - 1], side[k]);
+    let left_half = k < side.len() / 2;
+    if left_half {
+        pair(k + 1)
+    } else {
+        pair(k)
+    }
+}
+
+/// How far each motorway lane, followed as long as it goes, runs on past its
+/// end to one that `stops` is true of.
+fn until(g: &RoadGraph, barred: &[bool], stops: &dyn Fn(LaneId) -> bool) -> Vec<f64> {
+    let motorway = |&l: &LaneId| class(g, l) == RoadClass::Motorway;
+    let lanes: Vec<LaneId> = (0..g.lanes.len() as LaneId).filter(motorway).collect();
+    let mut left = vec![f64::INFINITY; g.lanes.len()];
+    for &l in lanes.iter().filter(|&&l| stops(l)) {
+        left[l as usize] = 0.0;
+    }
+    // As many rounds as a motorway has pieces within `LEAVING`.
+    for _ in 0..12 {
+        for &l in lanes.iter().filter(|&&l| !stops(l)) {
+            let on = next(g, barred, l).filter(motorway);
+            let on = on.map(|n| f64::from(g.lanes[n as usize].length) + left[n as usize]);
+            left[l as usize] = on.reduce(f64::max).unwrap_or(f64::INFINITY);
+        }
+    }
+    left
+}
+
+/// How far each ramp is from the exit before it and the merge after it.
+fn paces(g: &RoadGraph, open: &[bool]) -> Vec<Pace> {
+    let far = Pace {
+        from_exit: f64::INFINITY,
+        to_merge: f64::INFINITY,
+        most: 0.0,
+    };
+    let mut pace = vec![far; g.lanes.len()];
+    let limit = |l: LaneId| f64::from(g.segments[g.lanes[l as usize].segment as usize].speed_limit);
+    // Distances settle within as many rounds as ramps have pieces in reach.
+    for _ in 0..8 {
+        for (_, c) in g.connections.iter().enumerate().filter(|&(k, _)| open[k]) {
+            let (a, b) = (c.from as usize, c.to as usize);
+            let (from, to) = (class(g, c.from), class(g, c.to));
+            if to == RoadClass::Ramp {
+                let (d, most) = match from {
+                    RoadClass::Motorway => (0.0, limit(c.from)),
+                    _ => (
+                        pace[a].from_exit + f64::from(g.lanes[a].length),
+                        pace[a].most,
+                    ),
+                };
+                if d < pace[b].from_exit {
+                    (pace[b].from_exit, pace[b].most) = (d, pace[b].most.max(most));
+                }
+            }
+            if from == RoadClass::Ramp {
+                let (d, most) = match to {
+                    RoadClass::Motorway => (0.0, limit(c.to)),
+                    _ => (
+                        pace[b].to_merge + f64::from(g.lanes[b].length),
+                        pace[b].most,
+                    ),
+                };
+                if d < pace[a].to_merge {
+                    (pace[a].to_merge, pace[a].most) = (d, pace[a].most.max(most));
+                }
+            }
+        }
+    }
+    for (p, lane) in pace.iter_mut().zip(&g.lanes) {
+        p.most = p
+            .most
+            .min((TURN_ACCEL / curvature(&lane.path).max(1e-6)).sqrt());
+    }
+    pace
+}
+
 impl TrafficSim {
     /// How car `i`, `dist` meters before open connection `c`, makes room for
     /// the car that will reach the merge just before it: an acceleration no
@@ -295,7 +452,7 @@ impl Net {
             Edge::Lane(l) => l,
             Edge::Conn(c) => self.to(c),
         };
-        match is_freeway(class(&self.g, lane)) {
+        match is_freeway(self.class(lane)) {
             true => idm::cruise,
             false => idm::accel,
         }
@@ -304,5 +461,31 @@ impl Net {
     /// Whether car paths through `c` run on without a line to stop at.
     pub fn open(&self, c: ConnId) -> bool {
         self.freeway.open[c as usize]
+    }
+
+    /// On a motorway, which way from `lane` the lane of a driver calmer than
+    /// a share `rank` of the others lies: -1 left, 1 right. Calm drivers keep
+    /// right and fast ones left.
+    pub fn own_lane(&self, lane: LaneId, rank: f64) -> Option<i32> {
+        if self.class(lane) != RoadClass::Motorway {
+            return None;
+        }
+        let (k, n) = self.across(lane);
+        Some((((1.0 - rank) * n as f64) as usize).min(n - 1).cmp(&k) as i32)
+    }
+
+    /// A lane's place from the left among the drive lanes beside it going
+    /// the same way, and how many they are.
+    pub fn across(&self, lane: LaneId) -> (usize, usize) {
+        let l = &self.g.lanes[lane as usize];
+        let seg = &self.g.segments[l.segment as usize];
+        let side = if l.forward {
+            &seg.lanes_fwd
+        } else {
+            &seg.lanes_back
+        };
+        let drive = |&&x: &&LaneId| self.g.lanes[x as usize].kind == LaneKind::Drive;
+        let k = side.iter().filter(drive).position(|&x| x == lane);
+        (k.unwrap_or(0), side.iter().filter(drive).count().max(1))
     }
 }

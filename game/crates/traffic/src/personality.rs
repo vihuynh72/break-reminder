@@ -16,8 +16,19 @@ pub(crate) struct Personality {
 
 impl Personality {
     pub fn draw(rng: &mut fastrand::Rng) -> Self {
+        let rank = rng.f64();
+        Self::ranked(rank, rng)
+    }
+
+    /// The driver less pushy than all but a share `rank` of the others.
+    pub fn ranked(rank: f64, rng: &mut fastrand::Rng) -> Self {
         // Squared so that most drivers are calm and a few are aggressive.
-        Self::new(rng.f64().powi(2), rng.f64())
+        Self::new(rank * rank, rng.f64())
+    }
+
+    /// What share of drivers are calmer than this one.
+    pub fn rank(&self) -> f64 {
+        (1.0 - self.politeness).sqrt()
     }
 
     /// `aggression` and `jitter` run from 0 to 1.

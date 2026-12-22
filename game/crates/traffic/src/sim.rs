@@ -30,6 +30,9 @@ pub(crate) struct Sight {
     merge: f64,
 }
 
+/// A ramp whose last car is slower than this is full, m/s.
+const CREEP: f64 = 5.0;
+
 const NO_CLAIM: (f64, u32) = (f64::INFINITY, u32::MAX);
 
 /// Marks an index entry that stands for a car still leaving its old lane.
@@ -154,7 +157,7 @@ impl TrafficSim {
     ) -> u32 {
         let (length, width) = kind.size();
         let mut route = VecDeque::with_capacity(8);
-        route.extend(pick_next(&self.net, &mut self.rng, lane));
+        route.extend(pick_next(&self.net, &mut self.rng, lane, &|_| false));
         let id = self.next_id;
         self.next_id += 1;
         let d = Driver {
@@ -276,8 +279,20 @@ impl TrafficSim {
     /// must see.
     fn plan(&mut self) {
         let Self {
-            vehicles, net, rng, ..
+            vehicles,
+            net,
+            rng,
+            index,
+            ..
         } = self;
+        // The cars on a lane are as of the last step, some since removed.
+        let speeds: Vec<f64> = vehicles.iter().map(|v| v.speed).collect();
+        let full = |lane: LaneId| {
+            let n = index.partition_point(|e| e.key <= net.key(Edge::Lane(lane)));
+            let last = n.checked_sub(1).map(|k| index[k]);
+            let on = last.filter(|e| e.key == net.key(Edge::Lane(lane)));
+            on.is_some_and(|e| speeds.get(e.car()).is_some_and(|&v| v < CREEP))
+        };
         for v in vehicles.iter_mut() {
             let want = horizon(v.speed) + 30.0;
             let d = &mut v.d;
@@ -293,7 +308,7 @@ impl TrafficSim {
                 dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
             }
             while dist < want && d.route.len() < 64 {
-                let Some(c) = pick_next(net, rng, last) else {
+                let Some(c) = pick_next(net, rng, last, &full) else {
                     break;
                 };
                 d.route.push_back(c);
@@ -387,7 +402,7 @@ impl TrafficSim {
                 }
             };
             if let Edge::Lane(_) = next {
-                cap = cap.min(slow_for(self.net.limit(next) * taste, dist));
+                cap = cap.min(slow_for(self.net.limit(next, 0.0) * taste, dist));
             }
             let mut best = (gap, speed, cause);
             if let Some(e) = self.range(next).last() {
@@ -433,7 +448,7 @@ impl TrafficSim {
     /// enough for the turn it is in.
     pub(crate) fn desired(&self, v: &Vehicle) -> f64 {
         let d = &v.d;
-        let v0 = self.net.limit(d.edge) * d.me.speed;
+        let v0 = self.net.limit(d.edge, d.s) * d.me.speed;
         match d.edge {
             Edge::Conn(c) => v0.min(self.net.v_turn[c as usize]),
             Edge::Lane(_) => v0,

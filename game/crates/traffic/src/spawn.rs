@@ -187,7 +187,7 @@ impl TrafficSim {
             return;
         }
         let me = Personality::draw(&mut self.rng);
-        let wanted = self.net.limit(Edge::Lane(lane)) * me.speed;
+        let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
         let speed = wanted.min((2.0 * B_COMF * (room - S0)).sqrt());
         self.add(lane, s, speed, kind, me);
     }

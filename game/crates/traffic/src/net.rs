@@ -8,7 +8,7 @@ use pitstop_map::graph::{path_length, ConnId, Lane, LaneId, RoadClass, RoadGraph
 use std::sync::Arc;
 
 /// Sideways acceleration drivers accept in a turn, m/s².
-const TURN_ACCEL: f64 = 3.0;
+pub(crate) const TURN_ACCEL: f64 = 3.0;
 
 /// The road graph with the lookups the drivers need.
 pub(crate) struct Net {
@@ -173,18 +173,27 @@ impl Net {
         (path[i - 1] + dir * (s - cum[i - 1]), dir)
     }
 
-    /// The speed limit on an edge; a connection takes the lower of its lanes'.
-    pub fn limit(&self, e: Edge) -> f64 {
+    /// The speed limit `s` meters along an edge; a connection takes the lower
+    /// of its lanes' where it joins them.
+    pub fn limit(&self, e: Edge, s: f64) -> f64 {
         let g = &self.g;
-        let lane =
-            |l: LaneId| f64::from(g.segments[g.lanes[l as usize].segment as usize].speed_limit);
+        let len = |l: LaneId| self.len(Edge::Lane(l));
+        let lane = |l: LaneId, s: f64| {
+            let segment = &g.segments[g.lanes[l as usize].segment as usize];
+            let limit = f64::from(segment.speed_limit);
+            self.freeway.limit(l, s, len(l), limit)
+        };
         match e {
-            Edge::Lane(l) => lane(l),
+            Edge::Lane(l) => lane(l, s),
             Edge::Conn(c) => {
                 let c = &g.connections[c as usize];
-                lane(c.from).min(lane(c.to))
+                lane(c.from, len(c.from)).min(lane(c.to, 0.0))
             }
         }
+    }
+
+    pub fn class(&self, l: LaneId) -> RoadClass {
+        self.g.segments[self.g.lanes[l as usize].segment as usize].class
     }
 
     pub fn to(&self, c: ConnId) -> LaneId {
@@ -279,9 +288,15 @@ fn rank(class: RoadClass) -> i32 {
 }
 
 /// Picks the connection to take at the end of a lane: mostly straight on,
-/// seldom from a main road down to a side street, and almost never into a
-/// dead end.
-pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Option<ConnId> {
+/// seldom from a main road, and hardly ever from a ramp, down to a side
+/// street, seldom into a lane of a ramp that is `full`, and almost never into
+/// a dead end.
+pub(crate) fn pick_next(
+    net: &Net,
+    rng: &mut fastrand::Rng,
+    lane: LaneId,
+    full: &dyn Fn(LaneId) -> bool,
+) -> Option<ConnId> {
     let g = &net.g;
     let here = g.segments[g.lanes[lane as usize].segment as usize].class;
     let weight = |c: ConnId| {
@@ -296,11 +311,17 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
         // Where a main road bends, the way straight on is often a side
         // street that could not carry its traffic.
         let there = g.segments[g.lanes[conn.to as usize].segment as usize].class;
-        let w = if rank(there) <= rank(here) - 2 {
+        let w = if here == RoadClass::Ramp && rank(there) < 2 {
+            w * 0.002
+        } else if rank(there) <= rank(here) - 2 {
             w * 0.4
+        } else if (here, there) == (RoadClass::Motorway, RoadClass::Ramp) {
+            w * 0.25
         } else {
             w
         };
+        let queued = there == RoadClass::Ramp && full(conn.to);
+        let w = if queued { w * 0.1 } else { w };
         if net.doomed[conn.to as usize] || net.pocket[conn.to as usize] {
             w * 0.01
         } else {
@@ -387,7 +408,7 @@ mod tests {
     fn turns_are_taken_slowly() {
         let net = Net::new(Arc::new(grid_city(1)));
         for (c, conn) in net.g.connections.iter().enumerate() {
-            let fast = net.v_turn[c] > net.limit(Edge::Conn(c as ConnId));
+            let fast = net.v_turn[c] > net.limit(Edge::Conn(c as ConnId), 0.0);
             assert_eq!(fast, conn.turn == Turn::Straight, "{:?}", conn.turn);
         }
     }

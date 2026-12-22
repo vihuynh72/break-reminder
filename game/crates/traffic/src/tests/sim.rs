@@ -149,7 +149,7 @@ fn keeps_under_limit() {
             // Free flow: nothing ahead before the end of the lane, so no red light either.
             let free = v.d.room > to_end.max(80.0);
             if t > 30.0 && free && to_end > 50.0 && v.d.acc.abs() < 0.2 {
-                sum += v.speed / sim.net.limit(v.d.edge);
+                sum += v.speed / sim.net.limit(v.d.edge, v.d.s);
                 n += 1;
             }
         }
