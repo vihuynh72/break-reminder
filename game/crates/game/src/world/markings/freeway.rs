@@ -173,9 +173,10 @@ fn edges(graph: &RoadGraph, id: SegId) -> Option<[Edge<'_>; 2]> {
 }
 
 /// The gore between `edge` and the road beside it at the start (or end) of
-/// its own: points along the edge from there to where the pavements part, on
-/// the higher of the two, each with the point across from it.
-fn gore(graph: &RoadGraph, edge: Edge, start: bool) -> Vec<(DVec3, DVec3)> {
+/// its own: how far along the edge it begins, past any of it in the other
+/// road's lanes, and points along the edge from there to where the pavements
+/// part, on the higher of the two, each with the point across from it.
+fn gore(graph: &RoadGraph, edge: Edge, start: bool) -> (f64, Vec<(DVec3, DVec3)>) {
     let segment = &graph.segments[edge.lane.segment as usize];
     let len = length(&edge.lane.path);
     let from = |d: f64| if start { d } else { len - d };
@@ -189,13 +190,26 @@ fn gore(graph: &RoadGraph, edge: Edge, start: bool) -> Vec<(DVec3, DVec3)> {
             is_freeway(other) && node == if start { other.from } else { other.to }
         })
         .filter_map(|&s| edges(graph, s))
-        .map(|[left, right]| if edge.side < 0.0 { right } else { left })
-        .find(|other| other.past(edge.at(from(0.0))).abs() < TOUCHING);
+        .map(|[left, right]| {
+            if edge.side < 0.0 {
+                [right, left]
+            } else {
+                [left, right]
+            }
+        })
+        .find(|[near, far]| {
+            let p = edge.at(from(0.0));
+            near.past(p) < TOUCHING && far.past(p) < 0.0
+        });
     let mut points = Vec::new();
-    let Some(other) = beside else {
-        return points;
+    let Some([other, _]) = beside else {
+        return (0.0, points);
     };
     let mut d = 0.0;
+    while d < len && other.past(edge.at(from(d))) < -WIDE {
+        d += 1.0;
+    }
+    let begins = d.min(len);
     while d < len {
         let p = edge.at(from(d));
         let apart = other.past(p);
@@ -208,7 +222,7 @@ fn gore(graph: &RoadGraph, edge: Edge, start: bool) -> Vec<(DVec3, DVec3)> {
         points.push((p.with_y(y), q.with_y(y)));
         d += STEP;
     }
-    points
+    (begins, points)
 }
 
 /// The point of `line` nearest `p`.
@@ -236,11 +250,11 @@ pub fn along(geometry: &mut Geometry, graph: &RoadGraph, id: SegId) {
     for edge in edges(graph, id).into_iter().flatten() {
         let len = length(&edge.lane.path);
         let gores = [true, false].map(|start| gore(graph, edge, start));
-        let [from, to] = gores.each_ref().map(|gore| {
+        let [from, to] = gores.each_ref().map(|(begins, gore)| {
             let line: Vec<DVec3> = gore.iter().map(|g| g.0).collect();
             let run = if line.len() > 1 { length(&line) } else { 0.0 };
             band(geometry, &line, 0.0, run, 0.0, WIDE, LIFT, WHITE);
-            run
+            begins + run
         });
         let color = if edge.side < 0.0 { YELLOW } else { WHITE };
         let line = &edge.lane.path;
@@ -256,7 +270,7 @@ pub fn along(geometry: &mut Geometry, graph: &RoadGraph, id: SegId) {
         );
         // Once for the two roads.
         if edge.side < 0.0 {
-            chevrons(geometry, &gores[0]);
+            chevrons(geometry, &gores[0].1);
         }
     }
 }
@@ -516,8 +530,32 @@ mod tests {
         let mut merged = Geometry::new(DVec3::ZERO);
         chevrons(
             &mut merged,
-            &gore(&graph, edges(&graph, 2).unwrap()[0], false),
+            &gore(&graph, edges(&graph, 2).unwrap()[0], false).1,
         );
         assert!(merged.positions.is_empty());
+    }
+
+    #[test]
+    fn no_edge_line_lies_in_another_roads_lane() {
+        for inside in [0.0, 0.9, 1.5, 3.0] {
+            let mut graph = exit();
+            graph.lanes[3].path[0].x -= inside;
+            for p in &mut graph.segments[2].centerline[..1] {
+                p.x -= inside;
+            }
+            let mut g = Geometry::new(DVec3::ZERO);
+            along(&mut g, &graph, 1);
+            along(&mut g, &graph, 2);
+            for p in &g.positions {
+                let p = Vec3::from_array(*p).as_dvec3();
+                for lane in &graph.lanes[2..] {
+                    let within = f64::from(lane.width) / 2.0 - side(&lane.path, p).abs();
+                    assert!(within < 1.5 * WIDE, "{within} m in a lane at {p}, {inside}");
+                }
+            }
+            // The ramp still has its line past there.
+            let left = -200.0 * 0.5 - 510.0;
+            assert!(g.positions.iter().any(|p| p[2] < left && p[0] > 5.0));
+        }
     }
 }
