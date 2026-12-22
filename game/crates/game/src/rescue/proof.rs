@@ -30,6 +30,13 @@ const FIRST: f64 = 25.0;
 const DRIVE: f64 = 30.0;
 const APART: f64 = 300.0;
 const HOP: f64 = 0.3;
+/// Cars driven into the walls and rails of each freeway: at how many places,
+/// how far one may stand from the middle of the lane beside it, m, the ways
+/// into it, degrees, and the speeds, mph.
+const PLACES: usize = 50;
+const BESIDE: f64 = 7.0;
+const INTO: [f64; 3] = [5.0, 15.0, 30.0];
+const SPEEDS: [f64; 2] = [30.0, 65.0];
 
 struct Map {
     graph: Arc<RoadGraph>,
@@ -444,6 +451,170 @@ fn freeways_and_ramps_drive_through_without_a_touch_or_a_hop() {
         spots.len(),
         lines.join("\n")
     );
+}
+
+/// A place on a wall or rail beside a lane of a freeway: a point of it, the
+/// lane's way there, and the way to it from the lane.
+struct Beside {
+    at: DVec3,
+    ahead: DVec3,
+    side: DVec3,
+}
+
+impl Beside {
+    /// Where a car stands that is about to meet it `degrees` off its way, and
+    /// the way it goes.
+    fn before(&self, half: DVec2, degrees: f64) -> (DVec3, DVec3) {
+        const SHORT: f64 = 1.0;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let off = half.x * cos + half.y * sin + SHORT;
+        let pos = self.at - self.side * off - self.ahead * (SHORT * cos / sin);
+        (pos, self.ahead * cos + self.side * sin)
+    }
+}
+
+impl Map {
+    /// The walls and rails within `BESIDE` of the lane at `pos`, one a side.
+    fn beside(&self, pos: DVec3, dir: DVec3) -> Vec<Beside> {
+        let ahead = dir.with_y(0.0).normalize();
+        let right = DVec3::new(-ahead.z, 0.0, ahead.x);
+        let walls = self.world.walls_near(pos.x, pos.z, BESIDE);
+        let to = |side: DVec3| {
+            let off = walls.iter().filter(|w| w.meets(pos.y)).filter_map(|w| {
+                let along = w.b - w.a;
+                let across = flat(side).perp_dot(along);
+                let off = (w.a - flat(pos)).perp_dot(along) / across;
+                let t = (w.a - flat(pos)).perp_dot(flat(side)) / across;
+                let level = flat(ahead).dot(along.normalize_or_zero()).abs() > 0.9;
+                (level && (0.0..1.0).contains(&t) && (0.0..BESIDE).contains(&off)).then_some(off)
+            });
+            let off = off.min_by(f64::total_cmp)?;
+            let at = pos + side * off;
+            Some(Beside { at, ahead, side })
+        };
+        [right, -right].into_iter().filter_map(to).collect()
+    }
+
+    /// Whether a car that meets `wall` at `speed` and `degrees` with no key
+    /// pressed keeps half its speed, and whether it can then drive on, backed
+    /// off the wall by its driver twice at most.
+    fn graze(&self, wall: &Beside, degrees: f64, speed: f64) -> (bool, bool) {
+        let spec = coupe90();
+        let (pos, way) = wall.before(spec.half_extents, degrees);
+        let mut player = Player::new(self.world.settle(pos), crate::route::yaw_of(way));
+        (player.arrived, player.assists.auto_shift) = (true, true);
+        let step = |player: &mut Player, controls| {
+            player.step(DT, controls, &self.world, &self.lanes, &self.graph);
+        };
+        step(&mut player, Controls::default());
+        let cg = player.now.pos + DVec3::Y * spec.cg_height;
+        player.car.apply_impulse(way * speed * spec.mass, cg);
+        let mut least = speed;
+        for _ in 0..120 {
+            step(&mut player, Controls::default());
+            least = least.min(player.now.speed);
+        }
+        let brake = Controls {
+            brake: 1.0,
+            ..default()
+        };
+        let back = Controls {
+            throttle: 0.5,
+            gear: Some(-1),
+            ..default()
+        };
+        let mut drives = false;
+        for _ in 0..3 {
+            for _ in 0..360 {
+                step(&mut player, brake);
+            }
+            drives = self.stuck(&mut player, 10.0).is_none();
+            if drives || player.stray {
+                break;
+            }
+            for _ in 0..180 {
+                step(&mut player, back);
+            }
+        }
+        (least > speed / 2.0, drives)
+    }
+}
+
+#[test]
+#[ignore]
+fn a_car_that_meets_a_freeways_wall_slides_along_it_and_drives_on() {
+    let map = map();
+    let spec = coupe90();
+    // Every wall 10 m apart along the lanes that a car has room to meet.
+    let beside = each(map.graph.lanes.len(), |id| {
+        let lane = &map.graph.lanes[id];
+        let segment = &map.graph.segments[lane.segment as usize];
+        let name = match &segment.name[..] {
+            n if n.contains("Guadalupe") || n.contains("87") => "87",
+            n if n.contains("Junipero Serra") || n.contains("280") => "280",
+            // Further north it is another freeway.
+            "Sinclair Freeway" if segment.centerline[0].z > -560.0 => "280",
+            n if n.contains("Bayshore") || n.contains("101") => "101",
+            n if n.contains("Nimitz") || n.contains("880") => "880",
+            _ => return None,
+        };
+        if lane.kind != LaneKind::Drive || segment.class != RoadClass::Motorway {
+            return None;
+        }
+        let along = (0..(lane.length / 10.0) as usize).map(|k| k as f64 * 10.0);
+        let places = along.flat_map(|s| {
+            let (pos, dir) = crate::route::at(&lane.path, s);
+            map.beside(pos, dir)
+        });
+        let room = |wall: &Beside| {
+            INTO.iter().all(|&degrees| {
+                let (pos, way) = wall.before(spec.half_extents, degrees);
+                let (pos, yaw) = (map.world.settle(pos), crate::route::yaw_of(way));
+                spot::fits(&map.world, &spec, Spot { pos, yaw }, true)
+            })
+        };
+        Some((name, places.filter(room).collect::<Vec<_>>()))
+    });
+    let mut runs = Vec::new();
+    for name in ["87", "280", "101", "880"] {
+        let here = beside.iter().filter(|b| b.0 == name).flat_map(|b| &b.1);
+        let here: Vec<&Beside> = here.collect();
+        println!("{} places along {name}", here.len());
+        let some = here.iter().step_by((here.len() / PLACES).max(1));
+        for wall in some.take(PLACES) {
+            let ways = INTO.iter().flat_map(|&d| SPEEDS.map(|mph| (d, mph)));
+            runs.extend(ways.map(|(degrees, mph)| (name, *wall, degrees, mph)));
+        }
+    }
+    let ends = each(runs.len(), |i| {
+        let (_, wall, degrees, mph) = runs[i];
+        Some(map.graze(wall, degrees, mph * 0.44704))
+    });
+    let mut bad = Vec::new();
+    println!("road, degrees, mph: cars, lost half their speed, cannot drive on");
+    for name in ["87", "280", "101", "880"] {
+        for (degrees, mph) in INTO.iter().flat_map(|&d| SPEEDS.map(|mph| (d, mph))) {
+            let same = |r: &(&str, &Beside, f64, f64)| (r.0, r.2, r.3) == (name, degrees, mph);
+            let (mut cars, mut slow, mut stuck) = (0, 0, 0);
+            for (run, end) in runs.iter().zip(&ends).filter(|(r, _)| same(r)) {
+                cars += 1;
+                slow += usize::from(!end.0);
+                stuck += usize::from(!end.1);
+                if *end != (true, true) {
+                    let at = run.1.at;
+                    bad.push(format!(
+                        "{name} at {at:.1}, {degrees} degrees, {mph} mph: {end:?}"
+                    ));
+                }
+            }
+            println!("{name}, {degrees}, {mph}: {cars}, {slow}, {stuck}");
+        }
+    }
+    // A hard hit at 30 degrees may cost that much; more would be a wall that
+    // catches cars.
+    let few = bad.len() * 50 < runs.len();
+    assert!(few, "{} bad\n{}", bad.len(), bad.join("\n"));
+    println!("{} bad\n{}", bad.len(), bad.join("\n"));
 }
 
 /// How far along the piece from `a` to `b` is nearest `p`, 0 to 1.
