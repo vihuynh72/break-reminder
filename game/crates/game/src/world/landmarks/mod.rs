@@ -104,6 +104,7 @@ mod campus_village_b;
 mod campus_village_c;
 mod cathedral_basilica;
 mod central_classroom;
+mod childrens_museum;
 mod city_hall;
 mod clark_hall;
 mod dining_commons;
@@ -216,6 +217,7 @@ const LANDMARKS: &[Landmark] = &[
     dining_commons::DINING_COMMONS,
     washburn_hall::WASHBURN_HALL,
     central_classroom::CENTRAL_CLASSROOM,
+    childrens_museum::CHILDRENS_MUSEUM,
     wellness_center::WELLNESS_CENTER,
     dwight_bentel::DWIGHT_BENTEL,
     administration::ADMINISTRATION,
