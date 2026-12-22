@@ -10,6 +10,7 @@ mod clusters;
 mod connections;
 mod controls;
 mod geom;
+mod heights;
 mod intersections;
 mod joints;
 mod lanes;
@@ -390,6 +391,25 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         }
         geom::limit_grade_change(center, h, grade_change(segment.class));
     }
+    let laid: HashMap<usize, SegId> = (merged.keep.iter())
+        .enumerate()
+        .map(|(s, &e)| (e, s as SegId))
+        .collect();
+    let mut through = vec![None; graph.nodes.len()];
+    for (key, main) in &joints.main {
+        if let (Some(&n), [Some(&a), Some(&b)]) = (ctx.node_of.get(key), main.map(|e| laid.get(&e)))
+        {
+            through[n as usize] = Some([a, b]);
+        }
+    }
+    let plan = heights::Plan {
+        dem,
+        lines: &lines,
+        trims: &trims,
+        centers: &centers,
+        through: &through,
+    };
+    heights::grade(&mut graph, &plan, &mut heights);
     let starts: Vec<f64> = trims.iter().map(|t| t[0]).collect();
     let stats = bridges::grade(&mut graph, dem, &centers, &mut heights, &starts, &lengths);
 
