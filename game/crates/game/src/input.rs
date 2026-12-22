@@ -6,17 +6,18 @@ use pitstop_vehicle::Controls;
 
 /// Every key and what it does, as the key card and the menu show them; the
 /// card shows the first `CARD`. Keep it in step with the keys.
-pub const KEYS: [(&str, &str); 17] = [
+pub const KEYS: [(&str, &str); 18] = [
     ("W", "Accelerate"),
     ("S", "Brake"),
     ("A  D", "Steer"),
     ("Space", "Handbrake"),
     ("V", "Cockpit or chase view"),
     ("Mouse", "Look around"),
+    ("Hold R", "Back on the road"),
     ("Esc", "Menu, park and all keys"),
     ("Arrows", "Drive, as W A S D"),
-    ("E  Q", "Shift up, down (manual gearbox)"),
-    ("1 to 6  R", "Pick a gear, reverse"),
+    ("E  Q", "Shift up, down to reverse (manual)"),
+    ("1 to 6", "Pick a gear (manual gearbox)"),
     ("Shift", "Clutch (manual clutch)"),
     ("J  K  L", "Look left, back, right"),
     ("Z  C  X", "Signal left, right, hazards"),
@@ -25,7 +26,7 @@ pub const KEYS: [(&str, &str); 17] = [
     ("P", "Let the car drive itself"),
     ("Cmd Q", "End the drive at once"),
 ];
-pub const CARD: usize = 7;
+pub const CARD: usize = 8;
 
 /// Switches the driver flips. They have no lamps or sounds yet.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -41,8 +42,7 @@ pub struct Switches {
 /// Switches between the automatic and the manual gearbox.
 pub const GEARBOX: KeyCode = KeyCode::KeyG;
 
-const GEARS: [(KeyCode, i8); 7] = [
-    (KeyCode::KeyR, -1),
+const GEARS: [(KeyCode, i8); 6] = [
     (KeyCode::Digit1, 1),
     (KeyCode::Digit2, 2),
     (KeyCode::Digit3, 3),
@@ -176,7 +176,6 @@ mod tests {
             KeyCode::ArrowRight,
             KeyCode::ShiftLeft,
             KeyCode::KeyE,
-            KeyCode::KeyR,
         ] {
             keys.press(key);
         }
@@ -186,11 +185,37 @@ mod tests {
             (0.0, 1.0, -1.0, 1.0)
         );
         assert!(c.shift_up && !c.handbrake);
-        assert_eq!(c.gear, Some(-1));
+        assert_eq!(c.gear, None);
 
         // Steering both ways cancels out.
         keys.press(KeyCode::KeyA);
         assert_eq!(controls(&keys).steer, 0.0);
+    }
+
+    #[test]
+    fn in_the_manual_q_past_neutral_is_reverse() {
+        use pitstop_core::ground::FlatGround;
+        use pitstop_vehicle::{cars, Assists, Car};
+        for entry in cars::catalogue() {
+            let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+            let mut step = |c: Controls, seconds: f64| {
+                for _ in 0..(seconds * 60.0) as usize {
+                    car.step(1.0 / 60.0, &c, &Assists::default(), &FlatGround(0.0));
+                }
+                car.telemetry()
+            };
+            let mut keys = ButtonInput::<KeyCode>::default();
+            let mut tap = |key: KeyCode| {
+                keys.press(key);
+                step(controls(&keys), 0.1);
+                keys.release(key);
+                step(controls(&keys), 0.6).gear
+            };
+            let gears = [KeyCode::KeyE, KeyCode::KeyQ, KeyCode::KeyQ, KeyCode::KeyQ].map(&mut tap);
+            assert_eq!(gears, [1, 0, -1, -1], "{}", entry.id);
+            keys.press(KeyCode::KeyW);
+            assert!(step(controls(&keys), 2.0).pos.z > 1.0, "{}", entry.id);
+        }
     }
 
     #[test]
