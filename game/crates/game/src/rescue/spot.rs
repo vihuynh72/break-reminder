@@ -35,6 +35,8 @@ const SLOPE: f64 = 1_000.0;
 const STEEP: f64 = 0.1;
 /// Heights further apart than this are different levels, m.
 const LEVEL: f64 = 3.0;
+/// A freeway lane this close to a point is what was asked for there, m.
+const ON: f64 = 20.0;
 /// Around the place last put down at, `AGAIN` holds, m.
 const SAME: f64 = 40.0;
 
@@ -79,6 +81,27 @@ pub struct Place {
 
 pub fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
+}
+
+/// Whether the drive lane nearest `at`, within `ON` meters, is a freeway's:
+/// of those on the level of `height` where one is given.
+pub fn on_freeway(graph: &RoadGraph, at: DVec2, height: Option<f64>) -> bool {
+    let near = graph.lanes.iter().filter(|l| l.kind == LaneKind::Drive);
+    let near = near.filter_map(|l| {
+        let level = |p: &DVec3| height.is_none_or(|y| (p.y - y).abs() < LEVEL);
+        let pieces = l.path.windows(2).filter(|w| level(&w[0]));
+        let d = pieces.map(|w| to_piece(at, flat(w[0]), flat(w[1])));
+        let d = d.fold(f64::INFINITY, f64::min);
+        (d < ON).then_some((d, graph.segments[l.segment as usize].class))
+    });
+    near.min_by(|a, b| a.0.total_cmp(&b.0))
+        .is_some_and(|(_, class)| class == RoadClass::Motorway)
+}
+
+fn to_piece(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let d = b - a;
+    let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+    p.distance(a + d * t)
 }
 
 /// The places on drive lanes that suit `want`, best first. `dead_ends` marks
@@ -345,7 +368,8 @@ pub fn stand(world: &WorldGround, spec: &CarSpec, spot: Spot, paved: bool) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitstop_map::fixtures::grid_city;
+    use crate::rescue::tests::city;
+    use pitstop_map::{fixtures::grid_city, tile::Building};
 
     #[test]
     fn a_line_crosses_a_box_only_where_it_enters_it() {
@@ -393,6 +417,8 @@ mod tests {
             ));
             assert!(flat(place.spot.pos).distance(at) < 90.0);
         }
+        assert!(on_freeway(&graph, freeway, None) && !on_freeway(&graph, ramp, None));
+        assert!(!on_freeway(&graph, freeway, Some(10.0)));
         let place = first(freeway, true);
         assert_eq!(class(&place), RoadClass::Motorway);
         assert!(flat(place.spot.pos).distance(freeway) < 10.0);
@@ -405,5 +431,41 @@ mod tests {
         };
         let other = places(&graph, &dead_ends, &want)[0];
         assert!(flat(other.spot.pos).distance(flat(place.spot.pos)) >= SAME);
+    }
+
+    #[test]
+    fn a_car_square_across_a_gap_shorter_than_it_does_not_fit() {
+        // Two buildings 3.6 m apart, either side of the eastbound lane of
+        // the street at z = -180.
+        let lane = -178.35;
+        let block = |z: f64| Building {
+            footprint: [
+                (-140.0, z),
+                (-100.0, z),
+                (-100.0, z + 8.0),
+                (-140.0, z + 8.0),
+            ]
+            .map(|(x, z)| DVec2::new(x, z))
+            .to_vec(),
+            base_y: 0.0,
+            height: 5.0,
+            kind: Default::default(),
+            name: None,
+        };
+        let walls = vec![block(lane + 1.8), block(lane - 9.8)];
+        let city = city(&[(-1, -1)], walls);
+        let spec = pitstop_vehicle::coupe90();
+        let fits = |yaw: f64, y: f64| {
+            let pos = city.world.settle(DVec3::new(-120.0, y, lane));
+            let spot = Spot { pos, yaw };
+            super::fits(&city.world, &spec, spot, true)
+        };
+        // Along the gap it does, and across it with its middle clear of
+        // both walls, or aslant, it does not.
+        let east = -std::f64::consts::FRAC_PI_2;
+        assert!(spec.half_extents.y * 2.0 > 3.6);
+        assert!(fits(east, 0.0));
+        assert!(!fits(0.0, 0.0) && !fits(std::f64::consts::PI, 0.0));
+        assert!(!fits(east + 0.8, 0.0));
     }
 }

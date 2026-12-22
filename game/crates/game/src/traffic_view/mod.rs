@@ -12,6 +12,7 @@ use crate::clock::WorldClock;
 use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
+use crate::rescue::Rescue;
 use crate::sound::{CueKind, SoundCue};
 use crate::world::{parked::CarKit, Roads};
 use bevy::{
@@ -385,13 +386,20 @@ fn step(
     mut cars: Query<&mut Car>,
     mut cues: MessageWriter<SoundCue>,
     (mut auto, roads): (ResMut<Autodrive>, Res<Roads>),
+    rescue: Res<Rescue>,
 ) {
     // Traffic fills in around the car once the ground there has loaded.
     if !WORLD_LOADED.load(Relaxed) {
         return;
     }
     let (dt, t) = (time.delta_secs_f64(), clock.0);
-    for (id, impulse) in contact(&mut player, traffic.sim.vehicles()) {
+    // A car being put down somewhere else touches nothing on the way.
+    let hits = if rescue.busy() {
+        Vec::new()
+    } else {
+        contact(&mut player, traffic.sim.vehicles())
+    };
+    for (id, impulse) in hits {
         traffic.sim.bump(id, impulse);
         let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
         if let Some(mut car) = car.filter(|c| t - c.struck > 0.5) {
