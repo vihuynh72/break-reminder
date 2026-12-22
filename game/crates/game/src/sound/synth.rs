@@ -76,8 +76,10 @@ pub struct Frame {
     /// Where the engine bay and the tailpipes are, from -1 at the left ear
     /// to 1 at the right.
     pub pan: [f32; 2],
-    /// The other cars heard going by.
+    /// The other cars heard going by, and the rush of all the rest of the
+    /// traffic at each ear.
     pub traffic: [Passer; VOICES],
+    pub bed: [f32; 2],
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
     /// Seconds since the turn signals or hazards came on, by the lamps' own
@@ -173,6 +175,9 @@ pub struct Synth {
     horns: Horns,
     knocks: [Knock; KNOCKS],
     washes: [Wash; VOICES],
+    /// The traffic beyond those: its level at each ear.
+    bed: [f32; 2],
+    crowd: [Svf; 2],
     noise: Noise,
     bay: Svf,
     /// From the seat, other cars come in through the side windows.
@@ -211,6 +216,8 @@ impl Synth {
             horns: Horns::new(),
             knocks: Default::default(),
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
+            bed: [0.0; 2],
+            crowd: [Svf::new(420.0, 0.5); 2],
             noise: Noise::new(83),
             bay: Svf::new(1700.0, 0.7),
             window: [Svf::new(2500.0, 0.6); 2],
@@ -412,13 +419,14 @@ impl Synth {
         let back = self.echo.next(0.5 * (chase[0] + chase[1]));
         let mut window = [0.0; 2];
         for ear in 0..2 {
-            window[ear] += 1.3 * back[ear];
-            chase[ear] += 1.6 * back[ear];
+            let bed = self.crowd[ear].low(self.noise.next()) * self.bed[ear];
+            window[ear] += 0.6 * bed + 1.3 * back[ear];
+            chase[ear] += 0.6 * bed + 1.6 * back[ear];
         }
         for (wash, car) in self.washes.iter_mut().zip(&f.traffic) {
             let heard = wash.next(car);
-            add(&mut window, heard * (0.35 + 0.45 * wash.pan.abs()), wash.at);
-            add(&mut chase, heard, wash.at);
+            add(&mut window, heard * (0.2 + 0.35 * wash.pan.abs()), wash.at);
+            add(&mut chase, 0.75 * heard, wash.at);
         }
         let mut mix = [0.0; 2];
         for ear in 0..2 {
@@ -447,6 +455,13 @@ impl Synth {
                 pole(0.05 / BLOCK as f32),
             );
             self.at[i] = place(self.pan[i]);
+        }
+        for ear in 0..2 {
+            ease(
+                &mut self.bed[ear],
+                self.frame.bed[ear],
+                pole(0.3 / BLOCK as f32),
+            );
         }
     }
 }
@@ -598,7 +613,9 @@ mod tests {
             speed: 0.0,
             closing: 0.0,
             distance: 0.0,
+            bulk: 0.0,
         }; VOICES],
+        bed: [0.0; 2],
         gain: 1.0,
         flasher: None,
     };
