@@ -10,7 +10,7 @@ use crate::vehicle::{Driver, Edge, Kind, Vehicle};
 use crate::PlayerObs;
 use glam::DVec3;
 use pitstop_core::ipc::TrafficLevel;
-use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
+use pitstop_map::graph::{ConnId, LaneId, LaneKind, RoadClass};
 
 /// Traffic through the day, hour by hour, as a share of the usual daytime level.
 const RHYTHM: [f64; 24] = [
@@ -302,12 +302,13 @@ impl TrafficSim {
         let me = if truck { me.in_truck() } else { me };
         let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
         // The room to what is ahead and its speed: on a freeway nothing
-        // stops at a lane's end.
-        let mut ahead = if freeway {
-            (f64::INFINITY, wanted)
-        } else {
-            (lane_len - s, 0.0)
-        };
+        // stops at a lane's end, but cars may stand past it.
+        let mut ahead = (lane_len - s, 0.0);
+        if freeway {
+            ahead = (f64::INFINITY, wanted);
+            let stopping = S0 + wanted * wanted / (2.0 * B_COMF);
+            self.past(lane, lane_len - s, stopping, &mut ahead);
+        }
         let near = |v: &&Vehicle| v.d.edge == Edge::Lane(lane) || v.d.from_lane == Some(lane);
         for v in self.vehicles.iter().filter(near).filter(|v| v.d.s > s) {
             let room = v.d.s - f64::from(v.length) - s;
@@ -320,15 +321,68 @@ impl TrafficSim {
             return;
         }
         let speed = wanted.min((lead * lead + 2.0 * B_COMF * (room - S0)).sqrt());
-        // A car behind needs time to see this one and slow to its speed.
+        // A car behind, here or on its way here, needs time to see this one
+        // and slow to its speed.
         let cut_off = |v: &Vehicle| {
             let slowing = (v.speed.powi(2) - speed * speed).max(0.0) / 6.0;
-            v.d.s <= s && s - length - v.d.s < S0 + 2.0 + v.speed + slowing
+            let to_come = if near(&v) {
+                (v.d.s <= s).then_some(-v.d.s)
+            } else {
+                self.until(v, lane)
+            };
+            to_come.is_some_and(|d| s - length + d < S0 + 2.0 + v.speed + slowing)
         };
-        if self.vehicles.iter().filter(near).any(cut_off) {
+        if self.vehicles.iter().any(cut_off) {
             return;
         }
         self.add(lane, s, speed, kind, me);
         self.spawn.pools[pool].cars += 1;
+    }
+
+    /// Finds the nearest car within `far` meters on the lanes after `lane`,
+    /// which ends `to_go` meters ahead, or a lane that ends with no way on: the
+    /// room before it and its speed.
+    fn past(&self, lane: LaneId, to_go: f64, far: f64, best: &mut (f64, f64)) {
+        if to_go > far.min(best.0) {
+            return;
+        }
+        let open = |c: &&ConnId| !self.net.freeway.barred[**c as usize];
+        let mut ways = self.net.g.lanes[lane as usize]
+            .outgoing
+            .iter()
+            .filter(open)
+            .peekable();
+        if ways.peek().is_none() {
+            *best = (to_go, 0.0);
+        }
+        for &c in ways {
+            let (next, len) = (self.net.to(c), self.net.len(Edge::Conn(c)));
+            for v in &self.vehicles {
+                let front = match v.d.edge {
+                    Edge::Conn(on) if on == c => v.d.s,
+                    Edge::Lane(on) if on == next || v.d.from_lane == Some(next) => len + v.d.s,
+                    _ => continue,
+                };
+                let room = to_go + front - f64::from(v.length);
+                if room < best.0 {
+                    *best = (room, v.speed);
+                }
+            }
+            let to_go = to_go + len + self.net.len(Edge::Lane(next));
+            self.past(next, to_go, far, best);
+        }
+    }
+
+    /// How far car `v` still has to go to the start of `lane`, if its route
+    /// leads there.
+    fn until(&self, v: &Vehicle, lane: LaneId) -> Option<f64> {
+        let mut dist = self.net.len(v.d.edge) - v.d.s;
+        for e in self.net.upcoming(&v.d) {
+            if e == Edge::Lane(lane) {
+                return Some(dist);
+            }
+            dist += self.net.len(e);
+        }
+        None
     }
 }

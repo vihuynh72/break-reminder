@@ -5,10 +5,12 @@
 
 use super::real::downtown;
 use super::*;
+use crate::freeway::is_freeway;
 use crate::idm::DECEL_MAX;
 use crate::net::{flat, flat_dist, yaw_of};
 use crate::vehicle::{Cause, Edge};
-use std::collections::{BTreeMap, HashMap};
+use crate::Event;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// The afternoon hour the game runs at.
@@ -186,16 +188,68 @@ fn a_ramp_merges_without_stopping_anyone() {
     assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
 }
 
+/// The right two lanes of a freeway close in on one another and become one,
+/// some with a slow car ahead: the cars take turns, and none touches another.
+#[test]
+fn two_lanes_become_one() {
+    let mut g = nodes(3);
+    let lanes = |x0: f64, x1: f64, n: u32| {
+        let lane = |k| east(x0, 3.6 * f64::from(k), x1, 3.6 * f64::from(k));
+        (0..n).map(lane).collect::<Vec<_>>()
+    };
+    let two = road(&mut g, RoadClass::Motorway, (0, 1), &lanes(0.0, 398.0, 2));
+    let one = road(
+        &mut g,
+        RoadClass::Motorway,
+        (1, 2),
+        &lanes(440.0, 1200.0, 1),
+    );
+    join(&mut g, 1, &two, &one);
+    let mut rng = fastrand::Rng::with_seed(7);
+    for round in 0..100 {
+        let mut sim = manual(g.clone());
+        let mut slow = calm();
+        slow.speed = 0.2 + 0.8 * rng.f64();
+        place(&mut sim, one[0], 20.0, 5.0, slow, None);
+        for (l, &lane) in two.iter().enumerate() {
+            let mut s = 350.0;
+            for _ in 0..6 {
+                s -= 40.0 * rng.f64();
+                let me = Personality::draw(&mut rng);
+                place(&mut sim, lane, s, 20.0, me, Some(l as ConnId));
+                s -= 25.0;
+            }
+        }
+        run(&mut sim, 0.0, 60.0, &player_far(), |sim, t| {
+            let touching = overlapping(sim.vehicles());
+            assert_eq!(touching, None, "at {t:.1} s, round {round}");
+        });
+    }
+}
+
 /// Six kilometers of freeway east, four lanes wide, in pieces as on the map.
 fn four_lanes() -> Arc<RoadGraph> {
-    let mut g = nodes(21);
+    in_pieces(20, 300.0, true)
+}
+
+/// A freeway east, four lanes wide, in `count` pieces `long` meters each,
+/// joined lane to lane or, if `across`, every lane to every lane.
+fn in_pieces(count: u32, long: f64, across: bool) -> Arc<RoadGraph> {
+    let mut g = nodes(count + 1);
     let mut before: Vec<LaneId> = Vec::new();
-    for n in 0..20 {
-        let x = 300.0 * f64::from(n);
-        let lane = |k| east(x + 2.0, 3.6 * f64::from(k), x + 298.0, 3.6 * f64::from(k));
+    for n in 0..count {
+        let x = long * f64::from(n);
+        let z = |k| 3.6 * f64::from(k);
+        let lane = |k| east(x + 2.0, z(k), x + long - 2.0, z(k));
         let lanes: Vec<_> = (0..4).map(lane).collect();
         let on = road(&mut g, RoadClass::Motorway, (n, n + 1), &lanes);
-        join(&mut g, n, &before, &on);
+        if across {
+            join(&mut g, n, &before, &on);
+        } else {
+            for (&a, &b) in before.iter().zip(&on) {
+                join(&mut g, n, &[a], &[b]);
+            }
+        }
         before = on;
     }
     Arc::new(g)
@@ -239,6 +293,78 @@ fn freeway_traffic_comes_and_goes_out_of_sight() {
     let share = trucks().count() as f64 / seen.len() as f64;
     assert!((0.03..0.15).contains(&share), "{share:.2} of them trucks");
     assert!(trucks().all(|v| v.pos.z > 1.5 * 3.6 && v.speed < 27.5));
+}
+
+/// `secs` seconds of traffic around a player high above `at`, all of it out of
+/// sight: the cars on a freeway that brake as hard as they can, and those that
+/// touch another, each pair once.
+fn faults(g: &Arc<RoadGraph>, seed: u64, at: DVec3, secs: u32) -> Vec<String> {
+    let cfg = TrafficConfig {
+        seed,
+        ..config(TrafficLevel::Real)
+    };
+    let mut sim = TrafficSim::new(g.clone(), cfg);
+    let player = PlayerObs {
+        pos: at + DVec3::Y * 500.0,
+        ..player_at(0.0, 0.0)
+    };
+    let (mut found, mut met) = (Vec::new(), HashSet::new());
+    let on = |sim: &TrafficSim, id: u32| {
+        let v = car(sim, id);
+        let (x, z) = (v.pos.x, v.pos.z);
+        let (e, why, v, old) = (v.d.edge, v.d.cause, v.speed, v.d.odo);
+        format!("{id} on {e:?} at ({x:.0}, {z:.0}) for {why:?} at {v:.0} m/s, {old:.0} m old")
+    };
+    let mut note = |sim: &TrafficSim, id: u32, t: f64, what: String| {
+        let lane = match car(sim, id).d.edge {
+            Edge::Lane(l) => l,
+            Edge::Conn(c) => sim.net.to(c),
+        };
+        if is_freeway(class(g, lane)) {
+            let who = on(sim, id);
+            found.push(format!("{who} {what}, seed {seed} after {t:.1} s"));
+        }
+    };
+    for k in 0..secs * 60 {
+        let t = f64::from(k) * DT;
+        let events = sim.step(DT, t, HOUR, &player).to_vec();
+        for e in events {
+            if let Event::HardBrake(id) = e {
+                note(&sim, id, t, "brakes hard".into());
+            }
+        }
+        if k % 6 != 0 {
+            continue;
+        }
+        for (a, b) in touching(sim.vehicles()) {
+            if met.insert((a.min(b), a.max(b))) {
+                note(&sim, a, t, format!("touches {}", on(&sim, b)));
+            }
+        }
+    }
+    found
+}
+
+/// Nobody on `g` does either.
+fn flows(g: &Arc<RoadGraph>) {
+    for seed in 0..10 {
+        let found = faults(g, seed, DVec3::X * 600.0, 60);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+/// Cars that appear on a freeway in short pieces leave room for those on the
+/// pieces before and after theirs.
+#[test]
+fn cars_appear_clear_of_those_over_the_next_joint() {
+    flows(&in_pieces(20, 60.0, false));
+}
+
+/// Where every lane is joined to every lane, a car that came down another
+/// lane is not in the way.
+#[test]
+fn cars_in_other_lanes_block_nobody_at_a_joint() {
+    flows(&in_pieces(20, 60.0, true));
 }
 
 /// Where a player stands on `lane` a share `at` of the way along it, facing

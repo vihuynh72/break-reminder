@@ -405,6 +405,11 @@ impl TrafficSim {
         let (mut edge, mut dist) = (v.d.edge, self.net.len(v.d.edge) - v.d.s);
         let (mut cap, mut merge, mut k) = (f64::INFINITY, f64::INFINITY, 0);
         let v0 = self.desired(v);
+        if let Edge::Conn(c) = edge {
+            if self.net.open(c) {
+                merge = self.merge(i, c, -v.d.s, v0);
+            }
+        }
         // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
         let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
         while dist < gap && dist < far {
@@ -465,7 +470,10 @@ impl TrafficSim {
             let len = self.net.len(Edge::Conn(sib));
             let after = Edge::Lane(self.net.to(sib));
             let on = self.range(Edge::Conn(sib)).last().map(|e| (e.s, e));
-            let beyond = self.range(after).last().map(|e| (len + e.s, e));
+            // A car that came another way is not on this one.
+            let took = |e: &&Entry| self.car(e).d.trail.contains(&Some(Edge::Conn(sib)));
+            let last = self.range(after).iter().rev().find(took);
+            let beyond = last.map(|e| (len + e.s, e));
             for (front, e) in on.into_iter().chain(beyond) {
                 let car = self.car(e);
                 let rear = front - f64::from(car.length);
