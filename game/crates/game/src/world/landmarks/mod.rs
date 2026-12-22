@@ -142,6 +142,7 @@ mod scottish_rite;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
+mod south_hall;
 mod south_sheds;
 mod spartan_complex;
 mod spartan_memorial;
@@ -217,6 +218,7 @@ const LANDMARKS: &[Landmark] = &[
     sweeney_hall::SWEENEY_HALL,
     west_garage::WEST_GARAGE,
     south_garage::SOUTH_GARAGE,
+    south_hall::SOUTH_HALL,
     business_tower::BUSINESS_TOWER,
     student_union::STUDENT_UNION,
     campus_village_2::CAMPUS_VILLAGE_2,
