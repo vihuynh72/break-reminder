@@ -157,7 +157,7 @@ impl Front {
     }
 
     /// Upright strokes about `spacing` m apart from `u0` to `u1`: the
-    /// brackets under a cornice, the openings of an arcade in the brick.
+    /// brackets under a cornice, the bars of a railing.
     pub(super) fn beat(
         &self,
         s: &mut Shapes,
