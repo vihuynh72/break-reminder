@@ -14,7 +14,7 @@ use crate::car::{Lanes, Player, PlayerState};
 use crate::coach::start::PLACES;
 use crate::ground::WorldGround;
 use crate::input::Switches;
-use crate::ipc::READY;
+use crate::ipc::{READY, WORLD_LOADED};
 use crate::session::{Phase, Session, Spot};
 use crate::traffic_view::Traffic;
 use crate::world::{streaming::Streaming, Roads};
@@ -55,9 +55,11 @@ const REST: f64 = 2.0;
 const NOTE: f64 = 0.5;
 const DRIVING: f64 = 3.0;
 const ALONG: f64 = 0.9;
-/// What a car put back on the road is told, this long, s.
+/// What a car put back on the road is told, this long, s, and how long the
+/// driver of one left on a freeway is told at the start that it has moved.
 const BACK_ON: &str = "Back on the road";
 const TOLD: f64 = 2.5;
+const TOLD_FIRST: f64 = 5.0;
 /// A point this far from any road the car can go to has none near it, m.
 const NEAR: f64 = 250.0;
 /// A car this far from where it was put down got away from there, m.
@@ -88,8 +90,9 @@ pub struct Rescue {
     put: Option<DVec2>,
     /// Where it last drove well, or stood when it began or was put down.
     good: Option<Spot>,
-    /// What to say of the last move.
+    /// What to say of the last move, and for how long once it is over, s.
     title: String,
+    told: f64,
     /// Seconds since `good` was noted, and since the last move.
     noted: f64,
     rested: f64,
@@ -210,7 +213,7 @@ impl Rescue {
     /// What to say of the move, if anything, from when the picture is black.
     pub fn says(&self) -> Option<&str> {
         let told = match self.stage {
-            Stage::Idle => self.rested < TOLD && self.title == BACK_ON,
+            Stage::Idle => self.rested < self.told,
             Stage::Out => false,
             _ => true,
         };
@@ -220,6 +223,36 @@ impl Rescue {
     /// How many times the car was put down, for what follows it.
     pub fn moves(&self) -> u32 {
         self.moves
+    }
+
+    /// Sets the car down where the drive begins, and has something to say if
+    /// that is on a street and it was left on a freeway or a ramp.
+    fn set_out(
+        &mut self,
+        player: &mut Player,
+        world: &WorldGround,
+        lanes: &LaneIndex,
+        graph: &RoadGraph,
+    ) {
+        let freeway = |p: DVec3| {
+            let class = spot::class_at(graph, flat(p), Some(p.y));
+            matches!(class, Some(RoadClass::Motorway | RoadClass::Ramp))
+        };
+        let left_on = freeway(player.now.pos);
+        player.arrive(world, lanes, graph);
+        self.moves += 1;
+        let at = player.now.pos;
+        if left_on && !freeway(at) {
+            self.title = "Moved off the freeway".into();
+            if let Some((lane, _)) = lanes.nearest(at, player.yaw()) {
+                let segment = graph.lanes[lane as usize].segment;
+                let street = &graph.segments[segment as usize].name;
+                if !street.is_empty() {
+                    self.title += &format!(" to {street}");
+                }
+            }
+            (self.told, self.rested) = (TOLD_FIRST, 0.0);
+        }
     }
 
     /// Moves on by `dt` seconds.
@@ -272,9 +305,11 @@ impl Rescue {
         let (pos, yaw) = (a.player.now.pos, a.player.yaw());
         let home = Spot { pos, yaw };
         self.title.clear();
+        self.told = 0.0;
         let want = match ask {
             Ask::Road => {
                 self.title += BACK_ON;
+                self.told = TOLD;
                 // Not where it is: a car thrown over a median lies beside
                 // the road that goes the other way.
                 let Spot { pos, yaw } = self.good.unwrap_or(home);
@@ -401,7 +436,20 @@ impl Plugin for RescuePlugin {
         app.insert_resource(rescue)
             .init_resource::<prompt::Hold>()
             .add_systems(Startup, prompt::spawn)
-            .add_systems(Update, (prompt::press, carry).chain());
+            .add_systems(Update, (prompt::press, carry).chain())
+            .add_systems(Update, set_out.run_if(|| WORLD_LOADED.load(Relaxed)));
+    }
+}
+
+/// Sets the car down where the drive begins as soon as the ground there has
+/// loaded: some frames before `ready`, so nobody sees it move.
+fn set_out(
+    (world, lanes, roads): (Res<WorldGround>, Res<Lanes>, Res<Roads>),
+    mut rescue: ResMut<Rescue>,
+    mut player: ResMut<Player>,
+) {
+    if !player.arrived {
+        rescue.set_out(&mut player, &world, &lanes.0, &roads.0);
     }
 }
 
@@ -637,6 +685,40 @@ pub(crate) mod tests {
         rescue.back_on_road();
         run(&mut rescue, &mut player, &city, true);
         assert_eq!(rescue.shade(), 0.0);
+    }
+
+    #[test]
+    fn a_drive_begins_in_place_before_a_step_and_says_if_that_is_off_the_freeway() {
+        // Left in the middle of a lane, of a ramp or of a street.
+        let east = -std::f64::consts::FRAC_PI_2;
+        let left = DVec3::new(-120.0, 0.0, -178.35);
+        for ramp in [true, false] {
+            let city = city(&ALL, Vec::new());
+            let (mut graph, world) = ((*city.graph).clone(), city.world);
+            let (lane, _) = city.lanes.nearest(left, east).unwrap();
+            let segment = graph.lanes[lane as usize].segment as usize;
+            if ramp {
+                graph.segments[segment].class = RoadClass::Ramp;
+            }
+            let mut app = App::new();
+            app.insert_resource(Rescue::new(&graph))
+                .insert_resource(Player::new(left, east))
+                .insert_resource(Lanes(LaneIndex::new(&graph)))
+                .insert_resource(world)
+                .insert_resource(Roads(Arc::new(graph)))
+                .add_systems(Update, set_out);
+            app.update();
+            let at = app.world().resource::<Player>().now.pos;
+            assert!(at.distance(left) > 0.3, "still at {at}");
+            app.update();
+            let player = app.world().resource::<Player>();
+            assert_eq!(player.now.pos, at, "set down once");
+            let rescue = app.world().resource::<Rescue>();
+            assert_eq!(rescue.moves(), 1, "for the camera");
+            let says = rescue.says().map(String::from);
+            let moved = says.is_some_and(|s| s.starts_with("Moved off the freeway to Street "));
+            assert_eq!(moved, ramp, "{:?}", rescue.says());
+        }
     }
 
     #[test]
