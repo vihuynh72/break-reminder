@@ -370,3 +370,72 @@ fn dead_ends_empty_out_of_sight() {
     };
     assert_eq!(to_the_end(&mut sim, 30.0, 1, &looking_away), [None]);
 }
+
+/// Runs `sim` for `secs` seconds around the player's car standing still, and
+/// returns how far car `id`'s front is from its box along the road east.
+fn stand(sim: &mut TrafficSim, id: u32, player: &PlayerObs, secs: f64) -> f64 {
+    let along = if player.yaw == 0.0 {
+        player.half_extents.x
+    } else {
+        player.half_extents.z
+    };
+    run(sim, 0.0, secs, player, |sim, t| {
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.1} s");
+        for v in sim.vehicles() {
+            let touching = (v.pos.y - player.pos.y).abs() < 2.0;
+            let hit = touching && boxes_overlap(body(v), player_box(player));
+            assert!(!hit, "car {} touches the player at {t:.1} s", v.id);
+        }
+    });
+    let v = car(sim, id);
+    player.pos.x - along - (v.pos.x + f64::from(v.length) / 2.0)
+}
+
+#[test]
+fn a_car_on_a_deck_ignores_the_player_under_it() {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 50.0, 12.0, calm(), None);
+    let mut player = player_at(150.0, 1.65);
+    player.pos.y = -6.0;
+    run(&mut sim, 0.0, 10.0, &player, |sim, t| {
+        let speed = car(sim, id).speed;
+        assert!(speed > 11.0, "{speed:.1} m/s at {t:.1} s");
+    });
+    assert!(car(&sim, id).pos.x > 165.0);
+}
+
+/// Behind a player standing across a ramp with one lane, the cars back up
+/// one after the other until it can turn.
+#[test]
+fn cars_back_away_from_a_player_across_a_ramp() {
+    let mut g = two_lane_road();
+    g.segments[0].class = RoadClass::Ramp;
+    g.segments[0].lanes_fwd = vec![1];
+    let mut sim = manual(g);
+    let ids = [180.0, 172.0, 164.0].map(|s| place(&mut sim, 1, s, 0.0, calm(), None));
+    let gap = stand(&mut sim, ids[0], &player_at(182.5, 1.65), 20.0);
+    assert!(gap > 7.0, "only {gap:.1} m of room");
+}
+
+#[test]
+fn a_car_goes_round_a_stopped_player() {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 60.0, 12.0, calm(), None);
+    let past = -stand(&mut sim, id, &player_east(150.0, 1.65, 0.0), 40.0);
+    assert!(past > 10.0, "{past:.1} m past the player");
+}
+
+/// A player waiting at a light like everyone else is not backed away from.
+#[test]
+fn a_queue_at_a_light_holds_still() {
+    let mut sim = manual(chain_to_red(2, 120.0));
+    let id = place(&mut sim, 1, 60.0, 10.0, calm(), Some(1));
+    let line = sim.net.g.lanes[1].path[1].x;
+    let player = player_east(line - 4.0, 1.65, 0.0);
+    let early = stand(&mut sim, id, &player, 15.0);
+    let late = stand(&mut sim, id, &player, 15.0);
+    assert!(
+        early < 4.0 && (early - late).abs() < 0.1,
+        "{early:.1} m then {late:.1} m"
+    );
+}

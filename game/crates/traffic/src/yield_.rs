@@ -1,7 +1,7 @@
 //! Who goes first: arrival order among cars at stop signs, and gaps in
 //! traffic that has priority.
 
-use crate::net::flat;
+use crate::net::{flat, LEVEL};
 use crate::signals::room_for;
 use crate::sim::TrafficSim;
 use crate::vehicle::{Cause, Edge, Vehicle};
@@ -56,11 +56,9 @@ impl TrafficSim {
         if rel.dot(fwd) < 0.0 && rel.perp_dot(fwd).abs() < 2.5 && vel.dot(fwd) > 0.85 * speed {
             return false;
         }
-        let path: Vec<DVec2> = self.net.g.connections[c as usize]
-            .path
-            .iter()
-            .map(|&q| flat(q))
-            .collect();
+        let conn = &self.net.g.connections[c as usize];
+        let path: Vec<DVec2> = conn.path.iter().map(|&q| flat(q)).collect();
+        let level = conn.path[0].y;
         let reach = p.half_extents.z + REACH;
         let near = |q: DVec2| {
             path.windows(2).any(|w| {
@@ -69,7 +67,10 @@ impl TrafficSim {
                 q.distance(w[0] + d * k) < reach
             })
         };
-        (0..=(within.min(LOOK_AHEAD) / 0.25) as usize).any(|k| near(at + vel * (k as f64 * 0.25)))
+        (0..=(within.min(LOOK_AHEAD) / 0.25) as usize).any(|k| {
+            let t = k as f64 * 0.25;
+            (p.pos.y + p.vel.y * t - level).abs() < LEVEL && near(at + vel * t)
+        })
     }
 
     /// Among cars stopped at a node, one that stopped earlier and is free to

@@ -3,7 +3,8 @@
 //! brake hard. Polite drivers weigh that car's braking more.
 
 use crate::idm::S0;
-use crate::net::{flat_dist, pick_next};
+use crate::net::{apart, pick_next};
+use crate::react::covers;
 use crate::sim::TrafficSim;
 use crate::vehicle::Edge;
 use crate::PlayerObs;
@@ -46,12 +47,14 @@ impl TrafficSim {
     }
 
     /// Moves car `i` to the next lane over when that pays, given its
-    /// acceleration behind the car ahead in its own lane. Returns its
-    /// acceleration and room in the new lane.
+    /// acceleration behind the car ahead in its own lane, or whenever it can
+    /// when `blocked` by the player's car. Returns its acceleration and room in
+    /// the new lane.
     pub(crate) fn change_lane(
         &mut self,
         i: usize,
         follow_acc: f64,
+        blocked: bool,
         p: &PlayerObs,
     ) -> Option<(f64, f64)> {
         let v = &self.vehicles[i];
@@ -66,7 +69,9 @@ impl TrafficSim {
             RoadClass::Ramp => 20.0,
             _ => 50.0,
         };
-        if !settled || speed < 4.0 || lane_len - s < left || s < len + 10.0 {
+        let left = if blocked { 15.0 } else { left };
+        let slow = speed < 4.0 && !blocked;
+        if !settled || slow || lane_len - s < left || s < len + 10.0 {
             return None;
         }
         // The car behind must have room while this one still straddles the lanes.
@@ -101,7 +106,12 @@ impl TrafficSim {
                     continue;
                 }
             }
-            let near_player = flat_dist(self.net.at(Edge::Lane(target), s_t).0, p.pos) < 12.0;
+            let at = |s| self.net.at(Edge::Lane(target), s).0;
+            // Going round the player's car takes a lane it leaves free.
+            let near_player = match blocked {
+                true => (0..12).any(|k| covers(p, p.pos, at(s_t + 2.0 * f64::from(k)), 1.2)),
+                false => apart(at(s_t), p.pos) < 12.0,
+            };
             if gap < S0 + 1.0 || braked < -B_SAFE || near_player {
                 continue;
             }
@@ -114,6 +124,7 @@ impl TrafficSim {
                 None => KEEP_RIGHT * right,
             };
             let gain = acc - follow_acc - me.politeness * (-braked).max(0.0) + lean;
+            let gain = if blocked { gain + B_SAFE } else { gain };
             if gain > GAIN && best.is_none_or(|b| gain > b.0) {
                 best = Some((gain, target, s_t, acc, gap));
             }
