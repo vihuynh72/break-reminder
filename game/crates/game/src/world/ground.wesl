@@ -55,6 +55,7 @@ const S_WALK: u32 = 3u;
 const S_STRIP: u32 = 4u;
 const S_DECK: u32 = 5u;
 const S_TRACK: u32 = 6u;
+const S_FREEWAY: u32 = 7u;
 
 // A drive lane's wheels run this far either side of its middle; a vertex
 // further than NO_LANE from any lane's middle has none.
@@ -214,10 +215,11 @@ fn manhole(look: Look, q: vec2<f32>, at: vec2<f32>, r: f32, seed: u32, pix: f32)
     return out;
 }
 
-// Asphalt of a street: `lane` meters from the nearest drive lane's middle,
-// `q` in the street's meters (right of its middle, along it), `age` 0 to 1,
-// `len` meters long, `stops` which ends traffic stops at.
-fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, age: f32, len: f32, stops: u32, pix: f32) -> Look {
+// Asphalt of a road: `lane` meters from the nearest drive lane's middle,
+// `q` in the road's meters (right of its middle, along it), `age` 0 to 1,
+// `len` meters long, `stops` which ends traffic stops at, `street` whether
+// it has pipes below it, and so covers, cuts and tarred cracks.
+fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, age: f32, len: f32, stops: u32, street: bool, pix: f32) -> Look {
     var look = tex(ASPHALT, p, dx, dy, ASPHALT_M);
     // Resurfaced in patches and stained over years.
     let big = noise(p, 32.0, 1u);
@@ -248,7 +250,7 @@ fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, 
     }
 
     let fine = detail(pix);
-    if fine <= 0.0 {
+    if !street || fine <= 0.0 {
         return look;
     }
     let plain = look;
@@ -996,8 +998,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let flags = code % 4u;
         let age = in.color.g;
         let len = in.color.b;
-        if surface == S_ASPHALT {
-            look = asphalt(flat, fdx, fdy, in.uv.x, vec2(in.color.a, in.uv.y), age, len, flags, pix);
+        if surface == S_ASPHALT || surface == S_FREEWAY {
+            look = asphalt(flat, fdx, fdy, in.uv.x, vec2(in.color.a, in.uv.y), age, len, flags, surface == S_ASPHALT, pix);
         } else if surface == S_GUTTER {
             look = gutter(flat, fdx, fdy, in.uv.x, in.uv.y, age, len, flags, uvw);
         } else if surface == S_CURB {

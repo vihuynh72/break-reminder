@@ -89,6 +89,8 @@ pub enum Surface {
     /// A track's bed, uv.x running across it from its middle; the flag is 1
     /// where it is set into a street.
     Track = 6,
+    /// Asphalt with no pipes below it: no covers, no cuts, no tarred cracks.
+    Freeway = 7,
 }
 
 /// What a campus vertex's color holds: in red the surface, in green and
@@ -269,5 +271,28 @@ fn swap(
             .entity(add.entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(grounds.0[part].clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Surface;
+
+    #[test]
+    fn the_shader_numbers_road_surfaces_the_same() {
+        let shader = include_str!("ground.wesl");
+        for (name, surface) in [
+            ("ASPHALT", Surface::Asphalt),
+            ("GUTTER", Surface::Gutter),
+            ("CURB", Surface::Curb),
+            ("WALK", Surface::Walk),
+            ("STRIP", Surface::Strip),
+            ("DECK", Surface::Deck),
+            ("TRACK", Surface::Track),
+            ("FREEWAY", Surface::Freeway),
+        ] {
+            let line = format!("const S_{name}: u32 = {}u;", surface as u32);
+            assert!(shader.contains(&line), "the shader lacks `{line}`");
+        }
     }
 }
