@@ -1,12 +1,14 @@
 //! The lines of freeways and ramps, as California paints them: 12 ft dashes
 //! with 36 ft gaps and a reflective marker in each gap; short wide dashes
-//! beside a lane that is about to leave, solid just before it does; and edge
-//! lines, yellow on the left.
+//! beside a lane that is about to leave, solid just before it does; edge
+//! lines, yellow on the left; and where roads part or join, wide white lines
+//! round the gore between them, with chevrons in one that traffic parts at.
+//! The lines run on through the joints between pieces of road.
 
 use super::super::shape::{band, length, right_of};
 use super::{at, broken, ordered, side, Dashes, LIFT, WHITE, YELLOW};
 use crate::world::Geometry;
-use bevy::math::DVec3;
+use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Control, Lane, NodeId, RoadClass, RoadGraph, SegId, Segment};
 
@@ -27,6 +29,15 @@ const LINE: f64 = 0.15;
 const WIDE: f64 = 0.2;
 /// A lane carries on in the one that starts at most this far to its side.
 const ALIGNED: f64 = 1.8;
+/// Edge lines closer than this where two roads meet have a gore between them.
+const TOUCHING: f64 = 1.0;
+/// Meters between the points of a line painted across two pavements.
+const STEP: f64 = 4.0;
+/// Chevrons: meters between them, their strokes' width, and the narrowest
+/// gore that has them.
+const CHEVRONS: f64 = 6.0;
+const CHEVRON: f64 = 0.3;
+const NARROW: f64 = 1.2;
 /// A reflective marker's side and height.
 const MARKER: (f64, f64) = (0.1, 0.02);
 
@@ -124,21 +135,251 @@ fn markers(geometry: &mut Geometry, line: &[DVec3], end: f64, offset: f64) {
     }
 }
 
+/// One edge of a lane: `-1` its left, `1` its right.
+#[derive(Clone, Copy)]
+struct Edge<'a> {
+    lane: &'a Lane,
+    side: f64,
+    /// The pavement past it.
+    shoulder: f64,
+}
+
+impl Edge<'_> {
+    fn offset(&self) -> f64 {
+        self.side * f64::from(self.lane.width) / 2.0
+    }
+
+    /// The point `s` meters along it.
+    fn at(&self, s: f64) -> DVec3 {
+        super::ground(&self.lane.path, s, self.offset())
+    }
+
+    /// How far past this edge `p` lies.
+    fn past(&self, p: DVec3) -> f64 {
+        side(&self.lane.path, p) * self.side - f64::from(self.lane.width) / 2.0
+    }
+}
+
+/// The outer edges of a road's lanes, left then right.
+fn edges(graph: &RoadGraph, id: SegId) -> Option<[Edge<'_>; 2]> {
+    let half = f64::from(graph.segments[id as usize].width) / 2.0;
+    let lanes = lanes(graph, id);
+    let (first, last) = (lanes.first()?, lanes.last()?);
+    Some([(first, -1.0), (last, 1.0)].map(|(&(lane, x), side)| Edge {
+        lane,
+        side,
+        shoulder: half - side * x - f64::from(lane.width) / 2.0,
+    }))
+}
+
+/// The gore between `edge` and the road beside it at the start (or end) of
+/// its own: points along the edge from there to where the pavements part, on
+/// the higher of the two, each with the point across from it.
+fn gore(graph: &RoadGraph, edge: Edge, start: bool) -> Vec<(DVec3, DVec3)> {
+    let segment = &graph.segments[edge.lane.segment as usize];
+    let len = length(&edge.lane.path);
+    let from = |d: f64| if start { d } else { len - d };
+    let node = if start { segment.from } else { segment.to };
+    let beside = graph.nodes[node as usize]
+        .segments
+        .iter()
+        .filter(|&&s| s != edge.lane.segment)
+        .filter(|&&s| {
+            let other = &graph.segments[s as usize];
+            is_freeway(other) && node == if start { other.from } else { other.to }
+        })
+        .filter_map(|&s| edges(graph, s))
+        .map(|[left, right]| if edge.side < 0.0 { right } else { left })
+        .find(|other| other.past(edge.at(from(0.0))).abs() < TOUCHING);
+    let mut points = Vec::new();
+    let Some(other) = beside else {
+        return points;
+    };
+    let mut d = 0.0;
+    while d < len {
+        let p = edge.at(from(d));
+        let apart = other.past(p);
+        if apart > edge.shoulder + other.shoulder {
+            break;
+        }
+        let right = right_of(edge.at(from(d) - 0.5), edge.at(from(d) + 0.5));
+        let q = p + right * edge.side * apart;
+        let y = p.y.max(nearest(&other.lane.path, p).y);
+        points.push((p.with_y(y), q.with_y(y)));
+        d += STEP;
+    }
+    points
+}
+
+/// The point of `line` nearest `p`.
+fn nearest(line: &[DVec3], p: DVec3) -> DVec3 {
+    line.windows(2)
+        .map(|w| {
+            let d = w[1] - w[0];
+            let t = (p - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared().max(1e-9);
+            w[0] + d * t.clamp(0.0, 1.0)
+        })
+        .min_by(|a, b| {
+            let away = |q: &DVec3| (*q - p).with_y(0.0).length();
+            away(a).total_cmp(&away(b))
+        })
+        .expect("a line has a piece")
+}
+
 /// The lines along one piece of freeway or ramp.
 pub fn along(geometry: &mut Geometry, graph: &RoadGraph, id: SegId) {
-    let lanes = lanes(graph, id);
-    for pair in lanes.windows(2) {
+    for pair in lanes(graph, id).windows(2) {
         let (a, b) = (pair[0].0, pair[1].0);
         let offset = f64::from(a.width) / 2.0;
         between(geometry, &a.path, offset, parting(graph, a, b));
     }
-    for (end, side, color) in [(lanes.first(), -1.0, YELLOW), (lanes.last(), 1.0, WHITE)] {
-        if let Some(&(lane, _)) = end {
-            let offset = side * f64::from(lane.width) / 2.0;
-            let len = length(&lane.path);
-            band(geometry, &lane.path, 0.0, len, offset, LINE, LIFT, color);
+    for edge in edges(graph, id).into_iter().flatten() {
+        let len = length(&edge.lane.path);
+        let gores = [true, false].map(|start| gore(graph, edge, start));
+        let [from, to] = gores.each_ref().map(|gore| {
+            let line: Vec<DVec3> = gore.iter().map(|g| g.0).collect();
+            let run = if line.len() > 1 { length(&line) } else { 0.0 };
+            band(geometry, &line, 0.0, run, 0.0, WIDE, LIFT, WHITE);
+            run
+        });
+        let color = if edge.side < 0.0 { YELLOW } else { WHITE };
+        let line = &edge.lane.path;
+        band(
+            geometry,
+            line,
+            from,
+            len - to,
+            edge.offset(),
+            LINE,
+            LIFT,
+            color,
+        );
+        // Once for the two roads.
+        if edge.side < 0.0 {
+            chevrons(geometry, &gores[0]);
         }
     }
+}
+
+/// Chevrons across a gore that traffic parts at, pointing at it.
+fn chevrons(geometry: &mut Geometry, gore: &[(DVec3, DVec3)]) {
+    let (near, far): (Vec<DVec3>, Vec<DVec3>) = gore.iter().copied().unzip();
+    if near.len() < 2 {
+        return;
+    }
+    let mut s = CHEVRONS;
+    while s < length(&near) {
+        let (a, b) = (at(&near, s), at(&far, s));
+        let wide = (b - a).length();
+        let ahead = (at(&near, s + 0.5) - at(&near, s - 0.5)).normalize_or_zero();
+        s += CHEVRONS;
+        if wide < NARROW {
+            continue;
+        }
+        let tip = (a + b) / 2.0 - ahead * wide / 4.0;
+        for end in [a, b] {
+            // Clear of the line it runs to.
+            let end = end + (tip - end).normalize_or_zero() * CHEVRON + ahead * wide / 4.0;
+            let run = (end - tip).with_y(0.0).length();
+            band(geometry, &[tip, end], 0.0, run, 0.0, CHEVRON, LIFT, WHITE);
+        }
+    }
+}
+
+/// The lines through a joint between pieces of freeway, on its surface.
+pub fn through(
+    geometry: &mut Geometry,
+    graph: &RoadGraph,
+    id: NodeId,
+    height: impl Fn(DVec2) -> f64,
+) {
+    if !joins(graph, id) {
+        return;
+    }
+    let segments = &graph.nodes[id as usize].segments;
+    let ends = |out: bool| {
+        segments.iter().copied().filter(move |&s| {
+            let segment = &graph.segments[s as usize];
+            id == if out { segment.from } else { segment.to }
+        })
+    };
+    for (from, to) in ends(false).flat_map(|a| ends(true).map(move |b| (a, b))) {
+        let (a, b) = (lanes(graph, from), lanes(graph, to));
+        let pairs: Vec<(usize, usize)> = (0..a.len())
+            .filter_map(|i| {
+                let next = ahead(graph, a[i].0)?;
+                Some((i, b.iter().position(|t| std::ptr::eq(t.0, next))?))
+            })
+            .collect();
+        for w in pairs.windows(2) {
+            let ((i, j), (k, l)) = (w[0], w[1]);
+            if (k, l) == (i + 1, j + 1) {
+                let (x, y) = (a[i].0, b[j].0);
+                let line = curve(x, y, 1.0, &height);
+                let parting = parting(graph, x, a[k].0) - length(&x.path);
+                between(geometry, &line, 0.0, parting);
+            }
+        }
+        let (Some(&(i, j)), Some(&(k, l))) = (pairs.first(), pairs.last()) else {
+            continue;
+        };
+        // Past the outermost lanes that run through, lanes that end or start
+        // here belong to this road, unless they are another road's.
+        let others: Vec<_> = ends(false)
+            .filter(|&s| s != from)
+            .flat_map(|s| lanes(graph, s))
+            .collect();
+        let leaves = |x: &(&Lane, f64)| onward(graph, x.0).any(|t| t.segment != to);
+        let enters = |y: &(&Lane, f64)| {
+            let feeds = |x: &(&Lane, f64)| onward(graph, x.0).any(|t| std::ptr::eq(t, y.0));
+            others.iter().any(feeds)
+        };
+        let left = a[..i].iter().any(leaves) || b[..j].iter().any(enters);
+        let right = a[k + 1..].iter().any(leaves) || b[l + 1..].iter().any(enters);
+        let (i, j) = if left { (i, j) } else { (0, 0) };
+        let (k, l) = if right {
+            (k, l)
+        } else {
+            (a.len() - 1, b.len() - 1)
+        };
+        for (x, y, side, gore) in [(a[i].0, b[j].0, -1.0, left), (a[k].0, b[l].0, 1.0, right)] {
+            let line = curve(x, y, side, &height);
+            let (width, color) = match (gore, side < 0.0) {
+                (true, _) => (WIDE, WHITE),
+                (false, true) => (LINE, YELLOW),
+                (false, false) => (LINE, WHITE),
+            };
+            band(geometry, &line, 0.0, length(&line), 0.0, width, LIFT, color);
+        }
+    }
+}
+
+/// A smooth line over a joint, from the end of one edge of lane `a` to the
+/// start of the same edge of `b`.
+fn curve(a: &Lane, b: &Lane, side: f64, height: impl Fn(DVec2) -> f64) -> Vec<DVec3> {
+    let n = a.path.len();
+    let edge = |p: DVec3, from: DVec3, to: DVec3, lane: &Lane| {
+        p + right_of(from, to) * side * f64::from(lane.width) / 2.0
+    };
+    let (p, q) = (
+        edge(a.path[n - 1], a.path[n - 2], a.path[n - 1], a),
+        edge(b.path[0], b.path[0], b.path[1], b),
+    );
+    let apart = (q - p).with_y(0.0).length();
+    let (u, v) = (
+        (a.path[n - 1] - a.path[n - 2]).normalize_or_zero() * apart,
+        (b.path[1] - b.path[0]).normalize_or_zero() * apart,
+    );
+    let steps = (apart / STEP).ceil().max(1.0);
+    (0..=steps as usize)
+        .map(|k| {
+            let t = k as f64 / steps;
+            let w = 1.0 - t;
+            let c = p * (w * w * (1.0 + 2.0 * t)) + u * (w * w * t) + q * (t * t * (1.0 + 2.0 * w))
+                - v * (t * t * w);
+            c.with_y(height(c.xz()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -214,11 +455,11 @@ mod tests {
     }
 
     #[test]
-    fn lines_close_before_an_exit() {
+    fn lines_close_before_an_exit_and_run_on_round_its_gore() {
         let graph = exit();
         assert_eq!(parting(&graph, &graph.lanes[0], &graph.lanes[1]), 500.0);
         let mut g = Geometry::new(DVec3::ZERO);
-        super::super::build(&mut g, &graph, &[0, 1, 2]);
+        super::super::build(&mut g, &graph, &[0, 1, 2], &[0, 1, 2]);
         // Meters painted along the line between the lanes, by 10 m of road.
         let painted = |from: f64| {
             let mut spans: Vec<[f64; 2]> = g
@@ -240,13 +481,43 @@ mod tests {
             }
             sum
         };
-        // Long gaps far off, short dashes nearer, and solid at
-        // the end.
+        // Long gaps far off, short dashes nearer, solid at the end, and on
+        // through the joint.
         let far: f64 = (0..9).map(|k| painted(f64::from(k) * 10.0)).sum();
         assert!((20.0..27.0).contains(&far), "{far} m of the first 90");
         assert!((200..400)
             .step_by(10)
             .all(|s| (1.5..4.0).contains(&painted(f64::from(s)))));
-        assert!((440..500).step_by(10).all(|s| painted(f64::from(s)) > 9.9));
+        assert!((440..510).step_by(10).all(|s| painted(f64::from(s)) > 9.9));
+        // The ramp's left line is white by the gore and yellow past it.
+        let left = |yellow: bool| {
+            let color = if yellow { YELLOW } else { WHITE }
+                .to_linear()
+                .to_f32_array();
+            let near = |p: &[f32; 3]| (f64::from(-p[2]) - 510.0) / 10.0 - f64::from(p[0]);
+            let on = |(p, c): &(&[f32; 3], &[f32; 4])| {
+                **c == color && near(p).abs() < 0.2 && p[2] < -511.0
+            };
+            let z = g
+                .positions
+                .iter()
+                .zip(&g.colors)
+                .filter(on)
+                .map(|(p, _)| -p[2]);
+            z.fold([f32::MAX, f32::MIN], |r, z| [r[0].min(z), r[1].max(z)])
+        };
+        let ([_, white], [yellow, end]) = (left(false), left(true));
+        assert!(white > 530.0 && white < 570.0, "white to {white}");
+        assert!(
+            (yellow - white).abs() < 1.0 && end > 709.0,
+            "yellow {yellow}..{end}"
+        );
+        // Only a gore that traffic parts at has chevrons.
+        let mut merged = Geometry::new(DVec3::ZERO);
+        chevrons(
+            &mut merged,
+            &gore(&graph, edges(&graph, 2).unwrap()[0], false),
+        );
+        assert!(merged.positions.is_empty());
     }
 }

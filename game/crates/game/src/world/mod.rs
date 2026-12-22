@@ -376,7 +376,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     add(Part::Road, road);
     add(Part::Deck, decks);
     let mut paint = Geometry::new(middle);
-    markings::build(&mut paint, graph, segments);
+    markings::build(&mut paint, graph, segments, nodes);
     add(Part::Marking, paint);
     let mut walls = Geometry::new(middle);
     let fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
