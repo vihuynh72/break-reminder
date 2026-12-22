@@ -465,7 +465,10 @@ impl TrafficSim {
             let len = self.net.len(Edge::Conn(sib));
             let after = Edge::Lane(self.net.to(sib));
             let on = self.range(Edge::Conn(sib)).last().map(|e| (e.s, e));
-            let beyond = self.range(after).last().map(|e| (len + e.s, e));
+            // A car that came another way is not on this one.
+            let took = |e: &&Entry| self.car(e).d.trail.contains(&Some(Edge::Conn(sib)));
+            let last = self.range(after).iter().rev().find(took);
+            let beyond = last.map(|e| (len + e.s, e));
             for (front, e) in on.into_iter().chain(beyond) {
                 let car = self.car(e);
                 let rear = front - f64::from(car.length);

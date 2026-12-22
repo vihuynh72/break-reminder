@@ -321,6 +321,13 @@ fn cars_appear_clear_of_those_over_the_next_joint() {
     flows(&in_pieces(20, 60.0, false));
 }
 
+/// Where every lane is joined to every lane, a car that came down another
+/// lane is not in the way.
+#[test]
+fn cars_in_other_lanes_block_nobody_at_a_joint() {
+    flows(&in_pieces(20, 60.0, true));
+}
+
 /// Where a player stands on `lane` a share `at` of the way along it, facing
 /// along it.
 fn standing(g: &RoadGraph, lane: LaneId, at: f64) -> PlayerObs {
