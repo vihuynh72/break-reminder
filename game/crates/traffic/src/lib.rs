@@ -16,6 +16,7 @@ mod yield_;
 #[cfg(test)]
 mod tests;
 
+pub use net::dead_ends;
 pub use sim::TrafficSim;
 pub use vehicle::{Blinker, Kind, Vehicle};
 

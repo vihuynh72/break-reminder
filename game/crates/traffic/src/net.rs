@@ -91,12 +91,7 @@ impl Net {
             let end = if lane.forward { seg.to } else { seg.from };
             node_in[end as usize].push(id as LaneId);
         }
-        let mut into = vec![Vec::new(); g.lanes.len()];
-        for (id, c) in g.connections.iter().enumerate() {
-            if !freeway.barred[id] {
-                into[c.to as usize].push(id as ConnId);
-            }
-        }
+        let into = into(&g, &freeway.barred);
         let doomed = doomed(&g, &freeway.barred, &into);
         let busy: Vec<bool> = (0..g.connections.len())
             .map(|c| {
@@ -347,6 +342,24 @@ pub(crate) fn pick_next(
             r <= 0.0
         })
         .or(out.last())
+}
+
+/// The connections that lead into each lane, but for those `barred`.
+fn into(g: &RoadGraph, barred: &[bool]) -> Vec<Vec<ConnId>> {
+    let mut into = vec![Vec::new(); g.lanes.len()];
+    for (id, c) in g.connections.iter().enumerate() {
+        if !barred[id] {
+            into[c.to as usize].push(id as ConnId);
+        }
+    }
+    into
+}
+
+/// Marks the lanes of `g` from which every way on ends in a dead end, for a
+/// driver who may take ways barred to traffic.
+pub fn dead_ends(g: &RoadGraph) -> Vec<bool> {
+    let barred = vec![false; g.connections.len()];
+    doomed(g, &barred, &into(g, &barred))
 }
 
 /// Marks the lanes from which every way on ends in a dead end: those with no

@@ -15,7 +15,11 @@ use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
-use crate::rescue::Rescue;
+use crate::rescue::{
+    spot::{self, Want},
+    Rescue,
+};
+use crate::session::{curbside, Spot};
 use crate::world::Roads;
 use crate::Args;
 use crate::{route, save};
@@ -26,7 +30,10 @@ use bevy::{
 use pitstop_core::ground::Ground;
 use pitstop_core::ipc::{GameSettings, Gearbox};
 use pitstop_core::save::{Learned, SaveFile};
-use pitstop_map::{graph::RoadGraph, index::LaneIndex};
+use pitstop_map::{
+    graph::{RoadClass, RoadGraph},
+    index::LaneIndex,
+};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
 use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Telemetry};
@@ -42,9 +49,11 @@ const REACH: f64 = 6.0;
 /// Half the height of the car's box, m.
 const HALF_HEIGHT: f64 = 0.65;
 /// A car left further than this from a drive lane, or with a wall this close
-/// to its middle, starts on the nearest lane instead, m.
+/// to its middle, starts by the nearest street instead, m.
 const ROADSIDE: f64 = 6.0;
 const CLEARANCE: f64 = 2.5;
+/// Places looked at for a free curb to start at.
+const CURBS: usize = 60;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct CarPlugin;
@@ -213,7 +222,12 @@ impl Player {
 
     /// Puts the car at rest in neutral with its ground point at `pos`.
     pub fn place(&mut self, pos: DVec3, yaw: f64) {
-        self.car = Car::new(self.spec.clone(), pos, yaw);
+        self.put(Car::new(self.spec.clone(), pos, yaw));
+    }
+
+    /// Goes on in `car`, a car like this one standing somewhere.
+    pub fn put(&mut self, car: Car) {
+        self.car = car;
         self.now = self.car.telemetry();
         self.before = self.now;
         self.lost = 0.0;
@@ -250,25 +264,51 @@ impl Player {
         )
     }
 
-    /// Sets the car on the ground where it was left, or at rest by the curb
-    /// of the nearest lane when that is off the road, against a building or
-    /// over no ground, as a save from another map can be, or in the road.
+    /// Sets the car on the ground where it was left, or at the curb beside
+    /// it when that is in the road; but by the nearest street that suits
+    /// when it was left off the road, on a freeway or a ramp, against
+    /// something or over no ground, as a save from another map can be.
     fn arrive(&mut self, world: &WorldGround, lanes: &LaneIndex, graph: &RoadGraph) {
         self.arrived = true;
-        let (p, yaw) = (self.now.pos, self.yaw());
-        let lane = lanes.nearest(p, yaw).map(|(lane, along)| {
-            let (q, dir) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
-            (q, route::yaw_of(dir))
-        });
-        let stray = |(q, _): (DVec3, f64)| {
-            q.with_y(0.0).distance(p.with_y(0.0)) > ROADSIDE
-                || world.ground.contact(p.x, p.z, p.y).is_none()
-                || !world.walls_near(p.x, p.z, CLEARANCE).is_empty()
-        };
-        let (pos, yaw) = lane.filter(|&l| stray(l)).unwrap_or((p, yaw));
         let half_width = self.spec.half_extents.x;
-        let spot = crate::session::curbside(world, lanes, graph, pos, yaw, half_width);
-        self.place(world.settle(spot.pos), spot.yaw);
+        let curb = |pos: DVec3, yaw: f64| {
+            let spot = curbside(world, lanes, graph, pos, yaw, half_width);
+            let pos = world.settle(spot.pos);
+            Spot { pos, ..spot }
+        };
+        let (p, yaw) = (self.now.pos, self.yaw());
+        let by_street = lanes.nearest(p, yaw).is_some_and(|(lane, along)| {
+            let lane = &graph.lanes[lane as usize];
+            let (q, _) = route::at(&lane.path, f64::from(along));
+            let class = graph.segments[lane.segment as usize].class;
+            !matches!(class, RoadClass::Motorway | RoadClass::Ramp)
+                && q.with_y(0.0).distance(p.with_y(0.0)) < ROADSIDE
+        });
+        let here = curb(p, yaw);
+        let clear = by_street
+            && world.ground.contact(p.x, p.z, p.y).is_some()
+            && !walled_in(world, p)
+            && spot::fits(world, &self.spec, here, false)
+            && spot::way_out(world, lanes, graph, &self.spec, here);
+        let stands = || spot::stand(world, &self.spec, here, false);
+        if let Some(car) = clear.then(stands).flatten() {
+            return self.put(car);
+        }
+        let want = Want {
+            at: spot::flat(p),
+            ..default()
+        };
+        let places = spot::places(graph, &pitstop_traffic::dead_ends(graph), &want);
+        let at_curb = places.iter().take(CURBS).find_map(|place| {
+            let spot = curb(place.spot.pos, place.spot.yaw);
+            let fits = spot::fits(world, &self.spec, spot, true)
+                && spot::way_out(world, lanes, graph, &self.spec, spot);
+            fits.then(|| spot::stand(world, &self.spec, spot, true))?
+        });
+        match at_curb.or_else(|| spot::pick(world, graph, &self.spec, &[], &places)) {
+            Some(car) => self.put(car),
+            None => self.place(here.pos, here.yaw),
+        }
     }
 
     /// One fixed step: drives, pushes the car out of walls and posts, and sets
@@ -305,8 +345,7 @@ impl Player {
             // On its side, its roof or sunk into the ground in the open it
             // is set back on its wheels where it lies, under its center of
             // mass; off the map or against a wall, on a lane.
-            let open = over.is_some() && world.walls_near(p.x, p.z, CLEARANCE).is_empty();
-            if open {
+            if over.is_some() && !walled_in(world, p) {
                 let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
                 self.place(world.settle(cg.with_y(p.y)), self.yaw());
             } else if let Some((lane, along)) = lanes.nearest(self.now.pos, self.yaw()) {
@@ -330,6 +369,12 @@ impl Player {
             horn: s.horn,
         }
     }
+}
+
+/// Whether a wall on the level of `p` is within `CLEARANCE` of it.
+fn walled_in(world: &WorldGround, p: DVec3) -> bool {
+    let near = world.walls_near(p.x, p.z, CLEARANCE);
+    near.iter().any(|w| w.meets(p.y))
 }
 
 /// The gear as the gauges show it: D or M for the automatic or the manual
@@ -446,7 +491,6 @@ mod tests {
     use bevy::math::DVec2;
     use pitstop_map::{
         fixtures::shaped_city,
-        graph::RoadClass,
         street::{LIFT, WALK},
         tile::{tile_of, Building, HeightGrid, Tile, Tree, TreeKind},
     };
@@ -874,7 +918,9 @@ mod tests {
             &[],
         );
         let from_lane = |pos: DVec3, yaw: f64| {
+            // As the game loads a save: the car there, then the save's.
             let mut player = Player::new(pos, yaw);
+            player.choose("wedge91", 0);
             for _ in 0..60 {
                 player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
             }
