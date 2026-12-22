@@ -57,6 +57,6 @@ jobs:
       - name: Build and sign the bundle
         if: github.event_name == 'push'
         run: |
-          ./build.sh
+          ./build.sh --test-city
           test -f "build/Pit Stop.app/Contents/Helpers/pitstop-game.app/Contents/MacOS/pitstop-game"
           codesign --verify --deep --verbose=2 "build/Pit Stop.app"
