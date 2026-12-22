@@ -1,9 +1,11 @@
 //! What stands on the ground under a bridge and would reach up through its
-//! deck: it is left out, neither drawn nor hit.
+//! deck, or stands beside one road in a lane of another: it is left out,
+//! neither drawn nor hit.
 
 use super::TileId;
 use bevy::math::{DVec2, DVec3};
-use pitstop_map::graph::{NodeId, RoadGraph};
+use bevy::platform::collections::HashMap;
+use pitstop_map::graph::{LaneKind, NodeId, RoadGraph};
 use pitstop_map::ground::{inside, Patch};
 use pitstop_map::street::DECK;
 use pitstop_map::tile::TILE_SIZE;
@@ -12,18 +14,30 @@ use pitstop_map::tile::TILE_SIZE;
 const AROUND: f64 = 60.0;
 /// What stands on a deck may be this much lower than its road there, m.
 const ON_IT: f64 = 0.5;
+/// Room for a car each side of the middle of its lane, m.
+const ROOM: f64 = 1.4;
+/// Side of the squares lanes are looked up by, m.
+const SQUARE: f64 = 16.0;
 
 /// The bridge decks over some ground: the pieces of bridges, with half their
-/// width, and the joints between them.
+/// width, and the joints between them. And the middles of the lanes there.
 pub struct Decks<'a> {
     pieces: Vec<(DVec3, DVec3, f64)>,
     joints: Vec<(DVec2, Patch, &'a [DVec2])>,
+    lanes: HashMap<(i32, i32), Vec<(DVec3, DVec3)>>,
 }
 
 impl<'a> Decks<'a> {
     pub fn over(graph: &'a RoadGraph, tile: TileId) -> Self {
         let lo = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE;
         Self::between(graph, lo, lo + TILE_SIZE)
+    }
+
+    /// Those over `nodes`.
+    pub fn around(graph: &'a RoadGraph, nodes: &[NodeId]) -> Self {
+        let at = nodes.iter().map(|&id| flat(graph.nodes[id as usize].pos));
+        let lo = at.clone().fold(DVec2::INFINITY, DVec2::min);
+        Self::between(graph, lo, at.fold(DVec2::NEG_INFINITY, DVec2::max))
     }
 
     /// Those over the ground from `lo` to `hi`.
@@ -39,7 +53,29 @@ impl<'a> Decks<'a> {
             .filter(|(_, n)| near(flat(n.pos), flat(n.pos)))
             .filter(|(_, n)| (n.segments.iter()).any(|&s| graph.segments[s as usize].bridge))
             .map(|(id, n)| (flat(n.pos), Patch::new(graph, id as NodeId), &n.outline[..]));
+        let drive = |l: u32| graph.lanes[l as usize].kind == LaneKind::Drive;
+        let along = (graph.lanes.iter())
+            .filter(|l| l.kind == LaneKind::Drive)
+            .map(|l| (&l.path, f64::from(l.length)));
+        let turns = (graph.connections.iter())
+            .filter(|c| drive(c.from) && drive(c.to))
+            .map(|c| (&c.path, f64::from(c.length)));
+        let there = along.chain(turns).filter(|(path, length)| {
+            let start = path.first().map_or(DVec2::INFINITY, |&p| flat(p));
+            near(start - *length, start + *length)
+        });
+        let mut lanes: HashMap<_, Vec<_>> = HashMap::new();
+        for w in there.flat_map(|(path, _)| path.windows(2)) {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            if near(a, b) {
+                let (from, to) = (square(a.min(b) - ROOM - 1.0), square(a.max(b) + ROOM + 1.0));
+                for key in (from.0..=to.0).flat_map(|x| (from.1..=to.1).map(move |z| (x, z))) {
+                    lanes.entry(key).or_default().push((w[0], w[1]));
+                }
+            }
+        }
         Self {
+            lanes,
             pieces: pieces
                 .filter(|(a, b, _)| near(flat(*a), flat(*b)))
                 .collect(),
@@ -61,6 +97,29 @@ impl<'a> Decks<'a> {
             .filter(|(middle, ..)| middle.distance_squared(p) < AROUND * AROUND)
             .any(|(_, patch, outline)| inside(outline, p) && reached(patch.height(p)))
     }
+
+    /// Whether nothing `r` thick and `height` tall may stand at `foot`.
+    pub fn block(&self, foot: DVec3, r: f64, height: f64) -> bool {
+        self.pierced(foot, height) || self.in_lane(foot, r, height)
+    }
+
+    /// Whether a post `r` thick, up to 1 m, and `height` tall at `foot` leaves
+    /// too little room for a car in the middle of a lane.
+    pub fn in_lane(&self, foot: DVec3, r: f64, height: f64) -> bool {
+        let p = flat(foot);
+        (self.lanes.get(&square(p)).into_iter().flatten()).any(|&(a, b)| {
+            let (from, along) = (flat(a), flat(b - a));
+            let t = (p - from).dot(along) / along.length_squared().max(1e-9);
+            let t = t.clamp(0.0, 1.0);
+            let y = a.y + (b.y - a.y) * t;
+            p.distance(from + along * t) < ROOM + r && foot.y - 1.0 < y && y < foot.y + height
+        })
+    }
+}
+
+fn square(p: DVec2) -> (i32, i32) {
+    let p = (p / SQUARE).floor();
+    (p.x as i32, p.y as i32)
 }
 
 fn flat(p: DVec3) -> DVec2 {
@@ -181,6 +240,47 @@ mod tests {
         };
         graph.segments.push(deck);
         assert_eq!(count(&graph), [0; 3]);
+    }
+
+    #[test]
+    fn what_stands_beside_one_road_keeps_out_of_the_lanes_of_another() {
+        // The lanes of the street again, 2.5 m to each side: the outer ones run
+        // along its walks.
+        let mut graph = grid_city(1);
+        let clear = |graph: &RoadGraph, all: bool| {
+            let grounds = Grounds::new(Lit(Arc::new(graph.clone())));
+            let tile = grounds.tile(-1, -1).unwrap();
+            let decks = Decks::over(graph, (-1, -1));
+            let props = props::Props::new(&tile, graph, &[0], &[], corner((-1, -1)));
+            let placed = furniture::place(&tile, graph, &[0], &[]);
+            let posts = if all {
+                let posts = furniture::posts(&placed).into_iter();
+                posts
+                    .map(|(p, r)| (DVec3::new(p.x, 0.0, p.y), r.into()))
+                    .collect()
+            } else {
+                let posts = props.posts().into_iter();
+                posts
+                    .map(|p| (DVec3::new(p.at.x, p.base + 1.0, p.at.y), p.radius))
+                    .collect()
+            };
+            let posts: Vec<(DVec3, f64)> = posts;
+            let blocked = posts.iter().filter(|(p, r)| decks.in_lane(*p, *r, 1.0));
+            (posts.len(), blocked.count())
+        };
+        assert_eq!(clear(&graph, true).1, 0);
+        let first = graph.segments[0].clone();
+        for &l in first.lanes_fwd.iter().chain(&first.lanes_back) {
+            for by in [-2.5, 2.5] {
+                let mut lane = graph.lanes[l as usize].clone();
+                lane.path.iter_mut().for_each(|p| p.z += by);
+                graph.lanes.push(lane);
+            }
+        }
+        let (all, blocked) = clear(&graph, true);
+        assert!(blocked > 0, "{blocked} of {all}");
+        let (left, blocked) = clear(&graph, false);
+        assert!(left < all && blocked == 0, "{blocked} of {left}");
     }
 
     #[test]

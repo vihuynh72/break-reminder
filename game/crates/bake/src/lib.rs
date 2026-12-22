@@ -15,13 +15,16 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fetch::Fetcher;
 use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
+use pitstop_map::ground::MapGround;
 use pitstop_map::pack::{
     write_graph, write_manifest, write_neighborhoods, write_tile, Manifest, PACK_VERSION,
 };
+use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
 use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree};
 
@@ -143,6 +146,14 @@ pub fn load(args: &Args) -> Result<Raw, String> {
     })
 }
 
+/// The most the pavement may step up or down under a wheel on a freeway or a
+/// ramp, m, and the ways that may break that, with why.
+pub const BUMP: f64 = 0.1;
+const BUMPY: [(i64, &str); 1] = [(
+    95_002_411,
+    "a ramp that runs into Terminal Drive as it comes up from under a bridge",
+)];
+
 /// What a bake wrote.
 pub struct Baked {
     pub graph: RoadGraph,
@@ -153,6 +164,8 @@ pub struct Baked {
     /// still in it.
     pub moved: usize,
     pub in_road: usize,
+    /// Where the pavement steps along the lanes.
+    pub steps: Vec<Fault>,
 }
 
 /// Writes the pack for `raw` to `args.out`. A failure leaves `args.out` as it was.
@@ -165,7 +178,8 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     if !breaches.is_empty() {
         return Err(format!("road heights: {}", breaches.join("; ")));
     }
-    let roads = pitstop_map::ground::MapGround::new(std::sync::Arc::new(graph.clone()));
+    let shared = Arc::new(graph.clone());
+    let roads = MapGround::new(shared.clone());
     // Survey points the lanes could not fit around move behind the curb.
     let roadway = roads::Roadway::new(&graph);
     let trees = raw.trees.iter().map(|t| t.pos);
@@ -174,6 +188,19 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
     let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads, trees, poles);
+    let mut ground = MapGround::paved(shared);
+    tiles.iter().for_each(|tile| ground.add_tile(tile));
+    let steps = faults(&graph, &ground);
+    let fast = |way: i64| {
+        let mut ways = graph.segments.iter().filter(|s| s.way_id == way);
+        ways.any(|s| roads::freeway(s.class)) && BUMPY.iter().all(|b| b.0 != way)
+    };
+    let bump = |f: &&Fault| f.kind == Kind::Felt && f.by.abs() > BUMP && fast(f.way);
+    if let Some(Fault { at, by, way, .. }) = steps.iter().find(bump) {
+        return Err(format!(
+            "the pavement of way {way} steps {by:.2} m at {at:.0}"
+        ));
+    }
     let manifest = Manifest {
         version: PACK_VERSION,
         area: args.area.clone(),
@@ -192,6 +219,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         kinds,
         moved,
         in_road,
+        steps,
     })
 }
 

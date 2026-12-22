@@ -497,29 +497,27 @@ fn roads_meet_at_one_height() {
 }
 
 #[test]
-fn terrain_under_roads_matches_them() {
+fn terrain_lies_close_under_roads() {
     let (ground, baked) = bake(&bumpy_town(), "under");
-    let n = usize::from(crate::terrain::SAMPLES);
     let mut under = 0;
     for tile in &baked.tiles {
-        for (k, &h) in tile.terrain.heights.iter().enumerate() {
-            let x = f64::from(tile.tx) * 512.0 + (k % n) as f64 * crate::terrain::CELL;
-            let z = f64::from(tile.tz) * 512.0 + (k / n) as f64 * crate::terrain::CELL;
-            // The far edge of the outer tiles lies on tiles that are not loaded.
-            let Some(c) = ground.contact(x, z, f64::from(h)) else {
-                continue;
-            };
+        // At the samples and halfway between them.
+        for k in 0..256 * 256 {
+            let [dx, dz] = [k % 256, k / 256].map(|i| f64::from(i) * crate::terrain::CELL / 2.0);
+            let (x, z) = (f64::from(tile.tx) * 512.0, f64::from(tile.tz) * 512.0);
+            let h = tile.terrain.sample(dx, dz);
+            let c = ground.contact(x + dx, z + dz, h).unwrap();
             if c.surface == pitstop_core::ground::Surface::Asphalt {
                 under += 1;
                 assert!(
-                    (f64::from(h) - c.height).abs() < 1e-3,
-                    "terrain {h} under road {} at ({x}, {z})",
+                    (-1e-3..0.1).contains(&(c.height - h)),
+                    "terrain {h} at a road {} high at ({x}, {z}) + ({dx}, {dz})",
                     c.height
                 );
             }
         }
     }
-    assert!(under > 1000, "{under} samples under roads");
+    assert!(under > 4000, "{under} points under roads");
 }
 
 #[test]

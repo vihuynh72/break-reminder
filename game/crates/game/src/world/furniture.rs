@@ -7,6 +7,7 @@
 //! Everything is placed by a hash of where it stands, so it stays put, and
 //! the sturdy pieces are solid to the car.
 
+use super::decks::Decks;
 use super::parked::{self, bays, Bay};
 use super::props::{Band, Part};
 use super::roads::hash;
@@ -379,6 +380,7 @@ fn cabinets(
     open: &dyn Fn(DVec2) -> bool,
     out: &mut Vec<Placed>,
 ) {
+    let decks = Decks::around(graph, nodes);
     for &id in nodes {
         let node = &graph.nodes[id as usize];
         if !matches!(node.control, Control::Signal(_)) {
@@ -387,7 +389,7 @@ fn cabinets(
         let masts: Vec<DVec2> = node
             .segments
             .iter()
-            .filter_map(|&s| signals::mast(graph, id, s))
+            .filter_map(|&s| signals::mast(graph, id, s, &decks))
             .map(|m| flat(m.pole))
             .collect();
         let others: Vec<(DVec2, Item)> = out.iter().map(|p| (flat(p.at), p.item)).collect();

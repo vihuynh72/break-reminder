@@ -37,6 +37,7 @@ use crate::Raw;
 pub use bridges::BridgeStats;
 pub use clear::Roadway;
 pub use heights::breaches;
+pub use shoulders::freeway;
 use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.

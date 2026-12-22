@@ -601,7 +601,8 @@ pub(crate) mod signs {
                 Control::Closure => {}
                 _ => {
                     for (post, signs) in blades(graph, id, corner) {
-                        if decks.pierced(corner + post.0.as_dvec3(), SIGN_POST.1) {
+                        let foot = corner + post.0.as_dvec3();
+                        if decks.block(foot, SIGN_POST.0, SIGN_POST.1) {
                             continue;
                         }
                         entry.1.push(post);
@@ -626,7 +627,7 @@ pub(crate) mod signs {
                 right,
                 reach,
                 ..
-            }) = mast(graph, id, s).filter(|m| !m.pierces(decks))
+            }) = mast(graph, id, s, decks).filter(|m| !m.pierces(decks))
             else {
                 continue;
             };

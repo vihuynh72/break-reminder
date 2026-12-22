@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use pitstop_bake::kinds::Source;
-use pitstop_bake::{cover, load, write_pack, Args};
+use pitstop_bake::{cover, load, write_pack, Args, BUMP};
+use pitstop_map::steps::{places, Kind};
 use pitstop_map::tile::{RailKind, TreeKind};
 
 fn main() {
@@ -79,6 +80,20 @@ fn run() -> Result<(), String> {
         "pack trees and light poles moved behind the curb: {}, left in lanes or intersections: {}",
         baked.moved, baked.in_road
     );
+    // What a wheel feels, then where the eye sees something else than it feels.
+    for felt in [true, false] {
+        let steps = baked
+            .steps
+            .iter()
+            .filter(|f| (f.kind == Kind::Felt) == felt);
+        let steps = places(&steps.copied().collect::<Vec<_>>());
+        let what = if felt { "felt" } else { "only seen" };
+        println!("pack pavement steps {what}: {} places", steps.len());
+        for f in steps.iter().filter(|f| f.by.abs() > BUMP) {
+            let on = if f.turn { "a turn off way" } else { "way" };
+            println!("  {:+.2} m at {:.0}, {on} {}", f.by, f.at, f.way);
+        }
+    }
 
     let (areas, rails) = cover::cover(&raw.cover);
     let mut by_kind = BTreeMap::new();

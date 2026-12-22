@@ -338,11 +338,18 @@ impl Props {
         let decks = Decks::over(graph, (tile.tx, tile.tz));
         let mut cars = parked::cars(tile, graph, segments);
         cars.retain(|c| {
-            let mut ends = c.posts().into_iter();
-            !ends.any(|(p, _)| decks.pierced(DVec3::new(p.x, c.pos.y, p.y), PARKED))
+            !c.posts()
+                .into_iter()
+                .any(|(p, r)| decks.block(DVec3::new(p.x, c.pos.y, p.y), r.into(), PARKED))
         });
         let mut furniture = furniture::place(tile, graph, segments, nodes);
-        furniture.retain(|p| !p.feet().any(|foot| decks.pierced(foot, p.item.height())));
+        furniture.retain(|p| {
+            let height = p.item.height();
+            let mut posts = furniture::posts(std::slice::from_ref(p)).into_iter();
+            !p.feet().any(|foot| decks.pierced(foot, height))
+                && !posts
+                    .any(|(q, r)| decks.in_lane(DVec3::new(q.x, p.at.y, q.y), r.into(), height))
+        });
         Self {
             corner,
             groves: trees::groves(trees::plants(tile, corner)),
@@ -438,6 +445,9 @@ impl Props {
     }
 }
 
+/// How thick a light pole is, as a radius, m.
+pub const POLE: f32 = 0.12;
+
 /// The trees, by their trunks, and the light poles as posts the car can
 /// hit, in world meters.
 pub fn posts(tile: &Tile) -> Vec<Post> {
@@ -445,7 +455,7 @@ pub fn posts(tile: &Tile) -> Vec<Post> {
         .into_iter()
         .filter(|p| p.trunk() > 0.0)
         .map(|p| (p.base.as_dvec3(), p.trunk(), p.height));
-    let poles = tile.lights.iter().map(|l| (l.pos, 0.12, l.height));
+    let poles = tile.lights.iter().map(|l| (l.pos, POLE, l.height));
     trees
         .chain(poles)
         .map(|(foot, r, height)| Post::standing(foot, f64::from(r), f64::from(height)))
