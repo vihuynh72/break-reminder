@@ -24,7 +24,7 @@ use bevy::{
 };
 use pitstop_core::ground::Ground;
 use pitstop_core::ipc::{GameSettings, Gearbox};
-use pitstop_core::save::SaveFile;
+use pitstop_core::save::{Learned, SaveFile};
 use pitstop_map::{graph::RoadGraph, index::LaneIndex};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
@@ -64,8 +64,10 @@ impl Plugin for CarPlugin {
             error!("there is no car {id} to drive in the catalogue");
         }
         if let Some(saved) = saved {
+            player.learned = saved.learned();
             (player.odometer, player.app_car) = (saved.odometer_m, saved.app_car);
             player.cockpit = saved.cockpit;
+            player.driven_at = saved.driven_at;
         }
         let auto = args.autodrive;
         app.insert_resource(player)
@@ -121,6 +123,9 @@ pub struct Player {
     pub app_car: Option<String>,
     /// Whether the player last chose the driver's seat over the chase view.
     pub cockpit: bool,
+    /// What the player has learned, and when they last drove (see the save).
+    pub learned: Learned,
+    pub driven_at: u64,
     /// Seconds since a wheel last touched the ground.
     lost: f64,
     /// Whether the car has been set on the loaded ground.
@@ -147,6 +152,8 @@ impl Player {
             odometer: 0.0,
             app_car: None,
             cockpit: false,
+            learned: Learned::default(),
+            driven_at: 0,
             lost: 0.0,
             arrived: false,
         }

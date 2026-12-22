@@ -45,6 +45,8 @@ pub fn store(player: &Player) {
         gear: player.now.gear,
         odometer_m: player.odometer,
         cockpit: player.cockpit,
+        learned: Some(player.learned),
+        driven_at: player.driven_at,
     };
     if let Err(err) = save::store(&path(), &file) {
         error!("could not save to {}: {err}", path().display());
