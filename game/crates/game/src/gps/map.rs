@@ -2,7 +2,7 @@
 //! streets' names, the neighborhoods, the route and its destination, and
 //! where the car is and which way it faces, with places to drive to listed
 //! beside it (see `list`). M or Escape closes it. The drive waits while it
-//! is open, as the map covers the road.
+//! is open, as the map covers the road (see `menu::pause`).
 
 mod list;
 
@@ -11,6 +11,7 @@ use super::search::font;
 use super::{choose, Nav, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::{Lanes, Player};
 use crate::minimap::{arrow_mesh, background, flat, Shapes, ROADS};
+use crate::session::Session;
 use crate::world::Roads;
 use bevy::{
     camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
@@ -46,8 +47,6 @@ pub struct FullMap {
     /// The places listed, by their index among all places.
     rows: Vec<usize>,
     pick: usize,
-    /// Whether opening the map paused the drive, so closing it goes on.
-    paused: bool,
     /// The middle of the view on the map plane, and meters top to bottom.
     middle: Vec2,
     span: f32,
@@ -69,7 +68,6 @@ impl FullMap {
             open: true,
             rows,
             pick: 0,
-            paused: self.paused,
             middle: (lo + hi) / 2.0,
             span: (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST),
         };
@@ -229,7 +227,7 @@ pub(super) fn keys(
     mut held: Local<Vec<KeyCode>>,
     mut map: ResMut<FullMap>,
     search: Res<SearchBox>,
-    mut drive: ResMut<Time<Virtual>>,
+    session: Res<Session>,
     time: Res<Time<Real>>,
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
@@ -262,19 +260,16 @@ pub(super) fn keys(
             let from = DVec2::new(player.now.pos.x, player.now.pos.z);
             let goal = nav.trip.as_ref().map(|t| flat(t.point));
             map.open(&places, from, flat(player.now.pos), goal);
-            if !drive.is_paused() {
-                drive.pause();
-                map.paused = true;
-            }
         }
+        return;
+    }
+    if session.ending() {
+        map.open = false;
         return;
     }
     if let Some(k) = map.press([up, down, enter, escape || m]) {
         let now = time.elapsed_secs_f64();
         choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
-    }
-    if !map.open && std::mem::take(&mut map.paused) {
-        drive.unpause();
     }
     let pressed: Vec<KeyCode> = keys.get_pressed().copied().collect();
     for key in pressed.into_iter().filter(|&k| k != KeyCode::KeyM) {

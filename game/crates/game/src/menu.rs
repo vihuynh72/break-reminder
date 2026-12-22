@@ -8,6 +8,7 @@
 //! car is under way.
 
 use crate::car::Player;
+use crate::gps::FullMap;
 use crate::hud::BOLD;
 use crate::input::{CARD, KEYS};
 use crate::ipc::{Received, READY};
@@ -196,8 +197,7 @@ fn choose(
 }
 
 fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut<Menu>) {
-    let live = !matches!(session.phase, Phase::Fading { .. } | Phase::Over(_));
-    if !live {
+    if session.ending() {
         menu.open = false;
     } else if !menu.open && keys.just_pressed(KeyCode::Escape) {
         menu.open = true;
@@ -206,10 +206,11 @@ fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut
 }
 
 /// Stops the drive's clock, which the car, traffic and the world's time run
-/// on, while the player is out of it or it fades out.
+/// on, while the player is out of it, the full map covers it or it fades out.
+/// The warm-up before a drive opens the map, too, and stops nothing.
 fn pause(
     mut focus: MessageReader<WindowFocused>,
-    session: Res<Session>,
+    (session, map): (Res<Session>, Res<FullMap>),
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
 ) {
@@ -217,8 +218,8 @@ fn pause(
         menu.had_focus |= f.focused;
         menu.away = menu.had_focus && !f.focused;
     }
-    let ending = matches!(session.phase, Phase::Fading { .. } | Phase::Over(_));
-    let pause = menu.paused() || ending;
+    let covered = map.open && READY.load(Relaxed);
+    let pause = menu.paused() || covered || session.ending();
     if pause != time.is_paused() {
         info!("drive {}", if pause { "paused" } else { "resumed" });
         if pause {
@@ -548,6 +549,7 @@ mod tests {
             .add_message::<KeyboardFocusLost>()
             .init_resource::<Session>()
             .init_resource::<Menu>()
+            .init_resource::<FullMap>()
             .init_resource::<Time<Virtual>>()
             .init_resource::<Seen>()
             .insert_resource(Player::new(bevy::math::DVec3::ZERO, 0.0))
@@ -724,6 +726,18 @@ mod tests {
             app.world().resource::<Session>().phase,
             Phase::Over(pitstop_core::ipc::ParkReason::Quit)
         );
+    }
+
+    #[test]
+    fn the_open_map_pauses_the_drive() {
+        let mut app = app();
+        READY.store(true, Relaxed);
+        for open in [true, false] {
+            app.world_mut().resource_mut::<FullMap>().open = open;
+            app.update();
+            app.update();
+            assert_eq!(paused(&app), open);
+        }
     }
 
     #[test]
