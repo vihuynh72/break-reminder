@@ -6,6 +6,7 @@
 mod face;
 pub mod letters;
 mod panel;
+mod shield;
 
 use crate::world::shape::{length, station};
 use crate::world::{Geometry, TileId};
@@ -442,7 +443,7 @@ fn gores(graph: &RoadGraph) -> impl Iterator<Item = Sign> + '_ {
     let exits = nodes.flat_map(move |n| ramps(graph, n).into_iter().map(move |ramp| (n, ramp)));
     exits.filter_map(move |(node, id)| {
         let ramp = &graph.segments[id as usize];
-        if ramp.places.is_empty() {
+        if ramp.toward.is_empty() && ramp.places.is_empty() {
             return None;
         }
         let (middle, _) = lanes_to(graph, node, id)?;
@@ -563,6 +564,7 @@ mod tests {
     fn known() -> RoadGraph {
         let mut graph = exit();
         graph.segments[2].exit = "5B".to_string();
+        graph.segments[2].toward = ["CA 17 South", "I 880 North"].map(String::from).to_vec();
         graph.segments[2].places = vec!["Santa Cruz".to_string()];
         graph
     }
@@ -586,7 +588,7 @@ mod tests {
         assert!(all(&exit()).is_empty(), "it is not known where it leads");
         let mut graph = known();
         let found = read(&graph);
-        let said = "EXIT 5B / Santa Cruz /";
+        let said = "EXIT 5B / [17] SOUTH / [880] NORTH / Santa Cruz /";
         let [(at, right, arrow), (ahead, _, distance)] = &found[..] else {
             panic!("{found:?}")
         };
@@ -674,7 +676,10 @@ mod tests {
         }
         let nodes = 0..graph.nodes.len() as NodeId;
         let exits = nodes.filter(|&n| {
-            let known = |&r: &SegId| !graph.segments[r as usize].places.is_empty();
+            let known = |&r: &SegId| {
+                let ramp = &graph.segments[r as usize];
+                !(ramp.places.is_empty() && ramp.toward.is_empty())
+            };
             ramps(&graph, n).iter().any(known)
         });
         let exits: Vec<DVec3> = exits.map(|n| graph.nodes[n as usize].pos).collect();

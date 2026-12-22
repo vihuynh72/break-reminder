@@ -69,9 +69,14 @@ impl Face<'_> {
     pub fn text(&mut self, text: &str, [x, y]: [f32; 2], wide: f32, tall: f32, on: On) {
         let fit = wide / LETTERS.width(on, text);
         let mut left = x - wide / 2.0;
-        let (low, high) = (y - UNDER * tall, y + OVER * tall);
+        // Digits have nothing below the line, and the rest of their cells would
+        // stick out of a shield.
+        let number = text.bytes().all(|c| c.is_ascii_digit());
+        let under = if number { 0.1 } else { UNDER };
+        let (low, high) = (y - under * tall, y + OVER * tall);
         for c in text.chars() {
-            let (uv, wide) = LETTERS.cell(on, c);
+            let (mut uv, wide) = LETTERS.cell(on, c);
+            uv.max.y -= uv.height() * (UNDER - under) / (UNDER + OVER);
             let right = left + wide * fit;
             let corners = [
                 ((left, low), (uv.min.x, uv.max.y)),
