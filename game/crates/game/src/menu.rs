@@ -79,7 +79,7 @@ impl Entry {
         if self.ready(player) {
             format!("\u{2039}   {choice}   \u{203a}")
         } else {
-            format!("{choice}   \u{b7}   stop the car to change it")
+            format!("{choice}   \u{b7}   resume and stop to change it")
         }
     }
 
@@ -462,7 +462,9 @@ fn show(
                 left % 60
             )
         }
-        Phase::Parking { .. } => "The break is over. Park whenever you like.".into(),
+        Phase::Parking { .. } => {
+            "The break is over. The car parks itself when the time is up.".into()
+        }
         _ => "Free drive".into(),
     };
     if status.0 != line {
@@ -715,7 +717,7 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         assert_eq!(car(&app), before);
         let player = app.world().resource::<Player>();
-        assert!(Entry::Car.value(player, 0).contains("stop the car"));
+        assert!(Entry::Car.value(player, 0).contains("resume and stop"));
         assert!(app.world().resource::<Menu>().open);
     }
 
