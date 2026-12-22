@@ -352,9 +352,10 @@ impl Player {
     }
 
     /// One fixed step: drives, pushes the car out of walls and posts, and sets
-    /// it back on its wheels once none has touched ground for `LOST` seconds,
-    /// or `AIRBORNE` seconds upright over ground: where it is in the open,
-    /// else it is `stray`, as it is once `DEEP` under the ground.
+    /// it back on its wheels once none that drives it has carried it for `LOST`
+    /// seconds, or `AIRBORNE` seconds upright over ground: where it is in the
+    /// open, else it is `stray`, as it is once `DEEP` under the ground or hung
+    /// up on an edge.
     /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
@@ -375,7 +376,9 @@ impl Player {
         collide::resolve_posts(&mut self.car, &world.posts_near(p.x, p.z, REACH));
         self.now = self.car.telemetry();
         self.odometer += self.now.speed * dt;
-        let grounded = self.now.wheels.iter().any(|w| w.contact);
+        let drive = self.spec.drive.split();
+        let mut wheels = self.now.wheels.iter().zip([0, 0, 1, 1]);
+        let grounded = wheels.any(|(w, axle)| w.load > 0.0 && drive[axle] > 0.0);
         self.lost = if grounded { 0.0 } else { self.lost + dt };
         let p = self.now.pos;
         let upright = (self.now.rot * DVec3::Y).y > 0.5;
@@ -390,8 +393,10 @@ impl Player {
         } else if self.lost >= if landing { AIRBORNE } else { LOST } {
             // On its side, its roof or sunk into the ground in the open it
             // is set back on its wheels where it lies, under its center of
-            // mass; off the map or against a wall, back on the road.
-            if over.is_some() && !walled_in(world, p) {
+            // mass; off the map, against a wall or with only wheels that do
+            // not drive it on the ground, back on the road.
+            let hung = self.now.wheels.iter().any(|w| w.contact);
+            if over.is_some() && !hung && !walled_in(world, p) {
                 self.place(on_top, self.yaw());
             } else {
                 self.stray = true;

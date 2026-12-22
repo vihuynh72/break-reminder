@@ -711,6 +711,24 @@ mod tests {
     }
 
     #[test]
+    fn a_car_whose_driven_wheels_hang_over_an_edge_goes_back_on_the_road() {
+        // Across the bridge with its back to the south edge, the barriers gone.
+        let (graph, lanes, mut world) = bridged();
+        world.tiles.clear();
+        let edge = -180.0 + f64::from(graph.segments[0].width) / 2.0;
+        let rear = Player::new(DVec3::ZERO, 0.0).spec.rear.z;
+        for (over, stray) in [(0.4, true), (-0.4, false)] {
+            let from = DVec3::new(-120.0, 7.0 + LIFT, edge - rear + over);
+            let mut player = Player::new(from, 0.0);
+            player.arrived = true;
+            for _ in 0..240 {
+                player.step(DT, Controls::default(), &world, &lanes, &graph);
+            }
+            assert_eq!(player.stray, stray, "{over} m over it: {}", player.now.pos);
+        }
+    }
+
+    #[test]
     fn a_pole_at_a_barrier_does_not_catch_a_car_that_slides_along_it() {
         // At 30 mph, 10 degrees into the bridge's south wall, with a light a
         // little inside the wall 30 m on.
