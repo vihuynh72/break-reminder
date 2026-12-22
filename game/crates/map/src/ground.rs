@@ -7,7 +7,7 @@ use crate::graph::{NodeId, RoadClass, RoadGraph, SegId, Segment};
 use crate::index::{flat, Grid};
 use crate::street::{Paving, LIFT};
 use crate::tile::{tile_of, HeightGrid, Tile, TILE_SIZE};
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec2};
 use pitstop_core::ground::{Contact, Ground, Surface};
 use std::{collections::HashMap, sync::Arc};
 
@@ -94,23 +94,23 @@ struct Piece {
     half: f64,
     bridge: bool,
     verge: f64,
-    /// Whether the road ends at `a` and at `b`, cut off square, and does not
-    /// bend into its next piece there.
-    cut: [bool; 2],
+    /// The way the road goes on from `a` and from `b`: along its next piece, or
+    /// straight on where it is cut off square.
+    onward: [Vec2; 2],
 }
 
 impl Piece {
     /// The road height beside `p`, how far past the road's edge `p` lies, 0
-    /// inside, and how far from the centerline. Past a cut end the road still
-    /// holds a wheel where nothing else does, half its width on, but any
-    /// other pavement is nearer.
+    /// inside, and how far from the centerline. Past an end the piece still
+    /// holds a wheel where nothing else does, half its width on, but the
+    /// road's next piece and any other pavement are nearer.
     fn at(&self, p: DVec2) -> (f64, f64, f64) {
         let (a, d) = (flat(self.a), flat(self.b) - flat(self.a));
         let t = (p - a).dot(d) / d.length_squared().max(1e-9);
         let on = t.clamp(0.0, 1.0);
         let center = p.distance(a + d * on);
-        let seam = SEAM / d.length().max(1e-6);
-        let past = self.cut[0] && t < -seam || self.cut[1] && t > 1.0 + seam;
+        let past = |end: DVec3, k: usize| (p - flat(end)).dot(self.onward[k].as_dvec2()) > SEAM;
+        let past = t < 0.0 && past(self.a, 0) || t > 1.0 && past(self.b, 1);
         (
             self.a.y + (self.b.y - self.a.y) * on,
             (center - self.half).max(0.0),
@@ -269,8 +269,14 @@ impl MapGround {
     pub fn new(graph: Arc<RoadGraph>) -> MapGround {
         let mut pieces = Vec::new();
         for (id, segment) in graph.segments.iter().enumerate() {
-            let last = segment.centerline.len().saturating_sub(2);
-            for (k, w) in segment.centerline.windows(2).enumerate() {
+            let line = &segment.centerline;
+            // From point `k` toward its neighbour `to`, or away from `back`.
+            let onward = |k: usize, to: Option<usize>, back: usize| {
+                let way = to.and_then(|to| line.get(to)).map(|&to| to - line[k]);
+                let way = flat(way.unwrap_or(line[k] - line[back]));
+                way.normalize_or_zero().as_vec2()
+            };
+            for (k, w) in line.windows(2).enumerate() {
                 pieces.push(Piece {
                     segment: id as SegId,
                     a: w[0],
@@ -278,7 +284,10 @@ impl MapGround {
                     half: f64::from(segment.width) / 2.0,
                     bridge: segment.bridge,
                     verge: verge(segment),
-                    cut: [k == 0, k == last],
+                    onward: [
+                        onward(k, k.checked_sub(1), k + 1),
+                        onward(k + 1, Some(k + 2), k),
+                    ],
                 });
             }
         }
@@ -582,11 +591,19 @@ impl Ground for MapGround {
         // end overlaps the next, the nearest centerline wins, and a deck lies
         // over the grass of a slope it runs into. A deck is on one level with
         // the ground only where it meets it: some pass less than a meter over.
+        // Past its end a deck gives way to the road that leads on from it.
         let mut deck = false;
         let better = |height: f64, center: f64, best: f64, middle: f64, deck: bool| {
             let level = if deck { SAME_LEVEL } else { CLIMB };
             let low = [height, best].map(|y| y <= near_y + CLIMB);
+            let past = [center, middle].map(|c| c.is_finite() && c >= PAST_END);
             match low {
+                _ if past[0] != past[1]
+                    && middle.is_finite()
+                    && (height - best).abs() < HEADROOM =>
+                {
+                    past[1]
+                }
                 [true, true] if middle.is_infinite() => height > best - CLIMB,
                 _ if middle.is_finite() && (height - best).abs() < level => center < middle,
                 [true, true] => height > best,
@@ -817,6 +834,45 @@ mod tests {
         assert_eq!((at(51.9).height, at(53.5).height), (0.0, -0.3));
         // Between them, where nothing else does, the street holds a wheel.
         assert_eq!(at(52.6).surface, Surface::Asphalt);
+    }
+
+    #[test]
+    fn a_wide_road_ends_at_the_height_of_its_end() {
+        // 24 m wide, down to its cut end over a last piece of 8 m.
+        let mut graph = grid_city(1);
+        graph.nodes.iter_mut().for_each(|n| n.outline.clear());
+        graph.segments[0].width = 24.0;
+        graph.segments[0].centerline = [(0.0, 0.5), (44.0, 0.5), (52.0, 0.0)]
+            .map(|(x, y)| DVec3::new(x, y, -60.0))
+            .to_vec();
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        for (x, y) in [(43.0, 0.5), (48.0, 0.25), (53.0, 0.0), (55.0, 0.0)] {
+            assert_eq!(ground.contact(x, -60.0, 0.5).unwrap().height, y);
+        }
+    }
+
+    #[test]
+    fn a_deck_past_its_end_gives_way_to_the_road_leading_on() {
+        // 24 m wide up to x = 52, and from there a road falls 10% to x = 72.
+        let mut graph = grid_city(1);
+        graph.nodes.iter_mut().for_each(|n| n.outline.clear());
+        graph.segments[0].bridge = true;
+        graph.segments[0].width = 24.0;
+        let on = Segment {
+            bridge: false,
+            centerline: [(52.0, 0.0), (72.0, -2.0)]
+                .map(|(x, y)| DVec3::new(x, y, -60.0))
+                .to_vec(),
+            ..graph.segments[0].clone()
+        };
+        graph.segments.push(on);
+        let mut ground = MapGround::new(Arc::new(graph));
+        ground.add_tile(&flat_tile(0, -1));
+        for (x, y) in [(51.0, 0.0), (54.0, -0.2), (59.0, -0.7), (63.0, -1.1)] {
+            let felt = ground.contact(x, -60.0, y + 0.1).unwrap().height;
+            assert!((felt - y).abs() < 1e-9, "{felt} at {x}");
+        }
     }
 
     #[test]
