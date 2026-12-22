@@ -711,6 +711,78 @@ impl Shapes {
         self.cap(&flat(&bottom_ring), |_| bottom, walls.plain(), false);
     }
 
+    /// A round shape turned about an upright axis: `profile` is its
+    /// [radius, height] from the foot up, a radius of 0 at either end
+    /// closing it in a point, with `sides` faces (round past a dozen), one
+    /// of them toward `facing`. A cone or a frustum squared to its tower,
+    /// a bell or a saucer of a dome, a flared eave, an urn.
+    pub fn turned(
+        &mut self,
+        center: [f64; 2],
+        profile: &[[f64; 2]],
+        sides: usize,
+        facing: f64,
+        finish: Finish,
+    ) {
+        let (n, o) = (sides.max(3), self.origin);
+        let (Some(&[foot, from]), Some(&[lid, to])) = (profile.first(), profile.last()) else {
+            return;
+        };
+        let middle = DVec2::new(o.x + center[0], o.z + center[1]);
+        let out: Vec<DVec2> = (0..n)
+            .map(|j| dir(facing + 360.0 * (j as f64 + 0.5) / n as f64))
+            .collect();
+        let ring = |r: f64| -> Vec<DVec2> { out.iter().map(|&d| middle + d * r).collect() };
+        let bottom = self.foot(&ring(foot), from);
+        let color = finish.tag(profile.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
+        let height = |k: usize| if k == 0 { bottom } else { o.y + profile[k][1] };
+        for k in 1..profile.len() {
+            let ([lower, _], [upper, _]) = (profile[k - 1], profile[k]);
+            let (low, high) = (height(k - 1), height(k));
+            let at = |j: usize, r: f64, y: f64| {
+                let p = middle + out[j % n] * r;
+                DVec3::new(p.x, y, p.y)
+            };
+            for j in 0..n {
+                // Clockwise rings: next, this, up, and the next up face out.
+                let mut points = vec![(j + 1, at(j + 1, lower, low))];
+                if lower > 0.0 {
+                    points.push((j, at(j, lower, low)));
+                }
+                points.push((j, at(j, upper, high)));
+                if upper > 0.0 {
+                    points.push((j + 1, at(j + 1, upper, high)));
+                }
+                if points.len() < 3 {
+                    continue;
+                }
+                if n <= 12 {
+                    let face: Vec<DVec3> = points.iter().map(|p| p.1).collect();
+                    self.face(&face, color);
+                    continue;
+                }
+                let ids: Vec<u32> = points
+                    .iter()
+                    .map(|&(j, p)| {
+                        let d = out[j % n] * (high - low);
+                        let normal = DVec3::new(d.x, lower - upper, d.y).normalize_or_zero();
+                        self.vertex(p, normal.as_vec3(), color)
+                    })
+                    .collect();
+                for t in 1..ids.len() - 1 {
+                    self.geometry.triangle(ids[0], ids[t], ids[t + 1]);
+                }
+            }
+        }
+        let cap = |r: f64| ring(r).into_iter().rev().collect::<Vec<DVec2>>();
+        if lid > 0.0 {
+            self.cap(&cap(lid), |_| o.y + to, color, true);
+        }
+        if foot > 0.0 {
+            self.cap(&cap(foot), |_| bottom, finish.plain(), false);
+        }
+    }
+
     /// A block `size` = [length, width] m centered on `center` with its
     /// ridge along `bearing`, the way its length runs, walls up to `eave` m
     /// under a roof whose ridge is `ridge` m up, gabled at its ends.
@@ -907,6 +979,24 @@ impl Shapes {
         self.loft(&[section(a), section(b)], finish.tag(from[1].max(to[1])));
     }
 
+    /// Boards `size` m square up both slopes of a gable facing `facing`:
+    /// `at` [x, y, z] is the middle between the eaves, `half` m from it to
+    /// each, and the ridge `rise` m above it.
+    pub fn barge(
+        &mut self,
+        [x, y, z]: [f64; 3],
+        facing: f64,
+        [half, rise]: [f64; 2],
+        size: f64,
+        finish: Finish,
+    ) {
+        let right = dir(facing - 90.0) * half;
+        for side in [-1.0, 1.0] {
+            let eave = [x + right.x * side, y, z + right.y * side];
+            self.bar(eave, [x, y + rise, z], size, finish);
+        }
+    }
+
     /// A flat shape standing upright: `outline` of `[u, v]` (u to the right
     /// and v up, as seen from in front) about `at` [x, y, z], its face
     /// toward `facing`, `depth` m thick about `at`. Arches, round windows,
@@ -1059,6 +1149,32 @@ impl Shapes {
     pub fn steps_foot(&mut self, [x, z]: [f64; 2], facing: f64, width: f64) {
         self.doors
             .push(([x, 0.0, z], facing, width, Door::Entrance));
+    }
+
+    /// `count` steps `width` m wide from the ground up to `top` m, down
+    /// from the edge whose middle is `at` [x, z] toward `facing`, `tread` m
+    /// each; every step reaches the ground and half a meter in behind the
+    /// edge. Their foot is recorded as [`Shapes::steps_foot`] records it.
+    pub fn flight(
+        &mut self,
+        at: [f64; 2],
+        facing: f64,
+        width: f64,
+        [top, tread]: [f64; 2],
+        count: usize,
+        finish: Finish,
+    ) {
+        const BEHIND: f64 = 0.5;
+        let edge = DVec2::from(at);
+        for k in 0..count {
+            let reach = tread * (count - k) as f64;
+            let middle = edge + dir(facing) * (reach - BEHIND) / 2.0;
+            let step = rect(middle.to_array(), [reach + BEHIND, width], facing);
+            let rise = top * (k + 1) as f64 / count as f64;
+            self.extrude(&step, 0.0, rise, finish, finish);
+        }
+        let foot = edge + dir(facing) * tread * count as f64;
+        self.steps_foot(foot.to_array(), facing, width);
     }
 
     /// Records a door drawn by hand rather than by [`Shapes::doors`],
@@ -1567,6 +1683,30 @@ pub fn arch(width: f64, [sill, spring]: [f64; 2], rise: f64) -> Vec<[f64; 2]> {
     outline
 }
 
+/// A pointed opening or panel, as [`arch`] draws a round one: its arch
+/// rises `rise` m to a point, at least half the width, by three pieces a
+/// side.
+pub fn lancet(width: f64, [sill, spring]: [f64; 2], rise: f64) -> Vec<[f64; 2]> {
+    const STEPS: usize = 3;
+    let half = width / 2.0;
+    let rise = rise.max(half);
+    // Each side is struck from a point on the springing across the middle.
+    let radius = (half * half + rise * rise) / width;
+    let open = (rise / radius).min(1.0).asin();
+    let right: Vec<[f64; 2]> = (0..STEPS)
+        .map(|k| {
+            let a = open * k as f64 / STEPS as f64;
+            [half + radius * (a.cos() - 1.0), spring + radius * a.sin()]
+        })
+        .collect();
+    let mut outline = vec![[half, sill]];
+    outline.extend(&right);
+    outline.push([0.0, spring + rise]);
+    outline.extend(right.iter().rev().map(|&[u, v]| [-u, v]));
+    outline.push([-half, sill]);
+    outline
+}
+
 /// The outline of a strip `width` m wide along an open path, mitred at
 /// its bends.
 pub fn band(path: &[[f64; 2]], width: f64) -> Vec<[f64; 2]> {
@@ -1766,6 +1906,31 @@ pub(super) mod tests {
         check("flared frustum", &|s| {
             s.frustum(o, [2.0, 5.0], [10.0, 12.0], 6, [PAINT, PAINT])
         });
+        check("spire on a tower", &|s| {
+            s.turned(o, &[[2.0, 18.0], [0.0, 27.0]], 8, 30.0, PAINT)
+        });
+        check("bell dome", &|s| {
+            let bell = [[2.4, 0.0], [2.4, 6.0], [2.7, 6.0], [2.2, 7.6], [0.0, 9.3]];
+            s.turned(o, &bell, 16, 0.0, PAINT)
+        });
+        check("top", &|s| {
+            s.turned(o, &[[0.0, 3.0], [1.0, 4.0], [0.5, 5.0]], 6, 75.0, PAINT)
+        });
+        check("barge boards", &|s| {
+            s.barge([2.0, 5.0, 1.0], 30.0, [4.0, 6.0], 0.3, PAINT)
+        });
+        check("flight", &|s| {
+            s.flight([3.0, 1.0], 120.0, 4.0, [1.2, 0.35], 6, PAINT)
+        });
+        check("lancet window", &|s| {
+            s.upright(
+                &lancet(1.2, [1.0, 3.0], 1.3),
+                [0.0, 0.0, 0.0],
+                30.0,
+                0.2,
+                PAINT,
+            )
+        });
         check("gabled", &|s| {
             s.gabled([5.0, 5.0], [12.0, 8.0], 30.0, [6.0, 9.0], WINDOWS, roof)
         });
@@ -1835,6 +2000,77 @@ pub(super) mod tests {
         check("doors", &|s| {
             s.doors([2.0, 0.5, 3.0], 30.0, [2.4, 2.6], [PAINT, glass])
         });
+    }
+
+    #[test]
+    fn a_turned_shape_turns_one_side_to_its_bearing() {
+        let mut s = shapes();
+        // Straight walls: every upright face's normal is level.
+        s.turned([1.0, 2.0], &[[3.0, 0.0], [3.0, 5.0]], 8, 59.3, PAINT);
+        let toward = dir(59.3);
+        assert!(s
+            .geometry
+            .normals
+            .iter()
+            .any(|n| { DVec2::new(f64::from(n[0]), f64::from(n[2])).distance(toward) < 1e-4 }));
+        // Its top is where the profile ends, over the center.
+        let mut s = shapes();
+        s.turned([1.0, 2.0], &[[3.0, 4.0], [0.0, 9.0]], 8, 59.3, PAINT);
+        let p = local(&s);
+        assert!(p
+            .iter()
+            .any(|q| q.distance(DVec3::new(1.0, 9.0, 2.0)) < 1e-3));
+        assert!(p.iter().all(|q| q.y > 4.0 - 1e-3 && q.y < 9.0 + 1e-3));
+    }
+
+    #[test]
+    fn a_lancet_comes_to_a_point_over_upright_sides() {
+        let p = lancet(1.2, [1.0, 3.0], 1.3);
+        let near = |a: [f64; 2], b: [f64; 2]| DVec2::from(a).distance(DVec2::from(b)) < 1e-9;
+        let n = p.len();
+        assert!(near(p[0], [0.6, 1.0]) && near(p[1], [0.6, 3.0]));
+        assert!(near(p[n - 1], [-0.6, 1.0]) && near(p[n / 2], [0.0, 4.3]));
+        // It narrows all the way up, and is convex, as a pane has to be.
+        assert!(p[1..=n / 2]
+            .windows(2)
+            .all(|w| w[1][0] < w[0][0] && w[1][1] > w[0][1]));
+        for k in 0..n {
+            let [a, b, c] = [k, k + 1, k + 2].map(|k| DVec2::from(p[k % n]));
+            assert!((b - a).perp_dot(c - b) > -1e-9, "{k}");
+        }
+        // A rise under half the width is a round arch's: no less.
+        assert!(near(lancet(2.0, [0.0, 1.0], 0.2)[4], [0.0, 2.0]));
+    }
+
+    #[test]
+    fn a_flight_climbs_from_its_foot_to_the_edge() {
+        let mut s = shapes();
+        s.flight([4.0, 0.0], 90.0, 6.0, [1.2, 0.3], 4, PAINT);
+        assert_eq!(s.doors, [([5.2, 0.0, 0.0], 90.0, 6.0, Door::Entrance)]);
+        // The highest anything stands `x` m along the way down.
+        let p = local(&s);
+        let top = |x: f64| {
+            p.iter()
+                .filter(|q| q.x > x)
+                .map(|q| q.y)
+                .fold(f64::MIN, f64::max)
+        };
+        for (x, y) in [(4.2, 1.2), (4.5, 0.9), (4.8, 0.6), (5.1, 0.3)] {
+            assert!((top(x) - y).abs() < 1e-3, "{x}: {}", top(x));
+        }
+    }
+
+    #[test]
+    fn barge_boards_meet_at_the_ridge() {
+        let mut s = shapes();
+        s.barge([0.0, 5.0, 0.0], 180.0, [4.0, 6.0], 0.2, PAINT);
+        let (lo, hi) = local(&s)
+            .into_iter()
+            .fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| {
+                (lo.min(p), hi.max(p))
+            });
+        assert!(lo.distance(DVec3::new(-4.0, 5.0, 0.0)) < 0.25, "{lo}");
+        assert!(hi.distance(DVec3::new(4.0, 11.0, 0.0)) < 0.25, "{hi}");
     }
 
     /// Glass is [`Finish::Glass`], with a room behind it: an upright face
