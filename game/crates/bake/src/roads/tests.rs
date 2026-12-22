@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
-use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Turn};
+use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Segment, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{ground::MapGround, pack::Pack};
 
@@ -1210,6 +1210,61 @@ fn halves_of_a_freeway_move_apart_where_their_lanes_would_overlap() {
         let middle = s.centerline[s.centerline.len() / 2].z.abs();
         let edge = middle - f64::from(s.width) / 2.0;
         assert!((edge - 0.3).abs() < 0.05, "way {way} begins at {edge}");
+    }
+}
+
+/// The halves of a divided street, side by side with parking at both curbs,
+/// their middles `apart` meters apart, on ground that falls away 10% north; and
+/// the piece of each between the streets that cross them.
+fn divided_street(apart: f64) -> (RoadGraph, [usize; 2]) {
+    let half = [
+        ("highway", "primary"),
+        ("oneway", "yes"),
+        ("lanes", "2"),
+        ("parking:both", "lane"),
+    ];
+    let cross = [("highway", "residential")];
+    let line = |z: f64, id: i64| [-300.0, -200.0, 200.0, 300.0].map(|x| (id + x as i64, x, z));
+    let (south, mut north) = (line(0.0, 1000), line(-apart, 2000));
+    north.reverse();
+    let mut raw = map(
+        &[
+            (&half, &south),
+            (&half, &north),
+            (&cross, &[south[1], north[2]]),
+            (&cross, &[south[2], north[1]]),
+        ],
+        &[],
+    );
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        *h = (20.0 + 0.1 * (dem.origin.y + (k / dem.cols) as f64 * dem.spacing)) as f32;
+    }
+    let g = build_graph(&raw);
+    let between = [1000, 1001].map(|way| {
+        let long = |s: &Segment| s.way_id == way && s.centerline.len() > 20;
+        g.segments.iter().position(long).unwrap()
+    });
+    (g, between)
+}
+
+#[test]
+fn nobody_parks_on_another_road() {
+    let (g, between) = divided_street(9.0);
+    for (s, middle) in between.into_iter().zip([0.0, -9.0]) {
+        let lanes = (g.segments[s].lanes_fwd.iter()).map(|&l| &g.lanes[l as usize]);
+        let at = |kind| {
+            let of_kind = lanes.clone().filter(move |l| l.kind == kind);
+            let z = of_kind.map(|l| l.path[l.path.len() / 2].z - middle);
+            z.collect::<Vec<f64>>()
+        };
+        // The lanes stay where they were, and so does the parking outside.
+        assert!((at(LaneKind::Drive).iter()).all(|z| (z.abs() - 1.65).abs() < 0.01));
+        let [parked] = at(LaneKind::Parking)[..] else {
+            panic!("parked at {:?}", at(LaneKind::Parking));
+        };
+        let outside = if middle == 0.0 { 4.5 } else { -4.5 };
+        assert!((parked - outside).abs() < 0.01, "{parked}");
     }
 }
 

@@ -301,8 +301,19 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         }
     }
 
-    // Cut each road end back to its intersection.
+    let levels: Vec<i32> = (graph.segments.iter())
+        .map(|s| ways::level(ctx.ways[&s.way_id].tags()))
+        .collect();
+    // Cut each road end back to its intersection, and again once the parking
+    // that has no room between them is gone.
     let mut trims = vec![[0.0f64; 2]; graph.segments.len()];
+    for n in 0..graph.nodes.len() {
+        cut(&mut graph, &ctx, &lines, &mut trims, n, &[]);
+    }
+    lanes::clear_parking(&mut layouts, &mut lines, &trims, &levels);
+    for (segment, layout) in graph.segments.iter_mut().zip(&layouts) {
+        segment.width = layout.width();
+    }
     for n in 0..graph.nodes.len() {
         cut(&mut graph, &ctx, &lines, &mut trims, n, &[]);
     }
@@ -404,9 +415,6 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             through[n as usize] = Some([a, b]);
         }
     }
-    let levels: Vec<i32> = (graph.segments.iter())
-        .map(|s| ways::level(ctx.ways[&s.way_id].tags()))
-        .collect();
     let plan = heights::Plan {
         dem,
         lines: &lines,
