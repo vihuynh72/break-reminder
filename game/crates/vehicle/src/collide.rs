@@ -33,17 +33,49 @@ impl Wall {
     /// straight, as the next piece of a barrier does. On a bend one piece
     /// may start a little before or after the last one ends, and to its side.
     fn runs_on(&self, other: &Wall, end: DVec2) -> bool {
-        let out = (if end == self.a {
-            end - self.b
-        } else {
-            end - self.a
-        })
-        .normalize_or_zero();
+        let out = self.off(end);
         let [a, b] = [other.a, other.b].map(|p| (p - end).dot(out));
         let along = (other.b - other.a).normalize_or_zero();
         // How far to the side of it the end lies.
         let aside = (end - other.a).perp_dot(along).abs();
         along.dot(out).abs() > 0.8 && a.max(b) > 1e-6 && a.min(b) < JOINT[0] && aside < JOINT[1]
+    }
+
+    /// The way off the wall at its end `end`.
+    fn off(&self, end: DVec2) -> DVec2 {
+        let from = if end == self.a { self.b } else { self.a };
+        (end - from).normalize_or_zero()
+    }
+
+    /// The point of the wall nearest `p`.
+    pub fn nearest(&self, p: DVec2) -> DVec2 {
+        let along = self.b - self.a;
+        let t = (p - self.a).dot(along) / along.length_squared().max(1e-12);
+        self.a + along * t.clamp(0.0, 1.0)
+    }
+
+    /// Where this wall ends at `end` beside another of `walls` or a little
+    /// past its end, with no room for a car between the two, a slanted wall
+    /// from there back to the other: it turns a car that slides along the
+    /// other one aside, where the bare end would stop it dead.
+    fn ramp(&self, end: DVec2, walls: &[Wall]) -> Option<Wall> {
+        let others = walls.iter().filter(|w| *w != self);
+        let gaps = others.map(|w| (w, w.nearest(end).distance(end)));
+        let gaps: Vec<(&Wall, f64)> = gaps.filter(|g| g.1 < NARROW).collect();
+        if gaps.iter().any(|g| g.1 < 0.01 || self.runs_on(g.0, end)) {
+            return None;
+        }
+        // How far back along this wall's line a ramp to `to` leans, 0 to 1.
+        let lean = |to: DVec2| (to - end).normalize_or_zero().dot(self.off(end));
+        let to = gaps
+            .iter()
+            .map(|(w, gap)| w.nearest(end + self.off(end) * gap * SLANT));
+        let to = to.max_by(|p, q| lean(*p).total_cmp(&lean(*q)))?;
+        (lean(to) > 0.5).then_some(Wall {
+            a: end,
+            b: to,
+            ..*self
+        })
     }
 }
 
@@ -106,6 +138,10 @@ const MAX_OTHER: f64 = 40.0;
 /// The longest gap between two pieces of one barrier, and how far one may
 /// stand to the side of the other, m.
 const JOINT: [f64; 2] = [1.0, 0.15];
+/// No car fits between two walls this close, m, and how many times as long as
+/// the gap is wide a ramp across it is.
+const NARROW: f64 = 1.5;
+const SLANT: f64 = 4.0;
 /// The car meets walls up to this far above its ground point, m: its roof.
 const ROOF: f64 = 1.4;
 /// Times the walls push on a car that they push into each other.
@@ -167,7 +203,10 @@ fn level(car: &Car) -> f64 {
 /// `Car::step` with the walls near the car.
 pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
     let ground = level(car);
-    let walls: Vec<&Wall> = walls.iter().filter(|w| w.meets(ground)).collect();
+    let mut walls: Vec<Wall> = walls.iter().filter(|w| w.meets(ground)).copied().collect();
+    let ends = walls.iter().flat_map(|w| [(w, w.a), (w, w.b)]);
+    let ramps: Vec<Wall> = ends.filter_map(|(w, end)| w.ramp(end, &walls)).collect();
+    walls.extend(ramps);
     let joined: Vec<[bool; 2]> = walls
         .iter()
         .map(|w| [w.a, w.b].map(|end| walls.iter().any(|o| w.runs_on(o, end))))
