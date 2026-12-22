@@ -5,7 +5,7 @@
 
 use super::guide::Move;
 use super::panel::arrow;
-use super::{Nav, ROUTE};
+use super::{Nav, Shaft, ROUTE};
 use crate::origin::{OriginFocus, WorldPos};
 use bevy::{
     asset::RenderAssetUsages,
@@ -112,6 +112,37 @@ pub(super) fn spawn(
         NotShadowReceiver,
     ));
     commands.insert_resource(faces);
+}
+
+/// For `firsts`: a piece of the band, the turn sign and the beam over the
+/// destination, which nothing draws before the first route.
+pub(super) fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
+    let ends = [0.0, 1.0].map(|s| (s, DVec3::NEG_Z * s, DVec3::NEG_Z, 1.0));
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let band = meshes.add(strip(&ends, HALF, CHEVRON));
+    let pane = meshes.add(Rectangle::new(1.0, 1.0));
+    let looks: Vec<_> = world
+        .query_filtered::<(
+            &MeshMaterial3d<StandardMaterial>,
+            Option<&RenderLayers>,
+            Has<Band>,
+        ), Or<(With<Band>, With<Sign>, With<Shaft>)>>()
+        .iter(world)
+        .map(|(look, layers, is_band)| {
+            let mesh = if is_band { &band } else { &pane };
+            (mesh.clone(), look.clone(), layers.cloned())
+        })
+        .collect();
+    for stand in stands {
+        for (mesh, look, layers) in &looks {
+            let parts = (Mesh3d(mesh.clone()), look.clone(), NotShadowCaster);
+            let mut piece = world.spawn((parts, ChildOf(stand)));
+            if let Some(layers) = layers {
+                piece.insert(layers.clone());
+            }
+        }
+    }
+    true
 }
 
 /// Draws the band along the route ahead again as the car comes along it.

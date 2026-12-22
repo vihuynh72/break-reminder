@@ -21,7 +21,7 @@ mod search;
 
 use crate::autodrive::Autodrive;
 use crate::car::{Lanes, Player};
-use crate::firsts::{AddSample, Sample};
+use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
 use crate::world::{Roads, WorldSource};
@@ -83,6 +83,10 @@ impl Plugin for GpsPlugin {
             .add_sample(Sample {
                 show: map::sample,
                 hide: map::hide_sample,
+            })
+            .add_sample(Sample {
+                show: road::sample,
+                hide: nothing_to_hide,
             })
             .add_systems(
                 Startup,
@@ -515,6 +519,10 @@ fn keep_autodrive(
 #[derive(Component)]
 struct Beam;
 
+/// Its glow and its core.
+#[derive(Component)]
+struct Shaft;
+
 /// The beam's height and the radii of its glow and core, m.
 const BEAM: (f32, f32, f32) = (320.0, 3.0, 0.9);
 
@@ -550,6 +558,7 @@ fn beam_setup(
         .with_children(|beam| {
             for (radius, material) in [(glow, outer), (core, inner)] {
                 beam.spawn((
+                    Shaft,
                     Mesh3d(meshes.add(Cylinder::new(radius, height).mesh().resolution(16))),
                     MeshMaterial3d(material),
                     Transform::from_xyz(0.0, height / 2.0, 0.0),
