@@ -1,5 +1,6 @@
 //! Drawing on the face of a sign.
 
+use super::letters::{On, LETTERS, OVER, UNDER};
 use crate::world::Geometry;
 use bevy::{math::DVec3, prelude::*};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
@@ -7,8 +8,6 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 /// Meters each layer of a sign stands off the one under it.
 const LAYER: f64 = 0.006;
 const BACK: Color = Color::srgb(0.5, 0.51, 0.52);
-const GREEN: Color = Color::srgb(0.0, 0.34, 0.2);
-const WHITE: Color = Color::srgb(0.95, 0.95, 0.93);
 
 /// A sign that faces drivers whose right is `right`. Points on it are from
 /// `foot`, the middle of its lower edge, in units of `scale` meters.
@@ -20,18 +19,19 @@ pub struct Face<'a> {
 }
 
 impl Face<'_> {
-    fn vertex(&mut self, p: Vec2, layer: i32, color: Color) -> u32 {
+    fn vertex(&mut self, p: Vec2, layer: i32, uv: Vec2, color: Color) -> u32 {
         let out = self.right.cross(DVec3::Y);
         let p = (p * self.scale).as_dvec2();
         let at = self.foot + self.right * p.x + DVec3::Y * p.y + out * (f64::from(layer) * LAYER);
-        self.geometry.vertex(at, out.as_vec3(), Vec2::ZERO, color)
+        self.geometry.vertex(at, out.as_vec3(), uv, color)
     }
 
     /// A filled shape whose whole outline, counter-clockwise, is in sight of
     /// its middle.
     pub fn shape(&mut self, middle: Vec2, outline: &[Vec2], layer: i32, color: Color) {
-        let hub = self.vertex(middle, layer, color);
-        let rim = outline.iter().map(|&p| self.vertex(p, layer, color));
+        let plain = LETTERS.plain;
+        let hub = self.vertex(middle, layer, plain, color);
+        let rim = outline.iter().map(|&p| self.vertex(p, layer, plain, color));
         let rim: Vec<u32> = rim.collect();
         for (k, &from) in rim.iter().enumerate() {
             self.geometry.triangle(hub, from, rim[(k + 1) % rim.len()]);
@@ -55,13 +55,34 @@ impl Face<'_> {
             };
             (0..4).flat_map(corner).collect()
         };
-        self.shape(middle, &rim(0.0), 0, WHITE);
-        self.shape(middle, &rim(BORDER), 1, GREEN);
+        self.shape(middle, &rim(0.0), 0, On::Green.ink());
+        self.shape(middle, &rim(BORDER), 1, On::Green.color());
         let (right, foot) = (self.right, self.foot);
         self.foot += right * f64::from(2.0 * middle.x * self.scale);
         self.right = -right;
         self.shape(middle, &rim(0.0), 0, BACK);
         (self.right, self.foot) = (right, foot);
+    }
+
+    /// One line `wide` across with its middle at `x` and its baseline at `y`,
+    /// in capitals `tall`.
+    pub fn text(&mut self, text: &str, [x, y]: [f32; 2], wide: f32, tall: f32, on: On) {
+        let fit = wide / LETTERS.width(on, text);
+        let mut left = x - wide / 2.0;
+        let (low, high) = (y - UNDER * tall, y + OVER * tall);
+        for c in text.chars() {
+            let (uv, wide) = LETTERS.cell(on, c);
+            let right = left + wide * fit;
+            let corners = [
+                ((left, low), (uv.min.x, uv.max.y)),
+                ((right, low), (uv.max.x, uv.max.y)),
+                ((right, high), (uv.max.x, uv.min.y)),
+                ((left, high), (uv.min.x, uv.min.y)),
+            ];
+            let quad = corners.map(|(p, uv)| self.vertex(p.into(), 4, uv.into(), Color::WHITE));
+            self.geometry.quad(quad);
+            left = right;
+        }
     }
 
     /// An arrow up and to the side, `long` from end to end: right for a
@@ -74,7 +95,7 @@ impl Face<'_> {
         ] {
             let points = points.map(|p| middle + turn.rotate(Vec2::from(p) * long));
             let hub = points.iter().sum::<Vec2>() / 4.0;
-            self.shape(hub, &points, 2, WHITE);
+            self.shape(hub, &points, 2, On::Green.ink());
         }
     }
 }

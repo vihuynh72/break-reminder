@@ -38,7 +38,7 @@ use bevy::{
     prelude::*,
     shape::Aabb3d,
 };
-use freeway::signs;
+use freeway::signs::{self, letters::LETTERS};
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
     pack::Pack,
@@ -278,6 +278,12 @@ impl Palette {
             perceptual_roughness: 0.7,
             ..default()
         });
+        let sign = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(LETTERS.image.clone())),
+            perceptual_roughness: 0.95,
+            reflectance: 0.3,
+            ..default()
+        });
         let mut lamp = |r: f32, g: f32, b: f32| {
             materials.add(StandardMaterial {
                 base_color: Color::BLACK,
@@ -314,7 +320,7 @@ impl Palette {
             campus: matte(Color::WHITE),
             road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
-            sign: matte(Color::WHITE),
+            sign,
             building,
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
