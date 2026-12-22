@@ -14,7 +14,7 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
-use pitstop_map::graph::{Control, LaneKind, NodeId, RoadGraph, SegId};
+use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
 pub use pitstop_map::street::LIFT;
 use pitstop_map::street::{self, stations, Walks, WALK};
 
@@ -114,10 +114,14 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
     let controlled = |n: NodeId| graph.nodes[n as usize].control != Control::None;
     let stops = u32::from(controlled(segment.from)) | u32::from(controlled(segment.to)) << 1;
     let (age, len) = (age(u64::from(id)), length(line));
+    let surface = match segment.class {
+        RoadClass::Motorway | RoadClass::Ramp => Surface::Freeway,
+        _ => Surface::Asphalt,
+    };
     strip(geometry, &stations, &across, |x, s| {
         (
             Vec2::new(nearest(x), s as f32),
-            ground::road(Surface::Asphalt, stops, age, len, x),
+            ground::road(surface, stops, age, len, x),
         )
     });
 
