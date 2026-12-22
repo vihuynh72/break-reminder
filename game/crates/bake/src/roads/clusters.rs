@@ -8,6 +8,7 @@ use glam::DVec2;
 
 use super::geom;
 use super::intersections::{reach, Arm};
+use super::joints::Joint;
 use super::topology::{is_clip, Edge};
 
 /// Nodes merge when less than this is left of the road between them once
@@ -40,9 +41,9 @@ fn find(parent: &mut HashMap<i64, i64>, k: i64) -> i64 {
 }
 
 /// Merges the nodes of `edges` that are one junction. `half` is each
-/// edge's half width; nodes where only `freeway` edges meet are left apart,
-/// as ramps there leave and join one after another.
-pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
+/// edge's half width; the `joints` of freeways are left apart, as ramps
+/// there leave and join one after another.
+pub fn merge(edges: &[Edge], half: &[f64], joints: &HashMap<i64, Joint>) -> Merged {
     let mut point: HashMap<i64, DVec2> = HashMap::new();
     for e in edges {
         point.insert(e.from(), e.points[0]);
@@ -62,7 +63,6 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
             }
         }
         cut.clear();
-        let mut road = HashMap::new();
         for (&k, list) in &ends {
             let lines: Vec<Vec<DVec2>> = list
                 .iter()
@@ -86,13 +86,13 @@ pub fn merge(edges: &[Edge], half: &[f64], freeway: &[bool]) -> Merged {
             for (&end, t) in list.iter().zip(reach(&arms)) {
                 cut.insert(end, t);
             }
-            road.insert(k, list.iter().any(|&(i, _)| !freeway[i]));
             arms_at.insert(k, list.len());
         }
         let mut close: Vec<(f64, usize)> = Vec::new();
         for (i, e) in edges.iter().enumerate() {
             let (a, b) = (find(&mut parent, e.from()), find(&mut parent, e.to()));
-            if a == b || is_clip(a) || is_clip(b) || !road[&a] || !road[&b] {
+            let apart = |k: &i64| is_clip(*k) || joints.contains_key(k);
+            if a == b || apart(&a) || apart(&b) {
                 continue;
             }
             let gap = lens[i] - cut[&(i, false)] - cut[&(i, true)];

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, Light, RoadGraph, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
@@ -1023,24 +1023,43 @@ fn a_ramp_stops_only_at_its_street() {
     assert_eq!(g.signals.len(), 1);
 }
 
-/// Where a ramp leaves or joins, as many lanes run into the joint as out of
-/// it, and the lane the ramp adds begins and ends well away from the ramp.
+/// Where a ramp leaves or joins, each lane has a lane straight ahead of it,
+/// the ramp's lies against the freeway's outer one, and the lane the ramp
+/// adds begins and ends well away from the ramp.
 #[test]
-fn no_lane_ends_at_a_joint() {
+fn lanes_run_straight_through_a_joint() {
     let g = build_graph(&interchange());
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
     for x in [-120.0, 120.0] {
         let n = nodes_near(&g, x, -60.0, 5.0)[0];
-        let here: Vec<_> = (g.nodes[n].segments.iter())
-            .map(|&s| &g.segments[s as usize])
+        let node = &g.nodes[n];
+        assert_eq!(node.segments.len(), 3);
+        let drive = |l: &&pitstop_map::graph::Lane| l.kind == LaneKind::Drive;
+        let into: Vec<_> = (g.lanes.iter().filter(drive))
+            .filter(|l| g.segments[l.segment as usize].to as usize == n)
             .collect();
-        assert_eq!(here.len(), 3);
-        let lanes = |into: bool| -> usize {
-            let side = here.iter().filter(|s| (s.to as usize == n) == into);
-            side.map(|s| s.lanes_fwd.len()).sum()
-        };
-        assert_eq!((lanes(true), lanes(false)), (5, 5), "at {x}");
-        let wide = here.iter().find(|s| s.lanes_fwd.len() == 5).unwrap();
-        let long = g.lanes[wide.lanes_fwd[0] as usize].length;
+        assert_eq!(into.len(), 5, "at {x}");
+        let mut ends: Vec<f64> = Vec::new();
+        for lane in into {
+            let [a, b] = lane.path[lane.path.len() - 2..] else {
+                unreachable!()
+            };
+            let ahead = (flat(b) - flat(a)).normalize();
+            ends.push(b.z);
+            assert_eq!(lane.outgoing.len(), 1);
+            let to = &g.lanes[g.connections[lane.outgoing[0] as usize].to as usize].path;
+            let step = flat(to[0]) - flat(b);
+            assert!(step.dot(ahead) > 0.0 && step.perp_dot(ahead).abs() < 0.3);
+            let on = (flat(to[1]) - flat(to[0])).normalize();
+            assert!(on.dot(ahead) > 0.995, "a lane turns at {x}");
+        }
+        ends.sort_by(f64::total_cmp);
+        assert!(ends.windows(2).all(|w| (w[1] - w[0] - 3.6).abs() < 0.3));
+        // Five lanes run between the joint and the taper.
+        let wide = node.segments.iter().map(|&s| &g.segments[s as usize]);
+        let wide: Vec<_> = wide.filter(|s| s.lanes_fwd.len() == 5).collect();
+        assert_eq!(wide.len(), 1);
+        let long = g.lanes[wide[0].lanes_fwd[0] as usize].length;
         assert!(long > 30.0, "{long} m at {x}");
     }
 }
