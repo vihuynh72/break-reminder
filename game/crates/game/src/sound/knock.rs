@@ -210,6 +210,17 @@ impl Knock {
         )
     }
 
+    /// One axle dropping over the joint of a bridge, `s` from 0 to 1.
+    pub fn joint(s: f32) -> Self {
+        Self::new(
+            [78.0, 46.0, 0.035, 0.55 * s],
+            [1.7 * s, 0.012],
+            (320.0, 0.8),
+            [1.0; 2],
+            true,
+        )
+    }
+
     /// A hit on `what`, `s` from 0 to 1.
     pub fn hit(what: Struck, s: f32, at: [f32; 2]) -> Self {
         let thump = [95.0, 38.0, 0.16 + 0.1 * s, 0.5 * s];

@@ -11,6 +11,7 @@ mod knock;
 mod playhead;
 #[cfg(test)]
 mod render;
+mod road;
 mod rolling;
 mod synth;
 mod tap;
@@ -18,7 +19,7 @@ mod traffic;
 mod watch;
 
 use crate::camera::View;
-use crate::car::Player;
+use crate::car::{Lanes, Player};
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::Received;
@@ -35,8 +36,8 @@ use bevy::{
 use knock::Struck;
 use pitstop_core::ipc::ToGame;
 use pitstop_vehicle::{CarSpec, Controls, Telemetry};
+use road::Roadside;
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
-use rolling::Road;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::Duration;
 use synth::{Car, Cue, Frame, Synth};
@@ -135,6 +136,8 @@ struct Feed {
     tapping: bool,
     /// The traffic car each voice follows.
     voices: [Option<u32>; traffic::VOICES],
+    /// What the car drives on and beside.
+    roadside: Roadside,
 }
 
 /// Opens the sound device and starts the stream on it. Runs drawn off
@@ -169,6 +172,7 @@ fn start(world: &mut World) {
     };
     device.log_on_drop(false);
     device.mixer().add(voice);
+    let roadside = Roadside::new(world.resource::<WorldGround>().ground.graph());
     // The device plays for as long as it is held.
     world.insert_non_send(device);
     world.insert_resource(Feed {
@@ -183,6 +187,7 @@ fn start(world: &mut World) {
         flasher: None,
         tapping,
         voices: [None; traffic::VOICES],
+        roadside,
     });
 }
 
@@ -224,7 +229,8 @@ impl Ear {
 #[allow(clippy::too_many_arguments)]
 fn feed(
     mut feed: ResMut<Feed>,
-    (player, world, cars): (Res<Player>, Res<WorldGround>, Option<Res<Traffic>>),
+    (player, world, lanes): (Res<Player>, Res<WorldGround>, Res<Lanes>),
+    cars: Option<Res<Traffic>>,
     (view, switches, session, menu): (Res<View>, Res<Switches>, Res<Session>, Res<Menu>),
     (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
     lamps: Res<Time>,
@@ -292,13 +298,23 @@ fn feed(
         (frame.traffic, frame.bed) =
             traffic::hear(ear.at, ear.right, p.now.vel, others, &mut feed.voices);
     }
+    if let Some((level, way)) = feed.roadside.freeway() {
+        let at = synth::place(way.dot(ear.right) as f32);
+        for (bed, at) in frame.bed.iter_mut().zip(at) {
+            *bed += 0.2 * level * at;
+        }
+    }
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();
     let _ = tx.try_send(Packet::Frame(frame));
     let mut events = Vec::new();
     for (t, before, now, controls) in stepped.0.drain(..) {
-        let car = watch::car(&p.spec, &now, Road::default());
-        let _ = tx.try_send(Packet::Step(t, car));
+        let step = (&p.spec, &now, dt);
+        let (road, joint) = feed
+            .roadside
+            .read(step, &world, &lanes.0, world.ground.graph());
+        let _ = tx.try_send(Packet::Step(t, watch::car(&p.spec, &now, road)));
+        events.extend(joint.map(|joint| (t, now, joint)));
         if controls.handbrake != feed.handbrake {
             feed.handbrake = controls.handbrake;
             events.push((t, now, Cue::Handbrake(controls.handbrake)));
@@ -501,6 +517,7 @@ mod tests {
             flasher: None,
             tapping: false,
             voices: [None; traffic::VOICES],
+            roadside: Roadside::new(&pitstop_map::graph::RoadGraph::default()),
         };
         feed.follow(&player);
         assert!(rx.try_recv().is_err(), "revoiced for the same car");

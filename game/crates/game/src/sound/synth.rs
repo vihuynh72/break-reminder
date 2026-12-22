@@ -77,7 +77,7 @@ pub struct Frame {
     /// to 1 at the right.
     pub pan: [f32; 2],
     /// The other cars heard going by, and the rush of all the rest of the
-    /// traffic at each ear.
+    /// traffic and of a freeway some way off, at each ear.
     pub traffic: [Passer; VOICES],
     pub bed: [f32; 2],
     /// The volume setting, 0 while the game is out of sight.
@@ -111,6 +111,13 @@ pub enum Cue {
         hz: f32,
         strength: f32,
     },
+    /// Both axles in turn dropping over a joint of a bridge, 0 to 1, the rear
+    /// one `gap` seconds later, and the one the synthesizer times itself.
+    Joint {
+        strength: f32,
+        gap: f32,
+    },
+    Axle(f32),
     /// A tire striking a curb, 0 for a gentle roll to 1 for a hard strike.
     Curb {
         strength: f32,
@@ -281,6 +288,11 @@ impl Synth {
                 Knock::bell(CHIME[0], strength, place(DASH))
             }
             Cue::Note { hz, strength } => Knock::bell(hz, strength, place(DASH)),
+            Cue::Joint { strength, gap } => {
+                self.cue(later(gap), Cue::Axle(strength));
+                Knock::joint(strength)
+            }
+            Cue::Axle(strength) => Knock::joint(strength),
             Cue::Curb { strength, pan } => Knock::curb(strength, place(pan)),
             Cue::Hit {
                 what,
