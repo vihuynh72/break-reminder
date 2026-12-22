@@ -10,7 +10,7 @@ use bevy::math::DVec3;
 pub const VOICES: usize = 4;
 const RANGE: f64 = 60.0;
 /// Speed of sound, m/s.
-const SOUND: f32 = 343.0;
+pub const SOUND: f32 = 343.0;
 
 /// What the synthesizer is told of one car going by.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -82,7 +82,7 @@ pub fn hear(
 pub struct Wash {
     gain: f32,
     /// Where it is and its left and right gains.
-    pan: f32,
+    pub pan: f32,
     pub at: [f32; 2],
     speed: f32,
     shift: f32,

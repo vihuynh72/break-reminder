@@ -3,6 +3,7 @@
 
 use super::dsp::smoothstep;
 use super::knock::Struck;
+use super::rolling::Road;
 use super::synth::{Car, Cue};
 use bevy::math::DVec3;
 use pitstop_vehicle::{CarSpec, Telemetry};
@@ -15,8 +16,8 @@ const HIT: f64 = 30.0;
 const CURB: f64 = 1.0;
 const CURB_FULL: f64 = 8.0;
 
-/// What the synthesizer needs from the car after a step.
-pub fn car(spec: &CarSpec, now: &Telemetry) -> Car {
+/// What the synthesizer needs from the car after a step, on `road`.
+pub fn car(spec: &CarSpec, now: &Telemetry, road: Road) -> Car {
     let mut squeal = 0.0;
     for (i, w) in now.wheels.iter().enumerate().filter(|(_, w)| w.contact) {
         let tire = if i < 2 {
@@ -40,6 +41,7 @@ pub fn car(spec: &CarSpec, now: &Telemetry) -> Car {
         speed: now.speed as f32,
         squeal,
         grounded,
+        road,
     }
 }
 

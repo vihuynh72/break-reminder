@@ -1,4 +1,4 @@
-//! Engine, tire and wind sound, made in code from the car's state after each
+//! Engine, tire, road and wind sound, made in code from the car's state after each
 //! step and played as one endless stream straight to the sound device, with
 //! a short buffer. Each step is sent with its time on the fixed clock, and
 //! the synthesizer plays them back evenly (see `playhead`), however the
@@ -11,6 +11,7 @@ mod knock;
 mod playhead;
 #[cfg(test)]
 mod render;
+mod rolling;
 mod synth;
 mod tap;
 mod traffic;
@@ -35,6 +36,7 @@ use knock::Struck;
 use pitstop_core::ipc::ToGame;
 use pitstop_vehicle::{CarSpec, Controls, Telemetry};
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
+use rolling::Road;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::Duration;
 use synth::{Car, Cue, Frame, Synth};
@@ -291,7 +293,7 @@ fn feed(
     let _ = tx.try_send(Packet::Frame(frame));
     let mut events = Vec::new();
     for (t, before, now, controls) in stepped.0.drain(..) {
-        let car = watch::car(&p.spec, &now);
+        let car = watch::car(&p.spec, &now, Road::default());
         let _ = tx.try_send(Packet::Step(t, car));
         if controls.handbrake != feed.handbrake {
             feed.handbrake = controls.handbrake;

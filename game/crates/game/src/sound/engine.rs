@@ -333,7 +333,7 @@ impl Engine {
         let pressure = (0.35 + 0.65 * d.throttle) * (1.0 + 0.6 * d.boost) / 1.6;
         // Fewer pulses a second at low revs carry less sound; lift them a little.
         let running =
-            smoothstep(150.0, 450.0, d.rpm) * (1.6 - 0.6 * smoothstep(800.0, 2500.0, d.rpm));
+            smoothstep(150.0, 450.0, d.rpm) * (1.3 - 0.3 * smoothstep(800.0, 2500.0, d.rpm));
 
         // The limiter cuts the spark in bursts and the revs sag while it does.
         self.limiter = if d.limiting {
