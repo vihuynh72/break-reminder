@@ -12,7 +12,7 @@ use pitstop_map::tile::{
 
 use crate::cover;
 use crate::kinds::{tree_kind, Kinds, Source};
-use crate::terrain::{fit_to_roads, tile_terrain};
+use crate::terrain::tile_terrain;
 use crate::{Bbox, Raw};
 
 /// Outlines enclosing less than this many square meters are not buildings.
@@ -47,8 +47,7 @@ pub fn build(
     let mut tiles = Tiles::new();
     for tz in z0..=z1 {
         for tx in x0..=x1 {
-            let mut terrain = tile_terrain(&raw.dem, tx, tz);
-            fit_to_roads(&mut terrain, tx, tz, roads);
+            let terrain = tile_terrain(&raw.dem, tx, tz, roads);
             let tile = Tile {
                 tx,
                 tz,
