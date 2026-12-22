@@ -106,6 +106,7 @@ mod cathedral_basilica;
 mod central_classroom;
 mod childrens_museum;
 mod city_hall;
+mod civic_auditorium;
 mod clark_hall;
 mod convention_center;
 mod convention_hotels;
@@ -186,6 +187,7 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 /// Every landmark.
 const LANDMARKS: &[Landmark] = &[
     city_hall::CITY_HALL,
+    civic_auditorium::CIVIC_AUDITORIUM,
     tower_hall::TOWER_HALL,
     arena::ARENA,
     park_avenue_towers::TOWERS,
