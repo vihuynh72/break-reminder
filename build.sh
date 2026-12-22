@@ -1,8 +1,27 @@
 #!/bin/sh
 # Builds "build/Pit Stop.app": the Swift app plus the game, signed ad hoc. Apple silicon only.
+#
+#   ./build.sh               with the map in data/packs/downtown
+#   ./build.sh --test-city   without it: the game draws its small test city
 set -eu
 cd "$(dirname "$0")"
 command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
+
+case "${1-}" in
+"")
+	PACK=data/packs/downtown
+	if [ ! -f "$PACK/manifest.json" ]; then
+		echo "build.sh: the map is missing: there is no $PACK. Bake it with pitstop-bake," >&2
+		echo "or run ./build.sh --test-city for a build with the small test city." >&2
+		exit 1
+	fi
+	;;
+--test-city) PACK= ;;
+*)
+	echo "usage: ./build.sh [--test-city]" >&2
+	exit 2
+	;;
+esac
 
 APP="build/Pit Stop.app"
 TARGET=aarch64-apple-darwin
@@ -32,11 +51,10 @@ strip "$GAME/Contents/MacOS/pitstop-game"
 cp -R assets "$GAME/Contents/Resources/assets"
 # Left by running the model scripts here; compiled Python names full paths.
 find "$GAME/Contents/Resources/assets" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
-# A baked map pack, when there is one, goes in too; without it the game draws
-# its demo city. The game finds it at ../Resources/packs/downtown.
-if [ -d data/packs/downtown ]; then
+# The game finds the map at ../Resources/packs/downtown.
+if [ -n "$PACK" ]; then
 	mkdir -p "$GAME/Contents/Resources/packs"
-	cp -R data/packs/downtown "$GAME/Contents/Resources/packs/downtown"
+	cp -R "$PACK" "$GAME/Contents/Resources/packs/downtown"
 fi
 cat > "$GAME/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
