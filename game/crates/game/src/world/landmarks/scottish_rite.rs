@@ -147,7 +147,8 @@ fn hall(kit: &mut Kit) {
         }
         for along in [1.2 - half, half - 1.2] {
             let c = across(wall, facing, along);
-            relief(f, &oblong(2.4, [0.0, 18.5]), c, facing, 0.15, TRIM);
+            relief(f, &oblong(2.4, [0.0, 18.5]), c, facing, 0.35, TRIM);
+            relief(f, &oblong(1.9, [17.35, 18.3]), c, facing, 0.42, NICHE);
             let [inward, away] = [-1.0, 0.6].map(|out| {
                 let p = dir(facing) * out;
                 [c[0] + p.x, c[1] + p.y]
@@ -186,7 +187,7 @@ fn columns(kit: &mut Kit) {
 }
 
 /// What stands about the front: the robed figures at the attic's ends and
-/// the palmettes over them, the tripod urns beside the steps and the two
+/// the leaves along its top, the tripod urns beside the steps and the two
 /// sphinxes before the wings.
 fn figures(kit: &mut Kit) {
     let f = &mut kit.fine;
@@ -210,9 +211,12 @@ fn figures(kit: &mut Kit) {
         };
         f.dome(&head, TRIM);
     }
-    for k in 0..9 {
-        let [x, z] = across(attic, WEST, -8.8 + 2.2 * f64::from(k));
-        f.upright(&arch(0.9, [0.0, 0.35], 0.45), [x, 18.7, z], WEST, 0.2, TRIM);
+    // A low cresting of leaves, the ones at the ends taller.
+    for k in -8i32..=8 {
+        let [x, z] = across(attic, WEST, 1.12 * f64::from(k));
+        let tall = if k.abs() == 8 { 0.8 } else { 0.45 };
+        let leaf = [[0.4, 0.0], [0.0, tall], [-0.4, 0.0]];
+        f.upright(&leaf, [x, 18.7, z], WEST, 0.25, TRIM);
     }
     for v in [-9.9, 9.8] {
         let pedestal = block([-36.4, -34.4], [v - 1.0, v + 1.0]);
