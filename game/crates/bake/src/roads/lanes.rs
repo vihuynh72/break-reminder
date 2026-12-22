@@ -378,7 +378,7 @@ fn bus_lanes(way: &Way, back: usize, fwd: usize) -> Vec<usize> {
 const CLEAR: f64 = 0.5;
 /// A track's middle stands this far from the nearest lane: half a
 /// light-rail car and a margin.
-const RAIL_CLEAR: f64 = 1.7;
+pub const RAIL_CLEAR: f64 = 1.7;
 /// Trees closer than this to a road's middle stand on an island or median in it.
 pub const ISLAND: f64 = 1.5;
 /// A road with trees on one side only moves at most this far from them.

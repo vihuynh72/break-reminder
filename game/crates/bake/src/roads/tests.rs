@@ -1023,6 +1023,75 @@ fn a_ramp_stops_only_at_its_street() {
     assert_eq!(g.signals.len(), 1);
 }
 
+/// The room left and right of the drive lanes of the segments of way `id`.
+fn beside(g: &RoadGraph, id: i64) -> [f64; 2] {
+    let s = g.segments.iter().find(|s| s.way_id == id).unwrap();
+    let c = &s.centerline;
+    let (a, b) = (c[c.len() / 2 - 1], c[c.len() / 2]);
+    let right = DVec2::new(a.z - b.z, b.x - a.x).normalize();
+    let half = f64::from(s.width) / 2.0;
+    let edges = s.lanes_fwd.iter().flat_map(|&l| {
+        let lane = &g.lanes[l as usize];
+        let p = lane.path[lane.path.len() / 2];
+        let x = DVec2::new(p.x - b.x, p.z - b.z).dot(right);
+        [-1.0, 1.0].map(|k| x + k * f64::from(lane.width) / 2.0)
+    });
+    let (lo, hi) = edges.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    [lo + half, half - hi]
+}
+
+#[test]
+fn shoulders_are_full_where_they_fit_and_narrow_where_not() {
+    // Carriageways of three lanes 14.8 m apart leave 4 m between their
+    // lanes; a wall stands 2 m from the outer lane of the southern one,
+    // eastbound, and a ramp runs alone.
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let mut raw = map(
+        &[
+            (
+                &freeway,
+                &[(1, 300.0, -7.4), (11, 0.0, -7.4), (2, -300.0, -7.4)],
+            ),
+            (
+                &freeway,
+                &[(3, -300.0, 7.4), (13, 0.0, 7.4), (4, 300.0, 7.4)],
+            ),
+            (
+                &[("highway", "motorway_link"), ("lanes", "1")],
+                &[(5, -300.0, 150.0), (15, 0.0, 150.0), (6, 300.0, 150.0)],
+            ),
+            (
+                &[
+                    ("highway", "motorway_link"),
+                    ("lanes", "1"),
+                    ("shoulder", "no"),
+                ],
+                &[(7, -300.0, -150.0), (17, 0.0, -150.0), (8, 300.0, -150.0)],
+            ),
+        ],
+        &[],
+    );
+    raw.buildings.push(crate::sources::Building {
+        id: 1,
+        rings: vec![[(0.0, 14.8), (9.0, 14.8), (9.0, 30.0), (0.0, 30.0)]
+            .map(DVec2::from)
+            .to_vec()],
+        base: None,
+        height: None,
+    });
+    let g = build_graph(&raw);
+    for (way, want) in [
+        (1000, [1.7, 3.0]),
+        (1001, [1.7, 1.0]),
+        (1002, [1.2, 2.4]),
+        (1003, [0.0, 0.0]),
+    ] {
+        let got = beside(&g, way);
+        let off = (got[0] - want[0]).abs().max((got[1] - want[1]).abs());
+        assert!(off < 0.05, "way {way}: {got:?}, not {want:?}");
+    }
+}
+
 /// The real downtown sources from the cache in `PITSTOP_CACHE`.
 fn real() -> Raw {
     let cache = std::env::var("PITSTOP_CACHE")

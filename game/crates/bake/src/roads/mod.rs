@@ -12,6 +12,7 @@ mod controls;
 mod geom;
 mod intersections;
 mod lanes;
+mod shoulders;
 mod timing;
 mod topology;
 mod ways;
@@ -92,7 +93,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .map(|r| r.path)
         .collect();
     let trees = lanes::Trees::new(&raw.trees.iter().map(|t| t.pos).collect::<Vec<_>>(), &rails);
-    let (all_layouts, sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
+    let (mut all_layouts, sideways): (Vec<lanes::Layout>, Vec<Option<f64>>) = edges
         .iter()
         .map(|e| {
             let way = &ways[e.way];
@@ -109,6 +110,12 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             (layout, (left.is_some() || right.is_some()).then_some(shift))
         })
         .unzip();
+    let buildings: Vec<&[DVec2]> = raw
+        .buildings
+        .iter()
+        .filter_map(|b| b.rings.first().map(|r| &r[..]))
+        .collect();
+    shoulders::add(&mut all_layouts, &edges, &ways, &rails, &buildings);
     let merged = clusters::merge(
         &edges,
         &all_layouts
@@ -117,7 +124,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             .collect::<Vec<_>>(),
         &edges
             .iter()
-            .map(|e| matches!(ways[e.way].class, RoadClass::Motorway | RoadClass::Ramp))
+            .map(|e| shoulders::freeway(ways[e.way].class))
             .collect::<Vec<_>>(),
     );
 
