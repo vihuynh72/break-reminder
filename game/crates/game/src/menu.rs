@@ -1,17 +1,15 @@
-//! The pause menu and the key card. Esc opens the menu at any moment: the
+//! The pause menu. Esc opens the menu at any moment: the
 //! drive pauses while the break clock runs on, the pointer is let go and the
 //! sound hushes. The up and down keys or the pointer pick an entry, Return
 //! or a click takes it, and Esc resumes. The left and right keys change the
 //! car and its paint while it stands still. It lists every key. The drive also
-//! stands still while the player is in another app and as it fades out. The
-//! key card shows the main keys at the start of a drive and fades once the
-//! car is under way.
+//! stands still while the player is in another app and as it fades out.
 
 use crate::car::Player;
 use crate::gps::FullMap;
 use crate::hud::BOLD;
-use crate::input::{CARD, KEYS};
-use crate::ipc::{Received, READY};
+use crate::input::KEYS;
+use crate::ipc::READY;
 use crate::session::{self, Phase, Session};
 use bevy::{
     ecs::message::MessageCursor,
@@ -20,13 +18,9 @@ use bevy::{
     prelude::*,
     window::WindowFocused,
 };
-use pitstop_core::ipc::ToGame;
 use pitstop_vehicle::cars;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// The key card fades once the car has gone this far, m, over this long, s.
-const UNDER_WAY: f64 = 30.0;
-const CARD_FADE: f32 = 0.6;
 const AMBER: Color = Color::srgb(1.0, 0.82, 0.3);
 const PALE: Color = Color::srgb(0.78, 0.8, 0.83);
 const PANEL: Color = Color::srgb(0.055, 0.06, 0.07);
@@ -122,23 +116,15 @@ impl Menu {
     }
 }
 
-/// The odometer when the drive was shown, and how much the key card shows.
-#[derive(Resource, Default)]
-struct Card {
-    from: Option<f64>,
-    alpha: f32,
-}
-
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Menu>()
-            .init_resource::<Card>()
             .add_systems(Startup, spawn)
             .add_systems(PreUpdate, choose.before(InputSystems))
             // In `Update`, after the search box has had its Escape.
-            .add_systems(Update, (open, show, card).chain())
+            .add_systems(Update, (open, show).chain())
             // After the session's step, which may have begun the fade.
             .add_systems(PostUpdate, pause);
     }
@@ -248,9 +234,6 @@ struct Label(usize);
 /// A row's choice, beside its label.
 #[derive(Component)]
 struct Value(usize);
-
-#[derive(Component)]
-struct CardPanel;
 
 fn words(text: &str, size: f32, bold: bool, color: Color) -> impl Bundle {
     (
@@ -399,21 +382,6 @@ fn spawn(mut commands: Commands) {
                     });
             });
         });
-    commands
-        .spawn((
-            CardPanel,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(28.0),
-                top: px(24.0),
-                padding: UiRect::axes(px(18.0), px(14.0)),
-                border_radius: BorderRadius::all(px(10.0)),
-                ..default()
-            },
-            BackgroundColor(Color::NONE),
-            Visibility::Hidden,
-        ))
-        .with_children(|card| key_rows(card, &KEYS[..CARD], 19.0));
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -481,54 +449,6 @@ fn show(
         } else {
             PALE
         };
-    }
-}
-
-/// Shows the key card from the start of a drive until the car is under way,
-/// out of the menu's way and while the break lasts.
-#[allow(clippy::type_complexity)]
-fn card(
-    mut received: MessageReader<Received>,
-    (player, menu, session): (Res<Player>, Res<Menu>, Res<Session>),
-    time: Res<Time<Real>>,
-    mut card: ResMut<Card>,
-    mut panel: Single<(&mut BackgroundColor, &mut Visibility), With<CardPanel>>,
-    mut texts: Query<&mut TextColor, Without<Label>>,
-    children: Query<&Children>,
-    card_entity: Single<Entity, With<CardPanel>>,
-) {
-    for Received(message) in received.read() {
-        if let ToGame::Show { .. } = message {
-            card.from = Some(player.odometer);
-        }
-    }
-    let wanted = READY.load(Relaxed)
-        && card
-            .from
-            .is_some_and(|from| player.odometer - from < UNDER_WAY)
-        && !menu.open
-        && matches!(session.phase, Phase::Free | Phase::Driving { .. });
-    let step = time.delta_secs() / CARD_FADE;
-    let alpha = if wanted {
-        (card.alpha + step).min(1.0)
-    } else {
-        (card.alpha - step).max(0.0)
-    };
-    if alpha == card.alpha {
-        return;
-    }
-    card.alpha = alpha;
-    let (fill, visibility) = &mut *panel;
-    fill.0 = Color::srgba(0.02, 0.02, 0.03, 0.6 * alpha);
-    **visibility = if alpha > 0.0 {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-    for entity in children.iter_descendants(*card_entity) {
-        if let Ok(mut color) = texts.get_mut(entity) {
-            color.0.set_alpha(alpha);
-        }
     }
 }
 

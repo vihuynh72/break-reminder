@@ -4,8 +4,8 @@
 use bevy::prelude::*;
 use pitstop_vehicle::Controls;
 
-/// Every key and what it does, as the key card and the menu show them; the
-/// card shows the first `CARD`. Keep it in step with the keys.
+/// Every key and what it does, as the menu shows them. Keep it in step with
+/// the keys.
 pub const KEYS: [(&str, &str); 18] = [
     ("W", "Accelerate"),
     ("S", "Brake"),
@@ -26,7 +26,6 @@ pub const KEYS: [(&str, &str); 18] = [
     ("P", "Let the car drive itself"),
     ("Cmd Q", "End the drive at once"),
 ];
-pub const CARD: usize = 8;
 
 /// Switches the driver flips. They have no lamps or sounds yet.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
