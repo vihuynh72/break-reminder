@@ -26,9 +26,10 @@ seats="gate:583.96,27.63,322.91,-2.7188 wall:2566.11,28,1971.34,0.7040 south:178
 keys="7-9:left,9-11:right,11-12:up,12-13:down,13-14:k,14-15:j,15-16:l,16-17:h,17-18:s"
 keys="$keys,2:v,6:v,19:z,20:z,21:c,22:c,23:x,24:x,25:f,26:f,27:t,28:t,30:m,33:esc"
 keys="$keys,35:slash,36:a,36.5:n,37:down,38:esc"
-# Every car in the chase view, long enough apart that each one loads and is
-# drawn, and a paint; then every car from the seat.
-keys="$keys,40:esc,41:down,42:right,47:right,52:right,57:right,62:down,63:right,65:left,67:esc"
+# Stopped, as only a car at rest changes: every car in the chase view, long
+# enough apart that each one loads and is drawn, and a paint; then every car
+# from the seat.
+keys="$keys,38.5-39.8:space,40:esc,41:down,42:right,47:right,52:right,57:right,62:down,63:right,65:left,67:esc"
 keys="$keys,69:v,71:esc,72:down,73:right,78:right,83:right,88:right,93:esc,95:v,97:p"
 show='{"type":"show","mode":"break","break_seconds":200,"grace_seconds":15}'
 failed=0
