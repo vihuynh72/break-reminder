@@ -14,6 +14,7 @@
 use bevy::{
     camera::visibility::RenderLayers,
     gltf::GltfMaterialName,
+    light::NotShadowCaster,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
@@ -95,6 +96,7 @@ pub fn tag(
         &GltfMaterialName,
         &MeshMaterial3d<StandardMaterial>,
         &Mesh3d,
+        &Name,
     )>,
     standard: Res<Assets<StandardMaterial>>,
     mut glass: ResMut<Assets<Glass>>,
@@ -102,7 +104,7 @@ pub fn tag(
 ) {
     let mut faces = None;
     for e in children.iter_descendants(ready.entity) {
-        let Ok((name, material, mesh)) = surfaces.get(e) else {
+        let Ok((name, material, mesh, part)) = surfaces.get(e) else {
             continue;
         };
         if name.0 != "glass" {
@@ -123,12 +125,21 @@ pub fn tag(
             .insert(MeshMaterial3d(out));
         // Its own layer, so the mirrors' camera, which sees out from inside
         // the car, is not tinted by it.
-        commands.spawn((
-            Mesh3d(mesh.0.clone()),
-            MeshMaterial3d(face),
-            RenderLayers::layer(0),
-            ChildOf(e),
-        ));
+        let inner = commands
+            .spawn((
+                Mesh3d(mesh.0.clone()),
+                MeshMaterial3d(face),
+                RenderLayers::layer(0),
+                ChildOf(e),
+            ))
+            .id();
+        // Glass within the cabin is in the body's shadow already. Only one
+        // car has any, and its own would take pipelines no other car makes.
+        if part.starts_with("interior") {
+            for face in [e, inner] {
+                commands.entity(face).insert(NotShadowCaster);
+            }
+        }
     }
 }
 

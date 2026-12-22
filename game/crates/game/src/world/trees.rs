@@ -510,6 +510,35 @@ pub fn groves(plants: impl IntoIterator<Item = Plant>) -> Vec<(Grove, Mesh)> {
         .collect()
 }
 
+/// For `firsts`: on each stand, a part of each kind a tree near the camera
+/// is drawn with, as [`Plant::near`] pairs them: each family of meshes is
+/// made alike, and each family of materials differs only in its color.
+pub fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
+    let kit = TreeKit::get(world);
+    let q = world.resource::<Graphics>().0;
+    let light = usize::from(q == Quality::Low);
+    let parts = [
+        (&kit.trunks[0], &kit.bark),
+        (&kit.spire, &kit.bark),
+        (&kit.fan_trunk, &kit.palm_bark),
+        (&kit.feather_trunk, &kit.palm_bark),
+        (&kit.fan[0], &kit.palm_leaves[0]),
+        (&kit.feather, &kit.palm_leaves[0]),
+        (&kit.clump, &kit.palm_leaves[0]),
+        (&kit.clipped[0][light][0], &kit.needles),
+        (&kit.cards[light][Shape::Conifer as usize], &kit.needles),
+        (&kit.cards[light][0], &kit.leaves[0]),
+        (&kit.blooms, &kit.petals),
+    ];
+    for stand in stands {
+        for (mesh, material) in parts {
+            let part = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
+            world.spawn((part, ChildOf(stand)));
+        }
+    }
+    true
+}
+
 /// Places `groves` under `root`, the frame their plants stand in.
 pub fn plant(world: &mut World, root: Entity, groves: Vec<(Grove, Mesh)>) {
     let kit = TreeKit::get(world);

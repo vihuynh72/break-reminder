@@ -24,6 +24,7 @@ mod streaming;
 mod terrain;
 mod trees;
 
+use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::WorldPos;
 use bevy::{
     asset::RenderAssetUsages,
@@ -111,6 +112,18 @@ impl Plugin for WorldPlugin {
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
             .add_systems(Startup, (Palette::setup, sky::setup))
+            .add_sample(Sample {
+                show: sample_parts,
+                hide: nothing_to_hide,
+            })
+            .add_sample(Sample {
+                show: campus::sample_object,
+                hide: nothing_to_hide,
+            })
+            .add_sample(Sample {
+                show: trees::sample,
+                hide: nothing_to_hide,
+            })
             .add_systems(
                 Update,
                 (
@@ -175,6 +188,23 @@ pub enum Part {
 const NEAR_TERRAIN: f32 = 700.0;
 
 impl Part {
+    const ALL: [Part; 9] = [
+        Part::Terrain,
+        Part::FarTerrain,
+        Part::Road,
+        Part::Deck,
+        Part::Marking,
+        Part::Building,
+        Part::Detail,
+        Part::Campus,
+        Part::Mesh,
+    ];
+
+    /// Whether it casts no shadow: flat on the ground, or seen through.
+    fn shadeless(self) -> bool {
+        !matches!(self, Part::Deck | Part::Building | Part::Detail)
+    }
+
     /// How far from the camera this part shows, measured to the tile's middle.
     fn range(self) -> Option<VisibilityRange> {
         match self {
@@ -392,16 +422,7 @@ fn spawn(
         if let Some(range) = part.range() {
             entity.insert(range);
         }
-        // Flat on the ground: nothing to shade.
-        if matches!(
-            part,
-            Part::Terrain
-                | Part::FarTerrain
-                | Part::Road
-                | Part::Marking
-                | Part::Campus
-                | Part::Mesh
-        ) {
+        if part.shadeless() {
             entity.insert(NotShadowCaster);
         }
     }
@@ -409,6 +430,30 @@ fn spawn(
     campus::spawn(built.campus, commands, root, palette);
     signals::spawn(built.signals, commands, root, palette);
     root
+}
+
+/// For `firsts`: on each stand, a square of each part of a tile, made and
+/// drawn as [`spawn`] draws them. Few tiles have a deck or chain link.
+fn sample_parts(world: &mut World, stands: [Entity; 2]) -> bool {
+    let mut square = Geometry::new(DVec3::ZERO);
+    let corners = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)].map(|(x, z)| {
+        let at = DVec3::new(x, 0.0, z);
+        square.vertex(at, Vec3::Y, Vec2::ZERO, Color::WHITE)
+    });
+    square.quad(corners);
+    let mesh = square.into_mesh().expect("a square has triangles");
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    for stand in stands {
+        for part in Part::ALL {
+            let material = world.resource::<Palette>().material(part);
+            let square = (Mesh3d(mesh.clone()), MeshMaterial3d(material));
+            let mut square = world.spawn((square, ChildOf(stand)));
+            if part.shadeless() {
+                square.insert(NotShadowCaster);
+            }
+        }
+    }
+    true
 }
 
 /// Triangles under construction, stored relative to a point of the tile.

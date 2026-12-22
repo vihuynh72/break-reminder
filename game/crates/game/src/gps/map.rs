@@ -102,6 +102,23 @@ pub(super) struct RouteMark;
 #[derive(Component)]
 pub(super) struct CarMark(f32);
 
+/// For `firsts`: the map, open round the car, once the places are known.
+pub(super) fn sample(world: &mut World, _: [Entity; 2]) -> bool {
+    let Some(places) = world.resource::<Nav>().places.clone() else {
+        return false;
+    };
+    let car = world.resource::<Player>().now.pos;
+    let from = DVec2::new(car.x, car.z);
+    world
+        .resource_mut::<FullMap>()
+        .open(&places, from, flat(car), None);
+    true
+}
+
+pub(super) fn hide_sample(world: &mut World) {
+    world.resource_mut::<FullMap>().open = false;
+}
+
 pub(super) fn spawn(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
