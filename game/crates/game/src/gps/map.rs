@@ -7,6 +7,8 @@
 //! The drive waits while it is open, as the map covers the road (see
 //! `menu::pause`).
 
+#[cfg(test)]
+mod clicks;
 mod list;
 
 use super::places::{Kind, Places, Target};
