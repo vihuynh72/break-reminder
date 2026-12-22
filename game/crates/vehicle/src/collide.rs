@@ -30,11 +30,20 @@ impl Wall {
     }
 
     /// Whether `other` carries this wall on past its end `end`, nearly
-    /// straight, as the next piece of a barrier does.
+    /// straight, as the next piece of a barrier does. On a bend one piece
+    /// may start a little before or after the last one ends, and to its side.
     fn runs_on(&self, other: &Wall, end: DVec2) -> bool {
-        let near = |p: DVec2| p.distance_squared(end) < 1e-4;
-        let out = |w: &Wall| (if near(w.a) { w.b - w.a } else { w.a - w.b }).normalize_or_zero();
-        (near(other.a) || near(other.b)) && out(self).dot(out(other)) < -0.8
+        let out = (if end == self.a {
+            end - self.b
+        } else {
+            end - self.a
+        })
+        .normalize_or_zero();
+        let [a, b] = [other.a, other.b].map(|p| (p - end).dot(out));
+        let along = (other.b - other.a).normalize_or_zero();
+        // How far to the side of it the end lies.
+        let aside = (end - other.a).perp_dot(along).abs();
+        along.dot(out).abs() > 0.8 && a.max(b) > 1e-6 && a.min(b) < JOINT[0] && aside < JOINT[1]
     }
 }
 
@@ -94,6 +103,9 @@ const FRICTION: f64 = 0.4;
 /// speed it is given.
 const MAX_OTHER: f64 = 40.0;
 
+/// The longest gap between two pieces of one barrier, and how far one may
+/// stand to the side of the other, m.
+const JOINT: [f64; 2] = [1.0, 0.15];
 /// The car meets walls up to this far above its ground point, m: its roof.
 const ROOF: f64 = 1.4;
 /// Times the walls push on a car that they push into each other.

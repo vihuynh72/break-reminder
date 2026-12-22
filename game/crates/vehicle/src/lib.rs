@@ -20,6 +20,8 @@ pub mod turbo;
 #[cfg(test)]
 mod maneuvers;
 #[cfg(test)]
+mod mishaps;
+#[cfg(test)]
 mod tests;
 
 pub use assists::Assists;
