@@ -121,6 +121,16 @@ pub fn automatic(
     }
 }
 
+/// `c` with the brake holding a car at `speed` m/s that stands, or all but
+/// stands, with no foot on the throttle, so it does not roll away down a
+/// street's slope, nor as it settles on one when a drive starts.
+pub fn hold(mut c: Controls, speed: f64) -> Controls {
+    if speed < ROLL && c.throttle == 0.0 {
+        c.brake = 1.0;
+    }
+    c
+}
+
 /// Flips the switches whose keys went down this frame. The horn sounds
 /// while H is held.
 pub fn flip(keys: &ButtonInput<KeyCode>, s: &mut Switches) {
@@ -256,6 +266,43 @@ mod tests {
         let waited = (backing - stopped) as f64 * DT;
         assert!((0.4..1.5).contains(&waited), "{waited} s");
         assert!(*run.last().unwrap() < -3.0, "{run:?}");
+    }
+
+    #[test]
+    fn a_car_left_alone_on_a_slope_stands() {
+        use pitstop_core::ground::{Contact, Ground, Surface};
+        use pitstop_vehicle::{coupe90, Assists, Car};
+        struct Slope;
+        impl Ground for Slope {
+            fn contact(&self, _: f64, z: f64, _: f64) -> Option<Contact> {
+                Some(Contact {
+                    height: 0.08 * z,
+                    normal: DVec3::new(0.0, 1.0, -0.08).normalize(),
+                    surface: Surface::Asphalt,
+                })
+            }
+        }
+        let rolled = |held: bool| {
+            let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+            for _ in 0..600 {
+                let mut c = Controls::default();
+                if held {
+                    c = hold(c, car.telemetry().speed);
+                }
+                car.step(1.0 / 60.0, &c, &Assists::default(), &Slope);
+            }
+            (car.telemetry().pos.length(), car.telemetry().speed)
+        };
+        assert!(rolled(false).0 > 5.0, "{:?}", rolled(false));
+        let (far, speed) = rolled(true);
+        assert!(far < 0.1 && speed < 0.05, "{far} m, {speed} m/s");
+        // With a foot on the throttle, or on the move, the pedals are the driver's.
+        let go = Controls {
+            throttle: 0.2,
+            ..Default::default()
+        };
+        assert_eq!(hold(go, 0.0).brake, 0.0);
+        assert_eq!(hold(Controls::default(), 1.5).brake, 0.0);
     }
 
     #[test]
