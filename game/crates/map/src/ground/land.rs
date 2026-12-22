@@ -22,6 +22,10 @@ const CUT: f64 = 0.5;
 /// away from it, is a bank and not the slope the street lies on, m.
 const BANK: f64 = 0.1;
 
+/// A road: whether it is an intersection, and the number of its node or else
+/// of its segment.
+pub type RoadName = (bool, u32);
+
 /// Whether ground `over` a street's edge, `outside` meters from it, is a bank.
 fn bank(over: f64, outside: f64) -> bool {
     over > BANK * (1.0 + outside)
@@ -51,14 +55,13 @@ impl MapGround {
     /// Elsewhere it has the height of the nearest road. Further off both run
     /// out to the elevation.
     fn between(&self, near: &[Near], nearest: Near, ground: f64) -> f64 {
-        let name = |c: &Near| match c.road {
-            Road::Piece(i) => (false, self.pieces[i as usize].segment),
-            Road::Junction(n) => (true, n),
-        };
         // The nearest part of each road.
         let mut roads: Vec<Near> = Vec::new();
         for part in near {
-            match roads.iter_mut().find(|road| name(road) == name(part)) {
+            match roads
+                .iter_mut()
+                .find(|road| self.name(road) == self.name(part))
+            {
                 Some(road) if part.outside < road.outside => *road = *part,
                 Some(_) => {}
                 None => roads.push(*part),
@@ -81,6 +84,30 @@ impl MapGround {
         }
         let roads = sum / all;
         roads + (ground - roads) * free
+    }
+
+    /// The lowest pavement at ground level within `reach` meters of `p`: which
+    /// road's it is, and its height.
+    pub fn lowest(&self, p: DVec2, reach: f64) -> Option<(RoadName, f64)> {
+        self.beside(p, reach)
+            .min_by(|a, b| a.height.total_cmp(&b.height))
+            .map(|near| (self.name(&near), near.height))
+    }
+
+    /// The height of `road` where it passes nearest `p`, if it does within
+    /// `LAND`.
+    pub fn height_beside(&self, road: RoadName, p: DVec2) -> Option<f64> {
+        self.beside(p, LAND)
+            .filter(|near| self.name(near) == road)
+            .min_by(|a, b| a.outside.total_cmp(&b.outside))
+            .map(|near| near.height)
+    }
+
+    fn name(&self, near: &Near) -> RoadName {
+        match near.road {
+            Road::Piece(i) => (false, self.pieces[i as usize].segment),
+            Road::Junction(n) => (true, n),
+        }
     }
 
     /// The height that `land` at `p` stays under so none of it shows on a road

@@ -52,7 +52,6 @@ pub fn build(
                 decks,
                 &stations,
                 f64::from(segment.width) / 2.0,
-                segment.bridge,
                 age(u64::from(id)),
             );
         }
@@ -102,15 +101,13 @@ fn patch(geometry: &mut Geometry, decks: &mut Geometry, graph: &RoadGraph, id: N
     }
     let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
     let at = |p: DVec2, up: f64| DVec3::new(p.x, patch.height(p) + up, p.y);
-    if patch.elevated {
-        let first = decks.vertex_count();
-        for &p in &outline {
-            decks.vertex(at(p, -DECK), Vec3::NEG_Y, Vec2::ZERO, color);
-        }
-        for t in triangulate(&outline) {
-            let [a, b, c] = t.map(|k| first + k as u32);
-            decks.triangle(a, c, b);
-        }
+    let first = decks.vertex_count();
+    for &p in &outline {
+        decks.vertex(at(p, -DECK), Vec3::NEG_Y, Vec2::ZERO, color);
+    }
+    for t in triangulate(&outline) {
+        let [a, b, c] = t.map(|k| first + k as u32);
+        decks.triangle(a, c, b);
     }
     let next = |k: usize| outline[(k + 1) % outline.len()];
     let area: f64 = (0..outline.len())
@@ -222,9 +219,9 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
 }
 
 /// The slab below a road: its two sides, which close the step to lower ground
-/// beside a freeway, and for a bridge its underside, so the road over a street
-/// is not a strip seen only from above.
-fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, bridge: bool, age: f64) {
+/// beside it, and its underside, so a road over a street, or over the bank of a
+/// lower road, is not a strip seen only from above.
+fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f64) {
     let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
     let mut along = 0.0;
     for w in stations.windows(2) {
@@ -248,9 +245,7 @@ fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, bridge:
         for side in [-1.0, 1.0] {
             slab(side * edge, LIFT, side * edge, -DECK, r * side);
         }
-        if bridge {
-            slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
-        }
+        slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
         along = next;
     }
 }
@@ -611,6 +606,19 @@ mod tests {
     }
 
     #[test]
+    fn a_freeway_on_the_ground_has_an_underside() {
+        let mut graph = crate::world::freeway::rail::tests::bridges(12.0);
+        graph.segments.iter_mut().for_each(|s| s.bridge = false);
+        let underside = |segments: &[SegId], nodes: &[NodeId]| {
+            let (mut g, mut decks) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
+            build(&mut g, &mut decks, &graph, segments, nodes);
+            lit_side_out(&decks);
+            decks.normals.iter().any(|n| n[1] < -0.99)
+        };
+        assert!(underside(&[0], &[]) && underside(&[], &[0]));
+    }
+
+    #[test]
     fn a_joint_has_no_side_across_the_roads_that_run_on() {
         let graph = crate::world::freeway::rail::tests::bridges(12.0);
         let (mut g, mut decks) = (Geometry::new(DVec3::ZERO), Geometry::new(DVec3::ZERO));
@@ -780,8 +788,10 @@ mod tests {
             graph.nodes[0].outline = outline.clone();
             let mut decks = Geometry::new(DVec3::ZERO);
             patch(&mut Geometry::new(DVec3::ZERO), &mut decks, &graph, 0);
-            assert_eq!(decks.indices.len() / 3, 6 * 4 * 2);
-            for t in decks.indices.chunks(3) {
+            // Its underside, and four pieces of side along each edge.
+            assert_eq!(decks.indices.len() / 3, 4 + 6 * 4 * 2);
+            let side = |t: &&[u32]| decks.normals[t[0] as usize][1] > -0.99;
+            for t in decks.indices.chunks(3).filter(side) {
                 let middle = t
                     .iter()
                     .map(|&k| Vec3::from(decks.positions[k as usize]))

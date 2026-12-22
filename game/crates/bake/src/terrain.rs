@@ -45,13 +45,13 @@ pub fn tile_terrain(dem: &Dem, tx: i32, tz: i32, roads: &MapGround) -> HeightGri
         .map(at)
         .map(|p| roads.land(p.x, p.y, height(dem, p)))
         .collect();
-    let mut lower = vec![0.0_f64; side * side];
+    let mut heights: Vec<f64> = laid.iter().map(|&(h, _)| h).collect();
     for k in (0..side * (side - 1)).filter(|k| k % side < side - 1) {
         let corners = [k, k + 1, k + side, k + side + 1];
         if corners.iter().any(|&c| laid[c].1 < CELL) {
-            let over = over(at(k), corners.map(|c| laid[c].0), roads);
-            for c in corners {
-                lower[c] = lower[c].max(over);
+            let low = under(at(k), corners.map(|c| laid[c].0), roads);
+            for (c, h) in corners.into_iter().zip(low) {
+                heights[c] = heights[c].min(h);
             }
         }
     }
@@ -59,21 +59,35 @@ pub fn tile_terrain(dem: &Dem, tx: i32, tz: i32, roads: &MapGround) -> HeightGri
     HeightGrid {
         n: SAMPLES,
         cell: CELL as f32,
-        heights: inner.map(|k| (laid[k].0 - lower[k]) as f32).collect(),
+        heights: inner.map(|k| heights[k] as f32).collect(),
     }
 }
 
-/// How far the land in the cell at `corner`, straight between the heights of
-/// its corners, comes up over a road that dips or bends there.
-fn over(corner: DVec2, corners: [f64; 4], roads: &MapGround) -> f64 {
-    let steps = 2 * CELL as usize;
-    let inside = (1..steps * steps).filter_map(|k| {
-        let part = DVec2::new((k % steps) as f64, (k / steps) as f64) / steps as f64;
-        let (h, p) = (top(corners, part), corner + part * CELL);
-        let road = roads.road_near(p.x, p.y, h, f64::MIN_POSITIVE)?.0;
-        Some(h - road)
+/// The corners of the cell at `corner`, lowered so that the land between them
+/// stays under every pavement there: to the height beside them of each road
+/// the land comes up over, the lower one where two pass over each other, and
+/// all by what a dip or bend in it still leaves over it.
+fn under(corner: DVec2, corners: [f64; 4], roads: &MapGround) -> [f64; 4] {
+    const STEPS: usize = 2 * CELL as usize;
+    // Every bit of pavement lies this near a place looked at.
+    let reach = CELL / STEPS as f64 * std::f64::consts::FRAC_1_SQRT_2;
+    let paved: Vec<_> = (0..(STEPS + 1) * (STEPS + 1))
+        .map(|k| DVec2::new((k % (STEPS + 1)) as f64, (k / (STEPS + 1)) as f64) / STEPS as f64)
+        .filter_map(|part| Some((part, roads.lowest(corner + part * CELL, reach)?)))
+        .collect();
+    let mut low = corners;
+    for &(part, (road, height)) in &paved {
+        if top(low, part) > height {
+            for (k, h) in low.iter_mut().enumerate() {
+                let p = corner + DVec2::new((k % 2) as f64, (k / 2) as f64) * CELL;
+                *h = h.min(roads.height_beside(road, p).unwrap_or(height));
+            }
+        }
+    }
+    let over = (paved.iter()).fold(0.0, |over: f64, &(part, (_, height))| {
+        over.max(top(low, part) - height)
     });
-    inside.fold(0.0, f64::max)
+    low.map(|h| h - over)
 }
 
 /// The land at `(u, v)`, 0 to 1 across a cell with these corners: the higher
@@ -88,10 +102,10 @@ fn top([nw, ne, sw, se]: [f64; 4], DVec2 { x: u, y: v }: DVec2) -> f64 {
     (nw + split).max(curved)
 }
 
-/// Where the land of `tiles` comes up over the drawn pavement of a road, a
-/// bridge or an intersection, looked at every meter or less: the place and by
+/// Every place where the land of `tiles` comes up over the drawn pavement of a
+/// road, a bridge or an intersection, looked at every meter or less, and by
 /// how much.
-pub fn over_pavement(graph: &RoadGraph, roads: &MapGround, tiles: &[Tile]) -> Vec<(DVec3, f64)> {
+pub fn over_pavement(graph: &RoadGraph, tiles: &[Tile]) -> Vec<(DVec3, f64)> {
     let tiles: HashMap<_, _> = (tiles.iter())
         .map(|tile| ((tile.tx, tile.tz), &tile.terrain))
         .collect();
@@ -109,12 +123,7 @@ pub fn over_pavement(graph: &RoadGraph, roads: &MapGround, tiles: &[Tile]) -> Ve
     };
     let mut found = Vec::new();
     let mut look = |p: DVec2, y: f64| {
-        let Some(h) = land(p).filter(|h| h - y > LIFT) else {
-            return;
-        };
-        // Another road may lie over this one.
-        let on = roads.road_near(p.x, p.y, h, f64::MIN_POSITIVE);
-        if on.is_none_or(|(road, _)| h - road > LIFT) {
+        if let Some(h) = land(p).filter(|h| h - y > LIFT) {
             found.push((DVec3::new(p.x, h, p.y), h - y));
         }
     };
