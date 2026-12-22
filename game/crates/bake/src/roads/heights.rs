@@ -1,8 +1,8 @@
-//! Heights of freeways and ramps: the smoothed ground, the same for both where
-//! their pavement touches.
+//! Road heights: the smoothed ground, no grade steeper than its road's limit,
+//! and every change of grade eased out.
 
 use glam::DVec2;
-use pitstop_map::graph::{Control, RoadGraph, SegId, Segment};
+use pitstop_map::graph::{Control, RoadClass, RoadGraph, SegId, Segment};
 
 use super::shoulders::freeway;
 use super::{ends_at, geom, SMOOTHING, STEP};
@@ -11,6 +11,37 @@ use crate::sources::Dem;
 /// The road a ramp leaves or joins keeps the ramp at its own height until
 /// their pavement is this far apart.
 const APART: f64 = 1.0;
+
+/// The steepest a road is built.
+fn steepest(class: RoadClass) -> f64 {
+    match class {
+        RoadClass::Motorway => 0.05,
+        RoadClass::Ramp => 0.07,
+        _ => 0.08,
+    }
+}
+
+/// The most a road's grade changes by each meter. At 70 mph a car leaves the
+/// ground at 0.01.
+fn sharpest(class: RoadClass) -> f64 {
+    match class {
+        RoadClass::Motorway => 0.003,
+        RoadClass::Ramp => 0.006,
+        _ => 0.008,
+    }
+}
+
+/// The most a street's grade changes at a point as it follows the ground.
+const BEND: f64 = 0.03;
+
+/// Meters over which a change of grade is eased out, each way.
+fn easing(class: RoadClass) -> f64 {
+    match class {
+        RoadClass::Motorway => 35.0,
+        RoadClass::Ramp => 22.0,
+        _ => 10.0,
+    }
+}
 
 /// What heights are worked out from, by segment unless it says otherwise.
 pub struct Plan<'a> {
@@ -36,26 +67,82 @@ struct Net {
     /// The points along the road from each point that shape its height, and
     /// how far they are.
     hears: Vec<Vec<(usize, f64)>>,
+    bends: Vec<Bend>,
+}
+
+/// How much the grade changes at a point: the sum of the heights of the points
+/// around it, each times its part.
+struct Bend {
+    parts: Vec<(usize, f64)>,
+    /// Half the way between the points around it.
+    length: f64,
+    /// How hard it is to bend.
+    stiff: f64,
+    /// The most the grade may change by each meter.
+    sharpest: f64,
+    /// The bend it lies still with.
+    rest: f64,
+}
+
+/// The least and most that the sum of the heights of some points, each times
+/// its part, may be, and how hard that holds them.
+struct Limit {
+    parts: Vec<(usize, f64)>,
+    range: (f64, f64),
+    /// How many of the points, from the first, give way to it.
+    give: usize,
+    force: f64,
 }
 
 /// Sets the heights of `graph`'s nodes and the `heights` along its segments'
 /// centers, given those of the ground there, meeting at each node.
 pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) {
-    let net = Net::new(graph, plan);
-    let y = net.ground(graph, plan, heights);
+    let mut net = Net::new(graph, plan);
+    let ground = net.ground(graph, plan, heights);
+    net.rest(graph, &ground);
+
+    let mut limits = Vec::new();
+    for (row, segment) in net.rows.iter().zip(&graph.segments) {
+        for w in row.windows(2) {
+            let ((u0, a), (u1, b)) = (w[0], w[1]);
+            let most = steepest(segment.class) * apart(u0, u1);
+            limits.push(Limit {
+                parts: vec![(a, -1.0), (b, 1.0)],
+                range: (-most, most),
+                give: 2,
+                force: 0.0,
+            });
+        }
+    }
+    for bend in net.bends.iter().filter(|b| b.sharpest.is_finite()) {
+        let parts = bend.parts.iter().map(|&(v, part)| (v, part * bend.length));
+        let most = bend.sharpest * bend.length.powi(2);
+        limits.push(Limit {
+            parts: parts.collect(),
+            range: (-most, most),
+            give: 3,
+            force: 0.0,
+        });
+    }
+    let mut y = ground.clone();
+    net.settle(&mut y, &ground, &mut limits);
+
     for (n, node) in graph.nodes.iter_mut().enumerate() {
         node.pos.y = y[n];
     }
+    let moved: Vec<f64> = y.iter().zip(&ground).map(|(y, g)| y - g).collect();
     for (s, segment) in graph.segments.iter().enumerate() {
-        if !laid(segment) {
-            continue;
-        }
+        let own = built(segment);
         let mut u = plan.trims[s][0];
         for (k, h) in heights[s].iter_mut().enumerate() {
             if k > 0 {
                 u += plan.centers[s][k - 1].distance(plan.centers[s][k]);
             }
-            *h = net.at(&y, s, u);
+            *h = if own {
+                net.at(&y, s, u)
+            } else {
+                *h + net.at(&moved, s, u)
+            };
         }
     }
 }
@@ -64,6 +151,11 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) {
 /// from the ground up.
 fn laid(s: &Segment) -> bool {
     freeway(s.class) && s.oneway
+}
+
+/// Whether a road stands on what was built for it, and not on the ground.
+fn built(s: &Segment) -> bool {
+    s.bridge || laid(s)
 }
 
 impl Net {
@@ -110,6 +202,7 @@ impl Net {
             }
         }
         // A node goes by the roads straight through it, or by its streets.
+        let mut heard = Vec::new();
         for (n, node) in graph.nodes.iter().enumerate() {
             let mut ends = ends_at(&graph.segments, n as u32, &node.segments);
             let street = ends
@@ -128,8 +221,46 @@ impl Net {
                 };
                 net.hears[n].push((v, apart(a, b)));
             }
+            heard.push(ends);
+        }
+
+        for (s, segment) in graph.segments.iter().enumerate() {
+            for w in 1..net.rows[s].len() - 1 {
+                let [(u0, a), (u1, v), (u2, b)] = [w - 1, w, w + 1].map(|i| net.rows[s][i]);
+                let around = [(a, apart(u0, u1)), (b, apart(u1, u2))];
+                net.bend(v, &around, segment.class);
+            }
+        }
+        for (n, ends) in heard.iter().enumerate() {
+            if ends.len() > 1 {
+                let around = net.hears[n].clone();
+                // The gentlest of them.
+                let class = (ends.iter())
+                    .map(|end| graph.segments[end.0 as usize].class)
+                    .max_by(|a, b| easing(*a).total_cmp(&easing(*b)))
+                    .unwrap();
+                net.bend(n, &around, class);
+            }
         }
         net
+    }
+
+    /// Adds the bend at point `v` between those `around` it, on a road of `class`.
+    fn bend(&mut self, v: usize, around: &[(usize, f64)], class: RoadClass) {
+        let length = around.iter().map(|a| a.1).sum::<f64>() / 2.0;
+        let mut parts = vec![(v, -around.iter().map(|a| 1.0 / a.1).sum::<f64>())];
+        parts.extend(around.iter().map(|&(w, far)| (w, 1.0 / far)));
+        self.bends.push(Bend {
+            parts,
+            length,
+            stiff: easing(class).powi(4) / length,
+            sharpest: if around.len() == 2 {
+                sharpest(class)
+            } else {
+                f64::INFINITY
+            },
+            rest: 0.0,
+        });
     }
 
     fn point(&mut self, owner: usize) -> usize {
@@ -308,6 +439,98 @@ impl Net {
             Some(sum / weight)
         });
         y
+    }
+
+    /// Lets a street lie still with the bends of the ground `y`, so only what is
+    /// added to it is eased, but for those sharper than a street has.
+    fn rest(&mut self, graph: &RoadGraph, y: &[f64]) {
+        for (v, bend) in self.bends.iter_mut().map(|b| (b.parts[0].0, b)) {
+            let mut on: Vec<SegId> = match self.owner[v] {
+                Some(s) => vec![s as SegId],
+                None => graph.nodes[v].segments.clone(),
+            };
+            on.retain(|&s| !built(&graph.segments[s as usize]));
+            if !on.is_empty() {
+                bend.rest = sum(&bend.parts, y).clamp(-BEND, BEND);
+            }
+        }
+    }
+
+    /// Lets the heights `y` settle like springy strips that weigh towards
+    /// `goal`, held within `limits`.
+    fn settle(&self, y: &mut [f64], goal: &[f64], limits: &mut [Limit]) {
+        /// How hard a limit pushes back for each meter past it.
+        const PUSH: f64 = 300.0;
+        let mut bent: Vec<f64> = self
+            .bends
+            .iter()
+            .map(|b| sum(&b.parts, y) - b.rest)
+            .collect();
+        let mut held: Vec<f64> = limits.iter().map(|l| sum(&l.parts, y)).collect();
+        // The bends and the limits each point has a part in, and how much it
+        // takes to move it: as if every limit held, so no step goes too far.
+        let (mut bends, mut holds) = (vec![Vec::new(); y.len()], vec![Vec::new(); y.len()]);
+        let mass: Vec<f64> = (self.hears.iter())
+            .map(|h| h.iter().map(|h| h.1).sum::<f64>() / 2.0)
+            .collect();
+        let mut weight = mass.clone();
+        for (i, bend) in self.bends.iter().enumerate() {
+            for &(v, part) in &bend.parts {
+                bends[v].push((i, part));
+                weight[v] += bend.stiff * part * part;
+            }
+        }
+        for (i, limit) in limits.iter().enumerate() {
+            for (k, &(v, part)) in limit.parts.iter().enumerate() {
+                let push = if k < limit.give { PUSH * part } else { 0.0 };
+                holds[v].push((i, part, push));
+                weight[v] += push * part;
+            }
+        }
+        for round in 1..=20_000 {
+            let mut moved = 0.0f64;
+            for v in 0..y.len() {
+                if mass[v] == 0.0 {
+                    continue;
+                }
+                let mut push = mass[v] * (goal[v] - y[v]);
+                for &(i, part) in &bends[v] {
+                    push -= self.bends[i].stiff * part * bent[i];
+                }
+                for &(i, _, part) in &holds[v] {
+                    push += part * limits[i].give_way(held[i]);
+                }
+                let step = 1.6 * push / weight[v];
+                moved = moved.max(step.abs());
+                y[v] += step;
+                for &(i, part) in &bends[v] {
+                    bent[i] += part * step;
+                }
+                for &(i, part, _) in &holds[v] {
+                    held[i] += part * step;
+                }
+            }
+            if round % 20 == 0 {
+                let mut past = 0.0f64;
+                for (limit, &held) in limits.iter_mut().zip(&held) {
+                    limit.force = limit.give_way(held);
+                    past = past.max(limit.range.0 - held).max(held - limit.range.1);
+                }
+                if moved < 1e-4 && past < 0.01 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl Limit {
+    /// How far the sum `held` still has to move, with what it took so far to
+    /// hold it within the limit.
+    fn give_way(&self, held: f64) -> f64 {
+        let up = self.force + self.range.0 - held;
+        let down = self.force + self.range.1 - held;
+        up.max(0.0) + down.min(0.0)
     }
 }
 

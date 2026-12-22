@@ -31,9 +31,7 @@ mod tests;
 use std::collections::HashMap;
 
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{
-    path_length, Control, Lane, LaneKind, Node, RoadClass, RoadGraph, SegId, Segment,
-};
+use pitstop_map::graph::{path_length, Control, Lane, LaneKind, Node, RoadGraph, SegId, Segment};
 
 use crate::Raw;
 pub use bridges::BridgeStats;
@@ -50,14 +48,9 @@ const KEEP: f64 = 6.0;
 /// Meters each way road heights are averaged over, so roads follow the ground
 /// without its bumps.
 const SMOOTHING: f64 = 20.0;
-/// The most a road's grade may change per meter, so crests and dips stay
-/// gentle at the road's speed.
-fn grade_change(class: RoadClass) -> f64 {
-    match class {
-        RoadClass::Motorway | RoadClass::Ramp => 0.0005,
-        _ => 0.002,
-    }
-}
+/// The most a street's grade may change per meter, so crests and dips stay
+/// gentle at its speed.
+const GRADE_CHANGE: f64 = 0.002;
 
 /// What later steps need to know about where the graph came from.
 pub(crate) struct Context<'a> {
@@ -389,7 +382,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         for (y, &u) in h.iter_mut().zip(&u) {
             *y += start * (1.0 - u / ease).max(0.0) + end * (1.0 - (length - u) / ease).max(0.0);
         }
-        geom::limit_grade_change(center, h, grade_change(segment.class));
+        geom::limit_grade_change(center, h, GRADE_CHANGE);
     }
     let laid: HashMap<usize, SegId> = (merged.keep.iter())
         .enumerate()
