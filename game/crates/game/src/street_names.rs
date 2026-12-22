@@ -468,6 +468,8 @@ pub(crate) mod signs {
     //! in code, and per tile one mesh of every sign, blade and post in it.
 
     use super::*;
+    use crate::ground::SIGN_POST;
+    use crate::world::decks::Decks;
     use crate::world::signals::{mast, Mast};
 
     /// Cap height of the lettering on mast arms and on blades, m.
@@ -588,16 +590,20 @@ pub(crate) mod signs {
     /// Every sign and post of the map, by tile, relative to the tile's corner.
     pub fn place(graph: &RoadGraph) -> HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
         let mut tiles: HashMap<TileId, (Vec<Sign>, Vec<Post>)> = HashMap::new();
+        let decks = Decks::between(graph, DVec2::NEG_INFINITY, DVec2::INFINITY);
         for (id, node) in graph.nodes.iter().enumerate() {
             let id = id as NodeId;
             let tile = tile_of(node.pos.x, node.pos.z);
             let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
             let entry = tiles.entry(tile).or_default();
             match node.control {
-                Control::Signal(_) => entry.0.extend(mast_signs(graph, id, corner)),
+                Control::Signal(_) => entry.0.extend(mast_signs(graph, id, corner, &decks)),
                 Control::Closure => {}
                 _ => {
                     for (post, signs) in blades(graph, id, corner) {
+                        if decks.pierced(corner + post.0.as_dvec3(), SIGN_POST.1) {
+                            continue;
+                        }
                         entry.1.push(post);
                         entry.0.extend(signs);
                     }
@@ -610,7 +616,7 @@ pub(crate) mod signs {
 
     /// One sign per signalized approach, on the mast arm between the pole
     /// and the signal head, naming the street crossing ahead.
-    fn mast_signs(graph: &RoadGraph, id: NodeId, corner: DVec3) -> Vec<Sign> {
+    fn mast_signs(graph: &RoadGraph, id: NodeId, corner: DVec3, decks: &Decks) -> Vec<Sign> {
         let node = &graph.nodes[id as usize];
         let mut signs = Vec::new();
         for &s in &node.segments {
@@ -620,7 +626,7 @@ pub(crate) mod signs {
                 right,
                 reach,
                 ..
-            }) = mast(graph, id, s)
+            }) = mast(graph, id, s).filter(|m| !m.pierces(decks))
             else {
                 continue;
             };

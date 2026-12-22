@@ -7,11 +7,13 @@
 //! quality level says (see `props::Band`), not to the edge of the loaded
 //! tiles.
 
+use super::decks::Decks;
 use super::furniture::{block, join};
 use super::props::Band;
 use super::sky::Graphics;
 use super::trees::paint_mesh;
 use super::{Palette, Roads};
+use crate::ground::SIGNAL_POLE;
 use bevy::{
     light::NotShadowCaster,
     math::{DVec2, DVec3},
@@ -81,6 +83,13 @@ pub struct Mast {
     pub reach: f64,
     /// That lane.
     pub lane: LaneId,
+}
+
+impl Mast {
+    /// Whether it would stand up through one of `decks`.
+    pub fn pierces(&self, decks: &Decks) -> bool {
+        decks.pierced(self.pole, SIGNAL_POLE.1)
+    }
 }
 
 /// The mast arm for traffic arriving at `node` on `segment`, if it has a
@@ -164,6 +173,13 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
 }
 
 pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
+    let at = |&id: &NodeId| {
+        let p = graph.nodes[id as usize].pos;
+        DVec2::new(p.x, p.z)
+    };
+    let lo = nodes.iter().map(at).fold(DVec2::INFINITY, DVec2::min);
+    let hi = nodes.iter().map(at).fold(DVec2::NEG_INFINITY, DVec2::max);
+    let decks = Decks::between(graph, lo, hi);
     let mut heads = Vec::new();
     for &id in nodes {
         let node = &graph.nodes[id as usize];
@@ -171,7 +187,7 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
             continue;
         };
         for &s in &node.segments {
-            let Some(mast) = mast(graph, id, s) else {
+            let Some(mast) = mast(graph, id, s).filter(|m| !m.pierces(&decks)) else {
                 continue;
             };
             let lane = &graph.lanes[mast.lane as usize];

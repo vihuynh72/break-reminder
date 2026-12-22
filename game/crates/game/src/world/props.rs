@@ -16,6 +16,7 @@
 //! well past. Whether the car can hit them is the ground's business, which
 //! has their posts from the start.
 
+use super::decks::Decks;
 use super::furniture::{self, FurnitureKit, Placed};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
@@ -91,11 +92,8 @@ impl Band {
     }
 }
 
-/// How tall a parked car, a utility pole and any other sturdy piece of
-/// street furniture stand, m, for the car to hit on their own level only.
-const PARKED: f64 = 1.6;
-const UTILITY_POLE: f64 = 10.6;
-const FURNITURE: f64 = 2.5;
+/// How tall a parked car stands, m, for the car to hit on its own level only.
+pub const PARKED: f64 = 1.6;
 
 /// Parts placed a frame once the game is shown: a square can bring a few
 /// hundred, which in one frame would stall it.
@@ -337,6 +335,14 @@ impl Props {
         nodes: &[NodeId],
         corner: DVec3,
     ) -> Self {
+        let decks = Decks::over(graph, (tile.tx, tile.tz));
+        let mut cars = parked::cars(tile, graph, segments);
+        cars.retain(|c| {
+            let mut ends = c.posts().into_iter();
+            !ends.any(|(p, _)| decks.pierced(DVec3::new(p.x, c.pos.y, p.y), PARKED))
+        });
+        let mut furniture = furniture::place(tile, graph, segments, nodes);
+        furniture.retain(|p| !p.feet().any(|foot| decks.pierced(foot, p.item.height())));
         Self {
             corner,
             groves: trees::groves(trees::plants(tile, corner)),
@@ -345,8 +351,8 @@ impl Props {
                 .iter()
                 .map(|l| ((l.pos - corner).as_vec3(), l.height))
                 .collect(),
-            cars: parked::cars(tile, graph, segments),
-            furniture: furniture::place(tile, graph, segments, nodes),
+            cars,
+            furniture,
         }
     }
 
@@ -359,11 +365,7 @@ impl Props {
             .flat_map(|c| c.posts().map(|p| (p, c.pos.y, PARKED)));
         let furniture = self.furniture.iter().flat_map(|p| {
             let posts = furniture::posts(std::slice::from_ref(p));
-            let height = match p.item {
-                furniture::Item::UtilityPole => UTILITY_POLE,
-                _ => FURNITURE,
-            };
-            posts.into_iter().map(move |q| (q, p.at.y, height))
+            posts.into_iter().map(|q| (q, p.at.y, p.item.height()))
         });
         cars.chain(furniture)
             .map(|((p, r), y, height)| {

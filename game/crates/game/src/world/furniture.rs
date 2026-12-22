@@ -88,6 +88,15 @@ impl Item {
         }
     }
 
+    /// How tall it stands, or wires hang, m, for the car to hit it on its own
+    /// level only.
+    pub fn height(self) -> f64 {
+        match self {
+            Item::UtilityPole | Item::Wires => 10.6,
+            _ => 2.5,
+        }
+    }
+
     fn band(self) -> Band {
         match self {
             Item::Shelter | Item::UtilityPole | Item::Wires | Item::Hedge | Item::Fence => {
@@ -106,6 +115,21 @@ pub struct Placed {
     pub at: DVec3,
     pub yaw: f64,
     pub length: f64,
+}
+
+impl Placed {
+    /// Where it stands: its foot, and for wires the ground along them, every
+    /// few meters.
+    pub fn feet(&self) -> impl Iterator<Item = DVec3> {
+        let long = if self.item == Item::Wires {
+            self.length
+        } else {
+            0.0
+        };
+        let (at, along) = (self.at, DVec3::new(self.yaw.cos(), 0.0, -self.yaw.sin()));
+        let steps = (long / 3.0).ceil();
+        (0..=steps as u32).map(move |k| at + along * (long * f64::from(k) / steps.max(1.0)))
+    }
 }
 
 /// A number in `[0, 1)` fixed by a place on the ground and `salt`.
