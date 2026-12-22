@@ -1,10 +1,11 @@
 //! One green guide sign: what it says and how it is drawn, after
-//! California's: the names in lower case, then the distance or the arrows,
-//! and the exit's number on a tab on top.
+//! California's: the routes in their shields, the names in lower case, then
+//! the distance or the arrows, and the exit's number on a tab on top.
 
 use super::face::Face;
 use super::letters::{On, LETTERS, OVER, UNDER};
 use super::number;
+use super::shield::{Route, SHIELD};
 use crate::street_names::abbreviate;
 use crate::world::Geometry;
 use bevy::{math::DVec3, prelude::*};
@@ -15,8 +16,10 @@ use pitstop_map::graph::Segment;
 const CAPITAL: f32 = 0.75;
 /// Widths and heights below are in heights of a capital.
 const ROW: f32 = OVER + UNDER;
-/// The distance and the exit's number are this tall.
+/// The distance, the way along a route and the exit's number are this tall.
 const SMALL: f32 = 0.8;
+const SHIELDS: f32 = SHIELD + 0.3;
+const BETWEEN: f32 = 0.3;
 const PAD: Vec2 = Vec2::new(0.8, 0.35);
 const ARROW: f32 = 2.2;
 /// Longer lines squeeze to this width.
@@ -75,8 +78,11 @@ fn names(places: &[String]) -> Vec<String> {
     rows
 }
 
-/// A line, and how tall its capitals are.
-struct Row(String, f32);
+enum Row {
+    Routes(Vec<Route>, String),
+    /// A line, and how tall its capitals are.
+    Text(String, f32),
+}
 
 fn width(text: &str, tall: f32) -> f32 {
     (LETTERS.width(On::Green, text) * tall).min(WIDEST)
@@ -84,11 +90,20 @@ fn width(text: &str, tall: f32) -> f32 {
 
 impl Row {
     fn height(&self) -> f32 {
-        ROW * self.1
+        match self {
+            Row::Routes(..) => SHIELDS,
+            Row::Text(_, tall) => ROW * tall,
+        }
     }
 
     fn width(&self) -> f32 {
-        width(&self.0, self.1)
+        match self {
+            Row::Routes(routes, way) => {
+                let shields = routes.iter().map(|r| r.width() + BETWEEN);
+                shields.sum::<f32>() + width(way, SMALL)
+            }
+            Row::Text(text, tall) => width(text, *tall),
+        }
     }
 }
 
@@ -103,14 +118,31 @@ pub struct Panel {
 impl Panel {
     /// The sign for the exit onto `ramp`, if it is known where that leads.
     pub fn new(ramp: &Segment, end: End) -> Option<Self> {
+        let routes: Vec<Route> = ramp.toward.iter().filter_map(|t| Route::parse(t)).collect();
+        let mut rows = Vec::new();
+        if let Some(first) = routes.first() {
+            if routes.iter().all(|r| r.number == first.number) {
+                let way = if routes.len() == 1 {
+                    first.way.as_str()
+                } else {
+                    ""
+                };
+                rows.push(Row::Routes(vec![first.clone()], way.to_string()));
+            } else if routes.iter().all(|r| r.way == first.way) {
+                rows.push(Row::Routes(routes.clone(), first.way.clone()));
+            } else {
+                let row = |r: &Route| Row::Routes(vec![r.clone()], r.way.clone());
+                rows.extend(routes.iter().take(2).map(row));
+            }
+        }
         let names = names(&ramp.places).into_iter();
-        let mut rows: Vec<Row> = names.map(|name| Row(name, 1.0)).collect();
+        rows.extend(names.map(|name| Row::Text(name, 1.0)));
         if rows.is_empty() {
             return None;
         }
         let arrows = match end {
             End::Miles(text) => {
-                rows.push(Row(text, SMALL));
+                rows.push(Row::Text(text, SMALL));
                 None
             }
             End::Arrows { right, lanes } => Some((if right { 1.0 } else { -1.0 }, lanes)),
@@ -189,8 +221,24 @@ impl Panel {
         let mut y = (size.y + beside.y + high) / 2.0;
         for row in &self.rows {
             y -= row.height();
-            let line = [middle, y + UNDER * row.1];
-            face.text(&row.0, line, row.width(), row.1, On::Green);
+            match row {
+                Row::Routes(routes, way) => {
+                    let level = y + SHIELDS / 2.0;
+                    let mut x = middle - row.width() / 2.0;
+                    for route in routes {
+                        let wide = route.width();
+                        route.draw(&mut face, Vec2::new(x + wide / 2.0, level));
+                        x += wide + BETWEEN;
+                    }
+                    let wide = width(way, SMALL);
+                    let line = [x + wide / 2.0, level - SMALL / 2.0];
+                    face.text(way, line, wide, SMALL, On::Green);
+                }
+                Row::Text(text, tall) => {
+                    let line = [middle, y + UNDER * tall];
+                    face.text(text, line, row.width(), *tall, On::Green);
+                }
+            }
         }
     }
 }
@@ -199,7 +247,13 @@ impl Panel {
 impl Panel {
     /// What it says, a row to a line.
     pub fn words(&self) -> String {
-        let rows = self.rows.iter().map(|row| row.0.clone());
+        let rows = self.rows.iter().map(|row| match row {
+            Row::Routes(routes, way) => {
+                let numbers: Vec<&str> = routes.iter().map(|r| r.number.as_str()).collect();
+                format!("[{}] {way}", numbers.join("] ["))
+            }
+            Row::Text(text, _) => text.clone(),
+        });
         let arrow = |(side, lanes)| if side > 0.0 { "->" } else { "<-" }.repeat(lanes);
         let exit = (!self.exit.is_empty()).then(|| format!("EXIT {}", self.exit));
         let all = exit.into_iter().chain(rows).chain(self.arrows.map(arrow));
