@@ -142,7 +142,7 @@ fn join(edges: Vec<Edge>, ways: &[Way]) -> Vec<Edge> {
             &ways[edges[a].as_ref().unwrap().way],
             &ways[edges[b].as_ref().unwrap().way],
         );
-        if wa.oneway != wb.oneway || !same_road(wa.tags(), wb.tags()) {
+        if wa.oneway != wb.oneway || wa.level != wb.level || !same_road(wa.tags(), wb.tags()) {
             continue;
         }
         let tail = edges[b].take().unwrap();

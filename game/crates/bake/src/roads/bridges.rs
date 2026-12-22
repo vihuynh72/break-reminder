@@ -8,7 +8,7 @@ use pitstop_map::graph::RoadGraph;
 use super::heights::Plan;
 use super::lanes::Layout;
 use super::topology::Edge;
-use super::ways::{self, Way};
+use super::ways::Way;
 use super::{ends_at, geom};
 
 /// The least height free under a deck: California's 16 feet over a freeway.
@@ -49,9 +49,7 @@ pub struct Crossing {
 /// Moves the ends of bridges out along the roads they lead onto where they stop
 /// close beside a road below, so the slope up to the deck stays off that road.
 pub fn lengthen(edges: &mut [Edge], ways: &[Way], layouts: &[Layout]) {
-    let level: Vec<i32> = (edges.iter())
-        .map(|e| ways::level(ways[e.way].tags()))
-        .collect();
+    let level: Vec<i32> = (edges.iter()).map(|e| ways[e.way].level).collect();
     let half = |e: usize| f64::from(layouts[e].width()) / 2.0;
     let boxes: Vec<_> = edges.iter().map(|e| bounds(&e.points)).collect();
     let mut at: BTreeMap<i64, Vec<(usize, bool)>> = BTreeMap::new();

@@ -6,7 +6,10 @@ use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
 use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Segment, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
-use pitstop_map::{ground::MapGround, pack::Pack};
+use pitstop_map::{
+    ground::{inside, MapGround},
+    pack::Pack,
+};
 
 use super::{build_graph, check, lanes, ways};
 use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
@@ -370,6 +373,59 @@ fn a_freeway_bank_keeps_off_the_street_through_it() {
             assert!(top - road < 0.02, "{what:?} {top} over {road} at {x}, {z}");
         }
     }
+}
+
+#[test]
+fn the_pavement_of_a_fork_reaches_each_road() {
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let exit = [("highway", "motorway_link"), ("lanes", "2")];
+    let graph = build_graph(&map(
+        &[
+            (&freeway, &[(1, -240.0, 0.0), (2, 0.0, 0.0)]),
+            (&exit, &[(2, 0.0, 0.0), (3, 240.0, 70.0)]),
+            (&exit, &[(2, 0.0, 0.0), (4, 240.0, -50.0)]),
+        ],
+        &[],
+    ));
+    let fork = graph.nodes.iter().find(|n| n.segments.len() == 3).unwrap();
+    for &s in &fork.segments {
+        let road = &graph.segments[s as usize];
+        let line = road.centerline.iter().map(|p| DVec2::new(p.x, p.z));
+        let mut line: Vec<DVec2> = line.collect();
+        if graph.nodes[road.from as usize] != *fork {
+            line.reverse();
+        }
+        let out = (line[1] - line[0]).normalize();
+        for side in [-0.95, -0.5, 0.0, 0.5, 0.95] {
+            let p = line[0] - out * 0.02 + out.perp() * side * f64::from(road.width) / 2.0;
+            assert!(inside(&fork.outline, p), "{p} of way {}", road.way_id);
+        }
+    }
+}
+
+#[test]
+fn a_road_over_a_tunnel_is_a_bridge() {
+    let ramp = [("highway", "motorway_link"), ("oneway", "yes")];
+    let tunnel = [&ramp[..], &[("tunnel", "yes"), ("layer", "-1")]].concat();
+    let graph = build_graph(&map(
+        &[
+            (&ramp, &[(1, -240.0, 0.0), (2, 240.0, 0.0)]),
+            (&ramp, &[(3, 0.0, -240.0), (4, 0.0, -20.0)]),
+            (&tunnel, &[(4, 0.0, -20.0), (5, 0.0, 20.0)]),
+            (&ramp, &[(5, 0.0, 20.0), (6, 0.0, 240.0)]),
+        ],
+        &[],
+    ));
+    // The road nearest the crossing, of those that are bridges and those not.
+    let height = |bridge: bool| {
+        let roads = graph.segments.iter().filter(|s| s.bridge == bridge);
+        let points = roads.flat_map(|s| &s.centerline);
+        let far = |p: &DVec3| p.x.hypot(p.z);
+        points.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap().y
+    };
+    let free = height(true) - height(false);
+    assert!((5.0..8.0).contains(&free), "{free:.2} m");
+    assert_eq!(super::breaches(&graph), Vec::<String>::new());
 }
 
 #[test]
@@ -1266,6 +1322,19 @@ fn nobody_parks_on_another_road() {
         let outside = if middle == 0.0 { 4.5 } else { -4.5 };
         assert!((parked - outside).abs() < 0.01, "{parked}");
     }
+}
+
+#[test]
+fn streets_whose_pavement_touches_lie_level() {
+    let heights = |apart: f64| {
+        let (g, between) = divided_street(apart);
+        between.map(|s| g.segments[s].centerline[20].y)
+    };
+    // The ground under one is 0.6 m lower than under the other, or 1.4 m.
+    let [a, b] = heights(6.0);
+    assert!((a - b).abs() < 0.05, "{a} and {b}");
+    let [a, b] = heights(14.0);
+    assert!((a - b).abs() > 1.2, "{a} and {b}");
 }
 
 /// Where a ramp leaves or joins, each lane has a lane straight ahead of it,

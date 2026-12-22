@@ -755,6 +755,7 @@ mod tests {
             oneway: osm.tags.get("oneway").is_some_and(|v| v == "yes"),
             reversed: false,
             nodes: osm.nodes.clone(),
+            level: 0,
         }
     }
 

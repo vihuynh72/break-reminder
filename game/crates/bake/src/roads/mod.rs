@@ -191,7 +191,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             width: layout.width(),
             lanes_fwd: Vec::new(),
             lanes_back: Vec::new(),
-            bridge: ways::bridge(way.tags()),
+            bridge: way.level > 0,
             way_id: way.osm.id,
         });
         ctx.end_ways.push(edge.end_ways);
@@ -302,7 +302,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     }
 
     let levels: Vec<i32> = (graph.segments.iter())
-        .map(|s| ways::level(ctx.ways[&s.way_id].tags()))
+        .map(|s| ctx.ways[&s.way_id].level)
         .collect();
     // Cut each road end back to its intersection, and again once the parking
     // that has no room between them is gone.
@@ -527,7 +527,7 @@ fn cut(
             .collect();
         let (cut, outline) = intersections::shape(&arms, least);
         // Off a deck's pavement there is no ground for a turn to cut across.
-        let deck = ends.len() > 2 && ends.iter().all(|&(s, _)| graph.segments[s as usize].bridge);
+        let deck = ends.len() > 2 && ends.iter().any(|&(s, _)| graph.segments[s as usize].bridge);
         (
             cut,
             if deck {

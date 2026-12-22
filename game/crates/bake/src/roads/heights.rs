@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{Control, RoadClass, RoadGraph, SegId, Segment};
+use pitstop_map::ground::inside;
 use pitstop_map::street::DECK;
 
 use super::bridges::{
@@ -24,6 +25,13 @@ const APART: f64 = 1.0;
 /// Roads side by side on the ground differ by less than this in height
 /// before they are drawn level.
 const LEVEL: f64 = 2.0;
+/// How far apart in height they may still be then, and how often along a road
+/// that is seen to, m.
+const SLACK: f64 = 0.03;
+const BESIDE: f64 = 4.0;
+/// How hard that holds them: harder than a road is to bend, but it gives way to
+/// the rules for grades, bends and headroom.
+const YIELD: f64 = 10.0;
 
 /// The steepest a road is built. A ramp from one street to another goes up
 /// and down as they do.
@@ -52,6 +60,9 @@ fn sharpest(class: RoadClass) -> f64 {
 
 /// The most a street's grade changes at a point as it follows the ground.
 const BEND: f64 = 0.03;
+
+/// The steepest a deck or a ramp meets the level pavement of an intersection.
+const LAND: f64 = 0.05;
 
 /// Meters over which a change of grade is eased out, each way.
 fn easing(class: RoadClass) -> f64 {
@@ -113,6 +124,8 @@ struct Limit {
     /// How many of the points, from the first, give way to it.
     give: usize,
     force: f64,
+    /// The hardest it may push: a rule goes as far as it must.
+    most: f64,
 }
 
 /// Sets the heights of `graph`'s nodes and the `heights` along its segments'
@@ -137,6 +150,7 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> Br
                 range: (-most, most),
                 give: 2,
                 force: 0.0,
+                most: f64::INFINITY,
             });
         }
     }
@@ -148,7 +162,26 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> Br
             range: (-most, most),
             give: 3,
             force: 0.0,
+            most: f64::INFINITY,
         });
+    }
+    // An intersection is level across, so a deck or a ramp comes to it gently.
+    for (n, node) in graph.nodes.iter().enumerate() {
+        let ends = ends_at(&graph.segments, n as u32, &node.segments);
+        if plan.through[n].is_some() || ends.len() < 3 {
+            continue;
+        }
+        for &(s, at_to) in ends.iter().filter(|e| built(&graph.segments[e.0 as usize])) {
+            let (a, b) = net.end(s as usize, at_to);
+            let most = LAND * apart(a.0, b.0);
+            limits.push(Limit {
+                parts: vec![(a.1, -1.0), (b.1, 1.0)],
+                range: (-most, most),
+                give: 2,
+                force: 0.0,
+                most: f64::INFINITY,
+            });
+        }
     }
     let mut y = goal.clone();
     net.settle(&mut y, &goal, &mut limits);
@@ -167,7 +200,8 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> Br
             parts.extend(net.beside(c.under, v).map(|(v, part)| (v, -part)));
             limits.push(Limit {
                 parts,
-                range: (clear + 0.05, f64::INFINITY),
+                // The pieces of a road cut a little off its crests.
+                range: (clear + 0.12, f64::INFINITY),
                 // A street stays on the ground, and so does its bridge over
                 // a creek.
                 give: if laid(&graph.segments[c.under]) || over.contains(&c.under) {
@@ -176,6 +210,7 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> Br
                     2
                 },
                 force: 0.0,
+                most: f64::INFINITY,
             });
         }
     }
@@ -285,12 +320,7 @@ impl Net {
                 None => !street || !laid(&graph.segments[s as usize]),
             });
             for &(s, at_to) in &ends {
-                let row = &net.rows[s as usize];
-                let ((a, _), (b, v)) = if at_to {
-                    (row[row.len() - 1], row[row.len() - 2])
-                } else {
-                    (row[0], row[1])
-                };
+                let ((a, _), (b, v)) = net.end(s as usize, at_to);
                 net.hears[n].push((v, apart(a, b)));
             }
             heard.push(ends);
@@ -419,9 +449,9 @@ impl Net {
         }
     }
 
-    /// Holds each freeway and ramp level with the roads it runs alongside
-    /// while their pavement overlaps, as where a ramp has just left; the
-    /// heights so far, `y`, tell those from roads passing over or under.
+    /// Holds roads level with one another while their pavement overlaps, as
+    /// where one has just left the other; the heights so far, `y`, tell those
+    /// from roads passing over or under.
     fn level(
         &self,
         graph: &RoadGraph,
@@ -443,62 +473,98 @@ impl Net {
             .flat_map(|[a, b]| [[a, b], [b, a]])
             .collect();
 
-        let half = |s: usize| f64::from(graph.segments[s].width) / 2.0;
+        let segments = &graph.segments;
+        let half = |s: usize| f64::from(segments[s].width) / 2.0;
         let boxes: Vec<_> = (plan.lines.iter().enumerate())
             .map(|(s, l)| {
                 let [lo, hi] = bounds(l);
                 [lo - half(s), hi + half(s)]
             })
             .collect();
-        for (s, _) in (graph.segments.iter().enumerate()).filter(|(_, s)| laid(s)) {
-            // Two that meet at a street already go by the height there.
-            let ends = |s: usize| [graph.segments[s].from, graph.segments[s].to];
-            let meet = |o: usize| {
-                let mut both = ends(s).into_iter().filter(|n| ends(o).contains(n));
-                both.any(|n| plan.through[n as usize].is_none())
-            };
-            let others: Vec<usize> = (0..graph.segments.len())
-                .filter(|&o| (!laid(&graph.segments[o]) || o < s) && !meet(o))
-                .filter(|&o| !crossed.contains(&[s, o]) && overlap(boxes[s], boxes[o]))
+        // Where the pavement of a road begins and ends along its line, with that
+        // of the joint where it only goes on as another piece.
+        let paved = |s: usize| {
+            let on = |n: u32| ends_at(segments, n, &graph.nodes[n as usize].segments).len() == 2;
+            let [from, to] = plan.trims[s];
+            (
+                if on(segments[s].from) { 0.0 } else { from },
+                geom::length(&plan.lines[s]) - if on(segments[s].to) { 0.0 } else { to },
+            )
+        };
+        // All of them give way, but for roads that pass over or under.
+        let mut hold = |parts: Vec<(usize, f64)>| {
+            if sum(&parts, y).abs() <= LEVEL {
+                limits.push(Limit {
+                    give: parts.len(),
+                    parts,
+                    range: (-SLACK, SLACK),
+                    force: 0.0,
+                    most: YIELD,
+                });
+            }
+        };
+        for s in 0..segments.len() {
+            let others: Vec<usize> = (0..segments.len())
+                .filter(|&o| o != s && overlap(boxes[s], boxes[o]))
+                .filter(|&o| laid(&segments[s]) || !laid(&segments[o]))
+                .filter(|&o| !crossed.contains(&[s, o]))
                 .collect();
-            for &(u, _) in &self.rows[s] {
+            let (from, to) = paved(s);
+            let steps = ((to - from) / BESIDE).ceil().max(1.0);
+            for k in 0..=steps as usize {
+                let u = from + (to - from) * k as f64 / steps;
                 let (p, d) = geom::at(&plan.lines[s], u);
-                // Every freeway and ramp there, but only the nearest street.
-                let mut street = None;
                 for &o in &others {
                     let line = &plan.lines[o];
                     let (v, far) = geom::project(line, p);
-                    let ends = [plan.trims[o][0], geom::length(line) - plan.trims[o][1]];
-                    if far > half(s) + half(o)
-                        || v <= ends[0]
-                        || v >= ends[1]
-                        || geom::at(line, v).1.dot(d).abs() < 0.9
-                        || (self.at(y, s, u) - self.at(y, o, v)).abs() > LEVEL
+                    let (from, to) = paved(o);
+                    if far < half(s) + half(o)
+                        && v > from
+                        && v < to
+                        && geom::at(line, v).1.dot(d).abs() > 0.5
                     {
-                        continue;
-                    }
-                    if laid(&graph.segments[o]) {
-                        limits.push(self.same((s, u), (o, v), 0.03, 4));
-                    } else if street.is_none_or(|(_, _, nearest)| far < nearest) {
-                        street = Some((o, v, far));
+                        let mut parts = self.beside(s, u).to_vec();
+                        parts.extend(self.beside(o, v).map(|(w, part)| (w, -part)));
+                        hold(parts);
                     }
                 }
-                // The ramp comes to the street.
-                limits.extend(street.map(|(o, v, _)| self.same((s, u), (o, v), 0.1, 2)));
+            }
+        }
+        // And with the pavement of an intersection they run into or past, as long
+        // as it is no farther from them than a corner is rounded.
+        for (n, node) in graph.nodes.iter().enumerate() {
+            let street =
+                plan.through[n].is_none() && ends_at(segments, n as u32, &node.segments).len() > 2;
+            if !street || node.outline.is_empty() {
+                continue;
+            }
+            let area = bounds(&node.outline);
+            for s in (0..segments.len()).filter(|&s| overlap(area, boxes[s])) {
+                let steps = (geom::length(&plan.lines[s]) / BESIDE).ceil() * 2.0;
+                for k in 0..=steps as usize {
+                    let u = geom::length(&plan.lines[s]) * k as f64 / steps;
+                    let (p, d) = geom::at(&plan.lines[s], u);
+                    let side = geom::right(d) * (half(s) + 2.0);
+                    if [p, p - side, p + side]
+                        .iter()
+                        .any(|&p| inside(&node.outline, p))
+                    {
+                        let mut parts = self.beside(s, u).to_vec();
+                        parts.push((n, -1.0));
+                        hold(parts);
+                    }
+                }
             }
         }
     }
 
-    /// Holds segment `s` at `u` as high as `o` at `v`, within `slack`, where the
-    /// first `give` of the points either side of the two give way.
-    fn same(&self, (s, u): (usize, f64), (o, v): (usize, f64), slack: f64, give: usize) -> Limit {
-        let mut parts = self.beside(s, u).to_vec();
-        parts.extend(self.beside(o, v).map(|(w, part)| (w, -part)));
-        Limit {
-            parts,
-            range: (-slack, slack),
-            give,
-            force: 0.0,
+    /// The point at one end of segment `s`, and the next one in.
+    fn end(&self, s: usize, at_to: bool) -> ((f64, usize), (f64, usize)) {
+        let row = &self.rows[s];
+        if at_to {
+            (row[row.len() - 1], row[row.len() - 2])
+        } else {
+            (row[0], row[1])
         }
     }
 
@@ -669,7 +735,9 @@ impl Net {
                 let mut past = 0.0f64;
                 for (limit, &held) in limits.iter_mut().zip(&held) {
                     limit.force = limit.give_way(held);
-                    past = past.max(limit.range.0 - held).max(held - limit.range.1);
+                    if limit.force.abs() < limit.most {
+                        past = past.max(limit.range.0 - held).max(held - limit.range.1);
+                    }
                 }
                 if moved < 1e-4 && past < 0.01 {
                     break;
@@ -685,7 +753,7 @@ impl Limit {
     fn give_way(&self, held: f64) -> f64 {
         let up = self.force + self.range.0 - held;
         let down = self.force + self.range.1 - held;
-        up.max(0.0) + down.min(0.0)
+        (up.max(0.0) + down.min(0.0)).clamp(-self.most, self.most)
     }
 }
 
@@ -724,25 +792,14 @@ fn beside(graph: &RoadGraph, plan: &Plan, s: usize, at_to: bool) -> Option<usize
     (main != s).then_some(main)
 }
 
-/// Ways that may break the rules of `breaches`, and why.
-const EXCEPTIONS: [(i64, &str); 1] = [(
-    37_116_636,
-    "a tunnel, laid on the ground with the roads above it",
-)];
-
 /// What is wrong with the heights of a finished graph: freeways and ramps too
 /// steep, or bent so sharply that a car leaves the ground at 70 mph, steps
 /// where they meet or lie side by side, and decks too low over other roads.
 pub fn breaches(graph: &RoadGraph) -> Vec<String> {
     let mut found = Vec::new();
-    let excepted = |s: &Segment| EXCEPTIONS.iter().any(|e| e.0 == s.way_id);
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let run = |a: DVec3, b: DVec3| flat(a).distance(flat(b));
-    for s in graph
-        .segments
-        .iter()
-        .filter(|s| freeway(s.class) && !excepted(s))
-    {
+    for s in graph.segments.iter().filter(|s| freeway(s.class)) {
         let pieces = || s.centerline.windows(2).filter(|w| run(w[0], w[1]) > 2.0);
         let grades: Vec<(f64, f64)> = pieces()
             .map(|w| (run(w[0], w[1]), (w[1].y - w[0].y) / run(w[0], w[1])))
@@ -791,7 +848,7 @@ pub fn breaches(graph: &RoadGraph) -> Vec<String> {
         .collect();
     // The most two pavements side by side differ by in height, short of
     // `LEVEL`: past that one passes over the other.
-    let laid = |&(_, s): &(usize, &Segment)| laid(s) && !excepted(s);
+    let laid = |&(_, s): &(usize, &Segment)| laid(s);
     for (i, a) in graph.segments.iter().enumerate().filter(laid) {
         for (j, b) in graph.segments.iter().enumerate().filter(laid) {
             if i <= j || !overlap(boxes[i], boxes[j]) {
@@ -833,11 +890,7 @@ pub fn breaches(graph: &RoadGraph) -> Vec<String> {
                     };
                     let (up, low) = (p[0].lerp(p[1], s), q[0].lerp(q[1], t));
                     let (at, free) = (flat(up), (up.y - low.y).abs() - DECK);
-                    if free < HEADROOM
-                        && !excepted(a)
-                        && !excepted(b)
-                        && !beside_joint(graph, over, under, at)
-                    {
+                    if free < HEADROOM && !beside_joint(graph, over, under, at) {
                         found.push(format!(
                             "{free:.2} m free between ways {} and {} at {at:.0}",
                             a.way_id, b.way_id
