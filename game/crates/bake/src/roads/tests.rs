@@ -994,7 +994,7 @@ fn real_signals_are_safe() {
 
 /// Builds the real downtown graph from the cache and reports on it. Set
 /// `PITSTOP_CACHE` to the cache folder, `PITSTOP_SVG` to a folder for
-/// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_PACK`
+/// pictures of `PITSTOP_WINDOWS` ("name:x,z,size;..."), and `PITSTOP_WRITE`
 /// to a pack folder to write the graph into. Set `PITSTOP_READ` to a pack
 /// folder to report on its graph instead, as one baked before.
 #[test]
@@ -1020,7 +1020,7 @@ fn real_downtown() {
             std::fs::write(format!("{dir}/{name}.svg"), svg).unwrap();
         }
     }
-    if let Ok(dir) = std::env::var("PITSTOP_PACK") {
+    if let Ok(dir) = std::env::var("PITSTOP_WRITE") {
         pitstop_map::pack::write_graph(std::path::Path::new(&dir), &g).unwrap();
     }
 }
