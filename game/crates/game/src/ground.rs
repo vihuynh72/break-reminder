@@ -800,6 +800,29 @@ mod tests {
         }
     }
 
+    /// Whether a car that leaves the road to the left at `place`, at 65 mph
+    /// and 10 degrees, gets to the other side of the freeway.
+    fn crosses_over(city: &City, place: &median::tests::Place) -> bool {
+        let (sin, cos) = 10.0_f64.to_radians().sin_cos();
+        let way = place.ahead * cos + DVec3::Y.cross(place.ahead) * sin;
+        let mut crossed = false;
+        drive_past(city, place.edge - way * 8.0, way, 29.0, 2.0, |p| {
+            crossed |= place.crossed(p);
+        });
+        crossed
+    }
+
+    #[test]
+    fn a_car_does_not_cross_to_the_other_side_of_a_freeway() {
+        let city = level(rail::tests::bridges(4.0));
+        let places = median::tests::places(&city.0, 15.0);
+        // Not off the ends of the freeway, which are 100 m and 380 m up it.
+        let within = |p: &&median::tests::Place| (-320.0..-160.0).contains(&p.edge.z);
+        for place in places.iter().filter(within) {
+            assert!(!crosses_over(&city, place), "from {}", place.edge);
+        }
+    }
+
     /// The same before the bridges of the freeways and ramps of the map pack
     /// at `PITSTOP_PACK`. Run with `PITSTOP_PACK=<pack> cargo test -p
     /// pitstop-game leaving_the_road_on_the_map -- --ignored --nocapture`.
@@ -825,5 +848,32 @@ mod tests {
             (runs, lost) = (runs + 20, lost + found);
         }
         println!("{lost} of {runs}");
+    }
+
+    /// The same along the freeways of the map pack at `PITSTOP_PACK`. Run
+    /// with `PITSTOP_PACK=<pack> cargo test -p pitstop-game
+    /// crossing_over_on_the_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn crossing_over_on_the_map() {
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let places = median::tests::places(&graph, 700.0);
+        let mut crossed = 0;
+        for place in &places {
+            let mut world = WorldGround::new(graph.clone());
+            let (tx, tz) = tile_of(place.edge.x, place.edge.z);
+            let near = (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z)));
+            for tile in near.filter_map(|(x, z)| pack.tile(x, z)) {
+                let part = world.ground.tile_part(&tile);
+                world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+            }
+            let city = (graph.clone(), LaneIndex::new(&graph), world);
+            if crosses_over(&city, place) {
+                println!("over from {:.0}", place.edge);
+                crossed += 1;
+            }
+        }
+        println!("{crossed} of {} cars got to the other side", places.len());
     }
 }
