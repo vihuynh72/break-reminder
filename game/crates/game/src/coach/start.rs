@@ -19,7 +19,8 @@ use bevy::{
 };
 
 /// The places: a name, what it is like, and a point on the road to start
-/// near, `(x, z)`. The first is where a new car stands.
+/// near, `(x, z)`. The first is where a new car stands; the freeway's is on
+/// a ramp, past its light, so the drive begins by gathering speed to merge.
 pub const PLACES: [(&str, &str, DVec2); 5] = [
     (
         "Downtown",
@@ -31,7 +32,7 @@ pub const PLACES: [(&str, &str, DVec2); 5] = [
         "Along the campus",
         DVec2::new(575.0, -224.0),
     ),
-    ("The freeway", "Wide and fast", DVec2::new(-805.0, -470.6)),
+    ("The freeway", "Speed up and merge", DVec2::new(-666.0, 1.0)),
     ("The arena", "Wide avenues", DVec2::new(-874.0, 324.0)),
     (
         "A quiet street",
@@ -384,29 +385,41 @@ mod tests {
         }
     }
 
-    /// The car is put near each place, on a freeway for the freeway alone,
-    /// where the lane runs on straight ahead of it.
+    /// The car is put near each place, on a street but for the freeway: there
+    /// on a ramp that leads to one, where the lane runs on straight ahead.
     #[test]
     #[ignore = "needs the downtown pack"]
     fn every_place_is_on_a_straight_road_of_its_kind() {
-        use crate::rescue::spot::{flat, on_freeway, places, Want};
+        use crate::rescue::spot::{class_at, flat, places};
         use crate::route;
+        use pitstop_map::graph::RoadClass;
         let dir = std::env::var("PITSTOP_PACK").unwrap();
         let graph = pitstop_map::pack::Pack::open(dir).unwrap().graph();
         let dead_ends = pitstop_traffic::dead_ends(&graph);
         let lanes = pitstop_map::index::LaneIndex::new(&graph);
         for (name, _, at) in PLACES {
-            let want = Want {
-                at,
-                freeway: on_freeway(&graph, at, None),
-                ..default()
-            };
+            let want = crate::rescue::want(&graph, at);
             let spot = places(&graph, &dead_ends, &want)[0].spot;
             let off = flat(spot.pos).distance(at);
             assert!(off < 12.0, "{name} is {off:.0} m off the road");
-            let freeway = on_freeway(&graph, flat(spot.pos), Some(spot.pos.y));
-            assert_eq!(freeway, name == "The freeway", "{name}");
+            let class = class_at(&graph, flat(spot.pos), Some(spot.pos.y));
+            let freeway = name == "The freeway";
+            assert_eq!(class == Some(RoadClass::Ramp), freeway, "{name}: {class:?}");
             let (lane, along) = lanes.nearest(spot.pos, spot.yaw).unwrap();
+            if freeway {
+                // Room to gather speed on, and not a long way to go first.
+                let (mut on, mut far) = (lane, -f64::from(along));
+                while graph.segments[graph.lanes[on as usize].segment as usize].class
+                    == RoadClass::Ramp
+                {
+                    let next = route::next(&graph, on, 0).unwrap();
+                    far += f64::from(graph.lanes[on as usize].length + next.length);
+                    on = next.to;
+                }
+                let class = graph.segments[graph.lanes[on as usize].segment as usize].class;
+                assert_eq!(class, RoadClass::Motorway);
+                assert!((100.0..400.0).contains(&far), "{far:.0} m of ramp");
+            }
             let on = route::next(&graph, lane, 0).unwrap();
             let next = &graph.lanes[on.to as usize].path;
             let way = [&graph.lanes[lane as usize].path, &on.path, next].map(|p| &p[..]);

@@ -22,11 +22,11 @@ const FROM_END: f64 = 12.0;
 /// behind, m.
 const KEEP: f64 = 150.0;
 /// Otherwise a place is as good as one this much further away when it is,
-/// m: a freeway's main lane, or a street where a freeway is wanted; a ramp,
-/// a lane that leads nowhere else, steeper than `STEEP`, a drive or an
-/// alley, on another level than the car, facing back the way it came, not
-/// in a street's right-hand lane, or where it was put last and has not left;
-/// and for each unit of slope.
+/// m: a freeway's main lane, or a street where a freeway or a ramp is
+/// wanted; a ramp where none is, a lane that leads nowhere else, steeper than
+/// `STEEP`, a drive or an alley, on another level than the car, facing back
+/// the way it came, not in a street's right-hand lane, or where it was put
+/// last and has not left; and for each unit of slope.
 const FREEWAY: f64 = 1_000.0;
 const OFF_FREEWAY: f64 = 60.0;
 const RAMP: f64 = 2_000.0;
@@ -83,6 +83,8 @@ pub struct Want {
     pub from: Option<(f64, f64)>,
     /// On a freeway's main lanes rather than the streets.
     pub freeway: bool,
+    /// On a ramp rather than either.
+    pub ramp: bool,
     /// Where it was put last, and has not got away from.
     pub avoid: Option<DVec2>,
 }
@@ -133,12 +135,11 @@ fn near(
     })
 }
 
-/// Whether the drive lane nearest `at`, within `ON` meters, is a freeway's:
-/// of those on the level of `height` where one is given.
-pub fn on_freeway(graph: &RoadGraph, at: DVec2, height: Option<f64>) -> bool {
-    near(graph, at, height)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .is_some_and(|(_, lane, _)| class(graph, lane) == RoadClass::Motorway)
+/// What the drive lane nearest `at`, within `ON` meters, belongs to: of those
+/// on the level of `height` where one is given.
+pub fn class_at(graph: &RoadGraph, at: DVec2, height: Option<f64>) -> Option<RoadClass> {
+    let nearest = near(graph, at, height).min_by(|a, b| a.0.total_cmp(&b.0));
+    nearest.map(|(_, lane, _)| class(graph, lane))
 }
 
 fn class(graph: &RoadGraph, lane: LaneId) -> RoadClass {
@@ -245,10 +246,11 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
             };
             let drives = |&&k: &&LaneId| graph.lanes[k as usize].kind == LaneKind::Drive;
             let mut cost = match segment.class {
+                RoadClass::Ramp if want.ramp => 0.0,
                 RoadClass::Ramp => RAMP,
                 RoadClass::Motorway if want.freeway => 0.0,
                 RoadClass::Motorway => FREEWAY,
-                _ if want.freeway => OFF_FREEWAY,
+                _ if want.freeway || want.ramp => OFF_FREEWAY,
                 RoadClass::Service => SERVICE,
                 _ => 0.0,
             };
@@ -604,8 +606,17 @@ mod tests {
             ));
             assert!(flat(place.spot.pos).distance(at) < 90.0);
         }
-        assert!(on_freeway(&graph, freeway, None) && !on_freeway(&graph, ramp, None));
-        assert!(!on_freeway(&graph, freeway, Some(10.0)));
+        assert_eq!(class_at(&graph, freeway, None), Some(RoadClass::Motorway));
+        assert_eq!(class_at(&graph, ramp, None), Some(RoadClass::Ramp));
+        assert_eq!(class_at(&graph, freeway, Some(10.0)), None);
+        let want = Want {
+            at: ramp,
+            ramp: true,
+            ..Default::default()
+        };
+        let place = places(&graph, &dead_ends, &want)[0];
+        assert_eq!(class(&place), RoadClass::Ramp);
+        assert!(flat(place.spot.pos).distance(ramp) < 10.0);
         let place = first(freeway, true);
         assert_eq!(class(&place), RoadClass::Motorway);
         assert!(flat(place.spot.pos).distance(freeway) < 10.0);
@@ -686,7 +697,7 @@ mod tests {
                 at: DVec2::new(-120.0, -178.35),
                 from: Some((0.0, yaw)),
                 freeway,
-                avoid: None,
+                ..Default::default()
             };
             let places = places(&city.graph, &vec![false; city.graph.lanes.len()], &want);
             let spec = pitstop_vehicle::coupe90();
