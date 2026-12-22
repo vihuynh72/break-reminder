@@ -99,6 +99,8 @@ enum Stage {
 struct Search {
     /// Places not yet looked at, best first.
     places: Vec<Place>,
+    /// Whether they are near a point picked, not near the car.
+    picked: bool,
     areas: usize,
     /// Where to go back to, the last first.
     back: Vec<Spot>,
@@ -233,6 +235,7 @@ impl Rescue {
         let home = Spot { pos, yaw };
         let mut search = Search {
             places: spot::places(a.graph, &self.dead_ends, &want),
+            picked: matches!(ask, Ask::Near(_)),
             areas: 0,
             back: [home].into_iter().chain(self.good).collect(),
             goal: home,
@@ -306,7 +309,7 @@ impl Search {
             self.places = far;
             self.areas += 1;
             let near: Vec<Place> = near;
-            if let Some(car) = spot::best(world, a.graph, spec, a.cars, &near) {
+            if let Some(car) = spot::best(world, a.graph, spec, a.cars, &near, self.picked) {
                 return Some(car);
             }
             if let Some(next) = self.places.first().map(|p| p.spot) {
