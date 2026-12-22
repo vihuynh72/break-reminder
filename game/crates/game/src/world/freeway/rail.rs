@@ -3,6 +3,7 @@
 //! bridge does not get behind the wall. One function, `rails`, says where
 //! they stand, for drawing them and for the car to meet.
 
+use super::median::Sides;
 use crate::ground::{DeckEdge, PAST_EDGE};
 use crate::world::shape::right_of;
 use crate::world::{ground, roads, Geometry, TileId};
@@ -427,9 +428,10 @@ pub fn rails(graph: &RoadGraph, (tx, tz): TileId) -> Vec<Rail> {
     let (lo, hi) = (lo - far - REACH, hi + far + REACH);
     let joints = joints(graph, lo, hi);
     let tile = Around::new(graph, &joints, lo, hi);
+    let sides = Sides::new(graph, lo, hi);
     for corner in &walls {
         let around = tile.near(flat(corner.at), REACH);
-        if !around.walled(corner) {
+        if !around.walled(corner) || sides.arm(&around, corner).is_some() {
             continue;
         }
         let rail = around.rail(corner);
@@ -706,7 +708,7 @@ pub mod tests {
 
     #[test]
     fn a_rail_closes_the_slot_between_two_bridges() {
-        let rails = all(&bridges(8.0));
+        let rails = all(&bridges(12.0));
         let across = rails
             .iter()
             .filter(|r| (r.edge.a.z - r.edge.b.z).abs() < 1e-6);
@@ -718,8 +720,8 @@ pub mod tests {
             let at = ends.iter().filter(|e| (e.0 - z).abs() < 1e-6);
             at.map(|e| (e.1 - e.2).abs()).sum()
         };
-        assert!((widths(-210.0) - 8.0).abs() < 1e-6, "{ends:?}");
-        assert!((widths(-270.0) - 8.0).abs() < 1e-6, "{ends:?}");
+        assert!((widths(-210.0) - 12.0).abs() < 1e-6, "{ends:?}");
+        assert!((widths(-270.0) - 12.0).abs() < 1e-6, "{ends:?}");
     }
 
     #[test]

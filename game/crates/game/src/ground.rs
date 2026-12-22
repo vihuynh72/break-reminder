@@ -6,7 +6,11 @@
 //! columns.
 
 use crate::street_names::signs;
-use crate::world::{campus, freeway::rail, landmarks, props, signals, Roads, TileId};
+use crate::world::{
+    campus,
+    freeway::{median, rail},
+    landmarks, props, signals, Roads, TileId,
+};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
@@ -399,12 +403,19 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
 }
 
 /// All that the car meets along the roads of tile `tile`: the walls of its
-/// bridges and the guard rails before them.
+/// bridges, the guard rails before them and the barriers between the sides
+/// of its freeways.
 fn barriers(graph: &RoadGraph, tile: TileId) -> Vec<Wall> {
     let edges = deck_edges(graph, tile).into_iter();
     let rails = rail::rails(graph, tile).into_iter();
     let rails = rails.filter(|r| !r.end).map(|r| r.edge);
-    edges.chain(rails).map(|e| e.wall()).collect()
+    let medians = median::barriers(graph, tile).into_iter();
+    let medians = medians.filter(|m| !m.end).map(|m| m.wall());
+    edges
+        .chain(rails)
+        .map(|e| e.wall())
+        .chain(medians)
+        .collect()
 }
 
 #[cfg(test)]
@@ -779,11 +790,13 @@ mod tests {
 
     #[test]
     fn a_car_leaving_the_road_does_not_get_behind_a_bridges_wall() {
-        let city = level(rail::tests::bridges(8.0));
-        let walls = rail::tests::walls(&city.0);
-        assert_eq!(walls.len(), 4);
-        for wall in &walls {
-            assert_eq!(behind(&city, wall), 0, "of 20 at {}", wall.at);
+        for gap in [4.0, 12.0] {
+            let city = level(rail::tests::bridges(gap));
+            let walls = rail::tests::walls(&city.0);
+            assert_eq!(walls.len(), 4);
+            for wall in &walls {
+                assert_eq!(behind(&city, wall), 0, "of 20 at {}", wall.at);
+            }
         }
     }
 

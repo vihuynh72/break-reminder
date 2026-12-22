@@ -381,6 +381,7 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     });
     roads::parapets(&mut decks, &crate::ground::deck_edges(graph, id));
     freeway::rail::build(&mut decks, &freeway::rail::rails(graph, id));
+    freeway::median::build(&mut decks, &freeway::median::barriers(graph, id));
     landcover::rails(&mut road, tile, corner, graph);
     add(Part::Road, road);
     add(Part::Deck, decks);
