@@ -2,10 +2,10 @@
 //! honking when cut off, making room, or not, when the player signals, and
 //! recovering after being hit.
 
-use crate::idm::{self, B_COMF};
-use crate::net::{flat, flat_dist, Net};
+use crate::idm::{self, B_COMF, S0};
+use crate::net::{apart, flat, Net, LEVEL};
 use crate::sim::TrafficSim;
-use crate::vehicle::{Edge, Vehicle};
+use crate::vehicle::{Cause, Edge, Vehicle};
 use crate::{Event, PlayerObs};
 use glam::{DVec2, DVec3};
 
@@ -21,11 +21,30 @@ const MASS: f64 = 1500.0;
 const SLIDE: f64 = 6.0;
 /// How long a pushed car waits before driving on, s.
 const WAIT: f64 = 5.0;
+/// How long a driver stands behind the player's car, stopped for nothing
+/// ahead of it, before making way, s.
+pub(crate) const PATIENCE: f64 = 4.0;
+/// The room drivers leave behind the player's car to turn or back up in, m,
+/// and how much further off they stop on a ramp with one lane.
+pub(crate) const ROOM: f64 = 8.0;
+const RAMP_ROOM: f64 = 5.0;
+/// How fast they back away, m/s.
+const BACKING: f64 = 1.5;
 
 /// The player's forward and right directions on the ground plane.
 fn axes(yaw: f64) -> (DVec2, DVec2) {
     let fwd = DVec2::new(-yaw.sin(), -yaw.cos());
     (fwd, DVec2::new(-fwd.y, fwd.x))
+}
+
+/// Whether the player's car, were it at `at`, covers `q` or comes within
+/// `pad` meters of it.
+pub(crate) fn covers(p: &PlayerObs, at: DVec3, q: DVec3, pad: f64) -> bool {
+    let (fwd, right) = axes(p.yaw);
+    let r = flat(q - at);
+    (q.y - at.y).abs() < LEVEL
+        && r.dot(fwd).abs() <= p.half_extents.z + pad
+        && r.dot(right).abs() <= p.half_extents.x + pad
 }
 
 impl TrafficSim {
@@ -48,8 +67,9 @@ impl TrafficSim {
 
     /// Adjusts car `i`'s acceleration and room for the player and raises the
     /// events its driver makes. `merging` is the player signalling into this
-    /// car's lane, when the driver is willing to make room. True when the
-    /// player is the nearest thing ahead.
+    /// car's lane, when the driver is willing to make room. Returns the gap to
+    /// the player and its speed along the lane when it is the nearest thing
+    /// ahead.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn react(
         &mut self,
@@ -60,16 +80,21 @@ impl TrafficSim {
         merging: Option<(f64, f64)>,
         acc: &mut f64,
         room: &mut f64,
-    ) -> bool {
+    ) -> Option<(f64, f64)> {
         let (speed, me, id) = (
             self.vehicles[i].speed,
             self.vehicles[i].d.me,
             self.vehicles[i].id,
         );
-        let (mut honk, mut first) = (false, false);
+        let (mut honk, mut first) = (false, None);
         if let Some((gap, v_p)) = self.player_ahead(i, p) {
-            first = gap < *room;
-            *acc = acc.min(idm::accel(speed, v0, time_gap, gap, v_p));
+            first = (gap < *room).then_some((gap, v_p));
+            // On a ramp with one lane, leave the player room to back up.
+            let kept = match self.vehicles[i].d.edge {
+                Edge::Lane(l) if self.net.lone_ramp(l) => (gap - RAMP_ROOM).max(gap / 4.0),
+                _ => gap,
+            };
+            *acc = acc.min(idm::accel(speed, v0, time_gap, kept, v_p));
             *room = room.min(gap);
             // Cut off: this close, or braking this hard to miss the player.
             let closing = (speed - v_p).max(0.0);
@@ -95,29 +120,85 @@ impl TrafficSim {
         first
     }
 
+    /// Whether car `i` stands behind the player's car or a car making way for
+    /// it, and backs up: since when the player is in its way, and how fast it
+    /// goes back. `first` is the player as the nearest thing ahead, and
+    /// `ahead` the next thing beyond.
+    pub(crate) fn make_way(
+        &self,
+        i: usize,
+        t: f64,
+        p: &PlayerObs,
+        first: Option<(f64, f64)>,
+        (beyond, cause): (f64, Cause),
+    ) -> (Option<f64>, f64) {
+        let v = &self.vehicles[i];
+        if v.speed > 0.3 {
+            return (None, 0.0);
+        }
+        let Some((gap, v_p)) = first else {
+            // The car ahead comes back toward this one.
+            let backing = |id| self.vehicles.iter().any(|o| o.id == id && o.d.back > 0.0);
+            let pushed = beyond < 0.8 * S0 && matches!(cause, Cause::Car(id) if backing(id));
+            let back = if pushed && self.clear_behind(i) {
+                BACKING
+            } else {
+                0.0
+            };
+            return (None, back);
+        };
+        let lane = flat(self.net.at(v.d.edge, v.d.s).1).normalize_or_zero();
+        let sideways = axes(p.yaw).0.dot(lane) < 0.8;
+        // Waiting for something itself, such as a light, the player needs no
+        // room.
+        let waiting = beyond - gap < 2.0 * p.half_extents.z + 15.0;
+        let reversing = v_p < -0.3;
+        if !reversing && !sideways && (waiting || v_p > 0.5) {
+            return (None, 0.0);
+        }
+        let since = v.d.blocked.unwrap_or(t);
+        let asked = reversing || t - since > PATIENCE;
+        let back = if asked && gap < ROOM && self.clear_behind(i) {
+            BACKING.max(0.5 - v_p)
+        } else {
+            0.0
+        };
+        (Some(since), back)
+    }
+
+    /// Whether car `i` has room to back up on the edge it is on.
+    fn clear_behind(&self, i: usize) -> bool {
+        let v = &self.vehicles[i];
+        let (d, k) = (&v.d, self.slot[i]);
+        let rear = d.s - f64::from(v.length);
+        let behind = self.index.get(k + 1).filter(|e| e.key == self.index[k].key);
+        let room = match (behind, d.trail[0]) {
+            (Some(e), _) => rear - e.s,
+            (None, Some(past)) => {
+                let cars = self.range(past).iter().filter(|e| e.car() != i);
+                let front = cars.map(|e| e.s).fold(f64::NEG_INFINITY, f64::max);
+                rear + self.net.len(past) - front
+            }
+            (None, None) => rear,
+        };
+        d.s > 0.5 && room > 1.0
+    }
+
     /// The player's car on this car's route ahead, now or in a second: the gap
     /// to it and its speed along the route.
     fn player_ahead(&self, i: usize, p: &PlayerObs) -> Option<(f64, f64)> {
         let v = &self.vehicles[i];
-        if flat_dist(v.pos, p.pos) > NEAR {
+        if apart(v.pos, p.pos) > NEAR {
             return None;
         }
-        let (fwd, right) = axes(p.yaw);
         let pad = f64::from(v.width) / 2.0 + 0.3;
-        let inside = |q: DVec2, c: DVec2| {
-            let r = q - c;
-            r.dot(fwd).abs() <= p.half_extents.z + pad
-                && r.dot(right).abs() <= p.half_extents.x + pad
-        };
         let (front, dir) = self.net.at(v.d.edge, v.d.s);
-        let now = flat(p.pos);
         // Where the player will be is worth a look only if it is not behind.
         let ahead = flat(p.pos - front).dot(flat(dir)) > -f64::from(v.length);
-        let later = ahead.then(|| flat(p.pos + p.vel));
+        let later = ahead.then(|| p.pos + p.vel);
         let mut hit = None;
         self.walk(i, LOOK, |dist, q, dir| {
-            let q = flat(q);
-            let found = inside(q, now) || later.is_some_and(|c| inside(q, c));
+            let found = covers(p, p.pos, q, pad) || later.is_some_and(|c| covers(p, c, q, pad));
             if found {
                 hit = Some(((dist - 0.5).max(0.0), p.vel.dot(dir)));
             }
@@ -130,7 +211,7 @@ impl TrafficSim {
     /// over, beside or ahead of it: the gap to the player's rear and its speed.
     pub(crate) fn player_merging(&self, i: usize, p: &PlayerObs) -> Option<(f64, f64)> {
         let v = &self.vehicles[i];
-        if !(p.signal_left || p.signal_right) || flat_dist(v.pos, p.pos) > NEAR {
+        if !(p.signal_left || p.signal_right) || apart(v.pos, p.pos) > NEAR {
             return None;
         }
         let (front, dir) = self.net.at(v.d.edge, v.d.s);
@@ -152,8 +233,10 @@ impl TrafficSim {
     /// Whether the player is close behind car `i` and facing it.
     fn player_behind(&self, i: usize, p: &PlayerObs) -> bool {
         let (fwd, right) = axes(p.yaw);
-        let rel = flat(self.vehicles[i].pos - p.pos);
-        (0.0..25.0).contains(&rel.dot(fwd)) && rel.dot(right).abs() < 2.0
+        let at = self.vehicles[i].pos;
+        let rel = flat(at - p.pos);
+        let level = (at.y - p.pos.y).abs() < LEVEL;
+        level && (0.0..25.0).contains(&rel.dot(fwd)) && rel.dot(right).abs() < 2.0
     }
 
     /// Calls `f` with the distance, point and direction every half meter

@@ -4,6 +4,7 @@
 use crate::idm::{B_COMF, S0};
 use crate::net::{flat_dist, pick_next, Net};
 use crate::personality::Personality;
+use crate::react::{PATIENCE, ROOM};
 use crate::spawn::Spawner;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
@@ -193,6 +194,8 @@ impl TrafficSim {
             room: 0.0,
             honked: f64::NEG_INFINITY,
             yielding: false,
+            blocked: None,
+            back: 0.0,
             offset: DVec3::ZERO,
             from_lane: None,
             bumped: None,
@@ -477,7 +480,7 @@ impl TrafficSim {
     fn decide(&mut self, i: usize, t: f64, player: &PlayerObs) {
         if self.vehicles[i].d.bumped.is_some() {
             let d = &mut self.vehicles[i].d;
-            (d.acc, d.room) = (0.0, 0.0);
+            (d.acc, d.room, d.back) = (0.0, 0.0, 0.0);
             return;
         }
         let sight = self.look(i, t);
@@ -497,19 +500,25 @@ impl TrafficSim {
         let mut room = sight.gap;
         // About every half second, see whether the next lane over is better.
         let car_ahead = matches!(sight.cause, Cause::Car(_) | Cause::Nothing);
-        if car_ahead && (self.steps + u64::from(v.id)).is_multiple_of(30) {
-            if let Some((acc, room)) = self.change_lane(i, acc, player) {
+        // Going round the player's car takes some room before it.
+        let blocked = v.d.blocked.is_some_and(|since| t - since > PATIENCE)
+            && v.d.back == 0.0
+            && v.d.room > ROOM - 0.5;
+        if (car_ahead || blocked) && (self.steps + u64::from(v.id)).is_multiple_of(30) {
+            if let Some((acc, room)) = self.change_lane(i, acc, blocked, player) {
                 let d = &mut self.vehicles[i].d;
-                (d.acc, d.room) = (acc, room.max(0.0));
+                (d.acc, d.room, d.blocked, d.back) = (acc, room.max(0.0), None, 0.0);
                 return;
             }
         }
         let merging = merging.filter(|_| !pushy);
-        let player_first = self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
+        let first = self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
+        let (blocked, back) = self.make_way(i, t, player, first, (sight.gap, sight.cause));
         let d = &mut self.vehicles[i].d;
+        (d.blocked, d.back) = (blocked, back);
         d.acc = acc;
         d.room = room.max(0.0);
-        d.cause = if player_first {
+        d.cause = if first.is_some() {
             Cause::Player
         } else {
             sight.cause
@@ -530,6 +539,12 @@ impl TrafficSim {
             return;
         }
         let d = &mut v.d;
+        if d.back > 0.0 {
+            let ds = (d.back * dt).min(d.s);
+            (d.s, d.odo) = (d.s - ds, d.odo - ds);
+            net.pose(v);
+            return;
+        }
         let mut speed = (v.speed + d.acc * dt).max(0.0);
         let mut ds = 0.5 * (v.speed + speed) * dt;
         if ds > d.room {

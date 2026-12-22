@@ -8,7 +8,7 @@ use pitstop_map::graph::{path_length, ConnId, Lane, LaneId, RoadClass, RoadGraph
 use std::sync::Arc;
 
 /// Roads further apart in height than this pass over one another, m.
-const LEVEL: f64 = 3.5;
+pub(crate) const LEVEL: f64 = 3.5;
 /// How long a freeway must run on for cars to take it off the map, m.
 const FAR_END: f64 = 800.0;
 /// Sideways acceleration drivers accept in a turn, m/s².
@@ -198,6 +198,11 @@ impl Net {
 
     pub fn class(&self, l: LaneId) -> RoadClass {
         self.g.segments[self.g.lanes[l as usize].segment as usize].class
+    }
+
+    /// Whether a lane is all of a ramp.
+    pub fn lone_ramp(&self, l: LaneId) -> bool {
+        self.class(l) == RoadClass::Ramp && self.across(l).1 == 1
     }
 
     pub fn to(&self, c: ConnId) -> LaneId {

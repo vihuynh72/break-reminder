@@ -116,6 +116,10 @@ pub(crate) struct Driver {
     pub honked: f64,
     /// Making room for the player to merge in.
     pub yielding: bool,
+    /// Since when the car stands behind the player's car, which is in the way.
+    pub blocked: Option<f64>,
+    /// How fast it backs away to make room, m/s.
+    pub back: f64,
     /// How far the box sits off the path, eased back to nothing after a lane
     /// change or a bump.
     pub offset: DVec3,
