@@ -397,13 +397,12 @@ pub(crate) fn drive(
     let mut controls = if auto.on {
         auto.drive(&player, &roads.0, &lanes.0)
     } else {
-        let keys = input::controls(&keys);
+        let mut keys = input::controls(&keys);
         if automatic {
             let ahead = player.now.vel.dot(player.now.rot * DVec3::NEG_Z);
-            input::automatic(keys, &mut braking, player.now.gear, ahead, dt)
-        } else {
-            keys
+            keys = input::automatic(keys, &mut braking, player.now.gear, ahead, dt);
         }
+        input::hold(keys, player.now.speed)
     };
     if automatic {
         // The autopilot's shifts too are the gearbox's to make.
