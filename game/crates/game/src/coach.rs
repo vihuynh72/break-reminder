@@ -11,7 +11,7 @@
 //! which is when nothing above it in this list is asking:
 //!
 //! 1. the break is over;
-//! 2. the car is being put somewhere else, when nothing below speaks;
+//! 2. the car is being put somewhere else, and where it now is;
 //! 3. how to get back on the road;
 //! 4. where to start;
 //! 5. lessons: how to go, steer and slow down, then the blue line;
@@ -288,11 +288,9 @@ fn begin(
     windows: Query<&Window>,
     mut received: MessageReader<Received>,
     (player, rescue, session): (Res<Player>, Res<Rescue>, Res<Session>),
-    mut floor: ResMut<Floor>,
     mut shown: Local<bool>,
     mut coach: ResMut<Coach>,
 ) {
-    floor.ask(Voice::Moving, rescue.busy());
     *shown |= received
         .read()
         .any(|Received(m)| matches!(m, ToGame::Show { .. }))
@@ -329,7 +327,13 @@ enum Line {
     Step(Step),
     /// How to go with the manual gearbox in neutral.
     Manual,
+    /// Where the car was put.
+    Moved,
 }
+
+/// The words of a line that are known only as it goes up.
+#[derive(Component)]
+struct Named(Line);
 
 #[derive(Component)]
 struct Tick;
@@ -347,6 +351,7 @@ fn teach(
     mut heard: Local<bool>,
     mut strip: Single<&mut Node, With<Strip>>,
     mut lines: Query<(&Line, &mut Node), Without<Strip>>,
+    mut names: Query<(&Named, &mut Text)>,
     tick: Single<
         (&mut Node, &mut BackgroundColor, &mut BorderColor, &Children),
         (With<Tick>, Without<Strip>, Without<Line>),
@@ -384,6 +389,9 @@ fn teach(
     }
     player.learned = learned;
     let covered = menu.open || search.open || map.open;
+    let moved = rescue.says().filter(|_| !covered);
+    let moving = floor.ask(Voice::Moving, rescue.busy() || moved.is_some());
+    let moved = moved.filter(|_| moving);
     let step = step.filter(|_| !covered);
     let wants = |voice| step.is_some_and(|s| s.voice() == voice);
     // Between two lessons nothing else gets a word in.
@@ -394,6 +402,16 @@ fn teach(
         Step::Go if !player.assists.auto_shift && player.now.gear == 0 => Line::Manual,
         step => Line::Step(step),
     });
+    let line = moved.map_or(line, |_| Some(Line::Moved));
+    let name = match line {
+        Some(Line::Moved) => moved,
+        _ => None,
+    };
+    for (of, mut text) in &mut names {
+        if let Some(name) = name.filter(|&n| line == Some(of.0) && text.0 != n) {
+            text.0 = name.to_string();
+        }
+    }
 
     let show = |node: &mut Mut<Node>, on: bool| {
         let display = if on { Display::Flex } else { Display::None };
@@ -407,7 +425,7 @@ fn teach(
     }
     let (mut node, mut fill, mut ring, children) = tick.into_inner();
     let done = coach.lessons.ticked();
-    // A tip asks for nothing now, so it has nothing to tick off.
+    // Only a lesson asks for something now, to be ticked off.
     if line.is_some() {
         show(&mut node, lesson);
     }
@@ -427,16 +445,18 @@ fn teach(
 const DONE: Color = Color::srgb(0.2, 0.72, 0.38);
 const TO_DO: Color = Color::srgba(1.0, 1.0, 1.0, 0.45);
 
-/// A piece of a hint: words, a key as its cap, or words in the route's blue.
+/// A piece of a hint: words, a key as its cap, words in the route's blue, or
+/// a name known as it goes up.
 enum Piece {
     Say(&'static str),
     Key(&'static str),
     Blue(&'static str),
+    Name,
 }
 
-use Piece::{Blue, Key, Say};
+use Piece::{Blue, Key, Name, Say};
 
-const LINES: [(Line, &[Piece]); 7] = [
+const LINES: [(Line, &[Piece]); 8] = [
     (Line::Step(Step::Go), &[Say("Hold"), Key("W"), Say("to go")]),
     (
         Line::Manual,
@@ -468,6 +488,7 @@ const LINES: [(Line, &[Piece]); 7] = [
         Line::Step(Step::Menu),
         &[Key("Esc"), Say("for the menu, your car, and to stop")],
     ),
+    (Line::Moved, &[Name]),
 ];
 
 /// A key drawn as its cap, `size` points tall lettering.
@@ -515,6 +536,8 @@ fn spawn(mut commands: Commands) {
                 display: Display::None,
                 ..default()
             },
+            // Over the black while the car is moved.
+            GlobalZIndex(11),
         ))
         .with_children(|root| {
             root.spawn((
@@ -572,6 +595,7 @@ fn spawn(mut commands: Commands) {
                                     Say(text) => row.spawn(words(text, SIZE, Color::WHITE)),
                                     Blue(text) => row.spawn(words(text, SIZE, ROUTE.lighter(0.18))),
                                     Key(name) => row.spawn(cap(name, SIZE * 0.9)),
+                                    Name => row.spawn((Named(line), words("", SIZE, Color::WHITE))),
                                 };
                             }
                         });
