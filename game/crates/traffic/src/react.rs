@@ -141,7 +141,7 @@ impl TrafficSim {
             // The car ahead comes back toward this one.
             let backing = |id| self.vehicles.iter().any(|o| o.id == id && o.d.back > 0.0);
             let pushed = beyond < 0.8 * S0 && matches!(cause, Cause::Car(id) if backing(id));
-            let back = if pushed && self.clear_behind(i) {
+            let back = if pushed && self.clear_behind(i, p) {
                 BACKING
             } else {
                 0.0
@@ -159,7 +159,7 @@ impl TrafficSim {
         }
         let since = v.d.blocked.unwrap_or(t);
         let asked = reversing || t - since > PATIENCE;
-        let back = if asked && gap < ROOM && self.clear_behind(i) {
+        let back = if asked && gap < ROOM && self.clear_behind(i, p) {
             BACKING.max(0.5 - v_p)
         } else {
             0.0
@@ -167,9 +167,16 @@ impl TrafficSim {
         (Some(since), back)
     }
 
-    /// Whether car `i` has room to back up on the edge it is on.
-    fn clear_behind(&self, i: usize) -> bool {
+    /// Whether car `i` has room to back up on the edge it is on, with no car
+    /// there and not the player's.
+    fn clear_behind(&self, i: usize, p: &PlayerObs) -> bool {
         let v = &self.vehicles[i];
+        // From where the car really is: a bump may have put it off its path.
+        let back = DVec3::new(v.yaw.sin(), 0.0, v.yaw.cos());
+        let past = v.pos + back * (f64::from(v.length) / 2.0 + 1.0);
+        if covers(p, p.pos, past, f64::from(v.width) / 2.0 + 0.3) {
+            return false;
+        }
         let (d, k) = (&v.d, self.slot[i]);
         let rear = d.s - f64::from(v.length);
         let behind = self.index.get(k + 1).filter(|e| e.key == self.index[k].key);
