@@ -3,14 +3,8 @@
 //! through its gate on each shift.
 
 use super::Player;
-use crate::camera::View;
-use crate::{hud, Args};
 use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use pitstop_vehicle::Telemetry;
-
-/// Whether the view is from the driver's seat, where the gauges show.
-#[derive(Resource, Default, PartialEq)]
-pub struct CockpitView(pub bool);
 
 /// A moving node and its rotation at rest.
 #[derive(Component)]
@@ -150,69 +144,6 @@ fn gate(from: i8, to: i8, progress: f32) -> Vec2 {
         left -= d;
     }
     b
-}
-
-/// The gear in the seat's view, where the overlay's gauges give way to the
-/// dials but no dial shows the gear or the gearbox: the overlay's gear chip,
-/// alone in its place.
-#[derive(Component)]
-pub struct SeatGear;
-
-pub fn spawn_gear(mut commands: Commands) {
-    let px = Val::Px;
-    commands
-        .spawn((
-            SeatGear,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(32.0),
-                bottom: px(26.0),
-                min_width: px(30.0),
-                padding: UiRect::axes(px(6.0), px(1.0)),
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(px(1.5)),
-                border_radius: BorderRadius::all(px(4.0)),
-                ..default()
-            },
-            BorderColor::all(Color::srgb(1.0, 0.82, 0.3)),
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.55)),
-            Visibility::Hidden,
-        ))
-        .with_child((
-            Text::new(""),
-            TextFont {
-                font: hud::BOLD.into(),
-                font_size: 24.0.into(),
-                font_features: hud::tabular(),
-                ..default()
-            },
-            TextColor(Color::WHITE),
-        ));
-}
-
-pub fn show_gear(
-    player: Res<Player>,
-    cockpit: Res<CockpitView>,
-    chip: Single<(&mut Visibility, &Children), With<SeatGear>>,
-    mut texts: Query<&mut Text>,
-) {
-    let (mut shown, children) = chip.into_inner();
-    shown.set_if_neq(if cockpit.0 {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
-    let label = super::gear_label(&player);
-    if let Some(mut text) = children.first().and_then(|&c| texts.get_mut(c).ok()) {
-        if text.0 != label {
-            text.0 = label;
-        }
-    }
-}
-
-/// Keeps [`CockpitView`] up to date.
-pub fn view(view: Res<View>, args: Res<Args>, mut cockpit: ResMut<CockpitView>) {
-    cockpit.set_if_neq(CockpitView(!view.chase && !args.fly && args.at.is_none()));
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@
 //! down on flat shapes of the roads, signals, buildings, ground cover and
 //! rails and draws them into an image shown in the corner. The map turns so
 //! the car points up, puts the car below the middle to show more road ahead,
-//! and zooms out as the car speeds up.
+//! and zooms out as the car speeds up. The car is a white arrow on a blue
+//! disc; freeways are orange with their numbers on, and their ramps yellow.
 //!
 //! Roads come from the road graph once at startup. The rest comes from the
 //! map tiles the world has loaded near the car, turned into shapes on a
@@ -47,19 +48,23 @@ const CAR_AT: f32 = 0.36;
 /// Meters of map from top to bottom when stopped and at full speed, and the
 /// speed that counts as full, m/s.
 const NEAR_VIEW: f32 = 240.0;
-const FAR_VIEW: f32 = 760.0;
+const FAR_VIEW: f32 = 1_050.0;
 const FAST: f32 = 31.0;
 /// Seconds for the zoom to settle after the speed changes.
 const ZOOM_EASE: f32 = 1.2;
 /// Signals show while the map spans less than this, m.
 const SIGNALS_UNDER: f32 = 420.0;
-/// The car arrow is this tall on screen, points.
-const ARROW: f32 = 15.0;
+/// The car's disc is this wide on screen, points, and its arrow this share
+/// of that.
+const CAR: f32 = 30.0;
+const ARROW: f32 = 0.62;
 /// Tiles whose nearest point is this close to the car get their buildings,
 /// ground cover and rails drawn; beyond the second distance they are
 /// dropped, m.
-const LOAD: f64 = 800.0;
-const UNLOAD: f64 = 1_200.0;
+const LOAD: f64 = 950.0;
+const UNLOAD: f64 = 1_350.0;
+/// A freeway's number shows about this often along it, m.
+const SHIELD_EVERY: f64 = 700.0;
 /// The roads are drawn on a layer of their own, which the map of the whole
 /// area shares, and the rest of the mini-map on another.
 pub const ROADS: usize = 1;
@@ -122,8 +127,8 @@ fn track(kind: RailKind) -> (Color, f32, f32) {
 /// Color, depth and narrowest drawn width in meters of each road class.
 fn style(class: RoadClass) -> (Color, f32, f32) {
     match class {
-        RoadClass::Motorway => (Color::srgb(0.96, 0.7, 0.27), 2.5, 12.0),
-        RoadClass::Ramp => (Color::srgb(0.84, 0.6, 0.25), 2.4, 6.0),
+        RoadClass::Motorway => (Color::srgb(0.95, 0.55, 0.17), 2.5, 16.0),
+        RoadClass::Ramp => (Color::srgb(0.95, 0.8, 0.42), 2.4, 7.0),
         RoadClass::Arterial => (Color::srgb(0.9, 0.9, 0.91), 2.3, 10.0),
         RoadClass::Collector => (Color::srgb(0.66, 0.68, 0.71), 2.2, 8.0),
         RoadClass::Residential => (Color::srgb(0.5, 0.53, 0.56), 2.1, 7.0),
@@ -138,9 +143,13 @@ pub struct Frame;
 #[derive(Component)]
 struct MapCamera;
 
-/// The car arrow's size against the one set by `ARROW`.
+/// A part of the car's mark, and its size against `CAR`.
 #[derive(Component)]
-struct Arrow(f32);
+struct CarMark(f32);
+
+/// A freeway's number, at its place on the map plane.
+#[derive(Component)]
+struct Shield(Vec2);
 
 #[derive(Component)]
 struct SignalLayer;
@@ -172,8 +181,15 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(MapTiles::new())
-            .add_systems(Startup, (spawn, roads))
-            .add_systems(Update, ((follow, route).chain(), load_tiles, sharpen));
+            .add_systems(Startup, (spawn, roads, shields.after(spawn)))
+            .add_systems(
+                Update,
+                (
+                    (follow, (route, place_shields)).chain(),
+                    load_tiles,
+                    sharpen,
+                ),
+            );
     }
 }
 
@@ -235,15 +251,20 @@ pub fn spawn(
         RenderLayers::from_layers(&[ROADS, OWN]),
     ));
 
-    // The car: a white arrow on a dark one a little larger.
+    // The car: a white arrow on a blue disc ringed in white.
     let arrow = meshes.add(arrow_mesh());
-    for (color, scale, z) in [
-        (Color::srgb(0.05, 0.05, 0.06), 1.35, 0.0),
-        (Color::WHITE, 1.0, 0.1),
+    let mut disc = Shapes::default();
+    disc.fan(Vec2::ZERO, &circle(Vec2::ZERO, 0.5), 0.0, Color::WHITE);
+    let disc = meshes.add(disc.into_mesh().expect("a disc has triangles"));
+    for (mesh, color, scale, z) in [
+        (&disc, Color::srgb(0.05, 0.05, 0.06), 1.12, 0.0),
+        (&disc, Color::WHITE, 1.0, 0.1),
+        (&disc, Color::srgb(0.08, 0.36, 0.86), 0.86, 0.2),
+        (&arrow, Color::WHITE, ARROW, 0.3),
     ] {
         commands.spawn((
-            Arrow(scale),
-            Mesh2d(arrow.clone()),
+            CarMark(scale),
+            Mesh2d(mesh.clone()),
             MeshMaterial2d(materials.add(color)),
             Transform::from_xyz(0.0, 0.0, Z_ARROW + z),
             RenderLayers::layer(OWN),
@@ -373,8 +394,9 @@ pub fn spawn(
         });
 }
 
-/// The edge pin's size, points.
+/// The edge pin's size and a freeway shield's, points.
 const EDGE_PIN: f32 = 18.0;
+const SHIELD: Vec2 = Vec2::new(36.0, 23.0);
 
 /// Builds the road shapes, one mesh per tile so the map camera skips those
 /// out of view.
@@ -430,8 +452,8 @@ fn follow(
     time: Res<Time>,
     mut view: Local<Option<f32>>,
     mut camera: Single<(&mut Transform, &mut Projection), With<MapCamera>>,
-    mut arrows: Query<(&Arrow, &mut Transform), Without<MapCamera>>,
-    mut sights: Query<&mut Transform, (With<Sight>, Without<MapCamera>, Without<Arrow>)>,
+    mut marks: Query<(&CarMark, &mut Transform), Without<MapCamera>>,
+    mut sights: Query<&mut Transform, (With<Sight>, Without<MapCamera>, Without<CarMark>)>,
     mut signals: Query<&mut Visibility, With<SignalLayer>>,
     mut north: Single<&mut Node, With<North>>,
 ) {
@@ -452,10 +474,10 @@ fn follow(
         };
     }
     let meters_per_pixel = height / HEIGHT;
-    for (&Arrow(size), mut arrow) in &mut arrows {
-        arrow.translation = at.extend(arrow.translation.z);
-        arrow.rotation = Quat::from_rotation_z(yaw);
-        arrow.scale = Vec3::splat(size * ARROW * meters_per_pixel);
+    for (&CarMark(size), mut mark) in &mut marks {
+        mark.translation = at.extend(mark.translation.z);
+        mark.rotation = Quat::from_rotation_z(yaw);
+        mark.scale = Vec3::splat(size * CAR * meters_per_pixel);
     }
     for mut sight in &mut sights {
         sight.scale = Vec3::splat(SIGHT * meters_per_pixel);
@@ -487,14 +509,10 @@ fn route(
     mut meshes: ResMut<Assets<Mesh>>,
     mut drawn: Local<Option<(u32, f64, f32)>>,
 ) {
-    let Projection::Orthographic(OrthographicProjection {
-        scaling_mode: ScalingMode::FixedVertical { viewport_height },
-        ..
-    }) = **camera
-    else {
+    let Some(meters_per_pixel) = scale(*camera) else {
         return;
     };
-    let meters_per_pixel = viewport_height / HEIGHT;
+    let viewport_height = meters_per_pixel * HEIGHT;
     let (mut mesh, mut shown) = line.into_inner();
     let plan = nav
         .trip
@@ -542,13 +560,9 @@ fn route(
         t.translation = goal.extend(t.translation.z);
         t.scale = Vec3::splat(scale * PIN * meters_per_pixel);
     }
-    // Where the destination is on screen from the car, points: x right, y down.
-    let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
-    let yaw = route::yaw_of(rot * DVec3::NEG_Z) as f32;
-    let v = Vec2::from_angle(-yaw).rotate(goal - flat(pos)) / meters_per_pixel;
-    let offset = Vec2::new(v.x, -v.y);
     let (inner_w, inner_h) = (WIDTH - 4.0, HEIGHT - 4.0);
-    let at = Vec2::new(inner_w / 2.0, inner_h * (1.0 - CAR_AT)) + offset;
+    let at = on_frame(&player, &fixed, goal, meters_per_pixel);
+    let offset = at - Vec2::new(inner_w / 2.0, inner_h * (1.0 - CAR_AT));
     let inside = at.x > PIN
         && at.x < inner_w - PIN
         && at.y > TOP_STRIP + PIN
@@ -557,6 +571,123 @@ fn route(
     let [left, top] = edge(offset.normalize_or(Vec2::NEG_Y), EDGE_PIN);
     pin.left = Val::Px(left);
     pin.top = Val::Px(top);
+}
+
+/// The route number a freeway goes by, which its signs show and its name in
+/// the map often is not, and the color of its shield. The Sinclair Freeway
+/// changes number where it crosses US 101, `z` m south of the map's middle.
+fn number(name: &str, z: f64) -> Option<(&str, Color)> {
+    const CROSSING: f64 = -560.0;
+    let (kind, number) = match name {
+        "Bayshore Freeway" => ("US", "101"),
+        "Guadalupe Freeway" | "Guadalupe Parkway" => ("CA", "87"),
+        "Nimitz Freeway" => ("I", "880"),
+        "Junipero Serra Freeway" => ("I", "280"),
+        "West Valley Freeway" => ("CA", "85"),
+        "Sinclair Freeway" if z > CROSSING => ("I", "280"),
+        "Sinclair Freeway" => ("I", "680"),
+        _ => name.split_once(' ')?,
+    };
+    let color = match kind {
+        "I" => Color::srgb(0.1, 0.27, 0.62),
+        "US" => Color::srgb(0.16, 0.17, 0.19),
+        "CA" => Color::srgb(0.0, 0.4, 0.24),
+        _ => return None,
+    };
+    Some((number, color))
+}
+
+/// Puts each freeway's number along it.
+fn shields(mut commands: Commands, roads: Res<Roads>, frame: Single<Entity, With<Frame>>) {
+    let mut placed: Vec<(&str, DVec3)> = Vec::new();
+    for segment in &roads.0.segments {
+        let at = segment.centerline[segment.centerline.len() / 2];
+        let Some((number, color)) = number(&segment.name, at.z) else {
+            continue;
+        };
+        let near = |(n, p): &(&str, DVec3)| *n == number && p.distance(at) < SHIELD_EVERY;
+        if segment.class != RoadClass::Motorway || placed.iter().any(near) {
+            continue;
+        }
+        placed.push((number, at));
+        let px = Val::Px;
+        let shield = commands.spawn((
+            Shield(flat(at)),
+            Node {
+                position_type: PositionType::Absolute,
+                width: px(SHIELD.x),
+                height: px(SHIELD.y),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(px(1.5)),
+                border_radius: BorderRadius::all(px(6.0)),
+                display: Display::None,
+                ..default()
+            },
+            BorderColor::all(Color::WHITE),
+            BackgroundColor(color),
+            children![(
+                Text::new(number),
+                TextFont {
+                    font: crate::hud::BOLD.into(),
+                    font_size: 15.0.into(),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            )],
+        ));
+        // Over the map, the frame's first child, and under its pins.
+        let shield = shield.id();
+        commands.entity(*frame).insert_child(1, shield);
+    }
+}
+
+/// Keeps the freeways' numbers upright at their places on the map.
+fn place_shields(
+    player: Res<Player>,
+    fixed: Res<Time<Fixed>>,
+    camera: Single<&Projection, With<MapCamera>>,
+    mut shields: Query<(&Shield, &mut Node)>,
+) {
+    let Some(meters_per_point) = scale(*camera) else {
+        return;
+    };
+    for (&Shield(at), mut node) in &mut shields {
+        let p = on_frame(&player, &fixed, at, meters_per_point);
+        let half = SHIELD / 2.0;
+        // Never on the car itself.
+        let car = Vec2::new((WIDTH - 4.0) / 2.0, (HEIGHT - 4.0) * (1.0 - CAR_AT));
+        let inside = (p - car).abs().cmpgt(half + CAR / 2.0).any()
+            && p.cmpgt(Vec2::new(0.0, TOP_STRIP) + half).all()
+            && p.cmplt(Vec2::new(WIDTH - 4.0, HEIGHT - 4.0 - BOTTOM_STRIP) - half)
+                .all();
+        // Off the map a shield is left as it is, so its layout is not redone.
+        if inside {
+            node.display = Display::Flex;
+            (node.left, node.top) = (Val::Px(p.x - half.x), Val::Px(p.y - half.y));
+        } else if node.display != Display::None {
+            node.display = Display::None;
+        }
+    }
+}
+
+/// Meters of map to a point of the frame.
+fn scale(camera: &Projection) -> Option<f32> {
+    match camera {
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical { viewport_height },
+            ..
+        }) => Some(viewport_height / HEIGHT),
+        _ => None,
+    }
+}
+
+/// Where a point of the map plane lies in the frame, points: x right, y down.
+fn on_frame(player: &Player, fixed: &Time<Fixed>, at: Vec2, meters_per_point: f32) -> Vec2 {
+    let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
+    let yaw = route::yaw_of(rot * DVec3::NEG_Z) as f32;
+    let v = Vec2::from_angle(-yaw).rotate(at - flat(pos)) / meters_per_point;
+    Vec2::new((WIDTH - 4.0) / 2.0, (HEIGHT - 4.0) * (1.0 - CAR_AT)) + Vec2::new(v.x, -v.y)
 }
 
 /// Meters of map from top to bottom at a speed in m/s.
@@ -919,6 +1050,19 @@ fn triangulate(points: &[DVec2]) -> Vec<[usize; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeways_go_by_their_numbers() {
+        let of = |name, z| number(name, z).map(|(n, _)| n);
+        assert_eq!(of("Sinclair Freeway", 1_000.0), Some("280"));
+        assert_eq!(of("Sinclair Freeway", -4_400.0), Some("680"));
+        assert_eq!(of("Bayshore Freeway", 0.0), Some("101"));
+        assert_eq!(
+            (of("I 880", 0.0), of("CA 17", 0.0)),
+            (Some("880"), Some("17"))
+        );
+        assert_eq!((of("Story Road", 0.0), of("", 0.0)), (None, None));
+    }
 
     #[test]
     fn triangulates_an_l_shape_exactly() {

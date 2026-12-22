@@ -47,6 +47,8 @@ pub struct Whereabouts {
     /// The cross street and meters to it.
     pub cross: Option<(String, f64)>,
     pub heading: &'static str,
+    /// The street's speed limit, mph.
+    pub limit: u32,
 }
 
 /// The way a yaw faces, to the nearest of eight. Yaw 0 faces north and
@@ -208,6 +210,7 @@ fn locate(
             _ => String::new(),
         };
         now.cross = next_cross(graph, lane, along, 1_600.0);
+        now.limit = (segment.speed_limit / 0.44704).round() as u32;
     }
     whereabouts.set_if_neq(now);
 }
