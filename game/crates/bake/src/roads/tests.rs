@@ -336,6 +336,42 @@ fn bridge_over_a_street_gives_two_levels() {
     assert_eq!(on_deck.height, deck.height);
 }
 
+/// A freeway on a bank 6 m high, but for the 16 m its bridge is mapped with over
+/// a street 9 m wide.
+#[test]
+fn a_freeway_bank_keeps_off_the_street_through_it() {
+    let freeway = [("highway", "motorway"), ("oneway", "yes"), ("lanes", "3")];
+    let bridge = [&freeway[..], &[("bridge", "yes"), ("layer", "1")]].concat();
+    let street = [("highway", "residential"), ("parking:both", "no")];
+    let mut raw = map(
+        &[
+            (&freeway, &[(1, -240.0, 0.0), (2, -8.0, 0.0)]),
+            (&bridge, &[(2, -8.0, 0.0), (3, 8.0, 0.0)]),
+            (&freeway, &[(3, 8.0, 0.0), (4, 240.0, 0.0)]),
+            (&street, &[(5, 0.0, -200.0), (6, 0.0, 200.0)]),
+        ],
+        &[],
+    );
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let p = dem.origin + DVec2::new((k % dem.cols) as f64, (k / dem.cols) as f64) * dem.spacing;
+        let bank = p.x.abs() > 8.0 && p.y.abs() < 12.0;
+        *h = if bank { 26.0 } else { 20.0 };
+    }
+    let (ground, baked) = bake(&raw, "bank");
+    let deck = baked.graph.segments.iter().find(|s| s.bridge).unwrap();
+    let half = f64::from(baked.graph.segments[3].width) / 2.0;
+    let ends = [deck.centerline[0], *deck.centerline.last().unwrap()];
+    assert!(ends.iter().all(|p| p.x.abs() > half + 8.0), "{ends:?}");
+    for z in -20..=20 {
+        for x in [-half + 0.1, -half / 2.0, 0.0, half / 2.0, half - 0.1] {
+            let road = ground.contact(x, f64::from(z), 20.0).unwrap().height;
+            let (what, top) = ground.drawn(x, f64::from(z), road).unwrap();
+            assert!(top - road < 0.02, "{what:?} {top} over {road} at {x}, {z}");
+        }
+    }
+}
+
 #[test]
 fn a_short_bridge_over_a_cut_stays_gentle() {
     // Avenue A runs in a cut 6 m deep and 50 m wide; a street crosses it on

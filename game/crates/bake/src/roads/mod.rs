@@ -114,6 +114,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .filter_map(|b| b.rings.first().map(|r| &r[..]))
         .collect();
     let apart = shoulders::add(&mut all_layouts, &edges, &ways, &rails, &buildings);
+    bridges::lengthen(&mut edges, &ways, &all_layouts);
     let joints = joints::lay(&mut edges, &mut all_layouts, &mut sideways, &apart, &ways);
     let merged = clusters::merge(
         &edges,

@@ -55,6 +55,9 @@ pub const REACH: f64 = 14.0;
 /// Meters past the edge of a freeway or ramp over which the ground keeps its
 /// height.
 pub const VERGE: f64 = 4.7;
+/// Ground this far over the edge of a street, and this much more for each meter
+/// away from it, is a bank and not the slope the street lies on, m.
+const BANK: f64 = 0.1;
 /// Meters between the points used to measure a slope.
 const PROBE: f64 = 0.5;
 /// Road surfaces closer in height than this are one level, not stacked roads.
@@ -393,25 +396,27 @@ impl MapGround {
         })
     }
 
-    /// The height the ground at or near `(x, z)` stays under so none of it
-    /// shows on a freeway, a ramp or a bridge: that of the lowest whose edge
-    /// lies within `reach` meters, or a little less for a bridge, inside its
-    /// deck.
-    pub fn ceiling(&self, x: f64, z: f64, reach: f64) -> Option<f64> {
+    /// The height that ground at `(x, z)`, now `ground` high, stays under so none of
+    /// it shows on a road: that of the lowest whose edge lies within `reach`
+    /// meters, or a little less for a bridge, inside its deck. A street counts
+    /// where the ground there is a bank over it.
+    pub fn ceiling(&self, x: f64, z: f64, ground: f64, reach: f64) -> Option<f64> {
+        let bank = |road: f64, outside: f64| ground - road > BANK * (1.0 + outside);
         let p = DVec2::new(x, z);
         let under = |y: f64, bridge: bool| if bridge { y - 0.3 } else { y };
         let pieces = self.roads.at(x, z).iter().filter_map(|&i| {
             let piece = &self.pieces[i as usize];
-            let (y, outside, _) = piece.at(p);
-            let there = outside < reach && (piece.bridge || piece.verge > 0.0);
-            there.then(|| under(y, piece.bridge))
+            let (y, outside, center) = piece.at(p);
+            let street = center < PAST_END && bank(y, outside);
+            let holds = piece.bridge || piece.verge > 0.0 || street;
+            (outside < reach && holds).then(|| under(y, piece.bridge))
         });
         let patches = self.junction_grid.at(x, z).iter().filter_map(|&n| {
             let patch = &self.patches[n as usize];
             let outline = &self.graph.nodes[n as usize].outline;
-            let there =
-                (patch.elevated || patch.verge > 0.0) && outline_distance(outline, p) < reach;
-            there.then(|| under(patch.height(p), patch.elevated))
+            let (y, outside) = (patch.height(p), outline_distance(outline, p));
+            let holds = patch.elevated || patch.verge > 0.0 || bank(y, outside);
+            (outside < reach && holds).then(|| under(y, patch.elevated))
         });
         pieces.chain(patches).reduce(f64::min)
     }
