@@ -143,6 +143,7 @@ mod plaza_hotel;
 mod rec_center;
 mod science_building;
 mod scottish_rite;
+mod second_street;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
@@ -280,6 +281,7 @@ const LANDMARKS: &[Landmark] = &[
     st_james_square::EAGLES_HALL,
     first_street::HOTEL_MONTGOMERY,
     hammer_theatre::HAMMER_THEATRE,
+    second_street::JOSE_THEATRE,
 ];
 
 pub struct Landmark {
