@@ -127,6 +127,7 @@ mod gillis_hall;
 mod hammer_theatre;
 mod hotel_de_anza;
 mod industrial_studies;
+mod japantown_corner;
 mod japantown_temple;
 mod japantown_temple_halls;
 mod joe_west_hall;
@@ -288,6 +289,7 @@ const LANDMARKS: &[Landmark] = &[
     new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
+    japantown_corner::CORNER,
     japantown_temple::BETSUIN,
     japantown_temple_halls::HALLS,
 ];
