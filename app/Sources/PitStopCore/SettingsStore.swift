@@ -2,7 +2,7 @@ import Foundation
 
 /// Keeps `Settings` in `UserDefaults` as JSON and clamps each to its allowed range on load.
 public struct SettingsStore {
-    private static let key = "settings"
+    static let key = "settings"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {

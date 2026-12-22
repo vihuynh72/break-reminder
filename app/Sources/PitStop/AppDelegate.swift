@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let prompt = PromptPanel()
     private let game = GameSession.locate().map { GameSession(executable: $0) }
     private let warmUp = WarmUp()
+    private let history = History()
     private let blackouts = BlackoutWindows()
     private let fallback = FallbackBreak()
     private var breakEnd = Date()
@@ -30,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
     private var creditsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
     private var timer: Timer?
     private var ticks = 0
     private var phase: Phase?
@@ -65,7 +67,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
-        if Self.startsBreakNow(CommandLine.arguments) { act(.startNow) }
+        if Self.startsBreakNow(CommandLine.arguments) {
+            act(.startNow)
+        } else if history.isNew {
+            showWelcome()
+        }
         warmUpIfDue()
     }
 
@@ -131,7 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app is active only to hand the keys to the game, so after the break it hands them back.
     private func giveFocusBack() {
         guard NSApp.isActive, phase != .onBreak, settingsWindow?.isVisible != true,
-              creditsWindow?.isVisible != true, let before else { return }
+              creditsWindow?.isVisible != true,
+              welcomeWindow?.isVisible != true, let before else { return }
         self.before = nil
         NSApp.yieldActivation(to: before)
         before.activate(from: .current, options: [])
@@ -255,6 +262,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func showWelcome() {
+        history.welcomed()
+        let view = WelcomeView(
+            minutes: Int(scheduler.settings.interval / 60), login: SystemLoginItem(),
+            onDrive: { [unowned self] in
+                welcomeWindow?.close()
+                act(.startNow)
+            },
+            onLater: { [unowned self] in welcomeWindow?.close() })
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.title = "Pit Stop"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        welcomeWindow = window
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func openCredits() {

@@ -43,7 +43,7 @@ macOS then remembers the app, and it opens like any other. Only do this for a co
 
 ## Removing the app
 
-Choose Quit Pit Stop from its menu, move `Pit Stop.app` to the Trash, and then delete what it saved, in Terminal:
+Untick Open at login in Settings if you ticked it, choose Quit Pit Stop from its menu, move `Pit Stop.app` to the Trash, and then delete what it saved, in Terminal:
 
 ```sh
 rm -rf ~/Library/"Application Support/Pit Stop"                  # the car, where it is parked, and any map put there
