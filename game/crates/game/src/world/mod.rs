@@ -6,7 +6,7 @@ pub mod campus;
 pub(crate) mod decks;
 pub mod demo;
 mod facade;
-mod foliage;
+pub(crate) mod foliage;
 pub mod freeway;
 mod fronts;
 mod furniture;
@@ -24,7 +24,7 @@ pub mod signals;
 pub mod sky;
 pub mod streaming;
 mod terrain;
-mod trees;
+pub(crate) mod trees;
 
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::WorldPos;

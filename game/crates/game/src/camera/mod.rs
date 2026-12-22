@@ -15,6 +15,8 @@
 
 mod look;
 mod pointer;
+#[cfg(test)]
+mod proof;
 
 use crate::car::Player;
 use crate::ground::WorldGround;
