@@ -8,10 +8,11 @@
 # view, facing a long wall on the South Campus, and on South 7th Street by the
 # stadium. After ready it does what a player can: the chase view and back,
 # glances, signals, hazards, lamps, wipers, horn and brakes, the map, the
-# search, the pause menu through every car in both views and a paint; then the
-# self-driving until the break ends, the park prompt, the parking and the fade.
-# Each break that made a pipeline late lists it with what it was first made
-# for, and one that did not draw every car twice fails too, having shown less.
+# search, the pause menu through every car in both views and a paint, and R to
+# get back on the road; then the self-driving until the break ends, the park
+# prompt, the parking and the fade. Each break that made a pipeline late lists
+# it with what it was first made for, and one that did not draw every car twice
+# fails too, having shown less.
 #
 # It runs the release build (cd game && cargo build --release -p pitstop-game,
 # or GAME=<path>) on the installed downtown pack, takes about four minutes a
@@ -30,7 +31,10 @@ keys="$keys,35:slash,36:a,36.5:n,37:down,38:esc"
 # enough apart that each one loads and is drawn, and a paint; then every car
 # from the seat.
 keys="$keys,38.5-39.8:space,40:esc,41:down,42:right,47:right,52:right,57:right,62:down,63:right,65:left,67:esc"
-keys="$keys,69:v,71:esc,72:down,73:right,78:right,83:right,88:right,93:esc,95:v,97:p"
+keys="$keys,69:v,71:esc,72:down,73:right,78:right,83:right,88:right,93:esc,95:v,100:p"
+# Then back on the road. Held keys count the time driven, which stopped for the
+# 49 s the menu was open.
+keys="$keys,47-48.5:r"
 show='{"type":"show","mode":"break","break_seconds":200,"grace_seconds":15}'
 failed=0
 for quality in "${@:-medium}"; do

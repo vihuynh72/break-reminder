@@ -392,6 +392,18 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
 }
 
+/// The parked cars and street furniture of `tile` as the car meets them.
+#[cfg(test)]
+pub fn posts(
+    tile: &Tile,
+    graph: &RoadGraph,
+    index: &TileIndex,
+) -> Vec<pitstop_vehicle::collide::Post> {
+    let id = (tile.tx, tile.tz);
+    let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
+    props::Props::new(tile, graph, segments, nodes, corner(id)).posts()
+}
+
 /// The entity a tile's meshes and props hang from.
 #[derive(Component)]
 pub struct TileRoot;
