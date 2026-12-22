@@ -175,6 +175,8 @@ pub fn voice(name: &str) -> &'static EngineVoice {
 /// half the time, and the revs sag this far while it does, rpm.
 const LIMITER_HZ: f32 = 17.0;
 const LIMITER_SAG: f32 = 140.0;
+/// The share of full boost up to which the blow-off valve stays shut.
+const LIGHT: f32 = 0.35;
 
 /// What the engine runs on this sample, already smoothed.
 pub struct Drive {
@@ -513,10 +515,12 @@ impl Turbo {
             sound += self.whoosh.band(noise.next()) * self.spin * d.throttle * 0.08 * level;
         }
 
-        // Shutting the throttle on boost opens the valve.
+        // Shutting the throttle on boost opens the valve: a sigh after a
+        // light push, such as a tapped key's, and a blast after a full one.
         self.recent = d.boost.max(self.recent - DT * 2.0);
-        if self.open >= 0.3 && d.throttle < 0.3 && self.recent > 0.2 {
-            (self.vent, self.vented) = (0.0, self.recent);
+        if self.open >= 0.3 && d.throttle < 0.3 && self.recent > LIGHT {
+            (self.vent, self.vented) = (0.0, smoothstep(LIGHT, 1.0, self.recent));
+            self.recent = 0.0;
         }
         self.open = d.throttle;
         self.vent += DT;

@@ -291,7 +291,7 @@ fn feed(
     let _ = tx.try_send(Packet::Frame(frame));
     let mut events = Vec::new();
     for (t, before, now, controls) in stepped.0.drain(..) {
-        let car = watch::car(&p.spec, &now, &controls, &p.assists);
+        let car = watch::car(&p.spec, &now);
         let _ = tx.try_send(Packet::Step(t, car));
         if controls.handbrake != feed.handbrake {
             feed.handbrake = controls.handbrake;

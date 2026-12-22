@@ -23,6 +23,9 @@ const RELAY: f32 = 0.1;
 const STALK: f32 = -0.05;
 const DASH: f32 = 0.3;
 const HANDBRAKE: f32 = 0.35;
+/// The engine answers the throttle at once from these revs, rpm; below them
+/// the intake is slower to fill the slower it turns.
+const BREATHES: f32 = 2900.0;
 /// Seconds after each pull on the handbrake that its ratchet clicks.
 const PAWLS: [f32; 6] = [0.0, 0.045, 0.085, 0.12, 0.15, 0.175];
 /// The chime's two notes, Hz, and the gap between them, s.
@@ -336,7 +339,7 @@ impl Synth {
         // Rounds the corners between steps.
         ease(&mut self.rpm, rpm.max(0.0), pole(0.004));
         let k = if c.throttle > self.throttle {
-            pole(0.010)
+            pole(0.010) * (self.rpm / BREATHES).min(1.0).powi(3)
         } else {
             pole(0.035)
         };
