@@ -65,19 +65,19 @@ pub struct Rail {
 
 /// A corner of a bridge's deck, where a wall may start or end.
 #[derive(Clone, Copy)]
-struct Corner {
+pub struct Corner {
     bridge: SegId,
-    at: DVec3,
+    pub at: DVec3,
     /// Off the deck to its side, and off its end along the road.
-    out: DVec2,
-    back: DVec2,
+    pub out: DVec2,
+    pub back: DVec2,
     /// Whether traffic comes to the bridge along this side of the road.
     facing: bool,
     /// How far the rail from here runs back.
     length: f64,
 }
 
-fn flat(p: DVec3) -> DVec2 {
+pub fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
 }
 
@@ -117,7 +117,7 @@ fn corners(graph: &RoadGraph) -> impl Iterator<Item = Corner> + '_ {
 
 /// The pavement under a point.
 #[derive(Clone, Copy)]
-struct Under {
+pub struct Under {
     y: f64,
     /// On a bridge.
     raised: bool,
@@ -126,7 +126,7 @@ struct Under {
 }
 
 /// The pavement between roads.
-struct Joint {
+pub struct Joint {
     /// The box it fills.
     lo: DVec2,
     hi: DVec2,
@@ -137,24 +137,24 @@ struct Joint {
 }
 
 /// The pavement and the bridges near a tile, or near one corner of a bridge.
-struct Around<'a> {
+pub struct Around<'a> {
     /// Each piece of road from one point to the next, half its width, and
     /// whether it is on a bridge.
     pieces: Vec<(DVec3, DVec3, f64, bool)>,
     /// The middle of each lane and each way through a joint, point to point.
     ways: Vec<(DVec3, DVec3)>,
     joints: Vec<&'a Joint>,
-    corners: Vec<Corner>,
+    pub corners: Vec<Corner>,
 }
 
 /// Whether the line from `a` to `b` may come into the box from `lo` to `hi`.
-fn boxed(lo: DVec2, hi: DVec2, a: DVec3, b: DVec3) -> bool {
+pub fn boxed(lo: DVec2, hi: DVec2, a: DVec3, b: DVec3) -> bool {
     let (a, b) = (flat(a), flat(b));
     a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all()
 }
 
 /// The joints and intersections in the box from `lo` to `hi`.
-fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
+pub fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
     let fast = |s: &SegId| {
         let class = graph.segments[*s as usize].class;
         matches!(class, RoadClass::Motorway | RoadClass::Ramp)
@@ -177,7 +177,7 @@ fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
 }
 
 impl<'a> Around<'a> {
-    fn new(graph: &RoadGraph, joints: &'a [Joint], lo: DVec2, hi: DVec2) -> Self {
+    pub fn new(graph: &RoadGraph, joints: &'a [Joint], lo: DVec2, hi: DVec2) -> Self {
         let pieces = graph.segments.iter().flat_map(|s| {
             let half = f64::from(s.width) / 2.0;
             let pieces = s.centerline.windows(2);
@@ -196,7 +196,7 @@ impl<'a> Around<'a> {
     }
 
     /// What of it lies within `reach` of `p`.
-    fn near(&self, p: DVec2, reach: f64) -> Self {
+    pub fn near(&self, p: DVec2, reach: f64) -> Self {
         let (lo, hi) = (p - reach, p + reach);
         let pieces = self.pieces.iter().copied();
         let ways = self.ways.iter().copied();
@@ -215,7 +215,7 @@ impl<'a> Around<'a> {
     }
 
     /// The pavement at `p` on the level of `y`.
-    fn under(&self, p: DVec2, y: f64) -> Option<Under> {
+    pub fn under(&self, p: DVec2, y: f64) -> Option<Under> {
         let roads = self.pieces.iter().filter_map(|&(a, b, half, raised)| {
             let d = flat(b) - flat(a);
             let t = ((p - flat(a)).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
@@ -240,7 +240,7 @@ impl<'a> Around<'a> {
     }
 
     /// Whether no car's way passes over `p`, or too close to it.
-    fn clear(&self, p: DVec2, y: f64) -> bool {
+    pub fn clear(&self, p: DVec2, y: f64) -> bool {
         self.ways.iter().all(|&(a, b)| {
             let d = flat(b) - flat(a);
             let t = ((p - flat(a)).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
@@ -251,7 +251,7 @@ impl<'a> Around<'a> {
 
     /// Whether a wall starts at `corner`, as `deck_edges` has it: not where
     /// other pavement lies just past it.
-    fn walled(&self, corner: &Corner) -> bool {
+    pub fn walled(&self, corner: &Corner) -> bool {
         [0.1, STEP].into_iter().all(|on| {
             let past = flat(corner.at) - corner.back * on + corner.out * PAST_EDGE;
             self.under(past, corner.at.y).is_none()
@@ -537,10 +537,11 @@ pub mod tests {
             // Along the way of its traffic.
             let at = |s: f64| DVec3::new(x, 0.0, if side > 0.0 { -s } else { s - 480.0 });
             for (from, to) in [(0.0, 200.0), (210.0, 270.0), (280.0, 380.0)] {
-                // It ends at the node of its own number.
+                // It ends at the node of its own number, and the first of a
+                // side starts at one of the last two.
                 let id = graph.segments.len() as u32;
                 graph.segments.push(Segment {
-                    from: id.saturating_sub(1),
+                    from: if from == 0.0 { 6 + id / 3 } else { id - 1 },
                     to: id,
                     class: RoadClass::Motorway,
                     oneway: true,
@@ -561,6 +562,14 @@ pub mod tests {
                     ..city.nodes[0].clone()
                 });
             }
+        }
+        for id in [0, 3] {
+            graph.nodes.push(Node {
+                pos: graph.segments[id as usize].centerline[0],
+                outline: Vec::new(),
+                segments: vec![id],
+                ..city.nodes[0].clone()
+            });
         }
         graph
     }
