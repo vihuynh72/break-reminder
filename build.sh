@@ -7,6 +7,11 @@ command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 APP="build/Pit Stop.app"
 TARGET=aarch64-apple-darwin
 
+# The binaries must not name this machine's folders. Of several matching
+# prefixes the last wins, so the home folder comes first.
+SEP=$(printf '\037')
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home$SEP--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo$SEP--remap-path-prefix=$(pwd -P)=/pitstop"
+
 (cd game && cargo build --release --locked -p pitstop-game --target "$TARGET")
 (cd app && swift build -c release --arch arm64 --product PitStop)
 SWIFT_BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/PitStop"
@@ -18,11 +23,15 @@ GAME="$APP/Contents/Helpers/pitstop-game.app"
 mkdir -p "$APP/Contents/MacOS" "$GAME/Contents/MacOS" "$GAME/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
 cp "game/target/$TARGET/release/pitstop-game" "$GAME/Contents/MacOS/pitstop-game"
-# Symbols are a third of the file, which macOS reads whole the first time
-# the game runs: about half a second of a first start.
+# Symbols name the folders the app was built in.
+strip "$APP/Contents/MacOS/PitStop"
+# They are also a third of the game, which macOS reads whole the first time
+# it runs: about half a second of a first start.
 strip "$GAME/Contents/MacOS/pitstop-game"
 # The game finds these at ../Resources/assets from its own folder.
 cp -R assets "$GAME/Contents/Resources/assets"
+# Left by running the model scripts here; compiled Python names full paths.
+find "$GAME/Contents/Resources/assets" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 # A baked map pack, when there is one, goes in too; without it the game draws
 # its demo city. The game finds it at ../Resources/packs/downtown.
 if [ -d data/packs/downtown ]; then
