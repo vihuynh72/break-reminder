@@ -92,6 +92,10 @@ pub struct Telemetry {
     pub shift_from: i8,
     /// 0 to 1 while a shift is in progress, 0 otherwise.
     pub shift_progress: f64,
+    /// The throttle the engine got over the last step, 0 to 1: the pedal as
+    /// the helpers eased and cut it, and none while the automatic clutch
+    /// shifts up.
+    pub throttle: f64,
     /// Boost pressure above the atmosphere, bar.
     pub boost: f64,
     /// Road wheel angle, rad, positive left.
@@ -149,6 +153,8 @@ pub struct Car {
     /// Controls as given, and as the keyboard helpers eased them, at the last step.
     last: Controls,
     smoothed: Controls,
+    /// The throttle the engine got over the last step.
+    fed: f64,
     /// Traction control's running total.
     cut: f64,
     /// Time since the lever last settled in a gear, s.
@@ -188,6 +194,7 @@ impl Car {
             steer: 0.0,
             last: Controls::default(),
             smoothed: Controls::default(),
+            fed: 0.0,
             cut: 0.0,
             since_shift: 1.0,
             pulling_away: false,
@@ -249,8 +256,9 @@ impl Car {
         };
         let before = self.body.clone();
         let n = (dt / MAX_SUBSTEP).ceil();
+        self.fed = 0.0;
         for _ in 0..n as usize {
-            self.substep(dt / n, &c, assists, ground);
+            self.fed += self.substep(dt / n, &c, assists, ground) / n;
         }
         self.keep_upright(dt);
         self.bound(&before, dt);
@@ -358,7 +366,8 @@ impl Car {
         }
     }
 
-    fn substep(&mut self, h: f64, c: &Controls, assists: &Assists, ground: &dyn Ground) {
+    /// Returns the throttle the engine got.
+    fn substep(&mut self, h: f64, c: &Controls, assists: &Assists, ground: &dyn Ground) -> f64 {
         let up = self.body.rot * DVec3::Y;
         let steering = &self.spec.steering;
         let (left, right) = ackermann(self.steer, steering.wheelbase, self.spec.front.half_track);
@@ -536,6 +545,7 @@ impl Car {
         if !self.wheels.iter().all(held) {
             self.rest_body(ground);
         }
+        throttle
     }
 
     /// Stops the body where it touches the ground, as it can once a wheel
@@ -588,6 +598,7 @@ impl Car {
             gear,
             shift_from: gearbox.shifting_from().unwrap_or(gear),
             shift_progress: gearbox.progress(&self.spec.gearbox),
+            throttle: self.fed,
             boost: self.drivetrain.turbo.bar(&self.spec.turbo),
             steer: self.steer,
             steering_wheel: self.steer * self.spec.steering.ratio,

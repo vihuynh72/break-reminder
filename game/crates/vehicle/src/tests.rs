@@ -495,6 +495,18 @@ fn upshifts_at_full_throttle_do_not_flare() {
 }
 
 #[test]
+fn tells_the_throttle_the_engine_gets() {
+    let run = full_throttle(8.0);
+    // The pedal goes down over a few steps, not at once.
+    let first = run[1].throttle;
+    assert!((0.05..0.5).contains(&first), "{first}");
+    let mid = |t: &&Telemetry| (0.2..0.8).contains(&t.shift_progress);
+    let shifts: Vec<_> = run.iter().filter(mid).collect();
+    assert!(!shifts.is_empty() && shifts.iter().all(|t| t.throttle < 0.05));
+    assert!(run.last().unwrap().throttle > 0.95);
+}
+
+#[test]
 fn top_speed() {
     let run = full_throttle(60.0);
     let top = run.iter().map(|t| t.speed).fold(0.0, f64::max);
