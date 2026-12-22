@@ -199,6 +199,7 @@ fn render(
                 traffic: last.traffic,
                 gain: 1.0,
                 flasher: last.flasher,
+                ..Frame::default()
             });
             for (i, step) in steps.iter().enumerate().take(done).skip(sent) {
                 let t = (i + 1) as f64 * STEP;
@@ -468,11 +469,19 @@ fn drives() {
             let me = DVec3::new(0.0, 0.0, -15.0 * t);
             let north = DVec3::new(0.0, 0.0, -1.0);
             let cars = [
-                (1, DVec3::new(3.5, 0.0, 40.0 - 25.0 * t), north * 25.0),
-                (2, DVec3::new(-3.5, 0.0, -240.0 + 15.0 * t), -north * 15.0),
-            ];
+                (1, DVec3::new(3.5, 0.0, 40.0 - 25.0 * t), north, 25.0),
+                (2, DVec3::new(-3.5, 0.0, -240.0 + 15.0 * t), -north, 15.0),
+            ]
+            .map(|(id, pos, ahead, speed)| traffic::Other {
+                id,
+                pos,
+                ahead,
+                speed,
+                length: 4.7,
+            });
             let ear = me + DVec3::new(-0.37, 1.1, 0.0);
-            let heard = traffic::hear(ear, DVec3::X, north * 15.0, cars.into_iter(), &mut voices);
+            let cars = cars.into_iter();
+            let (heard, _) = traffic::hear(ear, DVec3::X, north * 15.0, cars, &mut voices);
             Step {
                 car: synth::Car {
                     rpm: 2200.0,
@@ -579,7 +588,7 @@ fn tapping_the_key_and_stopping_do_not_bang() {
 #[ignore = "measures time; run by hand"]
 fn cost() {
     // Everything sounding at once: flat out on boost, sliding, horn on,
-    // four cars going by, a pole ringing, both sides on a rumble strip and
+    // four trucks going by, a pole ringing, both sides on a rumble strip and
     // walls and a bridge around.
     let mut synth = Synth::new(6800.0, &VOICES[0]);
     let car = traffic::Passer {
@@ -588,6 +597,7 @@ fn cost() {
         speed: 15.0,
         closing: 5.0,
         distance: 10.0,
+        bulk: 1.0,
     };
     synth.set(Frame {
         horn: true,

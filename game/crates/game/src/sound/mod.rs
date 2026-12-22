@@ -282,11 +282,15 @@ fn feed(
         ..Frame::default()
     };
     if let Some(cars) = cars {
-        let moving = cars.sim.vehicles().iter().map(|v| {
-            let ahead = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
-            (v.id, v.pos, ahead * v.speed)
+        let others = cars.sim.vehicles().iter().map(|v| traffic::Other {
+            id: v.id,
+            pos: v.pos,
+            ahead: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()),
+            speed: v.speed,
+            length: v.kind.size().0.into(),
         });
-        frame.traffic = traffic::hear(ear.at, ear.right, p.now.vel, moving, &mut feed.voices);
+        (frame.traffic, frame.bed) =
+            traffic::hear(ear.at, ear.right, p.now.vel, others, &mut feed.voices);
     }
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();
