@@ -33,13 +33,14 @@ use bevy::{
     prelude::*,
 };
 use guide::Maneuver;
-pub use map::FullMap;
 use pitstop_map::{graph::RoadGraph, index::LaneIndex, tile::tile_of};
 use places::{Places, Target};
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
 
-use search::SearchBox;
+pub use map::FullMap;
+pub use offer::Offer;
+pub use search::SearchBox;
 
 /// Off the route this far, m, for this long, s, plans a new one; on a
 /// street the route does not take, half as far is off.
