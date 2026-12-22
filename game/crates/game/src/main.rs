@@ -230,11 +230,15 @@ fn main() -> AppExit {
     }
     // `assets` sits in the game's app bundle, in Contents/Resources beside
     // its Contents/MacOS, or else in the repo.
-    let bundled = std::env::current_exe().map(|exe| exe.with_file_name("../Resources/assets"));
-    let assets = match bundled {
-        Ok(dir) if dir.is_dir() => dir.display().to_string(),
-        _ => concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets").into(),
-    };
+    let exe = std::env::current_exe().unwrap_or_default();
+    let bundled = exe.with_file_name("../Resources/assets");
+    // Only a debug build may name the folder it was built in. A release build
+    // run from the repo finds it from game/target/release.
+    #[cfg(debug_assertions)]
+    let repo = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets"));
+    #[cfg(not(debug_assertions))]
+    let repo = exe.with_file_name("../../../assets");
+    let assets = if bundled.is_dir() { bundled } else { repo };
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -250,7 +254,7 @@ fn main() -> AppExit {
                 ..default()
             })
             .set(AssetPlugin {
-                file_path: assets,
+                file_path: assets.display().to_string(),
                 ..default()
             })
             .set(RenderPlugin {
