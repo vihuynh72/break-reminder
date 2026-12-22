@@ -128,6 +128,7 @@ mod hammer_theatre;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_temple;
+mod japantown_temple_halls;
 mod joe_west_hall;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
@@ -288,6 +289,7 @@ const LANDMARKS: &[Landmark] = &[
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
     japantown_temple::BETSUIN,
+    japantown_temple_halls::HALLS,
 ];
 
 pub struct Landmark {
