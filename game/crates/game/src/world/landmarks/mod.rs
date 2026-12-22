@@ -114,6 +114,7 @@ mod east_buildings;
 mod engineering;
 mod event_center;
 mod faculty_offices;
+mod first_unitarian;
 mod gillis_hall;
 mod hotel_de_anza;
 mod industrial_studies;
@@ -253,6 +254,7 @@ const LANDMARKS: &[Landmark] = &[
     south_sheds::ENCLOSURE,
     south_sheds::WASHBURN_SHED,
     trinity_cathedral::TRINITY,
+    first_unitarian::UNITARIAN,
 ];
 
 pub struct Landmark {
