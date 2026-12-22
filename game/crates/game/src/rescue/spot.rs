@@ -97,6 +97,13 @@ pub struct Place {
     along: f64,
 }
 
+impl Place {
+    /// The name of its street, empty where it has none.
+    pub fn street<'a>(&self, graph: &'a RoadGraph) -> &'a str {
+        &graph.segments[graph.lanes[self.lane as usize].segment as usize].name
+    }
+}
+
 pub fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
 }

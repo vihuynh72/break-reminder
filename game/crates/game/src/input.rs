@@ -22,7 +22,7 @@ pub const KEYS: [(&str, &str); 18] = [
     ("J  K  L", "Look left, back, right"),
     ("Z  C  X", "Signal left, right, hazards"),
     ("F  T  H", "Headlights, wipers, horn"),
-    ("/", "Find a place"),
+    ("M  /", "Map, or find a place"),
     ("P", "Let the car drive itself"),
     ("Cmd Q", "End the drive at once"),
 ];
