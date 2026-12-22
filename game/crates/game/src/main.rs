@@ -38,6 +38,7 @@ mod menu;
 mod minimap;
 mod origin;
 mod place;
+mod rescue;
 mod route;
 mod save;
 mod screen;
@@ -257,6 +258,7 @@ fn main() -> AppExit {
     .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.
     .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
+    .add_plugins(rescue::RescuePlugin)
     .add_plugins((session::SessionPlugin, hud::HudPlugin, menu::MenuPlugin))
     .add_plugins((
         traffic_view::TrafficViewPlugin,
