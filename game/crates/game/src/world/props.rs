@@ -32,6 +32,7 @@ use bevy::{
 use pitstop_core::ipc::Quality;
 use pitstop_map::graph::{NodeId, RoadGraph, SegId};
 use pitstop_map::tile::Tile;
+use pitstop_vehicle::collide::Post;
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 
@@ -93,6 +94,12 @@ impl Band {
         }
     }
 }
+
+/// How tall a parked car, a utility pole and any other sturdy piece of
+/// street furniture stand, m, for the car to hit on their own level only.
+const PARKED: f64 = 1.6;
+const UTILITY_POLE: f64 = 10.6;
+const FURNITURE: f64 = 2.5;
 
 /// Parts placed a frame once the game is shown: a square can bring a few
 /// hundred, which in one frame would stall it.
@@ -345,14 +352,25 @@ impl Props {
         }
     }
 
-    /// Where the parked cars and the sturdy street furniture stand, in
-    /// world meters on the ground plane, with their radius, for posts the
-    /// car can hit.
-    pub fn posts(&self) -> Vec<(DVec2, f32)> {
-        self.cars
+    /// The parked cars and the sturdy street furniture as posts the car can
+    /// hit, in world meters.
+    pub fn posts(&self) -> Vec<Post> {
+        let cars = self
+            .cars
             .iter()
-            .flat_map(Parked::posts)
-            .chain(furniture::posts(&self.furniture))
+            .flat_map(|c| c.posts().map(|p| (p, c.pos.y, PARKED)));
+        let furniture = self.furniture.iter().flat_map(|p| {
+            let posts = furniture::posts(std::slice::from_ref(p));
+            let height = match p.item {
+                furniture::Item::UtilityPole => UTILITY_POLE,
+                _ => FURNITURE,
+            };
+            posts.into_iter().map(move |q| (q, p.at.y, height))
+        });
+        cars.chain(furniture)
+            .map(|((p, r), y, height)| {
+                Post::standing(DVec3::new(p.x, y, p.y), f64::from(r), height)
+            })
             .collect()
     }
 
@@ -420,16 +438,18 @@ impl Props {
     }
 }
 
-/// Where trees and poles stand in world meters on the ground plane, with
-/// their trunk radius, for posts the car can hit.
-pub fn posts(tile: &Tile) -> Vec<(DVec2, f32)> {
-    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+/// The trees, by their trunks, and the light poles as posts the car can
+/// hit, in world meters.
+pub fn posts(tile: &Tile) -> Vec<Post> {
     let trees = trees::plants(tile, DVec3::ZERO)
         .into_iter()
         .filter(|p| p.trunk() > 0.0)
-        .map(|p| (flat(p.base.as_dvec3()), p.trunk()));
-    let poles = tile.lights.iter().map(|l| (flat(l.pos), 0.12));
-    trees.chain(poles).collect()
+        .map(|p| (p.base.as_dvec3(), p.trunk(), p.height));
+    let poles = tile.lights.iter().map(|l| (l.pos, 0.12, l.height));
+    trees
+        .chain(poles)
+        .map(|(foot, r, height)| Post::standing(foot, f64::from(r), f64::from(height)))
+        .collect()
 }
 
 /// The turn about the vertical that points a lamp arm (built along −Z)
@@ -691,9 +711,10 @@ mod tests {
         };
         let posts = posts(&tile(vec![tree]));
         assert_eq!(posts.len(), 2);
-        assert_eq!(posts[0].0, DVec2::new(10.0, 30.0));
-        assert!(posts[0].1 > 0.1 && posts[0].1 < 0.4);
-        assert_eq!(posts[1].0, DVec2::new(5.0, 6.0));
+        assert_eq!(posts[0].at, DVec2::new(10.0, 30.0));
+        assert!(posts[0].radius > 0.1 && posts[0].radius < 0.4);
+        assert!(posts[0].meets(20.0) && !posts[0].meets(30.0) && !posts[0].meets(10.0));
+        assert_eq!(posts[1].at, DVec2::new(5.0, 6.0));
     }
 
     #[test]

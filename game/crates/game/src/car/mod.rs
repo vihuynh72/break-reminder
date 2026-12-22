@@ -127,7 +127,7 @@ pub struct Player {
     /// Seconds since a wheel last touched the ground.
     lost: f64,
     /// Whether the car has been set on the loaded ground.
-    arrived: bool,
+    pub(crate) arrived: bool,
 }
 
 impl Player {

@@ -16,7 +16,7 @@ use pitstop_map::{
     graph::{NodeId, RoadGraph},
     ground::{MapGround, TilePart},
     street::LIFT,
-    tile::{tile_of, Tile, TILE_SIZE},
+    tile::{self, tile_of, Building, Tile, TILE_SIZE},
 };
 use pitstop_vehicle::collide::{Post, Wall};
 use std::collections::HashMap;
@@ -24,9 +24,15 @@ use std::sync::Arc;
 
 /// Side of the squares walls and posts are filed by, m.
 const CELL: f64 = 8.0;
-/// Radius of a signal pole and of a street sign's post, as drawn, m.
-const SIGNAL_POLE: f64 = 0.125;
-const SIGN_POST: f64 = 0.05;
+/// Radius and height of a signal pole and of a street sign's post, as
+/// drawn, m.
+const SIGNAL_POLE: (f64, f64) = (0.125, 6.5);
+const SIGN_POST: (f64, f64) = (0.05, 3.3);
+/// A building's walls are met this far below the ground at its foot, and
+/// what has no roof, as a garden wall or a porch's column, is taken to be
+/// this tall, m: less than any deck stands over the ground.
+const FOUNDATION: f64 = 3.0;
+const ROOFLESS: f64 = 3.0;
 /// Height of the barrier along an open deck edge, m, and how far below the
 /// deck the car meets it.
 pub const BARRIER: f64 = 1.0;
@@ -68,34 +74,72 @@ pub struct TileGround {
 impl TileGround {
     /// `tile`'s ground, from its part of the paved ground and the posts of
     /// its parked cars and street furniture.
-    pub fn build(map: TilePart, graph: &RoadGraph, tile: &Tile, posts: Vec<(DVec2, f32)>) -> Self {
+    pub fn build(map: TilePart, graph: &RoadGraph, tile: &Tile, posts: Vec<Post>) -> Self {
         // Buildings' outlines, but landmarks' own where they declare them.
         let (mut outlines, mut columns) = landmarks::solids(tile);
         let (walls, more) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(more);
-        let walls = outlines
-            .iter()
-            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
-            .chain(
-                deck_edges(graph, (tile.tx, tile.tz))
-                    .into_iter()
-                    .map(|e| e.wall()),
-            );
-        let props = props::posts(tile)
-            .into_iter()
-            .map(|(at, r)| (at, f64::from(r)));
-        let parked = posts.into_iter().map(|(at, r)| (at, f64::from(r)));
-        let posts = props
-            .chain(columns)
-            .chain(parked)
-            .map(|(at, radius)| Post { at, radius });
+        let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
+            deck_edges(graph, (tile.tx, tile.tz))
+                .into_iter()
+                .map(|e| e.wall()),
+        );
+        let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
+        let posts = props::posts(tile).into_iter().chain(columns).chain(posts);
         TileGround {
             id: (tile.tx, tile.tz),
             map,
             solids: Solids::new(walls.collect(), posts.collect()),
         }
     }
+}
+
+/// The walls along the closed `outline` of something standing in `tile`.
+fn walled(tile: &Tile, outline: &[DVec2]) -> Vec<Wall> {
+    let (base, top) = rise(tile, outline);
+    (0..outline.len())
+        .map(|i| Wall {
+            a: outline[i],
+            b: outline[(i + 1) % outline.len()],
+            base,
+            top,
+        })
+        .collect()
+}
+
+fn column(tile: &Tile, at: DVec2, radius: f64) -> Post {
+    let (base, top) = rise(tile, &[at]);
+    Post {
+        at,
+        radius,
+        base,
+        top,
+    }
+}
+
+/// The heights between which what stands along `outline` in `tile` stops the
+/// car: from below the lowest ground under it to the roof of the building it
+/// is, or is a part of.
+fn rise(tile: &Tile, outline: &[DVec2]) -> (f64, f64) {
+    let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * TILE_SIZE;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in outline {
+        let y = tile.terrain.sample(p.x - corner.x, p.y - corner.y);
+        (low, high) = (low.min(y), high.max(y));
+    }
+    let middle = outline.iter().sum::<DVec2>() / outline.len().max(1) as f64;
+    let roof = |b: &Building| f64::from(b.base_y + b.height);
+    let own = tile.buildings.iter().find(|b| b.footprint == outline);
+    let top = own.map(roof).or_else(|| {
+        let over = tile.buildings.iter().filter(|b| {
+            let ring = std::slice::from_ref(&b.footprint);
+            tile::inside(ring, middle)
+        });
+        over.map(roof).reduce(f64::max)
+    });
+    let top = top.unwrap_or(high + ROOFLESS);
+    (low - FOUNDATION, top.max(high + ROOFLESS))
 }
 
 /// Walls and posts, filed by the squares of side `CELL` they reach into.
@@ -166,10 +210,7 @@ impl WorldGround {
             });
         let streets = poles
             .chain(posts)
-            .map(|(p, radius)| Post {
-                at: DVec2::new(p.x, p.z),
-                radius,
-            })
+            .map(|(foot, (radius, height))| Post::standing(foot, radius, height))
             .collect();
         Self {
             ground: MapGround::paved(graph),
@@ -334,7 +375,11 @@ mod tests {
     use super::*;
     use crate::car::Player;
     use crate::route;
-    use pitstop_map::{fixtures::grid_city, index::LaneIndex, tile::HeightGrid};
+    use pitstop_map::{
+        fixtures::grid_city,
+        index::LaneIndex,
+        tile::{HeightGrid, LightPole},
+    };
     use pitstop_vehicle::Controls;
 
     const DT: f64 = 1.0 / 60.0;
@@ -344,6 +389,12 @@ mod tests {
     /// The grid city on flat ground at 0, its street along z = -180 from
     /// x = -172 to -68 raised 7 m onto a bridge with nothing under it.
     fn bridged() -> City {
+        bridged_over(Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// The same with `buildings` and `lights` in the bridge's tile, and
+    /// `posts` standing there.
+    fn bridged_over(buildings: Vec<Building>, lights: Vec<LightPole>, posts: Vec<Post>) -> City {
         let mut graph = grid_city(3);
         graph.segments[0].bridge = true;
         for p in &mut graph.segments[0].centerline {
@@ -358,7 +409,7 @@ mod tests {
         let graph = Arc::new(graph);
         let mut world = WorldGround::new(graph.clone());
         for (tx, tz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
-            world.add(&Tile {
+            let mut tile = Tile {
                 tx,
                 tz,
                 terrain: HeightGrid {
@@ -371,15 +422,36 @@ mod tests {
                 lights: Vec::new(),
                 areas: Vec::new(),
                 rails: Vec::new(),
-            });
+            };
+            let mut own = Vec::new();
+            if (tx, tz) == tile_of(-120.0, -180.0) {
+                (tile.buildings, tile.lights) = (buildings.clone(), lights.clone());
+                own = posts.clone();
+            }
+            let part = world.ground.tile_part(&tile);
+            world.file(TileGround::build(part, &graph, &tile, own));
         }
         (graph.clone(), LaneIndex::new(&graph), world)
+    }
+
+    fn block(x: f64, z: f64, side: f64, height: f32) -> Building {
+        Building {
+            footprint: [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+                .map(|(a, b)| DVec2::new(x + a, z + b))
+                .to_vec(),
+            base_y: 0.0,
+            height,
+            kind: Default::default(),
+            name: None,
+        }
     }
 
     /// Drives on straight from `from` toward `dir` at `speed` for `seconds`.
     fn drive(city: &City, from: DVec3, dir: DVec3, speed: f64, seconds: f64) -> Player {
         let (graph, lanes, world) = city;
-        let mut player = Player::new(from, route::yaw_of(dir));
+        let mut player = Player::new(world.settle(from), route::yaw_of(dir));
+        // From `from` as given, even off a lane.
+        player.arrived = true;
         player.step(DT, Controls::default(), world, lanes, graph);
         let cg = player.now.pos + DVec3::Y * player.spec.cg_height;
         let mass = player.spec.mass;
@@ -393,29 +465,21 @@ mod tests {
     /// `tile`'s ground the way it was filed before its loader thread worked
     /// it out: all on this thread, the parked cars' posts added after by
     /// filing the walls and posts again.
-    fn the_old_way(world: &mut WorldGround, tile: &Tile, parked: &[(DVec2, f32)]) {
+    fn the_old_way(world: &mut WorldGround, tile: &Tile, parked: &[Post]) {
         world.ground.add_tile(tile);
         let (mut outlines, mut columns) = landmarks::solids(tile);
         let (walls, posts) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(posts);
-        let walls = outlines
-            .iter()
-            .flat_map(|f| (0..f.len()).map(move |i| Wall::tall(f[i], f[(i + 1) % f.len()])))
-            .chain(
-                deck_edges(world.ground.graph(), (tile.tx, tile.tz))
-                    .into_iter()
-                    .map(|e| e.wall()),
-            );
-        let props = props::posts(tile)
-            .into_iter()
-            .map(|(at, r)| (at, f64::from(r)));
-        let posts = props.chain(columns).map(|(at, radius)| Post { at, radius });
+        let walls = outlines.iter().flat_map(|f| walled(tile, f)).chain(
+            deck_edges(world.ground.graph(), (tile.tx, tile.tz))
+                .into_iter()
+                .map(|e| e.wall()),
+        );
+        let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
+        let posts = props::posts(tile).into_iter().chain(columns);
         let Solids { walls, posts, .. } = Solids::new(walls.collect(), posts.collect());
-        let parked = parked.iter().map(|&(at, r)| Post {
-            at,
-            radius: f64::from(r),
-        });
+        let parked = parked.iter().copied();
         let solids = Solids::new(walls, posts.into_iter().chain(parked).collect());
         world.tiles.insert((tile.tx, tile.tz), solids);
     }
@@ -424,13 +488,9 @@ mod tests {
     fn a_tile_worked_out_on_its_loader_thread_is_the_ground_it_was() {
         use pitstop_map::{
             ground::TilePlanner,
-            tile::{Building, BuildingKind, LightPole, Tree, TreeKind},
+            tile::{Tree, TreeKind},
         };
         let graph = bridged().0;
-        let square = |x: f64, z: f64| {
-            [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]
-                .map(|(a, b)| DVec2::new(x + a, z + b))
-        };
         let tile = Tile {
             tx: -1,
             tz: -1,
@@ -439,13 +499,7 @@ mod tests {
                 cell: 512.0,
                 heights: vec![0.0; 4],
             },
-            buildings: vec![Building {
-                footprint: square(-160.0, -160.0).to_vec(),
-                base_y: 0.0,
-                height: 12.0,
-                kind: BuildingKind::default(),
-                name: None,
-            }],
+            buildings: vec![block(-160.0, -160.0, 20.0, 12.0)],
             trees: (0..6)
                 .map(|k| Tree {
                     pos: DVec3::new(-200.0 + 9.0 * f64::from(k), 0.0, -170.0),
@@ -463,10 +517,7 @@ mod tests {
             areas: Vec::new(),
             rails: Vec::new(),
         };
-        let parked = [
-            (DVec2::new(-120.0, -186.0), 0.9),
-            (DVec2::new(-110.0, -186.0), 0.9),
-        ];
+        let parked = [-120.0, -110.0].map(|x| Post::standing(DVec3::new(x, 0.0, -186.0), 0.9, 1.6));
         let (mut old, mut new) = (
             WorldGround::new(graph.clone()),
             WorldGround::new(graph.clone()),
@@ -496,6 +547,13 @@ mod tests {
         }
     }
 
+    /// Where a car driven south at 10 m/s from 15 m north of the bridge ends,
+    /// having crossed under it at `x` unless something held it.
+    fn under(city: &City, x: f64) -> DVec3 {
+        let from = DVec3::new(x, 0.0, -195.0);
+        drive(city, from, DVec3::Z, 10.0, 3.0).now.pos
+    }
+
     #[test]
     fn a_deck_has_a_barrier_on_its_open_edges() {
         let city = bridged();
@@ -520,14 +578,50 @@ mod tests {
         let on = drive(&city, DVec3::new(-120.0, 7.0, -180.0), DVec3::Z, 8.0, 2.0);
         let t = on.now;
         assert!(t.pos.y > 6.5 && t.pos.z < -180.0 + half, "at {}", t.pos);
-        // Below, north across the bridge's line at 10 m/s: out the far side.
-        let under = drive(
-            &city,
-            DVec3::new(-120.0, 0.0, -195.0),
-            DVec3::NEG_Z,
-            10.0,
-            3.0,
+        // Below, south across the bridge's line at 10 m/s: out the far side.
+        let end = under(&city, -120.0);
+        assert!(end.z > -172.0, "held at {end}");
+    }
+
+    #[test]
+    fn what_stands_on_one_level_does_not_stop_a_car_on_another() {
+        // Along the bridge and under it stand, on the deck, a light pole and
+        // a parked car, and on the ground, the same and a low building.
+        let light = |x: f64, y: f64| LightPole {
+            pos: DVec3::new(x, y, -180.0),
+            height: 5.0,
+        };
+        let car = |x: f64, y: f64| Post::standing(DVec3::new(x, y, -180.0), 0.9, 1.6);
+        let along = |city: &City| {
+            let from = DVec3::new(-168.0, 7.0, -180.0);
+            drive(city, from, DVec3::X, 20.0, 4.0).now.pos
+        };
+        let deck = 7.0 + LIFT;
+        let city = bridged_over(
+            vec![block(-120.0, -184.0, 8.0, 5.0)],
+            vec![light(-140.0, 0.0)],
+            vec![car(-130.0, 0.0)],
         );
-        assert!(under.now.pos.z < -172.0, "held at {}", under.now.pos);
+        let end = along(&city);
+        assert!(end.x > -110.0 && end.y > 6.5, "held on the deck at {end}");
+        for x in [-140.0, -130.0, -116.0] {
+            let end = under(&city, x);
+            assert!(end.z < -180.0, "not held under it, at {end}");
+        }
+        // One taller than the deck stands in the way on it too.
+        let tall = block(-120.0, -184.0, 8.0, 15.0);
+        let end = along(&bridged_over(vec![tall], Vec::new(), Vec::new()));
+        assert!(end.x < -120.0 && end.y > 6.5, "through the wall to {end}");
+        // On the deck: held there, passed under.
+        for (lights, posts) in [
+            (vec![light(-140.0, deck)], Vec::new()),
+            (Vec::new(), vec![car(-140.0, deck)]),
+        ] {
+            let city = bridged_over(Vec::new(), lights, posts);
+            let end = along(&city);
+            assert!(end.x < -140.0 && end.y > 6.5, "not held on it, at {end}");
+            let end = under(&city, -140.0);
+            assert!(end.z > -172.0, "held under it at {end}");
+        }
     }
 }
