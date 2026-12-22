@@ -62,21 +62,11 @@ pub fn tops(graph: &RoadGraph, plan: &Plan) -> Vec<(usize, f64)> {
     found
 }
 
-/// Where each bridge crosses roads at lower levels. At a joint a road goes on
-/// to the node, as the pavement there is part of it.
+/// Where each bridge crosses roads at lower levels, and the pavement of the
+/// junctions they lead into.
 pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
-    let trim = |s: usize, to: usize| {
-        let segment = &graph.segments[s];
-        let n = [segment.from, segment.to][to] as usize;
-        if plan.through[n].is_some() {
-            0.0
-        } else {
-            plan.trims[s][to]
-        }
-    };
-    let lines: Vec<Vec<DVec2>> = (plan.lines.iter().enumerate())
-        .map(|(s, line)| geom::cut(line, trim(s, 0), geom::length(line) - trim(s, 1)))
-        .collect();
+    let lines = plan.lines;
+
     let boxes: Vec<_> = lines.iter().map(|l| bounds(l)).collect();
 
     let mut found = Vec::new();
@@ -85,9 +75,9 @@ pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
             if plan.levels[under] >= plan.levels[over] || !overlap(boxes[over], boxes[under]) {
                 continue;
             }
-            let mut u = trim(over, 0);
+            let mut u = 0.0;
             for p in lines[over].windows(2) {
-                let mut v = trim(under, 0);
+                let mut v = 0.0;
                 for q in lines[under].windows(2) {
                     let crossed = intersect(p[0], p[1], q[0], q[1])
                         .filter(|&(s, _)| !beside_joint(graph, over, under, p[0].lerp(p[1], s)));
@@ -120,7 +110,7 @@ pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
 }
 
 /// Whether two roads meet close to point `p`, and so do not cross there.
-fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
+pub fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
     let ends = |s: usize| [graph.segments[s].from, graph.segments[s].to];
     ends(a).iter().filter(|n| ends(b).contains(n)).any(|&n| {
         let at = graph.nodes[n as usize].pos;
@@ -129,19 +119,19 @@ fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
 }
 
 /// The corners of the box around a line.
-fn bounds(line: &[DVec2]) -> [DVec2; 2] {
+pub fn bounds(line: &[DVec2]) -> [DVec2; 2] {
     let start = [DVec2::INFINITY, DVec2::NEG_INFINITY];
     line.iter()
         .fold(start, |[lo, hi], &p| [lo.min(p), hi.max(p)])
 }
 
-fn overlap(a: [DVec2; 2], b: [DVec2; 2]) -> bool {
+pub fn overlap(a: [DVec2; 2], b: [DVec2; 2]) -> bool {
     (a[0].cmple(b[1]) & b[0].cmple(a[1])).all()
 }
 
 /// Where segments `a`–`b` and `c`–`d` cross: the fraction along each. Each
 /// range leaves out its far end, so a crossing at a shared point counts once.
-fn intersect(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<(f64, f64)> {
+pub fn intersect(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<(f64, f64)> {
     let (r, s) = (b - a, d - c);
     let denom = r.perp_dot(s);
     if denom.abs() < 1e-12 {

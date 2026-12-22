@@ -161,6 +161,10 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
     let (graph, bridges) = roads::build(raw);
+    let breaches = roads::breaches(&graph);
+    if !breaches.is_empty() {
+        return Err(format!("road heights: {}", breaches.join("; ")));
+    }
     let roads = pitstop_map::ground::MapGround::new(std::sync::Arc::new(graph.clone()));
     // Survey points the lanes could not fit around move behind the curb.
     let roadway = roads::Roadway::new(&graph);

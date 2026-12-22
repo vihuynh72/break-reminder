@@ -239,11 +239,12 @@ fn find(edges: &[Edge], ways: &[Way], road: &Road) -> BTreeMap<i64, Arms> {
 
 /// Lays the freeways and ramps among `edges` so they line up at their
 /// joints, splitting some where lanes a ramp adds begin or end. `placed`
-/// grows with `edges`.
+/// grows with `edges`; `moved` is how far right of its line each one lies.
 pub fn lay(
     edges: &mut Vec<Edge>,
     layouts: &mut Vec<Layout>,
     placed: &mut Vec<Option<f64>>,
+    moved: &[f64],
     ways: &[Way],
 ) -> Joints {
     let mut road = Road {
@@ -253,7 +254,7 @@ pub fn lay(
     };
     // OpenStreetMap draws a road down the middle of its lanes.
     road.left = (0..road.layouts.len())
-        .map(|e| -road.width(e).0 / 2.0)
+        .map(|e| moved[e] - road.width(e).0 / 2.0)
         .collect();
     let mut at = find(road.edges, ways, &road);
     let mut added: BTreeMap<i64, bool> = BTreeMap::new();
