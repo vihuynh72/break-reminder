@@ -459,14 +459,18 @@ pub fn apply(player: &mut Player, s: &GameSettings) {
     }
 }
 
-/// Where a car without a save starts: the start of the lane nearest the origin.
+/// Where a car without a save starts, and its yaw: on East Santa Clara Street
+/// among the shops, facing downtown's towers.
+const START: (DVec3, f64) = (DVec3::new(170.3, 25.2, -270.8), 2.093);
+
+/// The place in a lane nearest `START`.
 fn start(graph: &RoadGraph, lanes: &LaneIndex) -> (DVec3, f64) {
-    lanes
-        .nearest(DVec3::ZERO, 0.0)
-        .map_or((DVec3::ZERO, 0.0), |(lane, _)| {
-            let (p, dir) = route::at(&graph.lanes[lane as usize].path, 0.0);
-            (p, route::yaw_of(dir))
-        })
+    let (at, yaw) = START;
+    lanes.nearest(at, yaw).map_or(START, |(lane, along)| {
+        let path = &graph.lanes[lane as usize].path;
+        let (p, dir) = route::at(path, f64::from(along));
+        (p, route::yaw_of(dir))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
