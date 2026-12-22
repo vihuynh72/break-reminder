@@ -1,20 +1,20 @@
 //! A reason to drive. As each drive starts, a card across the top offers
 //! one place a few minutes away, a landmark if one is, chosen afresh each
-//! time: Return sets out for it, and driving on lets it go. Arriving
-//! anywhere is met with a card of its own and a chime.
+//! time: Return sets out for it, and driving on lets it go. On a first
+//! drive it waits until the car can be driven, and then is where the route
+//! goes. Arriving anywhere is met with a card of its own and a chime.
 
 use super::guide::minutes;
 use super::places::Kind;
 use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
-use crate::coach::{Floor, Voice};
+use crate::coach::{Coach, Floor, Voice};
 use crate::session::{Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
-use crate::{ipc, Args};
+use crate::Args;
 use bevy::{math::DVec2, prelude::*};
-use std::sync::atomic::Ordering::Relaxed;
 
 /// Offered places take this long to drive to, s, and lie at least this
 /// far off, m, however long the way round.
@@ -30,13 +30,22 @@ const ARRIVED: &str = "YOU'VE ARRIVED";
 const CHIME: f32 = 0.8;
 
 #[derive(Resource, Default)]
-pub(super) struct Offer {
+pub struct Offer {
     /// The place offered and how many seconds away it is.
     place: Option<(usize, f64)>,
     made: bool,
     /// Whether the card is up, and how long it has been, s.
     up: bool,
     shown: f64,
+    /// Taken without being asked.
+    accepted: bool,
+}
+
+impl Offer {
+    /// Sets out for the place offered, now or once there is one.
+    pub fn accept(&mut self) {
+        self.accepted = true;
+    }
 }
 
 #[derive(Component)]
@@ -133,17 +142,16 @@ pub(super) fn spawn(mut commands: Commands) {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn make(
     args: Res<Args>,
-    windows: Query<&Window>,
+    coach: Res<Coach>,
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     nav: Res<Nav>,
     mut offer: ResMut<Offer>,
 ) {
-    let seen = args.offscreen() || windows.iter().any(|w| w.visible);
     let Some(places) = &nav.places else {
         return;
     };
-    if offer.made || !seen || !ipc::READY.load(Relaxed) {
+    if offer.made || !coach.under_way() {
         return;
     }
     offer.made = true;
@@ -210,6 +218,7 @@ pub(super) fn take(
     mut nav: ResMut<Nav>,
     mut offer: ResMut<Offer>,
     session: Res<Session>,
+    coach: Res<Coach>,
     mut floor: ResMut<Floor>,
 ) {
     let down = keys.pressed(KeyCode::Enter);
@@ -218,14 +227,15 @@ pub(super) fn take(
     if nav.trip.is_some() || offer.shown > OFFER_FOR || !driving(session.phase) {
         offer.place = None;
     }
-    offer.up = floor.ask(Voice::Offer, offer.place.is_some());
+    let wants = offer.place.is_some() && !coach.leads();
+    offer.up = floor.ask(Voice::Offer, wants);
     let Some((k, _)) = offer.place else {
         return;
     };
     if offer.up {
         offer.shown += time.delta_secs_f64();
     }
-    if tapped && offer.up {
+    if tapped && offer.up || offer.accepted {
         let now = time.elapsed_secs_f64();
         keys.reset(KeyCode::Enter);
         choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
