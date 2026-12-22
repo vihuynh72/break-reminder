@@ -188,6 +188,9 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
     let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads, trees, poles);
+    if let Some((at, by)) = terrain::over_pavement(&graph, &roads, &tiles).first() {
+        return Err(format!("the land lies {by:.2} m over a road at {at:.0}"));
+    }
     let mut ground = MapGround::paved(shared);
     tiles.iter().for_each(|tile| ground.add_tile(tile));
     let steps = faults(&graph, &ground);

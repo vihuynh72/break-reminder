@@ -1,6 +1,7 @@
 //! The road rules on a hand-made town, and a run on the real cache.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
@@ -9,10 +10,12 @@ use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{
     ground::{inside, MapGround},
     pack::Pack,
+    tile::Tile,
 };
 
 use super::{build_graph, check, lanes, ways};
 use crate::sources::{Dem, Member, Osm, OsmNode, OsmRelation, OsmWay, Street};
+use crate::terrain::over_pavement;
 use crate::Raw;
 
 /// Lanes the city's widths give, against the `lanes` tag, on each edge of a
@@ -426,6 +429,39 @@ fn a_road_over_a_tunnel_is_a_bridge() {
     let free = height(true) - height(false);
     assert!((5.0..8.0).contains(&free), "{free:.2} m");
     assert_eq!(super::breaches(&graph), Vec::<String>::new());
+}
+
+#[test]
+fn no_land_lies_over_pavement() {
+    // A freeway climbs a bank to a bridge over a street, and its exit falls
+    // beside the bank to that street.
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let bridge = [&freeway[..], &[("bridge", "yes"), ("layer", "1")]].concat();
+    let exit = [("highway", "motorway_link"), ("oneway", "yes")];
+    let street = [("highway", "residential")];
+    let raw = map(
+        &[
+            (&freeway, &[(1, 0.0, -240.0), (2, 0.0, -200.0)]),
+            (&freeway, &[(2, 0.0, -200.0), (3, 0.0, -20.0)]),
+            (&bridge, &[(3, 0.0, -20.0), (4, 0.0, 20.0)]),
+            (&freeway, &[(4, 0.0, 20.0), (5, 0.0, 240.0)]),
+            (&exit, &[(2, 0.0, -200.0), (6, 40.0, -60.0), (7, 60.0, 0.0)]),
+            (
+                &street,
+                &[(8, -240.0, 0.0), (7, 60.0, 0.0), (9, 240.0, 0.0)],
+            ),
+        ],
+        &[],
+    );
+    let (_, mut baked) = bake(&raw, "over");
+    let roads = MapGround::for_land(Arc::new(baked.graph.clone()));
+    let over = |tiles: &[Tile]| over_pavement(&baked.graph, &roads, tiles);
+    assert_eq!(over(&baked.tiles), []);
+    // Land 6 cm higher shows on the roads.
+    for tile in &mut baked.tiles {
+        tile.terrain.heights.iter_mut().for_each(|h| *h += 0.06);
+    }
+    assert!(over(&baked.tiles).len() > 1000);
 }
 
 #[test]
