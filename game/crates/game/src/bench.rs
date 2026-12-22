@@ -29,6 +29,7 @@
 
 use crate::{
     autodrive::Autodrive,
+    camera::View,
     car::mirrors::{MirrorSun, MirrorView},
     car::Player,
     ipc,
@@ -775,7 +776,11 @@ fn summary(args: &Args, scale: f32, world: &World, frames: &mut [f64], span: f64
         drawn.x,
         drawn.y,
         world.resource::<Graphics>().0,
-        if args.chase { "chase" } else { "seat" },
+        if world.resource::<View>().chase {
+            "chase"
+        } else {
+            "seat"
+        },
         n as f64 / span,
         arrivals.len(),
         crate::startup::LATE_PIPELINES.load(Relaxed),

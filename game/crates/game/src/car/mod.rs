@@ -67,6 +67,7 @@ impl Plugin for CarPlugin {
         }
         if let Some(saved) = saved {
             (player.odometer, player.app_car) = (saved.odometer_m, saved.app_car);
+            player.cockpit = saved.cockpit;
         }
         let auto = args.autodrive;
         app.insert_resource(player)
@@ -124,6 +125,8 @@ pub struct Player {
     pub odometer: f64,
     /// The car the app last asked for and got (see the save).
     pub app_car: Option<String>,
+    /// Whether the player last chose the driver's seat over the chase view.
+    pub cockpit: bool,
     /// Seconds since a wheel last touched the ground.
     lost: f64,
     /// Whether the car has been set on the loaded ground.
@@ -149,6 +152,7 @@ impl Player {
             assists: Assists::default(),
             odometer: 0.0,
             app_car: None,
+            cockpit: false,
             lost: 0.0,
             arrived: false,
         }
@@ -730,11 +734,7 @@ mod tests {
             version: 1,
             car: car.into(),
             paint: 1,
-            app_car: None,
-            pos: [0.0; 3],
-            yaw: 0.0,
-            gear: 0,
-            odometer_m: 0.0,
+            ..default()
         };
         let car = |p: &Player| (p.entry.id.clone(), p.paint);
         // A save naming the test car starts in the first car, in its first paint.
@@ -929,12 +929,9 @@ mod tests {
             let file = SaveFile {
                 version: 1,
                 car: "coupe90".into(),
-                paint: 0,
-                app_car: None,
                 pos: end.pos.to_array(),
                 yaw: end.yaw,
-                gear: 0,
-                odometer_m: 0.0,
+                ..default()
             };
             save::store(&out.join(format!("{name}.json")), &file).unwrap();
             let rise = run.iter().map(|s| s.height).fold(0.0, f64::max) - run[0].height;
