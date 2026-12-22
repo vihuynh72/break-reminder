@@ -26,47 +26,47 @@ pub const CORNER: Landmark = Landmark {
 /// A front and the way it faces: `u` runs to the right as seen from in
 /// front of it, `v` out from the landmark's point toward the street.
 #[derive(Clone, Copy)]
-struct Front(f64);
+pub(super) struct Front(pub(super) f64);
 
 impl Front {
-    fn right(self) -> f64 {
+    pub(super) fn right(self) -> f64 {
         self.0 - 90.0
     }
 
-    fn at(self, u: f64, v: f64) -> [f64; 2] {
+    pub(super) fn at(self, u: f64, v: f64) -> [f64; 2] {
         let p = dir(self.right()) * u + dir(self.0) * v;
         [p.x, p.y]
     }
 
     /// The same, `h` m up.
-    fn up(self, u: f64, v: f64, h: f64) -> [f64; 3] {
+    pub(super) fn up(self, u: f64, v: f64, h: f64) -> [f64; 3] {
         let [x, z] = self.at(u, v);
         [x, h, z]
     }
 
-    fn block(self, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
+    pub(super) fn block(self, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> Vec<[f64; 2]> {
         let middle = self.at((u0 + u1) / 2.0, (v0 + v1) / 2.0);
         rect(middle, [u1 - u0, v1 - v0], self.right())
     }
 
-    fn plan(self, corners: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    pub(super) fn plan(self, corners: &[[f64; 2]]) -> Vec<[f64; 2]> {
         corners.iter().map(|&[u, v]| self.at(u, v)).collect()
     }
 }
 
 const JACKSON: Front = Front(329.4);
 
-const DECK: Finish = Finish::Deck(3);
-const WHITE: Finish = Finish::Stucco(0xEDEAE2);
+pub(super) const DECK: Finish = Finish::Deck(3);
+pub(super) const WHITE: Finish = Finish::Stucco(0xEDEAE2);
 const GRANITE: Finish = Finish::Paint(0x5B5E60, 0.7, 0.0);
-const CONCRETE: Finish = Finish::Paint(0xB4B1A9, 0.9, 0.0);
+pub(super) const CONCRETE: Finish = Finish::Paint(0xB4B1A9, 0.9, 0.0);
 const SHOP: Finish = Finish::Glass {
     room: Room::Shop,
     tint: 0x39444A,
     floor: 3.6,
     ground: 4.2,
 };
-const ROOMS: Finish = Finish::Glass {
+pub(super) const ROOMS: Finish = Finish::Glass {
     room: Room::Office,
     tint: 0x3A3E42,
     floor: 3.8,
@@ -75,7 +75,7 @@ const ROOMS: Finish = Finish::Glass {
 
 /// Glass lying on a wall in a painted frame, `at` its foot's middle, cut
 /// into `cuts` = [across, up] panes.
-fn window(
+pub(super) fn window(
     s: &mut Shapes,
     at: [f64; 3],
     facing: f64,

@@ -128,6 +128,7 @@ mod hammer_theatre;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_corner;
+mod japantown_museum;
 mod japantown_temple;
 mod japantown_temple_halls;
 mod joe_west_hall;
@@ -290,6 +291,7 @@ const LANDMARKS: &[Landmark] = &[
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
     japantown_corner::CORNER,
+    japantown_museum::MUSEUM,
     japantown_temple::BETSUIN,
     japantown_temple_halls::HALLS,
 ];
