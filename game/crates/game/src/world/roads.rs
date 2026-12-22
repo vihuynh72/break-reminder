@@ -26,7 +26,7 @@ const FOOTING: f64 = 1.0;
 /// The distance to a lane's middle that stands for no lane at all.
 const NO_LANE: f32 = 99.0;
 /// How deep a bridge's deck reaches below its road.
-const DECK: f64 = 1.2;
+pub(super) const DECK: f64 = 1.2;
 /// How thick a bridge parapet is, m.
 const PARAPET: f64 = 0.3;
 /// Meters between a bridge's piers at most, and a pier's side.

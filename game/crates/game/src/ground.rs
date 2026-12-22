@@ -26,8 +26,8 @@ use std::sync::Arc;
 const CELL: f64 = 8.0;
 /// Radius and height of a signal pole and of a street sign's post, as
 /// drawn, m.
-const SIGNAL_POLE: (f64, f64) = (0.125, 6.5);
-const SIGN_POST: (f64, f64) = (0.05, 3.3);
+pub const SIGNAL_POLE: (f64, f64) = (0.125, 6.5);
+pub const SIGN_POST: (f64, f64) = (0.05, 3.3);
 /// A building's walls are met this far below the ground at its foot, and
 /// what has no roof, as a garden wall or a porch's column, is taken to be
 /// this tall, m: less than any deck stands over the ground.

@@ -3,6 +3,7 @@
 
 mod buildings;
 pub mod campus;
+pub(crate) mod decks;
 pub mod demo;
 mod facade;
 mod foliage;

@@ -90,6 +90,7 @@ mod steps;
 pub use fences::chain_link;
 pub use objects::{lots, placed, sample as sample_object, spawn, Placed};
 
+use super::decks::Decks;
 use super::ground::Paving;
 use super::landmarks::kit::Kit;
 use super::shape::triangulate;
@@ -184,7 +185,8 @@ const PRECINCTS: &[Precinct] = &[
 ];
 
 /// A map with the campus on it: its tiles with the campus's trees and
-/// lamps, and its streets with the campus's driveways, so their walks
+/// lamps, and without the trees and poles that would reach up through a
+/// bridge, and its streets with the campus's driveways, so their walks
 /// leave gaps where the malls and drives meet them.
 pub struct Grounds<S> {
     map: S,
@@ -225,6 +227,10 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
             tile.trees.extend(trees);
             tile.lights.extend(lights);
         }
+        let graph = self.graph();
+        let decks = Decks::over(&graph, (tx, tz));
+        (tile.trees).retain(|t| !decks.pierced(t.pos, f64::from(t.height)));
+        (tile.lights).retain(|l| !decks.pierced(l.pos, f64::from(l.height)));
         Some(tile)
     }
 
