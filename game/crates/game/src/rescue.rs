@@ -4,6 +4,7 @@
 //! where nothing is in its way, and the picture comes back. When no place
 //! will do, it goes back to where it last drove well.
 
+mod prompt;
 pub mod spot;
 
 use crate::car::{Lanes, Player, PlayerState};
@@ -134,7 +135,6 @@ impl Rescue {
         }
     }
 
-    #[allow(dead_code)]
     /// Puts the car back on the road near where it is.
     pub fn back_on_road(&mut self) {
         self.ask(Ask::Road);
@@ -333,7 +333,10 @@ pub struct RescuePlugin;
 impl Plugin for RescuePlugin {
     fn build(&self, app: &mut App) {
         let rescue = Rescue::new(&app.world().resource::<Roads>().0);
-        app.insert_resource(rescue).add_systems(Update, carry);
+        app.insert_resource(rescue)
+            .init_resource::<prompt::Hold>()
+            .add_systems(Startup, prompt::spawn)
+            .add_systems(Update, (prompt::press, carry).chain());
     }
 }
 
