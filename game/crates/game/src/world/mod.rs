@@ -363,7 +363,13 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     let middle = corner + MIDDLE;
     for (part, step) in [(Part::Terrain, 1), (Part::FarTerrain, terrain::FAR_STEP)] {
         let mut ground = Geometry::new(middle);
-        terrain::build(&mut ground, tile, corner, step);
+        // A joint may reach over from a tile beside this one. The far ground
+        // lies low enough without.
+        let around = (-1..=1).flat_map(|x| (-1..=1).map(move |z| (id.0 + x, id.1 + z)));
+        let around = around.filter(|_| part == Part::Terrain);
+        let joints = around.filter_map(|id| index.0.get(&id)).flat_map(|t| &t.1);
+        let outlines = joints.map(|&n| &graph.nodes[n as usize].outline);
+        terrain::build(&mut ground, tile, corner, step, outlines);
         add(part, ground);
     }
     let (mut road, mut decks) = (Geometry::new(middle), Geometry::new(middle));

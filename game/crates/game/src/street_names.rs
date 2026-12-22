@@ -687,12 +687,14 @@ pub(crate) mod signs {
             .find(|w| middle(w).dot(middle(&first)) < -0.5)
             .copied();
         let step = BLADE_CAP * (FACE + 2.0 * BORDER) + 0.04;
+        let patch = pitstop_map::ground::Patch::new(graph, id);
         [Some(first), across]
             .into_iter()
             .flatten()
             .map(|(sin, i, j)| {
                 let ((a, da, ha), (b, db, hb)) = (&arms[i], &arms[j]);
                 let at = node.pos + *da * ((hb + SIDEWALK) / sin) + *db * ((ha + SIDEWALK) / sin);
+                let at = at.with_y(patch.height(DVec2::new(at.x, at.z)));
                 let foot = (at - corner).as_vec3();
                 let blade = |name: &str, along: DVec3, y: f32| Sign {
                     center: foot + Vec3::Y * y,

@@ -7,7 +7,7 @@
 //! the shader draws the wear on them.
 
 use super::ground::{self, Surface};
-use super::shape::{hull, length, polygon, right_of};
+use super::shape::{hull, length, polygon, right_of, triangulate};
 use super::Geometry;
 use crate::ground::{DeckEdge, BARRIER};
 use bevy::{
@@ -15,6 +15,7 @@ use bevy::{
     prelude::*,
 };
 use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
+use pitstop_map::ground::Patch;
 pub use pitstop_map::street::LIFT;
 use pitstop_map::street::{self, stations, Walks, WALK};
 
@@ -45,28 +46,93 @@ pub fn build(
     for &id in segments {
         road(geometry, graph, id, &rule);
         let segment = &graph.segments[id as usize];
-        if let (true, Some(stations)) = (segment.bridge, stations(&segment.centerline)) {
+        if let (true, Some(stations)) = (
+            segment.bridge || freeway(segment.class),
+            stations(&segment.centerline),
+        ) {
             deck(
                 decks,
                 &stations,
                 f64::from(segment.width) / 2.0,
+                segment.bridge,
                 age(u64::from(id)),
             );
         }
     }
     for &id in nodes {
-        let node = &graph.nodes[id as usize];
-        let outline = outline(graph, id);
-        let color = ground::road(Surface::Asphalt, 0, age(u64::from(id) ^ 0x5eed), 0.0, 0.0);
-        polygon(
-            geometry,
-            &outline,
-            node.pos.y + LIFT,
-            Vec2::new(NO_LANE, 0.0),
-            color,
-        );
+        patch(geometry, decks, graph, id);
     }
     walks(geometry, graph, segments, nodes);
+}
+
+fn freeway(class: RoadClass) -> bool {
+    matches!(class, RoadClass::Motorway | RoadClass::Ramp)
+}
+
+fn asphalt(freeway: bool) -> Surface {
+    if freeway {
+        Surface::Freeway
+    } else {
+        Surface::Asphalt
+    }
+}
+
+/// The pavement of an intersection or joint, at the height a car drives on,
+/// and the slab below it where it is part of a bridge or freeway, as [`deck`]
+/// has it.
+fn patch(geometry: &mut Geometry, decks: &mut Geometry, graph: &RoadGraph, id: NodeId) {
+    let patch = Patch::new(graph, id);
+    let outline = outline(graph, id);
+    let arms = &graph.nodes[id as usize].segments;
+    let joint = arms
+        .iter()
+        .all(|&s| freeway(graph.segments[s as usize].class));
+    // A joint is as worn as a road that runs on through it.
+    let age = age(match arms.first() {
+        Some(&s) if joint => u64::from(s),
+        _ => u64::from(id) ^ 0x5eed,
+    });
+    polygon(
+        geometry,
+        &outline,
+        |p| patch.height(p) + LIFT,
+        Vec2::new(NO_LANE, 0.0),
+        ground::road(asphalt(joint), 0, age, 0.0, 0.0),
+    );
+    if !patch.elevated && !joint {
+        return;
+    }
+    let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
+    let at = |p: DVec2, up: f64| DVec3::new(p.x, patch.height(p) + up, p.y);
+    if patch.elevated {
+        let first = decks.vertex_count();
+        for &p in &outline {
+            decks.vertex(at(p, -DECK), Vec3::NEG_Y, Vec2::ZERO, color);
+        }
+        for t in triangulate(&outline) {
+            let [a, b, c] = t.map(|k| first + k as u32);
+            decks.triangle(a, c, b);
+        }
+    }
+    let next = |k: usize| outline[(k + 1) % outline.len()];
+    let area: f64 = (0..outline.len())
+        .map(|k| outline[k].perp_dot(next(k)))
+        .sum();
+    for (k, &a) in outline.iter().enumerate() {
+        let b = next(k);
+        let out = (b - a).perp() * -area.signum();
+        // In four pieces, to keep to the pavement's edge where it curves.
+        for q in 0..4 {
+            let [a, b] = [q, q + 1].map(|q| a.lerp(b, f64::from(q) / 4.0));
+            let corners = [at(a, LIFT), at(b, LIFT), at(b, -DECK), at(a, -DECK)];
+            let along = [0.0, a.distance(b) as f32, a.distance(b) as f32, 0.0];
+            face(
+                decks,
+                [0, 1, 2, 3].map(|i| (corners[i], Vec2::new(0.0, along[i]), color)),
+                DVec3::new(out.x, 0.0, out.y),
+            );
+        }
+    }
 }
 
 /// How worn a surface is, from 0 for new to 1, fixed for `seed`.
@@ -114,10 +180,7 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
     let controlled = |n: NodeId| graph.nodes[n as usize].control != Control::None;
     let stops = u32::from(controlled(segment.from)) | u32::from(controlled(segment.to)) << 1;
     let (age, len) = (age(u64::from(id)), length(line));
-    let surface = match segment.class {
-        RoadClass::Motorway | RoadClass::Ramp => Surface::Freeway,
-        _ => Surface::Asphalt,
-    };
+    let surface = asphalt(freeway(segment.class));
     strip(geometry, &stations, &across, |x, s| {
         (
             Vec2::new(nearest(x), s as f32),
@@ -144,9 +207,10 @@ fn road(geometry: &mut Geometry, graph: &RoadGraph, id: SegId, walks: &Walks) {
     }
 }
 
-/// A bridge's deck below its road: its two sides and its underside, so the
-/// road over a street is a slab and not a strip seen only from above.
-fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f64) {
+/// The slab below a road: its two sides, which close the step to lower ground
+/// beside a freeway, and for a bridge its underside, so the road over a street
+/// is not a strip seen only from above.
+fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, bridge: bool, age: f64) {
     let color = ground::road(Surface::Deck, 0, age, 0.0, 0.0);
     let mut along = 0.0;
     for w in stations.windows(2) {
@@ -170,7 +234,9 @@ fn deck(geometry: &mut Geometry, stations: &[(DVec3, DVec3)], edge: f64, age: f6
         for side in [-1.0, 1.0] {
             slab(side * edge, LIFT, side * edge, -DECK, r * side);
         }
-        slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
+        if bridge {
+            slab(-edge, -DECK, edge, -DECK, -DVec3::Y);
+        }
         along = next;
     }
 }
@@ -509,7 +575,12 @@ pub fn hash(seed: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pitstop_map::fixtures::shaped_city;
+    use pitstop_core::ground::Ground;
+    use pitstop_map::{
+        fixtures::shaped_city,
+        ground::{inside, MapGround},
+    };
+    use std::collections::HashMap;
 
     /// The test city with outlines shaped as the bake shapes them.
     fn city() -> (RoadGraph, Geometry) {
@@ -605,14 +676,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_car_drives_on_the_walks_as_drawn() {
-        use pitstop_core::ground::Ground;
-        use pitstop_map::{ground::MapGround, tile::Tile};
-        let (graph, g) = city();
-        let mut ground = MapGround::paved(std::sync::Arc::new(graph));
+    /// Adds level land at 0 m to `ground`, all round the test city.
+    fn land(ground: &mut MapGround) {
         for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            ground.add_tile(&Tile {
+            ground.add_tile(&pitstop_map::tile::Tile {
                 tx,
                 tz,
                 terrain: pitstop_map::tile::HeightGrid {
@@ -627,6 +694,101 @@ mod tests {
                 rails: Vec::new(),
             });
         }
+    }
+
+    #[test]
+    fn the_car_drives_on_sloped_intersections_as_drawn() {
+        let mut graph = shaped_city(2);
+        let climb = |p: &mut DVec3| p.y = 20.0 + 0.08 * p.x - 0.05 * p.z;
+        for segment in &mut graph.segments {
+            segment.centerline.iter_mut().for_each(climb);
+        }
+        graph.nodes.iter_mut().for_each(|n| climb(&mut n.pos));
+        let mut ground = MapGround::new(std::sync::Arc::new(graph.clone()));
+        land(&mut ground);
+        for id in 0..graph.nodes.len() as NodeId {
+            let mut g = Geometry::new(DVec3::ZERO);
+            patch(&mut g, &mut Geometry::new(DVec3::ZERO), &graph, id);
+            let middle = graph.nodes[id as usize].pos;
+            // Each side of a triangle, how many share it and its length.
+            let mut sides = HashMap::new();
+            for t in g.indices.chunks(3) {
+                let corners =
+                    [0, 1, 2].map(|k| (t[k], DVec3::from(Vec3::from(g.positions[t[k] as usize]))));
+                let [a, b, c] = corners.map(|(_, p)| p);
+                for (u, v) in [
+                    (0.5, 0.0),
+                    (0.5, 0.5),
+                    (0.0, 0.5),
+                    (0.3, 0.3),
+                    (0.2, 0.6),
+                    (0.6, 0.2),
+                ] {
+                    let p = a + (b - a) * u + (c - a) * v;
+                    // A hair inside, as past the outline there is no pavement.
+                    let q = p.lerp(middle, 1e-4);
+                    let felt = ground.contact(q.x, q.z, p.y).unwrap().height + LIFT;
+                    assert!((felt - p.y).abs() < 0.02, "drawn at {p}, felt at {felt}");
+                }
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let ((m, p), (n, q)) = (corners[i], corners[j]);
+                    let side = sides.entry((m.min(n), m.max(n))).or_insert((0, 0.0));
+                    *side = (side.0 + 1, (q - p).with_y(0.0).length());
+                }
+            }
+            assert!(
+                g.indices.len() / 3 > 10,
+                "a slope in {} triangles",
+                g.indices.len() / 3
+            );
+            // No gap between them: only sides on the outline are not shared.
+            let open: f64 = sides.values().filter(|s| s.0 == 1).map(|s| s.1).sum();
+            let edge = outline(&graph, id);
+            let round: f64 = (0..edge.len())
+                .map(|k| edge[k].distance(edge[(k + 1) % edge.len()]))
+                .sum();
+            assert!(
+                (open - round).abs() < 1e-2,
+                "{open} m of open sides, {round} m around"
+            );
+        }
+    }
+
+    #[test]
+    fn sides_of_a_joint_face_away_from_its_pavement() {
+        let mut graph = shaped_city(2);
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Ramp;
+        }
+        // Bent so far that its middle lies beside it.
+        let bent = [(0, 0), (40, 0), (40, 4), (4, 4), (4, 40), (0, 40)];
+        let bent = bent.map(|(x, z)| DVec2::new(x.into(), z.into()));
+        let turned = bent.iter().rev().copied().collect();
+        for outline in [bent.to_vec(), turned] {
+            graph.nodes[0].outline = outline.clone();
+            let mut decks = Geometry::new(DVec3::ZERO);
+            patch(&mut Geometry::new(DVec3::ZERO), &mut decks, &graph, 0);
+            assert_eq!(decks.indices.len() / 3, 6 * 4 * 2);
+            for t in decks.indices.chunks(3) {
+                let middle = t
+                    .iter()
+                    .map(|&k| Vec3::from(decks.positions[k as usize]))
+                    .sum::<Vec3>()
+                    / 3.0;
+                let past = middle + Vec3::from(decks.normals[t[0] as usize]) * 0.01;
+                assert!(
+                    !inside(&outline, DVec2::new(past.x.into(), past.z.into())),
+                    "a side faces in at {past}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_car_drives_on_the_walks_as_drawn() {
+        let (graph, g) = city();
+        let mut ground = MapGround::paved(std::sync::Arc::new(graph));
+        land(&mut ground);
         let (mut walk, mut road) = (0, 0);
         for t in g.indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|k| DVec3::from(Vec3::from(g.positions[t[k] as usize])));

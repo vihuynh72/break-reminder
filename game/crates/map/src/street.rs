@@ -6,7 +6,7 @@
 //! entering it, kept off other roads and out of the way of turning cars.
 
 use crate::graph::{Control, NodeId, RoadClass, RoadGraph, SegId, Segment};
-use crate::ground::inside;
+use crate::ground::{inside, Patch};
 use crate::index::{flat, Grid};
 use crate::tile::tile_of;
 use glam::{DVec2, DVec3};
@@ -128,8 +128,8 @@ pub fn stations(line: &[DVec3]) -> Option<Vec<(DVec3, DVec3)>> {
 }
 
 /// The curbs round the corners of intersection `id`: each run of its
-/// outline between two roads entering it, as a line at the intersection's
-/// height with the walk to its right, and the walk's width, the wider of
+/// outline between two roads entering it, as a line at the height of its
+/// pavement with the walk to its right, and the walk's width, the wider of
 /// those two roads' walks. Runs without a walk are left out.
 pub fn corners(graph: &RoadGraph, id: NodeId, walks: &Walks) -> Vec<(Vec<DVec3>, f64)> {
     let node = &graph.nodes[id as usize];
@@ -170,6 +170,7 @@ pub fn corners(graph: &RoadGraph, id: NodeId, walks: &Walks) -> Vec<(Vec<DVec3>,
     let area: f64 = (0..n)
         .map(|k| outline[k].perp_dot(outline[(k + 1) % n]))
         .sum();
+    let patch = Patch::new(graph, id);
     let mut runs = Vec::new();
     let mut k = first;
     loop {
@@ -184,7 +185,7 @@ pub fn corners(graph: &RoadGraph, id: NodeId, walks: &Walks) -> Vec<(Vec<DVec3>,
             curb.reverse();
         }
         if width > 0.0 {
-            let line = curb.iter().map(|p| DVec3::new(p.x, node.pos.y, p.y));
+            let line = curb.iter().map(|&p| DVec3::new(p.x, patch.height(p), p.y));
             runs.push((line.collect(), width));
         }
         k = j;
@@ -951,8 +952,8 @@ mod tests {
     #[test]
     fn a_driveway_round_a_corner_is_paved_at_the_road_beside_it() {
         let mut graph = shaped_city(1);
-        // The intersection, and so the walk round its corner, stands 10 cm
-        // above the roads meeting there.
+        // The middle is given 10 cm above the roads that meet there; the
+        // pavement and the walk round its corner lie at the roads' height.
         graph.nodes[0].pos.y = 0.1;
         let (n, out) = (
             graph.nodes[0].pos.with_y(0.0),
@@ -979,13 +980,12 @@ mod tests {
             );
             last = at(d);
         }
-        // Without the drive, the corner's walk stands at the intersection's
-        // height, as before.
+        // Without the drive, the corner's walk stands a curb above the road.
         graph.driveways.clear();
         let plain = paved(graph);
         let p = n + out * 6.8;
         let walk = plain.contact(p.x, p.z, 0.2).unwrap().height;
-        assert!((walk - (0.1 + WALK)).abs() < 1e-5, "{walk}");
+        assert!((walk - WALK).abs() < 1e-5, "{walk}");
     }
 
     #[test]

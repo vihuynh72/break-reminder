@@ -153,7 +153,7 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
     // Where no walk turns that corner, just past the road's edge.
     let across = 2.0 * (node.pos - end).dot(ahead);
     let edge = end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0);
-    let pole = best.map_or(edge, |b| b.1).with_y(node.pos.y);
+    let pole = best.map_or(edge, |b| b.1);
     Some(Mast {
         pole,
         ahead,

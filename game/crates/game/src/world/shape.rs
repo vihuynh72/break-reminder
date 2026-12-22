@@ -7,6 +7,7 @@ use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
 };
+use std::collections::HashMap;
 
 /// Horizontal length of a polyline.
 pub fn length(line: &[DVec3]) -> f64 {
@@ -92,13 +93,57 @@ pub fn band(
     }
 }
 
-/// Adds a flat polygon given as (x, z) points at height `y`, facing up.
-pub fn polygon(geometry: &mut Geometry, outline: &[DVec2], y: f64, uv: Vec2, color: Color) {
-    let first = geometry.vertex_count();
-    for p in outline {
-        geometry.vertex(DVec3::new(p.x, y, p.y), Vec3::Y, uv, color);
+/// How far a polygon's triangles may stray from the surface they lie on, m,
+/// and how often each may be cut in four to come so near.
+const OFF: f64 = 0.01;
+const CUTS: usize = 3;
+
+/// Adds a polygon given as (x, z) points, facing up, laid on the surface that
+/// has height `y` at each point.
+pub fn polygon(
+    geometry: &mut Geometry,
+    outline: &[DVec2],
+    y: impl Fn(DVec2) -> f64,
+    uv: Vec2,
+    color: Color,
+) {
+    let lay = |p: DVec2| DVec3::new(p.x, y(p), p.y);
+    let strays = |on: DVec3| (y(DVec2::new(on.x, on.z)) - on.y).abs() > OFF;
+    let mut points: Vec<DVec3> = outline.iter().map(|&p| lay(p)).collect();
+    let mut triangles = triangulate(outline);
+    for _ in 0..CUTS {
+        let near = triangles.iter().all(|t| {
+            let [a, b, c] = t.map(|i| points[i]);
+            let sides = [(a, b), (b, c), (c, a)];
+            !strays((a + b + c) / 3.0)
+                && !sides
+                    .iter()
+                    .any(|(p, q)| [0.25, 0.5, 0.75].iter().any(|&t| strays(p.lerp(*q, t))))
+        });
+        if near {
+            break;
+        }
+        // All are cut alike, so no gap opens between two of them.
+        let mut middles = HashMap::new();
+        triangles = triangles
+            .iter()
+            .flat_map(|&[a, b, c]| {
+                let [d, e, f] = [(a, b), (b, c), (c, a)].map(|(a, b)| {
+                    *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                        let m = (points[a] + points[b]) / 2.0;
+                        points.push(lay(DVec2::new(m.x, m.z)));
+                        points.len() - 1
+                    })
+                });
+                [[a, d, f], [d, b, e], [f, e, c], [d, e, f]]
+            })
+            .collect();
     }
-    for [a, b, c] in triangulate(outline) {
+    let first = geometry.vertex_count();
+    for p in points {
+        geometry.vertex(p, Vec3::Y, uv, color);
+    }
+    for [a, b, c] in triangles {
         geometry.triangle(first + a as u32, first + b as u32, first + c as u32);
     }
 }

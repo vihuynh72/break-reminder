@@ -14,6 +14,7 @@ use bevy::{
     prelude::*,
 };
 use pitstop_map::graph::{Control, Lane, LaneId, LaneKind, NodeId, RoadGraph, SegId, Segment};
+use pitstop_map::ground::Patch;
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 
 const LIFT: f64 = roads::LIFT + 0.01;
@@ -55,8 +56,8 @@ const YELLOW: Color = Color::srgb(0.9, 0.64, 0.12);
 
 pub fn build(geometry: &mut Geometry, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) {
     for &id in nodes {
-        let y = graph.nodes[id as usize].pos.y;
-        freeway::through(geometry, graph, id, |_| y);
+        let patch = Patch::new(graph, id);
+        freeway::through(geometry, graph, id, |p| patch.height(p));
     }
     for &id in segments {
         let segment = &graph.segments[id as usize];
