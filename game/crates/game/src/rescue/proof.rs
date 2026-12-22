@@ -1,0 +1,311 @@
+//! The whole map at `PITSTOP_PACK`: every place asked for must end with the
+//! car on the road, clear of everything and able to drive on, and so must a
+//! drive begun with a save from there.
+
+use super::*;
+use crate::autodrive::Autodrive;
+use crate::ground::TileGround;
+use crate::world::{landmarks, posts, source, TileIndex};
+use pitstop_map::{
+    graph::{Lane, LaneKind},
+    ground::TilePlanner,
+};
+use pitstop_vehicle::{coupe90, Controls};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+
+const DT: f64 = 1.0 / 60.0;
+/// Places asked for all over the map, and how far a car drives on from each, m.
+const DROPS: usize = 2_000;
+const ON: f64 = 30.0;
+/// The same from the curb where a break begins, which may be near a street's
+/// end, m.
+const CURB_ON: f64 = 10.0;
+/// And with the throttle held for 4 s from a start the game chose, m.
+const FIRST: f64 = 25.0;
+
+struct Map {
+    graph: Arc<RoadGraph>,
+    lanes: LaneIndex,
+    world: WorldGround,
+    dead_ends: Vec<bool>,
+    /// The corners of the mapped area, `(x, z)`.
+    area: (DVec2, DVec2),
+}
+
+/// Calls `work` with 0 to `n` on every core, and gathers what it returns in
+/// order.
+fn each<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
+    let (next, found) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                if let Some(t) = work(i) {
+                    found.lock().unwrap().push((i, t));
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|(i, _)| *i);
+    found.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Every tile with everything solid on it, as the game loads them.
+fn map() -> Map {
+    let pack = std::env::var("PITSTOP_PACK").unwrap();
+    let source = source(Some(pack.as_ref())).unwrap();
+    let graph = source.graph();
+    let index = TileIndex::new(&graph);
+    let planner = TilePlanner::new(graph.clone());
+    let ids: Vec<_> = (-14..14)
+        .flat_map(|x| (-14..14).map(move |z| (x, z)))
+        .collect();
+    let tiles = each(ids.len(), |i| {
+        let (x, z) = ids[i];
+        let tile = source.tile(x, z)?;
+        let posts = posts(&tile, &graph, &index);
+        let part = TileGround::build(planner.part(&tile), &graph, &tile, posts);
+        Some((DVec2::new(f64::from(x), f64::from(z)) * 512.0, part))
+    });
+    let mut world = WorldGround::new(graph.clone());
+    let mut area = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    for (corner, part) in tiles {
+        area = (area.0.min(corner), area.1.max(corner + 512.0));
+        world.file(part);
+    }
+    Map {
+        lanes: LaneIndex::new(&graph),
+        dead_ends: pitstop_traffic::dead_ends(&graph),
+        graph,
+        world,
+        area,
+    }
+}
+
+impl Map {
+    /// Runs the move `ask` of `player` to its end.
+    fn carry(&self, player: &mut Player, ask: impl Fn(&mut Rescue)) -> Rescue {
+        let mut rescue = Rescue {
+            dead_ends: self.dead_ends.clone(),
+            ..default()
+        };
+        ask(&mut rescue);
+        for _ in 0..2_000 {
+            if !rescue.busy() {
+                break;
+            }
+            let mut around = Around {
+                player,
+                world: &self.world,
+                lanes: &self.lanes,
+                graph: &self.graph,
+                cars: &[],
+                loaded: &|_| true,
+            };
+            rescue.tick(DT, &mut around);
+        }
+        rescue
+    }
+
+    /// What is wrong with where the car stands, if anything, looked at
+    /// without the finder's own checks.
+    fn wrong(&self, player: &Player) -> Option<String> {
+        let t = &player.now;
+        let paved = |p: DVec3| {
+            let c = self.world.ground.contact(p.x, p.z, p.y);
+            c.is_some_and(|c| c.surface == Surface::Asphalt)
+        };
+        if (t.rot * DVec3::Y).y < 0.95 {
+            return Some("tipped".into());
+        }
+        if !t.wheels.iter().all(|w| w.contact && w.load > 0.0) {
+            return Some("a wheel in the air".into());
+        }
+        if !t.wheels.iter().all(|w| paved(w.center)) {
+            return Some("a wheel off the road".into());
+        }
+        if t.speed > 0.1 || t.gear != 0 {
+            return Some(format!("rolling at {:.2} m/s in gear {}", t.speed, t.gear));
+        }
+        // Every wall in 5 cm steps, and every post, against the car's outline.
+        let spec = &player.spec;
+        let inside = |p: DVec2, slack: f64| {
+            let q = t.rot.inverse() * DVec3::new(p.x - t.pos.x, 0.0, p.y - t.pos.z);
+            q.x.abs() < spec.half_extents.x + slack
+                && (q.z - spec.box_offset).abs() < spec.half_extents.y + slack
+        };
+        let walls = self.world.walls_near(t.pos.x, t.pos.z, 6.0);
+        let through = walls.iter().filter(|w| w.meets(t.pos.y)).any(|w| {
+            let n = (w.a.distance(w.b) / 0.05).ceil();
+            (0..=n as usize).any(|k| inside(w.a.lerp(w.b, k as f64 / n.max(1.0)), 0.0))
+        });
+        let posts = self.world.posts_near(t.pos.x, t.pos.z, 6.0);
+        let on_post = posts
+            .iter()
+            .any(|p| p.meets(t.pos.y) && inside(p.at, p.radius));
+        (through || on_post).then(|| "through something".into())
+    }
+
+    fn fault(&self, player: &mut Player) -> Option<String> {
+        self.wrong(player)
+            .or_else(|| self.creeps(player))
+            .or_else(|| self.stuck(player, ON))
+    }
+
+    /// How far the car creeps in 3 s with no key pressed, if at all.
+    fn creeps(&self, player: &mut Player) -> Option<String> {
+        let from = player.now.pos;
+        for _ in 0..180 {
+            let held = crate::input::hold(Controls::default(), player.now.speed);
+            player.step(DT, held, &self.world, &self.lanes, &self.graph);
+        }
+        let crept = from.distance(player.now.pos);
+        let stands = crept < 0.1 && player.now.speed < 0.05;
+        (!stands).then(|| format!("crept {crept:.2} m, at {:.2} m/s", player.now.speed))
+    }
+
+    /// What stops the car driving `on` meters down the lane from where it
+    /// stands, if anything.
+    fn stuck(&self, player: &mut Player, on: f64) -> Option<String> {
+        let mut auto = Autodrive::new(true);
+        let mut gone = 0.0;
+        for _ in 0..1_200 {
+            let controls = auto.drive(player, &self.graph, &self.lanes);
+            let from = player.now.pos;
+            player.step(DT, controls, &self.world, &self.lanes, &self.graph);
+            gone += from.distance(player.now.pos);
+            if player.stray || (player.now.rot * DVec3::Y).y < 0.8 {
+                return Some(format!("thrown after {gone:.1} m"));
+            }
+            if gone > on {
+                return None;
+            }
+        }
+        Some(format!("drove {gone:.1} m on in 20 s"))
+    }
+}
+
+#[test]
+#[ignore]
+fn a_car_put_down_anywhere_stands_on_the_road_and_drives_on() {
+    let map = map();
+    let started = std::time::Instant::now();
+    // A fixed scatter over the map, and every landmark.
+    let (low, high) = map.area;
+    let scatter = (1..=DROPS).map(|i| {
+        let f = |by: f64| (i as f64 * by).fract();
+        let at = low + (high - low) * DVec2::new(f(0.754_877_666), f(0.569_840_291));
+        (format!("{at:.0}"), at)
+    });
+    let sights = landmarks::sights().map(|(name, at)| (name.to_string(), at));
+    let asked: Vec<(String, DVec2)> = scatter.chain(sights).collect();
+    let mut bad = each(asked.len(), |i| {
+        let (name, at) = &asked[i];
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        map.carry(&mut player, |r| r.move_to(*at));
+        let end = player.now.pos;
+        let fault = map.fault(&mut player);
+        fault.map(|f| format!("{name}: at {end:.1}: {f}"))
+    });
+    // A break begun with a save from there, on the road or not, facing any
+    // way: one kept where it was left may face the curb, and backs out.
+    let blocked = AtomicUsize::new(0);
+    bad.extend(each(asked.len(), |i| {
+        let (name, at) = &asked[i];
+        let y = map.world.ground.contact(at.x, at.y, 1e3)?.height;
+        let mut player = Player::new(DVec3::new(at.x, y, at.y), i as f64);
+        player.step(DT, Controls::default(), &map.world, &map.lanes, &map.graph);
+        let end = player.now.pos;
+        let kept = flat(end).distance(*at) < 6.0;
+        if flat(end).distance(*at) > 0.5 {
+            // A place the game chose: the throttle held, no steering.
+            let mut first = Player::new(end, player.yaw());
+            (first.arrived, first.assists.auto_shift) = (true, true);
+            let go = Controls {
+                throttle: 1.0,
+                ..default()
+            };
+            for _ in 0..240 {
+                first.step(DT, go, &map.world, &map.lanes, &map.graph);
+            }
+            let gone = first.now.pos.distance(end);
+            if gone < FIRST {
+                blocked.fetch_add(1, Ordering::Relaxed);
+                return Some(format!(
+                    "{name}: a break begins at {end:.1}: {gone:.1} m on, throttle held"
+                ));
+            }
+        }
+        let backs = |player: &mut Player| {
+            let back = Controls {
+                throttle: 0.5,
+                gear: Some(-1),
+                ..default()
+            };
+            for _ in 0..240 {
+                player.step(DT, back, &map.world, &map.lanes, &map.graph);
+            }
+            player.now.pos.distance(end) > 2.0
+        };
+        let fault = (!kept || !backs(&mut player))
+            .then(|| map.stuck(&mut player, CURB_ON))
+            .flatten();
+        fault.map(|f| format!("{name}: a break begins at {end:.1}: {f}"))
+    }));
+
+    // Square across every ramp whose barriers stand closer together than the
+    // car is long: refused as it stands, and put back on the road from there.
+    let lanes = &map.graph.lanes;
+    let ramp = |l: &Lane| {
+        let class = map.graph.segments[l.segment as usize].class;
+        l.kind == LaneKind::Drive && class == RoadClass::Ramp
+    };
+    let across = each(lanes.len(), |i| {
+        let lane = Some(&lanes[i]).filter(|l| ramp(l))?;
+        let half = coupe90().half_extents.y;
+        let along = (0..(lane.length / 5.0) as usize).map(|k| k as f64 * 5.0);
+        let places = along.map(|s| crate::route::at(&lane.path, s));
+        let (pos, dir) = places.into_iter().find(|(pos, dir)| {
+            let side = flat(DVec3::new(-dir.z, 0.0, dir.x)).normalize();
+            let near = map.world.walls_near(pos.x, pos.z, half - 0.1);
+            [1.0, -1.0].into_iter().all(|sign| {
+                near.iter().filter(|w| w.meets(pos.y)).any(|w| {
+                    let nearest = w.a + (w.b - w.a) * to_piece(flat(*pos), w.a, w.b);
+                    (nearest - flat(*pos)).dot(side) * sign > 0.5
+                })
+            })
+        })?;
+        let yaw = crate::route::yaw_of(dir) + std::f64::consts::FRAC_PI_2;
+        let mut player = Player::new(pos, yaw);
+        if spot::fits(&map.world, &player.spec, Spot { pos, yaw }, false) {
+            return Some(Some(format!("across a ramp at {pos:.1}: fits")));
+        }
+        map.carry(&mut player, Rescue::back_on_road);
+        let end = player.now.pos;
+        let fault = map.fault(&mut player);
+        Some(fault.map(|f| format!("across a ramp at {pos:.1}: ends at {end:.1}: {f}")))
+    });
+    println!(
+        "{} places, {} starts blocked ahead and {} ramps in {:.0?}",
+        asked.len(),
+        blocked.load(Ordering::Relaxed),
+        across.len(),
+        started.elapsed()
+    );
+    bad.extend(across.into_iter().flatten());
+    assert!(bad.is_empty(), "{} bad\n{}", bad.len(), bad.join("\n"));
+}
+
+/// How far along the piece from `a` to `b` is nearest `p`, 0 to 1.
+fn to_piece(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+    let d = b - a;
+    ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
+}

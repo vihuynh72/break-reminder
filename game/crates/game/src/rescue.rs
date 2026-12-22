@@ -5,6 +5,8 @@
 //! will do, it goes back to where it last drove well.
 
 mod prompt;
+#[cfg(test)]
+mod proof;
 pub mod spot;
 
 use crate::car::{Lanes, Player, PlayerState};
