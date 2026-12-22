@@ -360,7 +360,7 @@ fn shared(path: &[DVec2], other: &[DVec2], clear: f64) -> f64 {
     last + 0.5
 }
 
-fn pt_seg(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+pub(crate) fn pt_seg(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
     p.distance(a + ab * t)

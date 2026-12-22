@@ -296,8 +296,8 @@ fn freeway_traffic_comes_and_goes_out_of_sight() {
 }
 
 /// `secs` seconds of traffic around a player high above `at`, all of it out of
-/// sight: the cars on a freeway that brake as hard as they can, and those that
-/// touch another, each pair once.
+/// sight: the cars on a freeway that brake hard, those that stand for 10 s with
+/// nothing ahead, and those that touch another, each pair once.
 fn faults(g: &Arc<RoadGraph>, seed: u64, at: DVec3, secs: u32) -> Vec<String> {
     let cfg = TrafficConfig {
         seed,
@@ -309,6 +309,7 @@ fn faults(g: &Arc<RoadGraph>, seed: u64, at: DVec3, secs: u32) -> Vec<String> {
         ..player_at(0.0, 0.0)
     };
     let (mut found, mut met) = (Vec::new(), HashSet::new());
+    let mut stood: HashMap<u32, f64> = HashMap::new();
     let on = |sim: &TrafficSim, id: u32| {
         let v = car(sim, id);
         let (x, z) = (v.pos.x, v.pos.z);
@@ -336,6 +337,14 @@ fn faults(g: &Arc<RoadGraph>, seed: u64, at: DVec3, secs: u32) -> Vec<String> {
         if k % 6 != 0 {
             continue;
         }
+        for v in sim.vehicles() {
+            if v.speed > 0.5 || v.d.cause != Cause::Nothing {
+                stood.remove(&v.id);
+            } else if t - *stood.entry(v.id).or_insert(t) > 10.0 {
+                stood.insert(v.id, f64::INFINITY);
+                note(&sim, v.id, t, "waits at a merge".into());
+            }
+        }
         for (a, b) in touching(sim.vehicles()) {
             if met.insert((a.min(b), a.max(b))) {
                 note(&sim, a, t, format!("touches {}", on(&sim, b)));
@@ -345,12 +354,67 @@ fn faults(g: &Arc<RoadGraph>, seed: u64, at: DVec3, secs: u32) -> Vec<String> {
     found
 }
 
-/// Nobody on `g` does either.
+/// Nobody on `g` does any of it.
 fn flows(g: &Arc<RoadGraph>) {
     for seed in 0..10 {
         let found = faults(g, seed, DVec3::X * 600.0, 60);
         assert!(found.is_empty(), "{found:#?}");
     }
+}
+
+/// There is room for the evening's cars around a player who drives with them,
+/// and for the trucks among them.
+#[test]
+fn a_freeway_is_as_busy_as_the_hour_asks() {
+    let g = in_pieces(100, 60.0, false);
+    let (mut share, mut trucks, mut n) = (0.0, 0.0, 0.0);
+    for seed in 0..5 {
+        let cfg = TrafficConfig {
+            seed,
+            ..config(TrafficLevel::Real)
+        };
+        let mut sim = TrafficSim::new(g.clone(), cfg);
+        for k in 0..90 * 60 {
+            let t = f64::from(k) * DT;
+            let player = PlayerObs {
+                vel: DVec3::X * 29.0,
+                yaw: yaw_of(DVec3::X),
+                ..player_at(1000.0 + 29.0 * t, 3.6)
+            };
+            sim.step(DT, t, HOUR, &player);
+            let motorway = &sim.spawn.pools[0];
+            let cars = sim.vehicles();
+            share += motorway.cars as f64 / motorway.target;
+            trucks += cars.iter().filter(|v| v.kind.is_truck()).count() as f64 / cars.len() as f64;
+            n += 1.0;
+        }
+    }
+    let (share, trucks) = (share / n, trucks / n);
+    assert!(share > 0.75, "{share:.2} of the cars there should be");
+    assert!(trucks > 0.055, "{trucks:.3} of them trucks");
+}
+
+/// Counts it at 40 places on the real freeways, two minutes each.
+#[test]
+#[ignore]
+fn freeway_flow() {
+    let Some(g) = downtown() else { return };
+    let mut rng = fastrand::Rng::with_seed(7);
+    let lanes: Vec<LaneId> = (0..g.lanes.len() as LaneId)
+        .filter(|&l| is_freeway(class(&g, l)))
+        .collect();
+    let mut found = Vec::new();
+    for seed in 0..40 {
+        let lane = lanes[rng.usize(0..lanes.len())];
+        found.extend(faults(&g, seed, g.lanes[lane as usize].path[0], 120));
+    }
+    for f in &found {
+        println!("{f}");
+    }
+    let count = |what| found.iter().filter(|f| f.contains(what)).count();
+    let [touch, wait, brake] = ["touches", "waits", "brakes"].map(count);
+    println!("{touch} touch, {wait} wait, {brake} brake hard");
+    assert_eq!((touch, wait), (0, 0));
 }
 
 /// Cars that appear on a freeway in short pieces leave room for those on the
@@ -499,14 +563,15 @@ fn spread(mut v: Vec<f64>) -> String {
 }
 
 /// Drives down the freeway for `secs` at `speed` and prints the traffic
-/// around the player: how dense, how fast, how close, and where cars came
-/// and went.
-fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64, secs: f64) {
+/// around the player: how much of what the hour asks for is there, how fast,
+/// how close, and where cars came and went.
+fn drive(g: &Arc<RoadGraph>, seed: u64, from: DVec3, toward: DVec3, speed: f64, secs: f64) {
     let line = route(g, from, toward);
     // As the game sets it.
     let cfg = TrafficConfig {
         radius_m: 400.0,
         max_vehicles: 250,
+        seed,
         ..config(TrafficLevel::Real)
     };
     let mut sim = TrafficSim::new(g.clone(), cfg);
@@ -516,7 +581,7 @@ fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64
     let mut by_lane: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
     let (mut changes, mut km, mut density, mut took) = (0, 0.0, vec![], Duration::ZERO);
     let (mut most, mut slowest) = (0, Duration::ZERO);
-    let mut overlaps = 0;
+    let (mut overlaps, mut there) = (0, vec![]);
     let steps = (secs / DT) as u32;
     // Fifteen seconds of settling, as the game runs before its first frame.
     for k in 0..steps + 900 {
@@ -540,7 +605,7 @@ fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64
             ..PlayerObs::default()
         };
         let start = Instant::now();
-        sim.step(DT, f64::from(k) * DT, AFTERNOON, &player);
+        sim.step(DT, f64::from(k) * DT, HOUR, &player);
         let one = start.elapsed();
         if k < 900 {
             last = sim
@@ -577,6 +642,8 @@ fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64
             continue;
         }
         overlaps += usize::from(overlapping(sim.vehicles()).is_some());
+        let pool = &sim.spawn.pools[0];
+        there.push(pool.cars as f64 / pool.target);
         // Only what shares the road: motorway lanes the player's way, 300 m
         // either side of it.
         let (mut meters, mut cars) = (0.0, 0);
@@ -622,10 +689,11 @@ fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64
         }
     }
     println!(
-        "{label}: {most} cars at most, {overlaps} overlaps, {:?} per step, slowest {slowest:?}",
+        "seed {seed}: {most} cars at most, {overlaps} overlaps, {:?} per step, slowest {slowest:?}",
         took / steps
     );
     println!("  cars per lane-km (p10/p50/p90): {}", spread(density));
+    println!("  share of the cars there should be: {}", spread(there));
     println!("  share of the limit: {}", spread(ratio));
     println!("  gap to the car ahead, s: {}", spread(headway));
     println!("  lane changes per car-km: {:.2}", f64::from(changes) / km);
@@ -665,23 +733,18 @@ fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64
 #[ignore]
 fn freeway_drive() {
     let Some(g) = downtown() else { return };
-    let start = DVec3::new(781.0, 38.0, 868.0);
-    drive(
-        &g,
-        "west on the freeway at 65 mph",
-        start,
-        DVec3::new(-1.0, 0.0, 0.4),
-        29.0,
-        90.0,
-    );
-    drive(
-        &g,
-        "east on the freeway at 65 mph",
-        start,
-        DVec3::new(1.0, 0.0, -0.3),
-        29.0,
-        90.0,
-    );
+    let (sinclair, guadalupe) = ((781.0, 868.0), (-390.0, 905.0));
+    for (label, (x, z), toward) in [
+        ("west on 280", sinclair, DVec3::new(-1.0, 0.0, 0.4)),
+        ("east on 280", sinclair, DVec3::new(1.0, 0.0, -0.3)),
+        ("north on 87", guadalupe, DVec3::new(-0.5, 0.0, -1.0)),
+        ("south on 87", guadalupe, DVec3::new(0.5, 0.0, 1.0)),
+    ] {
+        println!("{label} at 65 mph");
+        for seed in 1..=3 {
+            drive(&g, seed, DVec3::new(x, 37.0, z), toward, 29.0, 90.0);
+        }
+    }
 }
 
 /// Queues at the lines ramps end at, watched for ten minutes from where the
