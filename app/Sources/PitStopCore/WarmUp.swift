@@ -5,7 +5,7 @@ import Foundation
 public struct WarmUp {
     /// The dimming is at least this far off, so the warm-up is over before the break's game loads.
     static let clearance: TimeInterval = 3 * 60
-    private static let key = "warmedGame"
+    static let key = "warmedGame"
     private let defaults: UserDefaults
     private let environment: [String: String]
 

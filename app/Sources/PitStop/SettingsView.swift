@@ -18,6 +18,7 @@ struct SettingsView: View {
             Slider(value: $settings.dimDepth, in: 0.1...0.6) {
                 Text("Dim to \(Int((settings.dimDepth * 100).rounded()))% brightness")
             }
+            OpenAtLoginToggle(item: SystemLoginItem())
             LabeledContent("Snooze", value: settings.strict ? "5 min, once" : "5 min, twice")
             Toggle("Strict mode (no Skip, one snooze)", isOn: $settings.strict)
             Toggle("Wait during calls and videos", isOn: $settings.waitDuringCalls)
