@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var scheduler: BreakScheduler!
     private var status: StatusItemController!
     private var settingsWindow: NSWindow?
+    private var creditsWindow: NSWindow?
     private var timer: Timer?
     private var ticks = 0
     private var phase: Phase?
@@ -44,7 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.activate()
                 yieldToGame()
             },
-            onSettings: { [unowned self] in openSettings() })
+            onSettings: { [unowned self] in openSettings() },
+            onCredits: { [unowned self] in openCredits() })
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [unowned self] note in
@@ -128,7 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The app is active only to hand the keys to the game, so after the break it hands them back.
     private func giveFocusBack() {
-        guard NSApp.isActive, phase != .onBreak, settingsWindow?.isVisible != true, let before else { return }
+        guard NSApp.isActive, phase != .onBreak, settingsWindow?.isVisible != true,
+              creditsWindow?.isVisible != true, let before else { return }
         self.before = nil
         NSApp.yieldActivation(to: before)
         before.activate(from: .current, options: [])
@@ -252,6 +255,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func openCredits() {
+        let window = creditsWindow ?? Credits.window(resources: Bundle.main.resourceURL)
+        creditsWindow = window
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
     }
 
     /// For testing: `PITSTOP_INTERVAL_SECONDS`, `PITSTOP_DIM_LEAD_SECONDS`, `PITSTOP_BREAK_SECONDS`,
