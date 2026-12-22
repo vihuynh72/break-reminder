@@ -10,6 +10,8 @@
 //! own so they can turn. Meshes are in the car's frame: x right, y up from
 //! the ground, z back, with the middle of the box at z = 0.
 
+mod truck;
+
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -50,8 +52,11 @@ pub enum Style {
     Suv,
     Pickup,
     Van,
+    BoxTruck,
+    Semi,
 }
 
+/// The cars and vans; the two trucks come after them.
 pub const STYLES: [Style; 5] = [
     Style::Sedan,
     Style::Hatchback,
@@ -59,6 +64,7 @@ pub const STYLES: [Style; 5] = [
     Style::Pickup,
     Style::Van,
 ];
+pub const TRUCKS: [Style; 2] = [Style::BoxTruck, Style::Semi];
 
 impl Style {
     pub fn of(kind: Kind) -> Self {
@@ -68,13 +74,22 @@ impl Style {
             Kind::Suv => Style::Suv,
             Kind::Pickup => Style::Pickup,
             Kind::Van => Style::Van,
+            Kind::BoxTruck => Style::BoxTruck,
+            Kind::Semi => Style::Semi,
         }
     }
 
+    pub fn kind(self) -> Kind {
+        self.shape().map_or_else(|| truck::kind(self), |s| s.kind)
+    }
+
     /// Where the cabin starts and ends, back from the front of the box, and
-    /// the top of its roof above the ground, m.
+    /// the top of its roof above the ground, m; a truck's is all of it.
     pub fn cabin(self) -> [f32; 3] {
-        let roof = self.shape().roof;
+        let Some(shape) = self.shape() else {
+            return [0.0, self.kind().size().0, truck::top(self)];
+        };
+        let roof = shape.roof;
         let top = roof
             .iter()
             .skip(1)
@@ -83,13 +98,15 @@ impl Style {
         [roof[0], roof[roof.len() - 2], top]
     }
 
-    fn shape(self) -> &'static Shape {
+    /// What a car's body is lofted from; trucks are built their own way.
+    fn shape(self) -> Option<&'static Shape> {
         match self {
-            Style::Sedan => &SEDAN,
-            Style::Hatchback => &HATCHBACK,
-            Style::Suv => &SUV,
-            Style::Pickup => &PICKUP,
-            Style::Van => &VAN,
+            Style::Sedan => Some(&SEDAN),
+            Style::Hatchback => Some(&HATCHBACK),
+            Style::Suv => Some(&SUV),
+            Style::Pickup => Some(&PICKUP),
+            Style::Van => Some(&VAN),
+            Style::BoxTruck | Style::Semi => None,
         }
     }
 }
@@ -122,12 +139,12 @@ pub const PAINTS: [(u32, [f32; 3]); 16] = [
     (1, [0.78, 0.28, 0.05]),
 ];
 
-/// The paint for a roll below 100, by how common each is; most vans are
-/// white, the first paint, and the rest wear what cars do.
+/// The paint for a roll below 100, by how common each is; most vans and
+/// trucks are white, the first paint, and the rest wear what cars do.
 pub fn paint(style: Style, roll: u32) -> usize {
     let mut pick = match style {
-        Style::Van if roll < 60 => return 0,
-        Style::Van => (roll - 60) * 100 / 40,
+        Style::Van | Style::BoxTruck | Style::Semi if roll < 60 => return 0,
+        Style::Van | Style::BoxTruck | Style::Semi => (roll - 60) * 100 / 40,
         _ => roll,
     };
     for (k, p) in PAINTS.iter().enumerate() {
@@ -523,7 +540,9 @@ impl Body {
 /// plainer section, fewer stations, glass without its frame, and no lips,
 /// liners, bumpers, seams or rails.
 fn build(style: Style, near: bool) -> Body {
-    let shape = style.shape();
+    let Some(shape) = style.shape() else {
+        return truck::build(style, near);
+    };
     let (length, width) = shape.kind.size();
     let mut body = Body::default();
     let side_x = width / 2.0;
@@ -1132,10 +1151,12 @@ fn track(width: f32) -> f32 {
     0.97 * width / 2.0 - 0.025 - TREAD / 2.0
 }
 
-/// The four wheels of a body style, front left, front right, rear left and
-/// rear right, and the distance between its axles.
-pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
-    let shape = style.shape();
+/// The wheels of a body style, front left, front right, then the rear ones,
+/// and the distance between its axles.
+pub fn wheels(style: Style) -> (Vec<Wheel>, f32) {
+    let Some(shape) = style.shape() else {
+        return truck::wheels(style);
+    };
     let (length, width) = shape.kind.size();
     let r = shape.wheel;
     let wheel = |k: usize, side: f32| Wheel {
@@ -1145,7 +1166,7 @@ pub fn wheels(style: Style) -> ([Wheel; 4], f32) {
     };
     let base = shape.axles[1] - shape.axles[0];
     (
-        [wheel(0, -1.0), wheel(0, 1.0), wheel(1, -1.0), wheel(1, 1.0)],
+        vec![wheel(0, -1.0), wheel(0, 1.0), wheel(1, -1.0), wheel(1, 1.0)],
         base,
     )
 }
@@ -1227,8 +1248,7 @@ mod tests {
     #[test]
     fn bodies_fill_their_boxes() {
         for style in STYLES {
-            let shape = style.shape();
-            let (length, width) = shape.kind.size();
+            let (length, width) = style.kind().size();
             let meshes = meshes(style);
             for part in PARTS {
                 assert!(
@@ -1263,7 +1283,7 @@ mod tests {
                 panic!("indexed");
             };
             let (mut out, mut sides) = (0, 0);
-            let edge = 0.93 * style.shape().kind.size().1 / 2.0;
+            let edge = 0.93 * style.kind().size().1 / 2.0;
             for t in ix.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(ps[t[k] as usize]));
                 let n = (b - a).cross(c - a).normalize_or_zero();
@@ -1305,6 +1325,34 @@ mod tests {
                 body + 4 * wheel <= 2_500,
                 "{style:?}: {body} and 4 × {wheel}"
             );
+        }
+    }
+
+    #[test]
+    fn trucks_fill_their_boxes_within_budget() {
+        for style in TRUCKS {
+            let (length, width) = style.kind().size();
+            let (near, far) = (meshes(style), far_meshes(style));
+            let (wheels, base) = wheels(style);
+            assert!(base > 3.0 && wheels[0].at.z < 0.0 && wheels[1].side == 1.0);
+            let ps = near.iter().flat_map(|(_, m)| positions(m));
+            let (lo, hi) = ps.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
+            });
+            let (wide, long) = (hi.x - lo.x, hi.z - lo.z);
+            assert!(
+                wide < width + 0.45 && wide > width - 0.1,
+                "{style:?} {wide}"
+            );
+            assert!((long - length).abs() < 0.1, "{style:?} {long}");
+            assert!(lo.y > 0.0 && hi.y < 4.2 && hi.y > 3.0, "{style:?} {hi}");
+            for part in PARTS {
+                assert!(near.iter().any(|(p, _)| *p == part), "{style:?} {part:?}");
+            }
+            let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
+            let body: usize = near.iter().map(|(_, m)| triangles(m)).sum();
+            assert!(body + wheels.len() * wheel <= 2_500, "{style:?}: {body}");
+            assert!(triangles(&far[0]) <= 650, "{}", triangles(&far[0]));
         }
     }
 
@@ -1365,19 +1413,19 @@ mod tests {
     #[test]
     fn wheels_sit_in_their_arches() {
         for style in STYLES {
-            let (length, width) = style.shape().kind.size();
+            let (length, width) = style.kind().size();
             let (wheels, base) = wheels(style);
             assert!(
                 base > 0.5 * length && base < 0.7 * length,
                 "{style:?} {base}"
             );
-            for w in wheels {
+            for w in &wheels {
                 assert!((w.at.y - w.radius).abs() < 1e-6);
                 assert!(w.at.x.abs() + TREAD / 2.0 < width / 2.0, "{style:?} {w:?}");
                 assert!(w.at.z.abs() + w.radius < length / 2.0, "{style:?} {w:?}");
             }
             // The steering pair comes first.
-            let z = wheels.map(|w| w.at.z);
+            let z: Vec<f32> = wheels.iter().map(|w| w.at.z).collect();
             assert!(
                 z[0] < 0.0 && z[1] < 0.0 && z[2] > 0.0 && z[3] > 0.0,
                 "{style:?}"

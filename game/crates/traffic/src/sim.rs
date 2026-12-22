@@ -176,7 +176,8 @@ impl TrafficSim {
     ) -> u32 {
         let (length, width) = kind.size();
         let mut route = VecDeque::with_capacity(8);
-        route.extend(pick_next(&self.net, &mut self.rng, lane, &|_| false));
+        let truck = kind.is_truck();
+        route.extend(pick_next(&self.net, &mut self.rng, lane, truck, &|_| false));
         let id = self.next_id;
         self.next_id += 1;
         let d = Driver {
@@ -316,6 +317,7 @@ impl TrafficSim {
         };
         for v in vehicles.iter_mut() {
             let want = horizon(v.speed) + 30.0;
+            let truck = v.kind.is_truck();
             let d = &mut v.d;
             let (mut dist, mut last) = match d.edge {
                 Edge::Lane(l) => (net.len(d.edge) - d.s, l),
@@ -329,7 +331,7 @@ impl TrafficSim {
                 dist += net.len(Edge::Conn(c)) + net.len(Edge::Lane(last));
             }
             while dist < want && d.route.len() < 64 {
-                let Some(c) = pick_next(net, rng, last, &full) else {
+                let Some(c) = pick_next(net, rng, last, truck, &full) else {
                     break;
                 };
                 d.route.push_back(c);

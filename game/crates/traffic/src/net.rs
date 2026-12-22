@@ -299,11 +299,12 @@ fn rank(class: RoadClass) -> i32 {
 /// Picks the connection to take at the end of a lane: mostly straight on,
 /// seldom from a main road, and hardly ever from a ramp, down to a side
 /// street, seldom into a lane of a ramp that is `full`, and almost never into
-/// a dead end.
+/// a dead end, nor, in a truck, off the motorway.
 pub(crate) fn pick_next(
     net: &Net,
     rng: &mut fastrand::Rng,
     lane: LaneId,
+    truck: bool,
     full: &dyn Fn(LaneId) -> bool,
 ) -> Option<ConnId> {
     let g = &net.g;
@@ -325,7 +326,7 @@ pub(crate) fn pick_next(
         } else if rank(there) <= rank(here) - 2 {
             w * 0.4
         } else if (here, there) == (RoadClass::Motorway, RoadClass::Ramp) {
-            w * 0.25
+            w * if truck { 0.002 } else { 0.25 }
         } else {
             w
         };

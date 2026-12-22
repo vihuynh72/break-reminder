@@ -209,23 +209,12 @@ impl Parked {
     /// Posts down the car's length, as wide as it is, for the player's car
     /// to hit: four, so its sides are nearly straight.
     pub fn posts(&self) -> [(DVec2, f32); 4] {
-        let (length, width) = kind(self.style).size();
+        let (length, width) = self.style.kind().size();
         let r = f64::from(width) / 2.0;
         let reach = f64::from(length) / 2.0 - r;
         let ahead = DVec2::new(-self.yaw.sin(), -self.yaw.cos());
         let middle = DVec2::new(self.pos.x, self.pos.z);
         [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0].map(|t| (middle + ahead * reach * t, r as f32))
-    }
-}
-
-fn kind(style: Style) -> pitstop_traffic::Kind {
-    use pitstop_traffic::Kind;
-    match style {
-        Style::Sedan => Kind::Sedan,
-        Style::Hatchback => Kind::Hatchback,
-        Style::Suv => Kind::Suv,
-        Style::Pickup => Kind::Pickup,
-        Style::Van => Kind::Van,
     }
 }
 
@@ -399,7 +388,7 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     }
 }
 
-/// Each body's meshes for parked cars: the paint; the glass and bright
+/// Each body's meshes for cars that stand, and for all cars far off: the paint; the glass and bright
 /// trim; the black trim, plates, lamps and wheels; and, for each paint, the
 /// whole car in one mesh as it is drawn further out.
 #[derive(Resource, Clone)]
@@ -424,6 +413,7 @@ impl CarKit {
             .collect();
         let far = body::STYLES
             .iter()
+            .chain(&body::TRUCKS)
             .map(|&style| {
                 let far = body::far_meshes(style).into_iter();
                 far.map(|mesh| meshes.add(mesh)).collect()
@@ -443,6 +433,12 @@ impl CarKit {
         };
         world.insert_resource(kit.clone());
         kit
+    }
+
+    /// A whole car or truck in one mesh, as it is drawn further out.
+    pub fn far(&self, style: Style, paint: usize) -> (Mesh3d, MeshMaterial3d<StandardMaterial>) {
+        let mesh = self.far[style as usize][paint].clone();
+        (Mesh3d(mesh), MeshMaterial3d(self.far_paint.clone()))
     }
 
     /// A parked car at `transform`: its paint, glass and trim near the
@@ -759,7 +755,7 @@ mod tests {
             assert!((car.pos.z - lane[0].z).abs() < 0.15, "{}", car.pos);
             assert!((car.yaw - crate::route::yaw_of(lane[1] - lane[0])).abs() < 0.05);
             let posts = car.posts();
-            let (length, width) = kind(car.style).size();
+            let (length, width) = car.style.kind().size();
             let span = posts[0].0.distance(posts[3].0) + 2.0 * f64::from(posts[0].1);
             assert!((span - f64::from(length)).abs() < 1e-6 && posts[0].1 == width / 2.0);
         }

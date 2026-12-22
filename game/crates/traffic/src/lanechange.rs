@@ -134,6 +134,7 @@ impl TrafficSim {
             vehicles, net, rng, ..
         } = self;
         let v = &mut vehicles[i];
+        let truck = v.kind.is_truck();
         let was = v.pos;
         let d = &mut v.d;
         d.edge = Edge::Lane(target);
@@ -142,7 +143,8 @@ impl TrafficSim {
         d.from_lane = Some(lane);
         d.stopped_at = None;
         d.route.clear();
-        d.route.extend(pick_next(net, rng, target, &|_| false));
+        d.route
+            .extend(pick_next(net, rng, target, truck, &|_| false));
         d.offset = DVec3::ZERO;
         net.pose(v);
         // Start where the car was and ease over.

@@ -13,13 +13,14 @@ use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
 use crate::sound::{CueKind, SoundCue};
-use crate::world::Roads;
+use crate::world::{parked::CarKit, Roads};
 use bevy::{
+    camera::visibility::VisibilityRange,
     light::NotShadowCaster,
     math::{DVec2, DVec3},
     prelude::*,
 };
-use body::{mix, Part, Style, Wheel, STYLES};
+use body::{mix, Part, Style, Wheel, STYLES, TRUCKS};
 use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
 use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
@@ -39,6 +40,8 @@ const WARM_UP: f64 = 15.0;
 const FLASH: f64 = 0.7;
 /// The sharpest the front wheels are drawn turned, radians.
 const LOCK: f64 = 0.6;
+/// Cars further than this are drawn in one plain mesh, m.
+const NEAR: f32 = 110.0;
 /// Cars further than this above or below the player's are on another road, m.
 const LEVEL: f64 = 2.5;
 
@@ -49,7 +52,7 @@ impl Plugin for TrafficViewPlugin {
         let graph = app.world().resource::<Roads>().0.clone();
         app.insert_resource(Traffic::new(graph, TrafficLevel::default()))
             .init_resource::<Drawn>()
-            .add_systems(Startup, Looks::setup)
+            .add_systems(Startup, (kit, Looks::setup).chain())
             .add_systems(FixedPostUpdate, step)
             .add_systems(Update, (settings, place, lamps));
     }
@@ -66,7 +69,8 @@ pub struct Traffic {
 impl Traffic {
     fn new(graph: Arc<RoadGraph>, level: TrafficLevel) -> Self {
         // Buildings and fog hide cars past about 400 m downtown, and a lower
-        // cap keeps rush hour from filling the streets.
+        // cap keeps rush hour from filling the streets. On a freeway the
+        // simulation reaches further and holds more.
         let cfg = TrafficConfig {
             level,
             radius_m: 400.0,
@@ -106,8 +110,8 @@ struct Car {
     struck: f64,
     /// Head, tail, left and right lamps.
     lamps: [Entity; 4],
-    /// Front left, front right, rear left and rear right.
-    wheels: [Entity; 4],
+    /// Front left, front right, then the rear ones.
+    wheels: Vec<Entity>,
     radius: f32,
     /// Between the axles, m.
     base: f32,
@@ -150,6 +154,11 @@ impl Car {
     }
 }
 
+/// Makes the meshes shared with parked cars.
+fn kit(world: &mut World) {
+    CarKit::get(world);
+}
+
 /// The shared meshes and materials every car is drawn from.
 #[derive(Resource)]
 struct Looks {
@@ -157,7 +166,7 @@ struct Looks {
     meshes: Vec<Vec<(Part, Handle<Mesh>)>>,
     /// Each style's left and right wheel, where its wheels sit, and the
     /// distance between its axles.
-    wheels: Vec<([Handle<Mesh>; 2], [Wheel; 4], f32)>,
+    wheels: Vec<([Handle<Mesh>; 2], Vec<Wheel>, f32)>,
     /// One per entry of `body::PAINTS`.
     paints: Vec<Handle<StandardMaterial>>,
     /// Glass and bright trim, colored by vertex.
@@ -200,6 +209,7 @@ impl Looks {
         let looks = Looks {
             meshes: STYLES
                 .iter()
+                .chain(&TRUCKS)
                 .map(|&style| {
                     body::meshes(style)
                         .into_iter()
@@ -209,6 +219,7 @@ impl Looks {
                 .collect(),
             wheels: STYLES
                 .iter()
+                .chain(&TRUCKS)
                 .map(|&style| {
                     let (wheels, base) = body::wheels(style);
                     let r = wheels[0].radius;
@@ -226,13 +237,11 @@ impl Looks {
         commands.insert_resource(looks);
     }
 
-    /// The paint of a car, fixed by its id.
-    fn paint(&self, style: Style, id: u32) -> Handle<StandardMaterial> {
-        self.paints[body::paint(style, mix(id.wrapping_add(7)) % 100)].clone()
-    }
-
-    fn spawn(&self, commands: &mut Commands, v: &Vehicle) -> Entity {
+    fn spawn(&self, commands: &mut Commands, kit: &CarKit, v: &Vehicle) -> Entity {
         let style = Style::of(v.kind);
+        // Fixed by its id.
+        let paint = body::paint(style, mix(v.id.wrapping_add(7)) % 100);
+        let near = VisibilityRange::abrupt(0.0, NEAR);
         let root = commands
             .spawn((
                 WorldPos(v.pos),
@@ -240,10 +249,16 @@ impl Looks {
                 Visibility::default(),
             ))
             .id();
+        commands.spawn((
+            kit.far(style, paint),
+            VisibilityRange::abrupt(NEAR, f32::INFINITY),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
         let mut lamps = [root; 4];
         for (part, mesh) in &self.meshes[style as usize] {
             let material = match part {
-                Part::Paint => self.paint(style, v.id),
+                Part::Paint => self.paints[paint].clone(),
                 Part::Gloss => self.gloss.clone(),
                 Part::Matte => self.matte.clone(),
                 Part::Head => self.head[0].clone(),
@@ -253,6 +268,7 @@ impl Looks {
             let mut entity = commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
+                near.clone(),
                 ChildOf(root),
             ));
             // Only the body's volume casts a shadow worth drawing.
@@ -267,7 +283,7 @@ impl Looks {
             }
         }
         let (meshes, places, base) = &self.wheels[style as usize];
-        let wheels = places.map(|w| {
+        let wheel = |w: &Wheel| {
             let mesh = meshes[usize::from(w.side > 0.0)].clone();
             commands
                 .spawn((
@@ -275,10 +291,12 @@ impl Looks {
                     MeshMaterial3d(self.matte.clone()),
                     Transform::from_translation(w.at),
                     NotShadowCaster,
+                    near.clone(),
                     ChildOf(root),
                 ))
                 .id()
-        });
+        };
+        let wheels = places.iter().map(wheel).collect();
         let pose = (v.pos, v.yaw, v.pitch);
         commands.entity(root).insert(Car {
             id: v.id,
@@ -306,17 +324,6 @@ pub fn cabin(kind: Kind) -> [f64; 3] {
     Style::of(kind).cabin().map(f64::from)
 }
 
-/// Mass by body, for sharing a shove with the player's car, kg.
-fn mass(kind: Kind) -> f64 {
-    match kind {
-        Kind::Sedan => 1450.0,
-        Kind::Hatchback => 1250.0,
-        Kind::Suv => 2000.0,
-        Kind::Pickup => 2300.0,
-        Kind::Van => 2200.0,
-    }
-}
-
 /// Pushes the player's car out of every traffic car it overlaps and returns
 /// the push each of those cars takes, by id. A touch too light to change a
 /// car's speed is left out, so a car merely brushed keeps driving. Cars on
@@ -326,7 +333,10 @@ fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
     let near = cars
         .iter()
         .filter(|v| (v.pos.y - at.y).abs() < LEVEL)
-        .filter(|v| v.pos.with_y(0.0).distance(at.with_y(0.0)) < 8.0);
+        .filter(|v| {
+            let reach = 5.0 + f64::from(v.length) / 2.0;
+            v.pos.with_y(0.0).distance(at.with_y(0.0)) < reach
+        });
     let (mut hits, mut touched) = (Vec::new(), false);
     for v in near {
         let mut other = OtherBox {
@@ -334,7 +344,7 @@ fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
             yaw: v.yaw,
             half_extents: DVec2::new(f64::from(v.width), f64::from(v.length)) / 2.0,
             vel: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
-            mass: mass(v.kind),
+            mass: v.kind.mass(),
         };
         if let Some(impulse) = collide::resolve_box(&mut player.car, &mut other) {
             touched = true;
@@ -369,7 +379,7 @@ fn step(
     time: Res<Time>,
     clock: Res<WorldClock>,
     (mut player, mut state, switches): (ResMut<Player>, ResMut<PlayerState>, Res<Switches>),
-    looks: Res<Looks>,
+    (looks, kit): (Res<Looks>, Res<CarKit>),
     mut traffic: ResMut<Traffic>,
     mut drawn: ResMut<Drawn>,
     mut cars: Query<&mut Car>,
@@ -425,7 +435,7 @@ fn step(
         let entry = drawn
             .cars
             .entry(v.id)
-            .or_insert_with(|| (looks.spawn(&mut commands, v), stamp));
+            .or_insert_with(|| (looks.spawn(&mut commands, &kit, v), stamp));
         entry.1 = stamp;
         if let Ok(mut car) = cars.get_mut(entry.0) {
             car.before = car.now;
@@ -532,7 +542,7 @@ mod tests {
             flash: f64::NEG_INFINITY,
             struck: f64::NEG_INFINITY,
             lamps: [Entity::PLACEHOLDER; 4],
-            wheels: [Entity::PLACEHOLDER; 4],
+            wheels: Vec::new(),
             radius: 0.32,
             base: 2.8,
             rolled: 0.0,

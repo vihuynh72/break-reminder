@@ -26,6 +26,15 @@ impl Personality {
         Self::new(rank * rank, rng.f64())
     }
 
+    /// The same driver in a truck, which has a lower limit and leaves more room.
+    pub fn in_truck(self) -> Self {
+        Self {
+            speed: self.speed - 0.12,
+            time_gap: self.time_gap + 0.4,
+            ..self
+        }
+    }
+
     /// What share of drivers are calmer than this one.
     pub fn rank(&self) -> f64 {
         (1.0 - self.politeness).sqrt()

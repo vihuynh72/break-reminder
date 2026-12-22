@@ -15,8 +15,6 @@ const NEAR: f64 = 70.0;
 const LOOK: f64 = 40.0;
 /// Braking at least this hard is a hard stop, m/s².
 const HARD: f64 = 4.0;
-/// The mass that turns a push into a change of speed, kg.
-const MASS: f64 = 1500.0;
 /// How fast a pushed car slides to a stop, m/s².
 const SLIDE: f64 = 6.0;
 /// How long a pushed car waits before driving on, s.
@@ -58,7 +56,7 @@ impl TrafficSim {
             Some((vel, _)) => vel,
             None => DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
         };
-        let vel = moving + DVec3::new(impulse.x, 0.0, impulse.z) / MASS;
+        let vel = moving + DVec3::new(impulse.x, 0.0, impulse.z) / v.kind.mass();
         v.d.bumped = Some((vel, WAIT));
         (v.d.from_lane, v.d.claim) = (None, None);
         v.speed = vel.length();
