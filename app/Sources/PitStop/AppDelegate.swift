@@ -174,7 +174,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if case let .prompting(snoozesLeft) = new {
             if new != phase {
-                prompt.show(snoozesLeft: snoozesLeft, strict: scheduler.settings.strict) { [unowned self] in
+                let line = PromptPanel.line(
+                    hasDriven: history.hasDriven, breakLength: scheduler.settings.breakLength)
+                prompt.show(line: line, snoozesLeft: snoozesLeft, strict: scheduler.settings.strict) {
+                    [unowned self] in
                     act($0)
                 }
                 if let answer = Self.promptAnswer(ProcessInfo.processInfo.environment) {
