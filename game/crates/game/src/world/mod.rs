@@ -11,6 +11,7 @@ pub mod freeway;
 mod fronts;
 mod furniture;
 mod ground;
+mod horizon;
 mod landcover;
 pub mod landmarks;
 mod markings;
@@ -111,6 +112,7 @@ impl Plugin for WorldPlugin {
                 facade::FacadePlugin,
                 ground::GroundPlugin,
                 trees::TreePlugin,
+                horizon::HorizonPlugin,
                 materials::MaterialsPlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
             ))
