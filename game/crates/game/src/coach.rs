@@ -1,4 +1,5 @@
-//! The first drive: one hint at a time along the bottom of the view, each up until the player has done it. What
+//! The first drive: where to start (see [`start`]), then one hint at a time
+//! along the bottom of the view, each up until the player has done it. What
 //! has been learned is kept in the save, so a returning player is told
 //! nothing twice, but for the first hint after a long time away or while
 //! nothing is pressed.
@@ -12,14 +13,17 @@
 //! 1. the break is over;
 //! 2. the car is being put somewhere else, when nothing below speaks;
 //! 3. how to get back on the road;
-//! 4. lessons: how to go, steer and slow down, then the blue line;
-//! 5. the next turn;
-//! 6. the arrival;
-//! 7. the offer of a place to drive to;
-//! 8. tips: the key to get back on the road, and the menu.
+//! 4. where to start;
+//! 5. lessons: how to go, steer and slow down, then the blue line;
+//! 6. the next turn;
+//! 7. the arrival;
+//! 8. the offer of a place to drive to;
+//! 9. tips: the key to get back on the road, and the menu.
 //!
 //! Behind the menu, the search box and the full map the coach is silent, and
 //! so it is while the car drives itself.
+
+mod start;
 
 use crate::autodrive::Autodrive;
 use crate::car::Player;
@@ -39,6 +43,7 @@ pub enum Voice {
     BreakOver,
     Moving,
     Stuck,
+    Start,
     Lesson,
     Turn,
     Arrival,
@@ -233,6 +238,10 @@ impl Lessons {
 #[derive(Resource, Default)]
 pub struct Coach {
     on: bool,
+    /// The choice of where to start, while it is up, and whether the car is
+    /// on its way there.
+    picker: Option<start::Picker>,
+    moving: bool,
     under_way: bool,
     /// Whether the player is still learning to drive: then the drive gets
     /// somewhere to go once they can, without asking.
@@ -241,7 +250,7 @@ pub struct Coach {
 }
 
 impl Coach {
-    /// Whether the drive can be seen.
+    /// Whether the drive can be seen and has begun where it is to begin.
     pub fn under_way(&self) -> bool {
         self.under_way
     }
@@ -260,6 +269,7 @@ impl Plugin for CoachPlugin {
             .init_resource::<Floor>()
             .add_systems(Startup, spawn)
             .add_systems(Update, (begin, teach).chain());
+        start::build(app);
     }
 }
 
@@ -294,10 +304,15 @@ fn begin(
         coach.on = true;
         let l = player.learned;
         coach.first = !(l.go && l.steer && l.slow);
+        // Not for a run that drives itself or is told where to go.
+        if !l.start && !args.autodrive && args.goto.is_none() {
+            coach.picker = Some(start::Picker::default());
+        }
         coach.lessons.away =
             player.driven_at > 0 && today().saturating_sub(player.driven_at) > AWAY_DAYS * 86_400;
     }
-    coach.under_way = coach.on || args.offscreen();
+    coach.moving &= rescue.busy();
+    coach.under_way = (coach.on || args.offscreen()) && coach.picker.is_none() && !coach.moving;
 }
 
 /// The strip along the bottom, its hints and its tick.
@@ -347,10 +362,10 @@ fn teach(
     };
     let mut learned = player.learned;
     // A car off the map is put back with no key held.
-    learned.rescue |= rescue.busy() && keys.pressed(KeyCode::KeyR);
+    learned.rescue |= rescue.busy() && !coach.moving && keys.pressed(KeyCode::KeyR);
     learned.menu |= menu.open;
     let mut step = None;
-    let teaching = coach.on && !rescue.busy() && !auto.on;
+    let teaching = coach.on && coach.under_way && !rescue.busy() && !auto.on;
     if teaching {
         let moved = coach.lessons.moved;
         step = coach.lessons.step(&mut learned, &seen);
@@ -711,6 +726,8 @@ mod tests {
         assert!(floor.ask(Voice::Turn, true));
         assert!(!floor.ask(Voice::Tip, true));
         assert!(floor.ask(Voice::Stuck, true) && !floor.ask(Voice::Turn, true));
+        assert!(!floor.ask(Voice::Start, true) && !floor.ask(Voice::Tip, true));
+        assert!(!floor.ask(Voice::Start, false));
         // Nothing speaks while the car is being moved but the break's end.
         assert!(floor.ask(Voice::Moving, true) && !floor.ask(Voice::Stuck, true));
         assert!(!floor.ask(Voice::Offer, true) && !floor.ask(Voice::Tip, true));

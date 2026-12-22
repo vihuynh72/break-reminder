@@ -142,7 +142,6 @@ impl Rescue {
         self.ask(Ask::Road);
     }
 
-    #[allow(dead_code)]
     /// Puts the car on the road nearest the ground point `at`, `(x, z)` in
     /// world meters, anywhere on the map.
     pub fn move_to(&mut self, at: DVec2) {

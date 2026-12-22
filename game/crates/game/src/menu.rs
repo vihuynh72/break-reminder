@@ -135,7 +135,7 @@ impl Plugin for MenuPlugin {
 /// no other key drives, types into the search box or is left held after.
 /// Each key counts once, though the queue keeps it until a fixed step has
 /// run: over a few frames at a high frame rate, and all through the pause.
-fn choose(
+pub(crate) fn choose(
     mut typed: ResMut<Messages<KeyboardInput>>,
     mut seen: Local<MessageCursor<KeyboardInput>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
