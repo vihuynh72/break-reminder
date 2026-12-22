@@ -64,7 +64,7 @@ pub fn fit_to_roads(grid: &mut HeightGrid, tx: i32, tz: i32, roads: &MapGround) 
             let t = ((outside - SHOULDER) / BLEND).clamp(0.0, 1.0);
             *h = (road + (ground - road) * t) as f32;
         }
-        if let Some(top) = roads.ceiling(p.x, p.y, SHOULDER + VERGE) {
+        if let Some(top) = roads.ceiling(p.x, p.y, f64::from(*h), SHOULDER + VERGE) {
             *h = h.min(top as f32);
         }
     }

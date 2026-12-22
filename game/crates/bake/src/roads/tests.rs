@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
-use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Turn};
+use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Segment, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{ground::MapGround, pack::Pack};
 
@@ -334,6 +334,42 @@ fn bridge_over_a_street_gives_two_levels() {
     );
     let on_deck = ground.contact(75.0, 0.0, deck.height + 0.2).unwrap();
     assert_eq!(on_deck.height, deck.height);
+}
+
+/// A freeway on a bank 6 m high, but for the 16 m its bridge is mapped with over
+/// a street 9 m wide.
+#[test]
+fn a_freeway_bank_keeps_off_the_street_through_it() {
+    let freeway = [("highway", "motorway"), ("oneway", "yes"), ("lanes", "3")];
+    let bridge = [&freeway[..], &[("bridge", "yes"), ("layer", "1")]].concat();
+    let street = [("highway", "residential"), ("parking:both", "no")];
+    let mut raw = map(
+        &[
+            (&freeway, &[(1, -240.0, 0.0), (2, -8.0, 0.0)]),
+            (&bridge, &[(2, -8.0, 0.0), (3, 8.0, 0.0)]),
+            (&freeway, &[(3, 8.0, 0.0), (4, 240.0, 0.0)]),
+            (&street, &[(5, 0.0, -200.0), (6, 0.0, 200.0)]),
+        ],
+        &[],
+    );
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let p = dem.origin + DVec2::new((k % dem.cols) as f64, (k / dem.cols) as f64) * dem.spacing;
+        let bank = p.x.abs() > 8.0 && p.y.abs() < 12.0;
+        *h = if bank { 26.0 } else { 20.0 };
+    }
+    let (ground, baked) = bake(&raw, "bank");
+    let deck = baked.graph.segments.iter().find(|s| s.bridge).unwrap();
+    let half = f64::from(baked.graph.segments[3].width) / 2.0;
+    let ends = [deck.centerline[0], *deck.centerline.last().unwrap()];
+    assert!(ends.iter().all(|p| p.x.abs() > half + 8.0), "{ends:?}");
+    for z in -20..=20 {
+        for x in [-half + 0.1, -half / 2.0, 0.0, half / 2.0, half - 0.1] {
+            let road = ground.contact(x, f64::from(z), 20.0).unwrap().height;
+            let (what, top) = ground.drawn(x, f64::from(z), road).unwrap();
+            assert!(top - road < 0.02, "{what:?} {top} over {road} at {x}, {z}");
+        }
+    }
 }
 
 #[test]
@@ -1092,6 +1128,64 @@ fn a_deck_clears_the_junction_below_it() {
     assert!(over.y - node.pos.y > 6.0, "{} over {}", over.y, node.pos.y);
 }
 
+/// Every lane a freeway or ramp opens is reached from the lane beside it.
+#[test]
+fn lanes_that_open_on_a_freeway_are_reached() {
+    let g = build_graph(&interchange());
+    let mut reached = vec![false; g.lanes.len()];
+    for c in &g.connections {
+        reached[c.to as usize] = true;
+    }
+    for (l, lane) in g.lanes.iter().enumerate() {
+        let s = &g.segments[lane.segment as usize];
+        let begins = g.nodes[s.from as usize].segments.len() == 1;
+        let freeway = matches!(s.class, RoadClass::Motorway | RoadClass::Ramp);
+        assert!(
+            reached[l] || begins || !freeway,
+            "way {} lane {l}",
+            s.way_id
+        );
+    }
+}
+
+/// Straight off a ramp whose left lanes turn, the right lane keeps right.
+#[test]
+fn the_right_lane_of_a_ramp_goes_on_clear_of_those_that_turn() {
+    let ramp = [
+        ("highway", "motorway_link"),
+        ("lanes", "3"),
+        ("turn:lanes", "left|left|through"),
+    ];
+    let street = [("highway", "secondary"), ("lanes", "4")];
+    let on = [
+        ("highway", "residential"),
+        ("oneway", "yes"),
+        ("lanes", "2"),
+    ];
+    let g = build_graph(&map(
+        &[
+            (&ramp, &[(1, 0.0, 200.0), (2, 0.0, 0.0)]),
+            (&street, &[(3, -200.0, 0.0), (2, 0.0, 0.0), (4, 200.0, 0.0)]),
+            (&on, &[(2, 0.0, 0.0), (5, 0.0, -200.0)]),
+        ],
+        &[],
+    ));
+    let lanes = |way: i64| {
+        &g.segments
+            .iter()
+            .find(|s| s.way_id == way)
+            .unwrap()
+            .lanes_fwd
+    };
+    let drive = |l: &&u32| g.lanes[**l as usize].kind == LaneKind::Drive;
+    let right = lanes(1000)[2];
+    let to: Vec<u32> = (g.connections.iter())
+        .filter(|c| c.from == right && lanes(1002).contains(&c.to))
+        .map(|c| c.to)
+        .collect();
+    assert_eq!(to, [*lanes(1002).iter().filter(drive).next_back().unwrap()]);
+}
+
 /// The halves of a freeway drawn so close that their lanes overlap move apart
 /// to leave a barrier and a meter of shoulder each.
 #[test]
@@ -1116,6 +1210,61 @@ fn halves_of_a_freeway_move_apart_where_their_lanes_would_overlap() {
         let middle = s.centerline[s.centerline.len() / 2].z.abs();
         let edge = middle - f64::from(s.width) / 2.0;
         assert!((edge - 0.3).abs() < 0.05, "way {way} begins at {edge}");
+    }
+}
+
+/// The halves of a divided street, side by side with parking at both curbs,
+/// their middles `apart` meters apart, on ground that falls away 10% north; and
+/// the piece of each between the streets that cross them.
+fn divided_street(apart: f64) -> (RoadGraph, [usize; 2]) {
+    let half = [
+        ("highway", "primary"),
+        ("oneway", "yes"),
+        ("lanes", "2"),
+        ("parking:both", "lane"),
+    ];
+    let cross = [("highway", "residential")];
+    let line = |z: f64, id: i64| [-300.0, -200.0, 200.0, 300.0].map(|x| (id + x as i64, x, z));
+    let (south, mut north) = (line(0.0, 1000), line(-apart, 2000));
+    north.reverse();
+    let mut raw = map(
+        &[
+            (&half, &south),
+            (&half, &north),
+            (&cross, &[south[1], north[2]]),
+            (&cross, &[south[2], north[1]]),
+        ],
+        &[],
+    );
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        *h = (20.0 + 0.1 * (dem.origin.y + (k / dem.cols) as f64 * dem.spacing)) as f32;
+    }
+    let g = build_graph(&raw);
+    let between = [1000, 1001].map(|way| {
+        let long = |s: &Segment| s.way_id == way && s.centerline.len() > 20;
+        g.segments.iter().position(long).unwrap()
+    });
+    (g, between)
+}
+
+#[test]
+fn nobody_parks_on_another_road() {
+    let (g, between) = divided_street(9.0);
+    for (s, middle) in between.into_iter().zip([0.0, -9.0]) {
+        let lanes = (g.segments[s].lanes_fwd.iter()).map(|&l| &g.lanes[l as usize]);
+        let at = |kind| {
+            let of_kind = lanes.clone().filter(move |l| l.kind == kind);
+            let z = of_kind.map(|l| l.path[l.path.len() / 2].z - middle);
+            z.collect::<Vec<f64>>()
+        };
+        // The lanes stay where they were, and so does the parking outside.
+        assert!((at(LaneKind::Drive).iter()).all(|z| (z.abs() - 1.65).abs() < 0.01));
+        let [parked] = at(LaneKind::Parking)[..] else {
+            panic!("parked at {:?}", at(LaneKind::Parking));
+        };
+        let outside = if middle == 0.0 { 4.5 } else { -4.5 };
+        assert!((parked - outside).abs() < 0.01, "{parked}");
     }
 }
 

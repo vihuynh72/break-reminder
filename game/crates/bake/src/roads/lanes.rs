@@ -563,6 +563,72 @@ impl Layout {
     }
 }
 
+/// Takes away the parking that lies on another road's pavement, as between
+/// the halves of a divided street or beside a ramp that has just left. `lines`
+/// run down the middle of the pavement, so each moves over by half of what goes
+/// and the lanes left stay where they are. `trims` is what intersections take
+/// off the ends, and `levels` tells roads apart that pass over one another.
+pub fn clear_parking(
+    layouts: &mut [Layout],
+    lines: &mut [Vec<DVec2>],
+    trims: &[[f64; 2]],
+    levels: &[i32],
+) {
+    /// Meters between the places looked at.
+    const EVERY: f64 = 3.0;
+    /// What stands at the curb takes this much more, m.
+    const CURB: f64 = 0.6;
+    let half = |l: &Layout| f64::from(l.width()) / 2.0;
+    let inside = |s: usize, u: f64, len: f64| u > trims[s][0] && u < len - trims[s][1];
+    // The middle of each road's pavement.
+    let mut paved: HashMap<(i32, i32), Vec<(usize, DVec2)>> = HashMap::new();
+    let lens: Vec<f64> = lines.iter().map(|l| geom::length(l)).collect();
+    for (s, line) in lines.iter().enumerate() {
+        for k in 0..=(lens[s] / EVERY) as usize {
+            let u = k as f64 * EVERY;
+            if inside(s, u, lens[s]) {
+                let p = geom::at(line, u).0;
+                paved.entry(cell(p)).or_default().push((s, p));
+            }
+        }
+    }
+    let taken = |s: usize, p: DVec2| {
+        let (cx, cy) = cell(p);
+        let near = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (cx + x, cy + y)));
+        near.filter_map(|c| paved.get(&c)).flatten().any(|&(o, q)| {
+            // Between two of the places looked at the middle is a little nearer.
+            o != s && levels[o] == levels[s] && q.distance(p) < half(&layouts[o]).hypot(EVERY / 2.0)
+        })
+    };
+    let mut gone = Vec::new();
+    for (s, line) in lines.iter().enumerate() {
+        let slots = &layouts[s].0;
+        for (at, side) in [(0, -1.0), (slots.len().saturating_sub(1), 1.0)] {
+            if slots
+                .get(at)
+                .is_none_or(|l| l.kind != Some(LaneKind::Parking))
+            {
+                continue;
+            }
+            let curb = side * (half(&layouts[s]) + CURB);
+            let on_it = (0..=(lens[s] / EVERY) as usize).filter(|&k| {
+                let u = k as f64 * EVERY;
+                let (p, d) = geom::at(line, u);
+                inside(s, u, lens[s]) && taken(s, p + geom::right(d) * curb)
+            });
+            // Once may be the corner of an intersection.
+            if on_it.count() > 1 {
+                gone.push((s, at, side));
+            }
+        }
+    }
+    // The right one first, so the left one keeps its place.
+    for &(s, at, side) in gone.iter().rev() {
+        let slot = layouts[s].0.remove(at);
+        lines[s] = geom::offset(&lines[s], -side * f64::from(slot.width) / 2.0);
+    }
+}
+
 /// City street segments by grid cell, for matching them to edges.
 pub struct CityIndex<'a> {
     streets: &'a [Street],

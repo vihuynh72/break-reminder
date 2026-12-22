@@ -6,8 +6,10 @@ use glam::{DVec2, DVec3};
 use pitstop_map::graph::{
     path_length, ConnId, Connection, LaneId, LaneKind, NodeId, RoadGraph, SegId, Turn,
 };
+use pitstop_map::ground::{inside, Patch};
 
 use super::joints::Joint;
+use super::shoulders::freeway;
 use super::{ends_at, geom, Context};
 use crate::sources::Osm;
 
@@ -143,10 +145,22 @@ pub fn connect(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
     for n in 0..graph.nodes.len() as NodeId {
         let apps = approaches(graph, ctx, n);
         let first = graph.connections.len() as ConnId;
+        let patch = Patch::new(graph, n);
+        let joint = ctx.joints[n as usize].is_some();
         for a in &apps {
             for (from, to, turn) in movements(graph, ctx, &rules, n, a, &apps) {
                 let conn = graph.connections.len() as ConnId;
-                let path = curve(graph, from, to, turn == Turn::UTurn);
+                let mut path = curve(graph, from, to, turn == Turn::UTurn);
+                // On the pavement, which is not one plane; short of it, a street's
+                // lanes still go by the street.
+                let outline = &graph.nodes[n as usize].outline;
+                if let [_, inner @ .., _] = &mut path[..] {
+                    for p in inner {
+                        if joint || inside(outline, flat(*p)) {
+                            p.y = patch.height(flat(*p));
+                        }
+                    }
+                }
                 graph.lanes[from as usize].outgoing.push(conn);
                 graph.connections.push(Connection {
                     from,
@@ -300,9 +314,15 @@ fn movements(
         };
         let m = b.lanes_out.len();
         let c = cands.len();
+        // Straight off a ramp whose left lanes all turn, the others keep right,
+        // clear of them.
+        let keep_right = freeway(graph.segments[a.seg as usize].class)
+            && cands.first().is_some_and(|&i| i > 0)
+            && cands.last() == Some(&(k - 1));
         for (j, &i) in cands.iter().enumerate() {
             let out = match turn {
                 Turn::Right => (m + j).saturating_sub(c).min(m - 1),
+                Turn::Straight if keep_right => (m + j).saturating_sub(c).min(m - 1),
                 _ => j.min(m - 1),
             };
             pairs.push((a.lanes_in[i], b.lanes_out[out], *turn));
@@ -310,7 +330,7 @@ fn movements(
         // Lanes that open on the right are reached from the rightmost lane,
         // at a junction; along a road they open beside it over a taper, and
         // cars change into them there rather than split off it.
-        if *turn == Turn::Straight && c > 0 && c < m && apps.len() > 2 {
+        if *turn == Turn::Straight && c > 0 && c < m && apps.len() > 2 && !keep_right {
             pairs.extend((c..m).map(|o| (a.lanes_in[cands[c - 1]], b.lanes_out[o], *turn)));
         }
     }
@@ -348,7 +368,7 @@ fn straight_on(
         (flat(p[p.len() - 1]), flat(p[0]))
     };
     let (k, m) = (a.lanes_in.len(), on.len());
-    (a.lanes_in.iter().enumerate())
+    let mut pairs: Vec<(LaneId, LaneId, Turn)> = (a.lanes_in.iter().enumerate())
         .filter_map(|(i, &from)| {
             let to = match joint {
                 Joint::Change(false) => *on.get(i.min(m - 1))?,
@@ -360,7 +380,17 @@ fn straight_on(
             };
             Some((from, to, Turn::Straight))
         })
-        .collect()
+        .collect();
+    // Lanes that open are reached from the lane beside them.
+    if m > k {
+        let (from, open) = match joint {
+            Joint::Change(false) => (a.lanes_in[k - 1], k..m),
+            Joint::Change(true) => (a.lanes_in[0], 0..m - k),
+            Joint::Meet => return pairs,
+        };
+        pairs.extend(open.map(|o| (from, on[o], Turn::Straight)));
+    }
+    pairs
 }
 
 /// A smooth path from the end of lane `from` to the start of lane `to`.

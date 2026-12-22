@@ -1,9 +1,14 @@
 //! Where bridges start, and where they cross the roads below.
 
+use std::collections::BTreeMap;
+
 use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
 
 use super::heights::Plan;
+use super::lanes::Layout;
+use super::topology::Edge;
+use super::ways::{self, Way};
 use super::{ends_at, geom};
 
 /// The least height free under a deck: California's 16 feet over a freeway.
@@ -13,6 +18,14 @@ pub const HEADROOM: f64 = 4.9;
 const APPROACH: f64 = 30.0;
 /// Roads may run over one another this close to a node they share.
 const JOINT: f64 = 60.0;
+
+/// How far a deck goes on past the road below: over its walk and the slope up
+/// to the deck, m.
+const PAST: f64 = 10.0;
+/// The most a bridge is lengthened at one end, and the least that is left of
+/// the road it leads onto, m.
+const LONGER: f64 = 24.0;
+const LEFT: f64 = 10.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct BridgeStats {
@@ -31,6 +44,105 @@ pub struct Crossing {
     pub over: usize,
     pub under: usize,
     pub spots: Vec<(f64, f64)>,
+}
+
+/// Moves the ends of bridges out along the roads they lead onto where they stop
+/// close beside a road below, so the slope up to the deck stays off that road.
+pub fn lengthen(edges: &mut [Edge], ways: &[Way], layouts: &[Layout]) {
+    let level: Vec<i32> = (edges.iter())
+        .map(|e| ways::level(ways[e.way].tags()))
+        .collect();
+    let half = |e: usize| f64::from(layouts[e].width()) / 2.0;
+    let boxes: Vec<_> = edges.iter().map(|e| bounds(&e.points)).collect();
+    let mut at: BTreeMap<i64, Vec<(usize, bool)>> = BTreeMap::new();
+    for (e, edge) in edges.iter().enumerate() {
+        at.entry(edge.from()).or_default().push((e, false));
+        at.entry(edge.to()).or_default().push((e, true));
+    }
+    let mut id = *at.keys().next().unwrap_or(&0);
+    for (key, ends) in at {
+        let [(deck, deck_to), (on, on_to)] = match ends[..] {
+            [a, b] if level[a.0] > 0 && level[b.0] == 0 => [a, b],
+            [a, b] if level[b.0] > 0 && level[a.0] == 0 => [b, a],
+            _ => continue,
+        };
+        let toward = |e: usize, flip: bool| {
+            let mut line = edges[e].points.clone();
+            if flip {
+                line.reverse();
+            }
+            line
+        };
+        let (mut line, out) = (toward(deck, !deck_to), toward(on, on_to));
+        let len = geom::length(&line);
+        line.extend(&geom::cut(&out, 0.0, LONGER)[1..]);
+        let [lo, hi] = bounds(&line);
+        let near = [lo - LONGER, hi + LONGER];
+        let mut more = 0.0f64;
+        for (o, under) in edges.iter().enumerate() {
+            if level[o] >= level[deck] || [deck, on].contains(&o) || !overlap(near, boxes[o]) {
+                continue;
+            }
+            let Some((_, u, v)) = geom::first_crossing(&line, &under.points) else {
+                continue;
+            };
+            if u > len || [under.from(), under.to()].contains(&key) {
+                continue;
+            }
+            let (a, b) = (geom::at(&line, u).1, geom::at(&under.points, v).1);
+            let across = half(o) + PAST + half(deck) * a.dot(b).abs();
+            more = more.max(u + across / a.perp_dot(b).abs().max(0.3) - len);
+        }
+        let room = geom::length(&out) - LEFT;
+        let more = more.min(LONGER).min(room);
+        if more < 1.0 {
+            continue;
+        }
+
+        // The node moves out with the end; the point it was at stays a bend.
+        let mut keys = edges[on].osm.clone();
+        if on_to {
+            keys.reverse();
+        }
+        id -= 1;
+        keys[0] = id;
+        let mut gone = 0;
+        let mut far = 0.0;
+        while far < more {
+            far += out[gone].distance(out[gone + 1]);
+            gone += 1;
+        }
+        let end = geom::at(&out, more).0;
+        let mut given: Vec<(DVec2, i64)> =
+            (out[..gone].iter().copied().zip(keys.clone())).collect();
+        given.push((end, key));
+        let mut left: Vec<(DVec2, i64)> = vec![(end, key)];
+        left.extend(
+            out[gone..]
+                .iter()
+                .copied()
+                .zip(keys[gone..].iter().copied()),
+        );
+        if on_to {
+            left.reverse();
+        }
+        (edges[on].points, edges[on].osm) = left.into_iter().unzip();
+        let edge = &mut edges[deck];
+        if deck_to {
+            edge.points.truncate(edge.points.len() - 1);
+            edge.osm.truncate(edge.osm.len() - 1);
+        } else {
+            given.reverse();
+        }
+        let (points, osm): (Vec<DVec2>, Vec<i64>) = given.into_iter().unzip();
+        if deck_to {
+            edge.points.extend(points);
+            edge.osm.extend(osm);
+        } else {
+            edge.points.splice(..1, points);
+            edge.osm.splice(..1, osm);
+        }
+    }
 }
 
 /// Where a road leads onto a bridge, the height its deck starts at to clear
