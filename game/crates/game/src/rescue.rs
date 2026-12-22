@@ -125,11 +125,20 @@ struct Search {
     total: f64,
 }
 
-/// What a place picked at the ground point `at` is wanted for.
-fn want(graph: &RoadGraph, at: DVec2) -> Want {
+/// The start offered at the ground point `at`, if one is, by its name.
+fn start(at: DVec2) -> Option<&'static str> {
+    let start = PLACES.iter().find(|(_, _, start)| *start == at);
+    start.map(|(name, ..)| *name)
+}
+
+/// What a place picked at the ground point `at` is wanted for: on a ramp only
+/// for a start offered there.
+pub(crate) fn want(graph: &RoadGraph, at: DVec2) -> Want {
+    let class = spot::class_at(graph, at, None);
     Want {
         at,
-        freeway: spot::on_freeway(graph, at, None),
+        freeway: class == Some(RoadClass::Motorway),
+        ramp: class == Some(RoadClass::Ramp) && start(at).is_some(),
         ..default()
     }
 }
@@ -269,10 +278,12 @@ impl Rescue {
                 // Not where it is: a car thrown over a median lies beside
                 // the road that goes the other way.
                 let Spot { pos, yaw } = self.good.unwrap_or(home);
+                let class = spot::class_at(a.graph, flat(pos), Some(pos.y));
                 Want {
                     at: flat(pos),
                     from: Some((pos.y, yaw)),
-                    freeway: spot::on_freeway(a.graph, flat(pos), Some(pos.y)),
+                    freeway: class == Some(RoadClass::Motorway),
+                    ramp: class == Some(RoadClass::Ramp),
                     avoid: self.put,
                 }
             }
@@ -281,9 +292,8 @@ impl Rescue {
         let places = spot::places(a.graph, &self.dead_ends, &want);
         if let Ask::Near(at) = ask {
             // A start by its name, any other place by its street's.
-            let start = PLACES.iter().find(|(_, _, start)| *start == at);
             let street = places.first().map_or("", |p| p.street(a.graph));
-            self.title += start.map_or(street, |(name, ..)| name);
+            self.title += start(at).unwrap_or(street);
         }
         let mut search = Search {
             places,
@@ -302,9 +312,8 @@ impl Rescue {
         search
     }
 
-    /// Notes where the car drives well, down a lane and not on a ramp, or
-    /// else where it begins, and whether it has got away from where it was
-    /// put.
+    /// Notes where the car drives well, down a lane, or else where it begins,
+    /// and whether it has got away from where it was put.
     fn note(&mut self, dt: f64, a: &Around) {
         self.noted += dt;
         if self.noted < NOTE {
@@ -322,7 +331,6 @@ impl Rescue {
             let lane = &a.graph.lanes[lane as usize];
             let (middle, way) = crate::route::at(&lane.path, f64::from(along));
             middle.distance(t.pos) < f64::from(lane.width)
-                && a.graph.segments[lane.segment as usize].class != RoadClass::Ramp
                 && t.vel.dot(way) > DRIVING
                 && (t.rot * DVec3::NEG_Z).dot(way) > ALONG
         });
