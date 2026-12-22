@@ -53,6 +53,8 @@ pub struct Joints {
     /// The middle of the pavement of each edge laid here.
     pub lines: Vec<Option<Vec<DVec2>>>,
     pub at: HashMap<i64, Joint>,
+    /// The edges into and out of each joint that run straight through it.
+    pub main: HashMap<i64, [usize; 2]>,
 }
 
 /// The edges into and out of a joint, each side from left to right, and
@@ -264,6 +266,7 @@ pub fn lay(
     let mut joints = Joints {
         lines: vec![None; road.edges.len()],
         at: HashMap::new(),
+        main: at.iter().map(|(&n, arms)| (n, arms.main)).collect(),
     };
     for (&n, arms) in &at {
         let [i, o] = arms.main;
