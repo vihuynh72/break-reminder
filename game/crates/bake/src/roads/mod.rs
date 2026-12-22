@@ -318,8 +318,8 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         cut(&mut graph, &ctx, &lines, &mut trims, n, &[a, b]);
     }
 
-    // Heights along each trimmed centerline: the smoothed ground, then
-    // straight grades for bridges.
+    // Heights along each trimmed centerline: the smoothed ground, then the
+    // grades of bridges, freeways and the roads that lead up to them.
     let (mut centers, mut heights, mut lengths) = (Vec::new(), Vec::new(), Vec::new());
     for (s, line) in lines.iter().enumerate() {
         let len = geom::length(line);
@@ -395,16 +395,18 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             through[n as usize] = Some([a, b]);
         }
     }
+    let levels: Vec<i32> = (graph.segments.iter())
+        .map(|s| ways::level(ctx.ways[&s.way_id].tags()))
+        .collect();
     let plan = heights::Plan {
         dem,
         lines: &lines,
         trims: &trims,
         centers: &centers,
+        levels: &levels,
         through: &through,
     };
-    heights::grade(&mut graph, &plan, &mut heights);
-    let starts: Vec<f64> = trims.iter().map(|t| t[0]).collect();
-    let stats = bridges::grade(&mut graph, dem, &centers, &mut heights, &starts, &lengths);
+    let stats = heights::grade(&mut graph, &plan, &mut heights);
 
     for (s, layout) in layouts.iter().enumerate() {
         let (center, heights) = (&centers[s], &heights[s]);

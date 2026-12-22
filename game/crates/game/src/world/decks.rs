@@ -1,11 +1,11 @@
 //! What stands on the ground under a bridge and would reach up through its
 //! deck: it is left out, neither drawn nor hit.
 
-use super::roads::DECK;
 use super::TileId;
 use bevy::math::{DVec2, DVec3};
 use pitstop_map::graph::{NodeId, RoadGraph};
 use pitstop_map::ground::{inside, Patch};
+use pitstop_map::street::DECK;
 use pitstop_map::tile::TILE_SIZE;
 
 /// Farther than the middle of a wide deck or joint lies from its edge, m.

@@ -1,9 +1,17 @@
-//! Road heights: the smoothed ground, no grade steeper than its road's limit,
-//! and every change of grade eased out.
+//! Road heights: the smoothed ground, straight decks for bridges, raised
+//! where they pass too low over another road, no grade steeper than its
+//! road's limit, and every change of grade eased out.
+//!
+//! Bare-earth elevation keeps the embankments, so where a bridge meets other
+//! roads or ends, the ground is already at deck level.
+
+use std::collections::HashSet;
 
 use glam::DVec2;
 use pitstop_map::graph::{Control, RoadClass, RoadGraph, SegId, Segment};
+use pitstop_map::street::DECK;
 
+use super::bridges::{crossings, tops, BridgeStats, Crossing, HEADROOM};
 use super::shoulders::freeway;
 use super::{ends_at, geom, SMOOTHING, STEP};
 use crate::sources::Dem;
@@ -51,6 +59,8 @@ pub struct Plan<'a> {
     pub lines: &'a [Vec<DVec2>],
     pub trims: &'a [[f64; 2]],
     pub centers: &'a [Vec<DVec2>],
+    /// 0 on the ground, higher for bridges over bridges.
+    pub levels: &'a [i32],
     /// By node, at joints of freeways and ramps: the roads in and out that
     /// run straight through.
     pub through: &'a [Option<[SegId; 2]>],
@@ -96,9 +106,14 @@ struct Limit {
 
 /// Sets the heights of `graph`'s nodes and the `heights` along its segments'
 /// centers, given those of the ground there, meeting at each node.
-pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) {
+pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> BridgeStats {
     let mut net = Net::new(graph, plan);
     let ground = net.ground(graph, plan, heights);
+    // Up to the top of the embankment at each end of a bridge.
+    let mut goal = ground.clone();
+    for (n, top) in tops(graph, plan) {
+        goal[n] = goal[n].max(top);
+    }
     net.rest(graph, &ground);
 
     let mut limits = Vec::new();
@@ -124,8 +139,50 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) {
             force: 0.0,
         });
     }
-    let mut y = ground.clone();
-    net.settle(&mut y, &ground, &mut limits);
+    let mut y = goal.clone();
+    net.settle(&mut y, &goal, &mut limits);
+    let before = y.clone();
+
+    // Each deck clear of the roads below.
+    let crossings = crossings(graph, plan);
+    let clear = HEADROOM + DECK;
+    let above = |y: &[f64], c: &Crossing, &(u, v): &(f64, f64)| {
+        net.at(y, c.over, u) - net.at(y, c.under, v)
+    };
+    let over: HashSet<usize> = crossings.iter().map(|c| c.over).collect();
+    for c in &crossings {
+        for &(u, v) in &c.spots {
+            let mut parts = net.beside(c.over, u).to_vec();
+            parts.extend(net.beside(c.under, v).map(|(v, part)| (v, -part)));
+            limits.push(Limit {
+                parts,
+                range: (clear + 0.02, f64::INFINITY),
+                // A street stays on the ground, and so does its bridge over
+                // a creek.
+                give: if laid(&graph.segments[c.under]) || over.contains(&c.under) {
+                    4
+                } else {
+                    2
+                },
+                force: 0.0,
+            });
+        }
+    }
+    net.settle(&mut y, &goal, &mut limits);
+
+    let mut stats = BridgeStats {
+        crossings: crossings.len(),
+        ..BridgeStats::default()
+    };
+    for c in &crossings {
+        for spot in &c.spots {
+            let free = above(&y, c, spot) - DECK;
+            stats.headroom = Some(stats.headroom.map_or(free, |m| m.min(free)));
+        }
+        let up = net.at(&y, c.over, c.spots[0].0) - net.at(&before, c.over, c.spots[0].0);
+        stats.raised += usize::from(up > 0.05);
+        stats.max_raise = stats.max_raise.max(up);
+    }
 
     for (n, node) in graph.nodes.iter_mut().enumerate() {
         node.pos.y = y[n];
@@ -145,6 +202,7 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) {
             };
         }
     }
+    stats
 }
 
 /// Whether a segment is a freeway or ramp whose heights are worked out here

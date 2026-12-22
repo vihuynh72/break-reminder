@@ -63,11 +63,10 @@ fn run() -> Result<(), String> {
         .fold(0.0, f64::max);
     println!("pack steepest road grade: {:.1}%", 100.0 * grade);
     println!(
-        "pack bridges: {} chains, {} road crossings, least clearance {}, {} raised (most {:.1} m)",
-        bridges.chains,
+        "pack bridges: {} road crossings, least headroom {}, {} raised (most {:.1} m)",
         bridges.crossings,
         bridges
-            .min_clearance
+            .headroom
             .map_or("none".into(), |c| format!("{c:.1} m")),
         bridges.raised,
         bridges.max_raise

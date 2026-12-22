@@ -17,7 +17,7 @@ use bevy::{
 use pitstop_map::graph::{Control, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
 use pitstop_map::ground::{hull, Patch};
 pub use pitstop_map::street::LIFT;
-use pitstop_map::street::{self, stations, Walks, WALK};
+use pitstop_map::street::{self, stations, Walks, DECK, WALK};
 
 const GUTTER: f64 = 0.45;
 /// How far below the road the outer edge of a walk reaches, so no gap shows
@@ -25,8 +25,6 @@ const GUTTER: f64 = 0.45;
 const FOOTING: f64 = 1.0;
 /// The distance to a lane's middle that stands for no lane at all.
 const NO_LANE: f32 = 99.0;
-/// How deep a bridge's deck reaches below its road.
-pub(super) const DECK: f64 = 1.2;
 /// How thick a bridge parapet is, m.
 const PARAPET: f64 = 0.3;
 /// Meters between a bridge's piers at most, and a pier's side.
