@@ -1,7 +1,7 @@
 //! Pushing the car out of building walls, posts and other cars.
 
 use crate::Car;
-use glam::{DVec2, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 
 /// A wall standing on the segment from `a` to `b`, as (x, z), from height
 /// `base` to `top`, m.
@@ -27,6 +27,14 @@ impl Wall {
     /// Whether a car with its ground point at height `ground` meets it.
     pub fn meets(&self, ground: f64) -> bool {
         meets(self.base, self.top, ground)
+    }
+
+    /// Whether `other` carries this wall on past its end `end`, nearly
+    /// straight, as the next piece of a barrier does.
+    fn runs_on(&self, other: &Wall, end: DVec2) -> bool {
+        let near = |p: DVec2| p.distance_squared(end) < 1e-4;
+        let out = |w: &Wall| (if near(w.a) { w.b - w.a } else { w.a - w.b }).normalize_or_zero();
+        (near(other.a) || near(other.b)) && out(self).dot(out(other)) < -0.8
     }
 }
 
@@ -88,6 +96,8 @@ const MAX_OTHER: f64 = 40.0;
 
 /// The car meets walls up to this far above its ground point, m: its roof.
 const ROOF: f64 = 1.4;
+/// Times the walls push on a car that they push into each other.
+const PASSES: usize = 12;
 /// How far a post reaches into the ground, m.
 const FOOTING: f64 = 1.0;
 
@@ -139,18 +149,55 @@ fn level(car: &Car) -> f64 {
 
 /// Pushes the car out of each wall it overlaps, back toward the side its
 /// center was on when the last step began, and takes away the speed into it.
-/// A wall wholly above or below the car, as a bridge's barrier is from the
-/// street under it, is passed by. Call after each `Car::step` with the walls
-/// near the car.
+/// Pushed off one wall into another, as between two barriers, it is turned
+/// too until it fits, where it can. A wall wholly above or below the car, as a bridge's
+/// barrier is from the street under it, is passed by. Call after each
+/// `Car::step` with the walls near the car.
 pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
     let ground = level(car);
-    for wall in walls.iter().filter(|w| w.meets(ground)) {
-        let shape = Footprint::of_car(car);
-        if let Some((depth, dir, point)) = wall_contact(&shape, wall, xz(car.start)) {
-            car.body.pos += flat(dir) * depth;
+    let walls: Vec<&Wall> = walls.iter().filter(|w| w.meets(ground)).collect();
+    let joined: Vec<[bool; 2]> = walls
+        .iter()
+        .map(|w| [w.a, w.b].map(|end| walls.iter().any(|o| w.runs_on(o, end))))
+        .collect();
+    let mut pushed = (car.body.pos, car.body.rot);
+    for pass in 0..PASSES {
+        let mut clear = true;
+        for (wall, &joined) in walls.iter().zip(&joined) {
+            let shape = Footprint::of_car(car);
+            let Some((depth, dir, point)) = wall_contact(&shape, wall, joined, xz(car.start))
+            else {
+                continue;
+            };
+            clear &= depth < 1e-3;
+            if pass == 0 {
+                car.body.pos += flat(dir) * depth;
+            } else {
+                turn_out(car, dir, point, depth);
+            }
             impulse(car, dir, point, DVec3::ZERO, 0.0);
         }
+        if clear {
+            return;
+        }
+        if pass == 0 {
+            pushed = (car.body.pos, car.body.rot);
+        }
     }
+    // No way to turn makes room: it stays put instead of shaking.
+    (car.body.pos, car.body.rot) = pushed;
+}
+
+/// Moves and turns the car, as a push at `point` along `dir` would, until
+/// that point of it has gone `depth` m.
+fn turn_out(car: &mut Car, dir: DVec2, point: DVec2, depth: f64) {
+    let body = &mut car.body;
+    let n = flat(dir);
+    let p = DVec3::new(point.x, body.pos.y, point.y);
+    let push = depth / body.inverse_mass(p, n);
+    let turn = (p - body.pos).cross(n).y * push / body.inertia.y;
+    body.pos += n * push / body.mass;
+    body.rot = (DQuat::from_rotation_y(turn) * body.rot).normalize();
 }
 
 /// Pushes the car off each post it overlaps, out the side it came in by,
@@ -225,8 +272,14 @@ fn rounded(p: DVec2, half: DVec2, r: f64) -> (f64, DVec2) {
     (d - CORNER - r, n * p.signum())
 }
 
-/// Depth, push direction and contact point of the car against one wall.
-fn wall_contact(shape: &Footprint, wall: &Wall, came_from: DVec2) -> Option<(f64, DVec2, DVec2)> {
+/// Depth, push direction and contact point of the car against one wall,
+/// whose ends `a` and `b` are `joined` to a wall that carries it on.
+fn wall_contact(
+    shape: &Footprint,
+    wall: &Wall,
+    joined: [bool; 2],
+    came_from: DVec2,
+) -> Option<(f64, DVec2, DVec2)> {
     let along = wall.b - wall.a;
     if along.length_squared() < 1e-12 {
         return None;
@@ -263,12 +316,13 @@ fn wall_contact(shape: &Footprint, wall: &Wall, came_from: DVec2) -> Option<(f64
         } else {
             (hi - wlo, -axis)
         };
-        if depth < best.0 {
-            let end = if wall.a.dot(dir) > wall.b.dot(dir) {
-                wall.a
-            } else {
-                wall.b
-            };
+        let (end, joined) = if wall.a.dot(dir) > wall.b.dot(dir) {
+            (wall.a, joined[0])
+        } else {
+            (wall.b, joined[1])
+        };
+        // Past an end only where the wall ends: the next piece is there.
+        if depth < best.0 && !joined {
             best = (depth, dir, end);
         }
     }
@@ -565,5 +619,50 @@ mod tests {
         assert!(pushed.z < -5000.0, "{pushed}");
         assert!(other.vel.z < -3.0 && (other.vel.z * other.mass - pushed.z).abs() < 1e-6);
         assert!(car.telemetry().vel.z > other.vel.z - 0.5);
+    }
+
+    #[test]
+    fn a_car_wedged_between_barriers_settles_and_drives_out() {
+        // Barriers in pieces, as a deck's are, either side of z.
+        for gap in [3.3, 3.6, 4.0] {
+            let walls: Vec<Wall> = (-40..40)
+                .flat_map(|k| [-gap, gap].map(|x| (x / 2.0, f64::from(k) * 1.75)))
+                .map(|(x, z)| Wall {
+                    a: DVec2::new(x, z),
+                    b: DVec2::new(x, z + 1.75),
+                    base: -0.5,
+                    top: 1.0,
+                })
+                .collect();
+            for deg in [10.0, 25.0, 40.0, 60.0, 90.0_f64] {
+                for gear in [1, -1] {
+                    let at = format!("{gap} m apart, {deg} degrees, gear {gear}");
+                    let mut car = Car::new(coupe90(), DVec3::ZERO, deg.to_radians());
+                    let mut run = vec![DVec3::ZERO];
+                    for i in 0..300 {
+                        let c = Controls {
+                            throttle: 1.0,
+                            gear: Some(if i < 10 { 0 } else { gear }),
+                            ..Default::default()
+                        };
+                        car.step(DT, &c, &Assists::default(), &GROUND);
+                        resolve_static(&mut car, &walls);
+                        run.push(car.telemetry().pos);
+                    }
+                    let last = &run[240..];
+                    let path: f64 = last.windows(2).map(|w| w[0].distance(w[1])).sum();
+                    let net = last[0].distance(last[60]);
+                    assert!(path < net + 0.05, "shakes {at}: {path} m for {net} m");
+                    assert!(run.iter().all(|p| p.y < 0.05), "climbs {at}");
+                    // Longer than the gap, it cannot stand square across it.
+                    let across = Footprint::of_car(&car).project(DVec2::X);
+                    if deg < 90.0 {
+                        let out = across.1.max(-across.0) - gap / 2.0;
+                        assert!(out < 0.01, "through the barrier {at}: {out} m");
+                        assert!(net > 0.2, "stuck {at}: {net} m");
+                    }
+                }
+            }
+        }
     }
 }
