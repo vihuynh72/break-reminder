@@ -184,9 +184,13 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             }
         }
     }
-    // Another rail starts half a meter inside it, beside it or 1.2 m from its
-    // end.
-    for (what, ends, starts) in [("beside", 200.0, 0.0), ("past", -2.0, -0.9)] {
+    // Another rail starts half a meter inside it, beside it, there with a cap
+    // across its end, or 1.2 m from the first one's end.
+    for (what, ends, starts) in [
+        ("beside", 200.0, 0.0),
+        ("capped beside", 200.0, 0.0),
+        ("past", -2.0, -0.9),
+    ] {
         for (mph, (deg, keeps)) in [30.0, 65.0]
             .into_iter()
             .flat_map(|mph| [(5.0_f64, 0.7), (15.0, 0.6)].map(|d| (mph, d)))
@@ -206,6 +210,10 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             });
             let first = rail(0.0).into_iter().filter(|w| w.b.x <= ends);
             m.walls = first.chain(next).collect();
+            if what.starts_with("capped") {
+                let (a, b) = (DVec2::new(0.0, -0.5), DVec2::new(0.0, 0.3));
+                m.walls.push(Wall { a, b, ..m.walls[0] });
+            }
             (m.light, m.keeps) = (true, keeps);
             all.push(m);
         }
@@ -477,7 +485,9 @@ impl Run<'_> {
         let fwd = DVec2::new(b.x, b.z).normalize();
         let middle = DVec2::new(t.pos.x, t.pos.z) - fwd * spec.box_offset;
         w.stays = f64::NEG_INFINITY;
-        for wall in &self.m.walls {
+        // Not the cap across a rail's end, which the car goes past.
+        let long = self.m.walls.iter().filter(|w| w.a.distance(w.b) > 1.0);
+        for wall in long {
             // Its inside is where the car began.
             let n = (wall.b - wall.a).perp().normalize();
             let from = DVec2::new(self.m.at.x, self.m.at.z);
