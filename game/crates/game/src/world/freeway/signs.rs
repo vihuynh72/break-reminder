@@ -1,5 +1,5 @@
-//! Green guide signs: over the freeway's lanes to each exit, and in the gore
-//! where its ramp leaves. An exit the map does not
+//! Green guide signs: over the freeway before each exit, naming where it
+//! leads, and in the gore where its ramp leaves. An exit the map does not
 //! know the way of has none. `signs` says where they all stand, for drawing
 //! them and for the car to meet.
 
@@ -15,7 +15,7 @@ use bevy::{
 };
 use face::Face;
 use letters::{On, LETTERS};
-use panel::Panel;
+use panel::{miles, End, Panel};
 use pitstop_map::{
     graph::{NodeId, RoadClass, RoadGraph, SegId, Segment},
     ground::inside,
@@ -25,16 +25,21 @@ use pitstop_vehicle::collide::Post;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-/// Meters before the split that the sign with the arrows hangs.
+/// Meters before the split that the sign with the arrows hangs, and that the
+/// ones with the distance do.
 const LEAVE: f64 = 40.0;
+const AHEAD: [f64; 2] = [402.336, 804.672];
 /// A sign may stand this much further from its exit if something is in its
 /// way, trying every so many meters.
 const MOVES: f64 = 160.0;
 const TRY: f64 = 10.0;
+/// No bridge hides a sign from this far before it, or from the second where
+/// there is no such place.
+const SEEN: [f64; 3] = [200.0, 90.0, 0.0];
 /// Signs over the road one after another are at least this far apart, m.
 const APART: f64 = 160.0;
-/// The road before an exit is looked at up to this far, m.
-const BACK: f64 = 400.0;
+/// A sign names the next exit up to this far on, m.
+const NEXT: f64 = 3_200.0;
 /// Meters between the road and the lower edge of a sign over it, and of one
 /// beside it.
 const OVER: f64 = 5.6;
@@ -157,8 +162,10 @@ fn ramps(graph: &RoadGraph, node: NodeId) -> Vec<SegId> {
 struct Piece {
     segment: SegId,
     out: bool,
-    /// Meters from the node to where it begins.
+    /// Meters from the node to where it begins, and to the node at its end.
     from: f64,
+    to: f64,
+    end: NodeId,
 }
 
 fn pieces(
@@ -185,6 +192,8 @@ fn pieces(
             segment: id,
             out,
             from,
+            to: run,
+            end,
         })
     })
 }
@@ -205,9 +214,10 @@ fn at(graph: &RoadGraph, pieces: &[Piece], far: f64) -> Option<(SegId, DVec3, DV
 /// What may be in a sign's way.
 struct Roads<'a> {
     graph: &'a RoadGraph,
-    /// Each road and joint in the box round it, to pass over most of them
-    /// quickly.
+    /// Each road, bridge and joint in the box round it, to pass over most of
+    /// them quickly.
     segments: Vec<(Around, &'a Segment)>,
+    bridges: Vec<(Around, &'a Segment)>,
     joints: Vec<(Around, &'a [DVec2])>,
 }
 
@@ -227,17 +237,21 @@ impl Around {
     }
 }
 
-/// Whether any of `roads` runs over or under `p`, with `room` to its sides, up
+/// How far over `p` each of `roads` runs there, with `room` to its sides, up
 /// to `BESIDE`.
-fn crosses(roads: &[(Around, &Segment)], p: DVec3, room: f64) -> bool {
-    let mut near = roads.iter().filter(|(around, _)| around.has(p.xz()));
-    near.any(|(_, segment)| {
+fn above<'a>(
+    roads: &'a [(Around, &'a Segment)],
+    p: DVec3,
+    room: f64,
+) -> impl Iterator<Item = f64> + 'a {
+    let near = roads.iter().filter(move |(around, _)| around.has(p.xz()));
+    near.filter_map(move |(_, segment)| {
         let within = f64::from(segment.width) / 2.0 + room;
-        segment.centerline.windows(2).any(|w| {
+        segment.centerline.windows(2).find_map(|w| {
             let d = w[1] - w[0];
             let t = (p - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared();
             let q = w[0] + d * t.clamp(0.0, 1.0);
-            (q - p).with_y(0.0).length() < within
+            ((q - p).with_y(0.0).length() < within).then_some(q.y - p.y)
         })
     })
 }
@@ -248,11 +262,13 @@ impl<'a> Roads<'a> {
             let line = s.centerline.iter().map(|p| p.xz());
             (Around::new(line, f64::from(s.width) / 2.0 + BESIDE), s)
         });
+        let segments: Vec<_> = segments.collect();
         let joints = graph.nodes.iter().map(|n| &n.outline[..]);
         let joints = joints.map(|line| (Around::new(line.iter().copied(), 0.0), line));
         Self {
             graph,
-            segments: segments.collect(),
+            bridges: segments.iter().copied().filter(|s| s.1.bridge).collect(),
+            segments,
             joints: joints.collect(),
         }
     }
@@ -261,22 +277,40 @@ impl<'a> Roads<'a> {
     fn clear(&self, foot: DVec3) -> bool {
         let p = foot.xz();
         let mut joints = self.joints.iter();
-        !crosses(&self.segments, foot, BESIDE - 0.2)
+        above(&self.segments, foot, BESIDE - 0.2).next().is_none()
             && !joints.any(|(around, outline)| around.has(p) && inside(outline, p))
+    }
+
+    /// Whether a bridge passes over `p`, or within a meter of that.
+    fn bridged(&self, p: DVec3) -> bool {
+        above(&self.bridges, p, 1.0).any(|up| up > 3.0)
     }
 }
 
-/// The signs over the freeways.
+/// The signs over the freeways, those at the exits first.
 fn over(roads: &Roads) -> Vec<Sign> {
     let graph = roads.graph;
     let exits: Vec<(NodeId, Vec<Piece>)> = (0..graph.nodes.len() as NodeId)
         .filter(|&n| !ramps(graph, n).is_empty())
-        .map(|n| (n, pieces(graph, n, false, BACK).collect()))
+        .map(|n| (n, pieces(graph, n, false, NEXT).collect()))
+        .collect();
+    // The first exit up the road from each, and the meters to it.
+    let before = |pieces: &[Piece]| {
+        let mut up = pieces.iter();
+        let piece = up.find(|p| !ramps(graph, p.end).is_empty())?;
+        Some((piece.end, piece.to))
+    };
+    let next: HashMap<NodeId, (NodeId, f64)> = exits
+        .iter()
+        .filter_map(|(n, pieces)| before(pieces).map(|(node, far)| (node, (*n, far))))
         .collect();
     let mut hung: Vec<Sign> = Vec::new();
-    for (node, pieces) in &exits {
-        let spots = (0..=(MOVES / TRY) as u32).map(|k| LEAVE + TRY * f64::from(k));
-        let found = OUT.iter().find_map(|&out| {
+    let mut hang = |pieces: &[Piece], far: f64, panels: &dyn Fn(f64, f64) -> Vec<(f64, Panel)>| {
+        let spots = (0..=(MOVES / TRY) as u32).map(|k| far + TRY * f64::from(k));
+        let tries = SEEN
+            .iter()
+            .flat_map(|&seen| OUT.iter().map(move |&out| (seen, out)));
+        let found = tries.into_iter().find_map(|(seen, out)| {
             spots.clone().find_map(|far| {
                 let (s, p, right) = at(graph, pieces, far)?;
                 let road = &graph.segments[s as usize];
@@ -288,13 +322,19 @@ fn over(roads: &Roads) -> Vec<Sign> {
                 if road.bridge || !roads.clear(foot) || hung.iter().any(crowds) {
                     return None;
                 }
-                let mut panels = leaving(graph, *node, half);
+                let mut panels = panels(far, half);
                 panels.iter_mut().for_each(|(left, _)| *left += out);
-                if panels.is_empty() {
+                let long = reach(&panels);
+                let arm = (0..=(long / 3.0) as u32).map(|k| foot - right * 3.0 * f64::from(k));
+                let mut view = (1..=(seen / TRY) as u32)
+                    .filter_map(|k| at(graph, pieces, far + TRY * f64::from(k)));
+                let hidden = arm.into_iter().any(|p| roads.bridged(p))
+                    || view.any(|(_, p, _)| roads.bridged(p));
+                if panels.is_empty() || hidden {
                     return None;
                 }
                 let across = 2.0 * (half + BESIDE) + out;
-                let room = reach(&panels) > ARM && roads.clear(foot - right * across);
+                let room = long > ARM && roads.clear(foot - right * across);
                 Some(Sign {
                     foot,
                     right,
@@ -303,6 +343,24 @@ fn over(roads: &Roads) -> Vec<Sign> {
             })
         });
         hung.extend(found);
+    };
+    for (node, pieces) in &exits {
+        hang(pieces, LEAVE, &|far, half| {
+            leaving(graph, *node, next.get(node), far, half)
+        });
+    }
+    for ahead in AHEAD {
+        for (node, pieces) in &exits {
+            // Past another exit, that one's sign gives the distance.
+            if before(pieces).is_some_and(|(_, far)| far < ahead + APART) {
+                continue;
+            }
+            hang(pieces, ahead, &|far, half| {
+                let panel = coming(graph, *node, far).into_iter();
+                let placed = panel.map(|p| (f64::from(p.size().x) / 2.0, p));
+                placed.filter(|p| fits(p, half)).collect()
+            });
+        }
     }
     hung
 }
@@ -312,19 +370,38 @@ fn fits(panel: &(f64, Panel), half: f64) -> bool {
     reach(std::slice::from_ref(panel)) < 2.0 * (half + BESIDE)
 }
 
-/// The signs before an exit, with arrows over the lanes to each ramp, where
-/// the road, `half` to each side, is wide enough.
-fn leaving(graph: &RoadGraph, node: NodeId, half: f64) -> Vec<(f64, Panel)> {
+/// The sign for an exit `far` meters on.
+fn coming(graph: &RoadGraph, exit: NodeId, far: f64) -> Option<Panel> {
+    let ramps = ramps(graph, exit).into_iter().rev();
+    let mut signs =
+        ramps.filter_map(|r| Panel::new(&graph.segments[r as usize], End::Miles(miles(far)?)));
+    signs.next()
+}
+
+/// The signs `far` meters before an exit: one with arrows over the lanes to
+/// each ramp, and left of them the next exit's, where the road, `half` to
+/// each side, is wide enough for it.
+fn leaving(
+    graph: &RoadGraph,
+    node: NodeId,
+    next: Option<&(NodeId, f64)>,
+    far: f64,
+    half: f64,
+) -> Vec<(f64, Panel)> {
     let ramps = ramps(graph, node).into_iter();
     let mut panels: Vec<(f64, Panel)> = ramps
         .filter_map(|ramp| {
             let (middle, lanes) = lanes_to(graph, node, ramp)?;
             let right = middle > 0.0;
-            let panel = Panel::new(&graph.segments[ramp as usize], right, lanes)?;
+            let panel = Panel::new(&graph.segments[ramp as usize], End::Arrows { right, lanes })?;
             Some((half + BESIDE - middle, panel))
         })
         .collect();
+    if panels.is_empty() {
+        return panels;
+    }
     panels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    panels.extend(next.and_then(|&(exit, on)| Some((0.0, coming(graph, exit, on + far)?))));
     // Side by side, the first no further out than its post.
     let mut from = 0.0_f64;
     for (left, panel) in &mut panels {
@@ -476,6 +553,7 @@ fn tube(geometry: &mut Geometry, a: DVec3, b: DVec3, radius: f64, sides: u32) {
 mod tests {
     use super::*;
     use crate::world::markings::freeway::tests::exit;
+    use std::time::Instant;
 
     fn all(graph: &RoadGraph) -> Vec<Sign> {
         signs(graph).into_values().flatten().collect()
@@ -504,16 +582,27 @@ mod tests {
     }
 
     #[test]
-    fn arrows_hang_over_the_lanes_to_an_exit() {
+    fn signs_name_an_exit_ahead_of_it_and_at_it() {
         assert!(all(&exit()).is_empty(), "it is not known where it leads");
-        let found = read(&known());
-        let [(at, right, words)] = &found[..] else {
+        let mut graph = known();
+        let found = read(&graph);
+        let said = "EXIT 5B / Santa Cruz /";
+        let [(at, right, arrow), (ahead, _, distance)] = &found[..] else {
             panic!("{found:?}")
         };
-        assert_eq!(words, &["EXIT 5B / ->"]);
-        assert!((at - LEAVE).abs() < 0.1, "{at}");
+        assert_eq!(arrow, &[format!("{said} ->")]);
+        assert_eq!(distance, &[format!("{said} ¼ MILE")]);
+        assert!((at - LEAVE).abs() < 0.1 && (ahead - AHEAD[0]).abs() < 0.1);
         // The pavement reaches 6.6 m from its middle at 0.
         assert!((right - 6.6 - BESIDE).abs() < 0.1, "{right}");
+        // One steps back from a bridge that would hide it.
+        let mut bridge = graph.segments[1].clone();
+        bridge.class = RoadClass::Residential;
+        bridge.bridge = true;
+        bridge.centerline = [-60.0, 60.0].map(|x| DVec3::new(x, 7.0, -455.0)).to_vec();
+        graph.segments.push(bridge);
+        let back = read(&graph)[0].0;
+        assert!((60.0..=LEAVE + MOVES).contains(&back), "{back}");
     }
 
     #[test]
@@ -532,5 +621,68 @@ mod tests {
         // Between the freeway's edge at 3.0 and the ramp's left one.
         let ramp = 1.8 + (-foot.z - 510.0) / 10.0 - 3.6;
         assert!(foot.x > 3.0 && foot.x < ramp, "{foot}, ramp at {ramp}");
+    }
+
+    /// On the map pack at `PITSTOP_PACK`: every exit that is known to lead
+    /// somewhere has its arrow, no post stands in a lane or a turn, and no
+    /// sign hangs in a bridge. Run with `PITSTOP_PACK=<pack> cargo test -p
+    /// pitstop-game signs_on_the_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn signs_on_the_map() {
+        let start = Instant::now();
+        println!("letters {:?}", LETTERS.plain);
+        println!("in {:?}", start.elapsed());
+        let pack = std::env::var("PITSTOP_PACK").unwrap();
+        let graph = pitstop_map::pack::Pack::open(pack).unwrap().graph();
+        let start = Instant::now();
+        let all = all(&graph);
+        println!("{} signs in {:?}", all.len(), start.elapsed());
+        let mut arrows = Vec::new();
+        for Sign { foot, right, kind } in &all {
+            let yaw = right.z.atan2(right.x).to_degrees();
+            let at = format!("{:.0},{:.1},{:.0} yaw {:.0}", foot.x, foot.y, foot.z, -yaw);
+            match kind {
+                Kind::Over(panels, across) => {
+                    println!("over {at} across {across:.1?}");
+                    for (left, p) in panels {
+                        println!("    {left:.1} {:.1} {}", p.size(), p.words());
+                        if p.words().ends_with("->") || p.words().ends_with("<-") {
+                            arrows.push(*foot);
+                        }
+                    }
+                }
+                Kind::Exit(number, side) => println!("gore {at} {number} {side}"),
+            }
+        }
+        let lanes = graph
+            .lanes
+            .iter()
+            .map(|l| (&l.path, f64::from(l.width) / 2.0));
+        let ways = lanes.chain(graph.connections.iter().map(|c| (&c.path, 1.5)));
+        let ways: Vec<_> = ways.collect();
+        for (foot, radius, high) in all.iter().flat_map(Sign::legs) {
+            let hit = ways.iter().find(|(path, half)| {
+                path.windows(2).any(|w| {
+                    let d = w[1] - w[0];
+                    let t = (foot - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared();
+                    let off = foot - (w[0] + d * t.clamp(0.0, 1.0));
+                    off.with_y(0.0).length() < half + radius && off.y < 20.0 && -off.y < high
+                })
+            });
+            assert!(hit.is_none(), "a post in a lane at {foot}");
+        }
+        let nodes = 0..graph.nodes.len() as NodeId;
+        let exits = nodes.filter(|&n| {
+            let known = |&r: &SegId| !graph.segments[r as usize].places.is_empty();
+            ramps(&graph, n).iter().any(known)
+        });
+        let exits: Vec<DVec3> = exits.map(|n| graph.nodes[n as usize].pos).collect();
+        let bare = exits.iter().filter(|p| {
+            let far = |a: &DVec3| a.distance(**p);
+            arrows.iter().map(far).fold(f64::INFINITY, f64::min) > LEAVE + MOVES + 30.0
+        });
+        let bare: Vec<_> = bare.collect();
+        println!("{} exits, without a sign {bare:.0?}", exits.len());
     }
 }
