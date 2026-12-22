@@ -2,15 +2,19 @@
 //! stand square to, and openings laid on their walls. Then the park's old
 //! post office (1933), on North 1st Street at St. John Street: buff terra
 //! cotta under low tile roofs, two wings back from 1st Street and a taller
-//! pavilion at each corner with an arched door between columns.
+//! pavilion at each corner with an arched door between columns. And on North
+//! 3rd Street the white portico of Eagles Hall (1909), all that is left of
+//! it, before the brick tower built behind.
 //!
-//! Sources: the outline is OpenStreetMap's way 158248771 (© OpenStreetMap
-//! contributors, ODbL), simplified to half a meter. Santa Clara County's
-//! building outlines give 16.4 m to the top; the heights under it are
-//! measured on photographs on Wikimedia Commons ("Saint James Park Post
-//! Office"), scaled by the outline, for shape and color only.
+//! Sources: the outlines are OpenStreetMap's ways 158248771 and 349940723
+//! with its parts (© OpenStreetMap contributors, ODbL), simplified to half a
+//! meter. Santa Clara County's building outlines give the post office
+//! 16.4 m to the top and OpenStreetMap the tower's 44.3; the heights under
+//! them are measured on photographs on Wikimedia Commons ("Saint James Park
+//! Post Office", "Eagles Hall"), scaled by the outlines, for shape and color
+//! only.
 
-use super::kit::{arch, circle, dir, rect, Finish, Kit, Room, Shapes};
+use super::kit::{arch, circle, dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 
 pub const POST_OFFICE: Landmark = Landmark {
@@ -19,6 +23,14 @@ pub const POST_OFFICE: Landmark = Landmark {
     replaces: &[Replace::Named("Saint James Park Post Office")],
     bounds: [[-33.5, -1.5, -35.5], [34.0, 17.0, 35.0]],
     build: post_office,
+};
+
+pub const EAGLES_HALL: Landmark = Landmark {
+    name: "Eagles Hall",
+    at: (37.339563, -121.889534),
+    replaces: &[Replace::Named("Saint James Plaza")],
+    bounds: [[-43.5, -1.5, -35.0], [41.0, 45.0, 35.0]],
+    build: eagles_hall,
 };
 
 /// The street grid's bearings: across the numbered streets and up them.
@@ -339,5 +351,216 @@ fn porch(kit: &mut Kit) {
         urn(f, across(at(u, front - 0.2), SOUTH, along), 4.65);
         let lantern = across(c, SOUTH, 1.6 * along);
         relief(f, &oblong(0.36, [2.6, 3.5]), lantern, SOUTH, 0.36, COPPER);
+    }
+}
+
+/// The hall's white render, and its steps.
+const WHITE: Finish = Finish::Paint(0xE9E5DB, 0.8, 0.0);
+const STEP: Finish = Finish::Paint(0xBDB5A6, 0.9, 0.0);
+/// The tower's red-brown brick, its white bands and its dark windows.
+const BRICK: Finish = Finish::Brick(0x7B4B41);
+const BAND: Finish = Finish::Panels {
+    rgb: 0xDEDCD6,
+    size: [3.6, 3.0],
+    joint: 0.04,
+    tone: 0.2,
+};
+const DARK: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x2C3238,
+    floor: 3.95,
+    ground: 4.6,
+};
+const CURVED: Finish = Finish::Glass {
+    room: Room::Office,
+    tint: 0x3C5A78,
+    floor: 3.95,
+    ground: 4.6,
+};
+
+/// The middle of the portico along 3rd Street.
+const HALL: f64 = 3.0;
+
+fn eagles_hall(kit: &mut Kit) {
+    let b = &mut kit.body;
+    let podium = plan(&[
+        [-36.7, -16.5],
+        [36.1, -16.3],
+        [36.1, -13.3],
+        [37.6, -13.3],
+        [37.6, 11.4],
+        [36.0, 11.4],
+        [36.0, 17.0],
+        [-0.5, 16.9],
+        [-0.5, 20.6],
+        [-16.5, 20.5],
+        [-16.5, 9.9],
+        [-36.7, 9.9],
+    ]);
+    b.extrude(&podium, 0.0, 9.3, BRICK, Finish::Deck(0));
+    b.extrude(&inset(&podium, -0.1), 9.25, 10.9, BAND, Finish::Deck(0));
+    // Terraces step up from 3rd Street to the tower.
+    let terrace = block([-36.9, -27.2], [-16.7, 10.1]);
+    b.extrude(&terrace, 9.2, 14.0, BAND, Finish::Deck(0));
+    b.extrude(
+        &block([-28.0, -14.0], [-14.0, 3.6]),
+        10.0,
+        17.4,
+        BRICK,
+        BAND,
+    );
+    b.extrude(
+        &block([-28.1, -14.0], [-14.1, 3.7]),
+        17.35,
+        18.5,
+        BAND,
+        Finish::Deck(0),
+    );
+    let front = ([-15.0, -3.0], [-16.4, 0.7]);
+    let back = ([-3.2, 37.6], [-13.2, 11.3]);
+    b.extrude(&block(front.0, front.1), 10.0, 44.3, BRICK, Finish::Deck(0));
+    b.extrude(&block(back.0, back.1), 10.0, 42.7, BRICK, Finish::Deck(0));
+    b.extrude(
+        &block([33.0, 39.5], [-1.4, 5.7]),
+        0.0,
+        42.4,
+        BRICK,
+        Finish::Deck(0),
+    );
+    // A round bay of glass in the corner between the tower's two parts.
+    b.extrude(
+        &circle(at(-3.8, 1.4), 3.6, 16),
+        10.0,
+        40.0,
+        CURVED,
+        Finish::Deck(0),
+    );
+
+    let f = &mut kit.fine;
+    let middle = |[a, b]: [f64; 2]| (a + b) / 2.0;
+    for (c, facing, count, pitch, floors) in [
+        (at(front.0[0], middle(front.1)), WEST, 4, 4.0, (3, 10)),
+        (at(middle(front.0), front.1[0]), SOUTH, 3, 3.9, (2, 10)),
+        (at(back.0[0], 7.6), WEST, 1, 4.0, (2, 9)),
+        (at(16.0, back.1[1]), NORTH, 9, 4.0, (2, 9)),
+        (at(17.3, back.1[0]), SOUTH, 9, 4.2, (2, 9)),
+        (at(39.5, 2.15), EAST, 1, 4.0, (0, 9)),
+        (at(back.0[1], -7.3), EAST, 2, 4.6, (0, 9)),
+        (at(back.0[1], 8.6), EAST, 1, 4.0, (0, 9)),
+        (at(-28.0, -5.2), WEST, 4, 3.8, (3, 4)),
+        (at(-36.7, -10.2), WEST, 3, 4.0, (0, 2)),
+        (at(-0.3, -16.4), SOUTH, 16, 4.2, (0, 2)),
+        (at(17.7, 16.95), NORTH, 8, 4.2, (0, 2)),
+        (at(-8.5, 20.55), NORTH, 3, 4.2, (0, 2)),
+        (at(-26.6, 9.9), NORTH, 4, 4.2, (0, 2)),
+    ] {
+        for floor in floors.0..floors.1 {
+            let sill = match floor {
+                0 => 1.4,
+                1 => 5.9,
+                _ => 5.3 + 3.95 * f64::from(floor),
+            };
+            for k in 0..count {
+                let along = pitch * (f64::from(k) - f64::from(count - 1) / 2.0);
+                let c = across(c, facing, along);
+                lay(f, &oblong(2.6, [sill, sill + 1.9]), c, facing, 0.12, DARK);
+            }
+        }
+    }
+    // The rails along the terraces.
+    for (c, width, y) in [(at(-36.7, -3.3), 26.4, 14.0), (at(-27.9, -5.2), 17.4, 18.5)] {
+        let [a, z] = [-width / 2.0, width / 2.0].map(|along| across(c, WEST, along));
+        f.bar(up(a, y + 0.9), up(z, y + 0.9), 0.08, WHITE);
+        for k in 0..=6 {
+            let c = across(c, WEST, width * (f64::from(k) / 6.0 - 0.5));
+            f.bar(up(c, y - 0.05), up(c, y + 0.9), 0.08, WHITE);
+        }
+    }
+    portico(kit);
+    kit.solid(&podium);
+    kit.solid(&block([33.0, 39.5], [-1.4, 5.7]));
+    kit.solid(&block([-40.4, -36.0], [HALL - 6.9, HALL + 6.9]));
+}
+
+/// Eagles Hall's front: six Doric columns under a pediment, a balcony
+/// behind them, and steps down to 3rd Street.
+fn portico(kit: &mut Kit) {
+    const FLOOR: f64 = 1.9;
+    const COLUMNS: f64 = -39.65;
+    const PITCH: f64 = 2.42;
+    const CAPITAL: f64 = 7.95;
+    let span = |from: f64, by: f64| block([from - by, -36.5], [HALL - 6.55 - by, HALL + 6.55 + by]);
+    let b = &mut kit.body;
+    b.extrude(&span(-40.1, 0.1), 0.0, FLOOR, WHITE, STEP);
+    b.extrude(&span(-36.85, 0.1), 0.0, 9.3, WHITE, WHITE);
+    b.flight(at(-40.2, HALL), WEST, 7.0, [FLOOR, 0.32], 10, STEP);
+    b.extrude(&span(-40.05, 0.0), CAPITAL, 9.35, WHITE, WHITE);
+    b.extrude(&span(-40.05, 0.45), 9.3, 9.6, WHITE, WHITE);
+    let c = at(-38.4, HALL);
+    b.roof(c, [4.1, 14.2], WEST, [9.55, 11.6], false, [STEP, WHITE]);
+    for k in 0..6 {
+        let v = HALL + PITCH * (f64::from(k) - 2.5);
+        let c = at(COLUMNS, v);
+        b.extrude(
+            &rect(c, [0.95, 0.95], EAST),
+            FLOOR - 0.05,
+            2.7,
+            WHITE,
+            WHITE,
+        );
+        let shaft = [
+            [0.38, 2.65],
+            [0.3, 7.6],
+            [0.46, 7.72],
+            [0.5, CAPITAL + 0.05],
+        ];
+        b.turned(c, &shaft, 12, EAST, WHITE);
+    }
+    // The outer bays stand on a wall beside the steps.
+    for side in [-1.0, 1.0] {
+        let v = HALL + side * 2.0 * PITCH;
+        let wall = block([-40.0, -39.3], [v - PITCH / 2.0, v + PITCH / 2.0]);
+        b.extrude(&wall, FLOOR - 0.05, 2.6, WHITE, WHITE);
+        let cheek = HALL + side * 3.95;
+        b.extrude(
+            &block([-41.3, -40.0], [cheek - 0.4, cheek + 0.4]),
+            0.0,
+            1.75,
+            WHITE,
+            WHITE,
+        );
+        b.extrude(
+            &block([-42.6, -41.2], [cheek - 0.4, cheek + 0.4]),
+            0.0,
+            1.05,
+            WHITE,
+            WHITE,
+        );
+    }
+
+    let f = &mut kit.fine;
+    f.barge(up(at(-40.45, HALL), 9.6), WEST, [7.2, 2.05], 0.35, WHITE);
+    for k in 0..11 {
+        let c = across(at(-40.05, HALL), WEST, PITCH / 2.0 * f64::from(k - 5));
+        relief(f, &oblong(0.4, [8.6, 9.25]), c, WEST, 0.07, STEP);
+    }
+    let wall = at(-36.95, HALL);
+    for k in -2..=2 {
+        let c = across(wall, WEST, PITCH * f64::from(k));
+        lay(f, &oblong(1.1, [6.3, 8.0]), c, WEST, 0.05, DARK);
+        if k != 0 {
+            lay(f, &oblong(1.2, [2.8, 5.0]), c, WEST, 0.05, DARK);
+        }
+    }
+    lay(f, &oblong(1.7, [FLOOR, 5.0]), wall, WEST, 0.05, DARK);
+    f.door_drawn([wall[0], FLOOR, wall[1]], WEST, 1.7);
+    // The balcony over the three middle bays, its front pierced.
+    let balcony = block([-38.1, -36.8], [HALL - 3.7, HALL + 3.7]);
+    f.extrude(&balcony, 5.6, 5.85, WHITE, WHITE);
+    let rail = block([-38.1, -37.95], [HALL - 3.7, HALL + 3.7]);
+    f.extrude(&rail, 5.8, 6.65, WHITE, WHITE);
+    for k in 0..9 {
+        let c = across(at(-38.1, HALL), WEST, 0.8 * f64::from(k - 4));
+        lay(f, &oblong(0.55, [5.98, 6.5]), c, WEST, 0.02, STEP);
     }
 }

@@ -275,6 +275,7 @@ const LANDMARKS: &[Landmark] = &[
     family_justice_center::FAMILY_JUSTICE_CENTER,
     first_church::FIRST_CHURCH,
     st_james_square::POST_OFFICE,
+    st_james_square::EAGLES_HALL,
 ];
 
 pub struct Landmark {
