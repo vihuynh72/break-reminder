@@ -1,19 +1,19 @@
 //! The mouth of San Pedro Square on West Santa Clara Street, the block of
-//! North San Pedro Street that is closed to cars: the white Farmers Union
-//! Building, the red brick house behind it, and the apartments and the Lyndon
-//! Building to its west.
+//! North San Pedro Street that is closed to cars: the arch with the square's
+//! name beside the white Farmers Union Building, the red brick house behind
+//! it, and the apartments and the Lyndon Building to its west.
 //!
 //! Sources: the outlines are OpenStreetMap's (ways 158248773, 158248748,
 //! 45728162 and 45728076; © OpenStreetMap contributors, ODbL), given here as
 //! spans along and across the streets to a tenth of a meter. Heights are its
-//! roof elevation `ele` less the ground's, where it has them. The heights of
-//! floors and the rest are by eye from photographs on Wikimedia Commons
-//! (category "San Pedro Square"), for shape and color only.
+//! roof elevation `ele` less the ground's, where it has them. The arch, the
+//! heights of floors and the rest are by eye from photographs on Wikimedia
+//! Commons (category "San Pedro Square"), for shape and color only.
 
-use super::kit::{arch, rect, Finish, Kit, Render, Shapes};
+use super::kit::{arch, band, rect, Finish, Kit, Render, Shapes};
 use super::san_pedro_parts::{
-    at, block, bulbs, glazed, lettering, plan, spread, up, Letter, BRICK, DARK, DINING, EAST,
-    FLAT_ROOF, NORTH, ROOMS, SOUTH, TERRACOTTA, WEST, WHITE_FRAME,
+    at, block, both_ways, bulbs, glazed, lettering, plan, spread, up, Letter, BRICK, BULB, DARK,
+    DINING, EAST, FLAT_ROOF, NORTH, ROOMS, SOUTH, TERRACOTTA, WEST, WHITE_FRAME,
 };
 use super::trim::bands;
 use super::{Landmark, Replace};
@@ -21,7 +21,7 @@ use crate::world::buildings::Kind;
 
 pub const SAN_PEDRO_SQUARE: Landmark = Landmark {
     name: "San Pedro Square",
-    // The middle of the street's mouth.
+    // The middle of the street's mouth, under the arch.
     at: (37.335207, -121.892975),
     // The map has the whole corner as one building of this name.
     replaces: &[Replace::Named("San Pedro Square Apartments")],
@@ -29,9 +29,13 @@ pub const SAN_PEDRO_SQUARE: Landmark = Landmark {
     build: square,
 };
 
-/// The signs' letters and their sides.
+/// The signs' letters and their sides, and the arch's metal.
 const LETTER: Finish = Finish::Paint(0xF4F4F0, 0.5, 0.0);
 const LETTER_SIDE: Finish = Finish::Paint(0x2B2A2C, 0.6, 0.2);
+const BRONZE: Finish = Finish::Paint(0x4A3B3A, 0.6, 0.4);
+/// The arch's pedestals, darker over a paler foot, and their plaques.
+const PEDESTAL: Finish = Finish::Paint(0x663A3E, 0.8, 0.0);
+const PEDESTAL_FOOT: Finish = Finish::Paint(0x8A4E51, 0.8, 0.0);
 const TEAL: Finish = Finish::Paint(0x2F8F8A, 0.7, 0.0);
 /// The Farmers Union's white stucco, brown shop fronts, frieze and tile.
 const STUCCO: Finish = Finish::Stucco(0xEDEBE4);
@@ -50,9 +54,140 @@ const GOLD: Finish = Finish::Paint(0xB79A5A, 0.5, 0.4);
 const IRON: Finish = Finish::Paint(0xC58F7C, 0.7, 0.2);
 
 fn square(kit: &mut Kit) {
+    name_arch(kit);
     farmers_union(kit);
     brick_house(kit);
     behind(kit);
+}
+
+/// How far south of the point the arch stands, and how far either side of
+/// the street's middle its pedestals do.
+const ARCH: f64 = 2.0;
+const PEDESTALS: f64 = 4.9;
+/// The middle of the arch's circles, m up.
+const HUB: f64 = 0.1;
+
+/// The arch: three bronze arcs strung with bulbs on legs curving up from a
+/// pedestal at each curb, SAN PEDRO between the upper two and SQUARE
+/// between the lower two, and scrolls curling out past the pedestals.
+fn name_arch(kit: &mut Kit) {
+    let middle = up(0.0, 0.0, ARCH);
+    // A point on a circle round the hub, `turn` degrees right of the top.
+    let on = |radius: f64, turn: f64| {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        [radius * sin, HUB + radius * cos]
+    };
+    for (radius, reach) in [(6.8, 62.0), (5.95, 45.0), (4.95, 45.0)] {
+        let arc: Vec<[f64; 2]> = (0..=16)
+            .map(|k| on(radius, reach * (f64::from(k) / 8.0 - 1.0)))
+            .collect();
+        kit.body
+            .upright(&band(&arc, 0.1), middle, SOUTH, 0.1, BRONZE);
+        let count = (reach / 90.0 * radius * std::f64::consts::PI / 0.6) as u32;
+        let dots: Vec<_> = (0..=count)
+            .map(|k| reach * (2.0 * f64::from(k) / f64::from(count) - 1.0))
+            .map(|turn| [on(radius + 0.1, turn); 2])
+            .collect();
+        both_ways(&mut kit.fine, middle, up(1.0, 0.0, ARCH), &dots, 0.1, BULB);
+    }
+
+    for side in [-1.0, 1.0] {
+        let foot = side * PEDESTALS;
+        // A square block's corners stand further out than its sides do.
+        let course = |[half, y]: [f64; 2]| [half * std::f64::consts::SQRT_2, y];
+        let b = &mut kit.body;
+        for (profile, finish) in [
+            ([[0.86, 0.0], [0.69, 1.0]], PEDESTAL_FOOT),
+            ([[0.69, 1.0], [0.52, 2.15]], PEDESTAL),
+        ] {
+            b.turned(at(foot, ARCH), &profile.map(course), 4, SOUTH, finish);
+        }
+        let leg = [
+            [5.35, 2.1],
+            [4.4, 2.1],
+            [4.05, 2.7],
+            [3.75, 3.25],
+            [3.45, 3.9],
+            [3.25, 4.5],
+            [3.6, 4.05],
+            [4.0, 3.4],
+            [4.55, 2.8],
+            [5.35, 2.35],
+        ]
+        .map(|[u, v]| [side * u, v]);
+        b.upright(&leg, middle, SOUTH, 0.3, BRONZE);
+        b.bar(
+            up(side * 3.3, 4.3, ARCH),
+            up(side * 2.95, 6.2, ARCH),
+            0.09,
+            BRONZE,
+        );
+        // The scrolls, one over the other.
+        for (hub, radius, turns) in [([6.15, 3.55], 0.75, 1.4), ([5.95, 2.75], 0.5, 1.2)] {
+            let spiral: Vec<[f64; 2]> = (0..=13)
+                .map(|k| {
+                    let t = f64::from(k) / 13.0;
+                    let r = radius * (1.0 - 0.75 * t);
+                    let (sin, cos) = (t * turns * std::f64::consts::TAU).sin_cos();
+                    [side * (hub[0] + r * sin), hub[1] + r * cos]
+                })
+                .collect();
+            kit.fine
+                .upright(&band(&spiral, 0.07), middle, SOUTH, 0.07, BRONZE);
+        }
+        // A plaque in a teal frame on each side toward the streets.
+        for (facing, out) in [(SOUTH, 1.0), (NORTH, -1.0)] {
+            let framed =
+                |half: f64, tall: f64| [[-half, -tall], [half, -tall], [half, tall], [-half, tall]];
+            let p = |v: f64| up(foot, 1.6, ARCH + v * out);
+            kit.fine
+                .upright(&framed(0.42, 0.34), p(0.6), facing, 0.12, TEAL);
+            kit.fine.pane(&framed(0.35, 0.27), p(0.67), facing, BRONZE);
+        }
+        kit.solid(&block(
+            [foot - 0.86, foot + 0.86],
+            [ARCH - 0.86, ARCH + 0.86],
+        ));
+    }
+
+    let mut letters = Vec::new();
+    let words = [
+        (6.0, 0.82, "SAN", [-39.0, -21.5]),
+        (6.0, 0.82, "PEDRO", [-4.0, 36.0]),
+        (5.02, 0.84, "SQUARE", [-29.0, 28.0]),
+    ];
+    for (radius, height, word, [from, to]) in words {
+        let gaps = word.len() as f64 - 1.0;
+        for (k, c) in word.chars().enumerate() {
+            let turn = from + (to - from) * k as f64 / gaps;
+            letters.push(Letter {
+                c,
+                foot: on(radius, turn),
+                lean: turn,
+                height,
+                stretch: 1.3,
+            });
+        }
+    }
+    // White faces both ways, each over a wider dark one, the letters' sides.
+    for (facing, v) in [(SOUTH, 1.0), (NORTH, -1.0)] {
+        lettering(
+            &mut kit.signature,
+            up(0.0, 0.0, ARCH + 0.12 * v),
+            facing,
+            &letters,
+            0.18,
+            LETTER,
+        );
+        lettering(
+            &mut kit.fine,
+            up(0.0, 0.0, ARCH + 0.08 * v),
+            facing,
+            &letters,
+            0.27,
+            LETTER_SIDE,
+        );
+    }
 }
 
 /// The Farmers Union Building: three storeys of white stucco under a frieze
