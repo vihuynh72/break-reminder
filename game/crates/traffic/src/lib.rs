@@ -1,6 +1,7 @@
 //! Traffic simulation on the lane graph: drivers follow their lanes, keep
 //! their distance, obey signals and stop signs, and react to the player.
 
+mod freeway;
 mod idm;
 mod lanechange;
 mod net;

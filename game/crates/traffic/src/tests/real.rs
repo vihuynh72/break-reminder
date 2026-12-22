@@ -62,7 +62,7 @@ fn why(sim: &TrafficSim, i: usize, c: ConnId, t: f64) -> String {
     let v = &sim.vehicles[i];
     let control = sim.net.g.nodes[sim.net.g.connections[c as usize].node as usize].control;
     let k = v.d.route.iter().position(|&x| x == c).unwrap_or(0);
-    let busy = sim.net.busy(c);
+    let busy = sim.net.busy[c as usize];
     if !sim.allowed(i, c, v.d.room, t) {
         return match control {
             Control::Signal(_) => "a red light",

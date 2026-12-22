@@ -1,9 +1,10 @@
 //! The road graph with the lookups drivers need: lengths along paths,
 //! points on them, speed limits, and where a car's box sits.
 
+use crate::freeway::{bend, Freeway};
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, ConnId, LaneId, RoadClass, RoadGraph, Turn};
+use pitstop_map::graph::{path_length, ConnId, Lane, LaneId, RoadClass, RoadGraph, Turn};
 use std::sync::Arc;
 
 /// Sideways acceleration drivers accept in a turn, m/s².
@@ -39,6 +40,10 @@ pub(crate) struct Net {
     /// that brushes it and of a lane merging alongside, as far as the lane
     /// leaves room.
     pub back: Vec<f64>,
+    pub freeway: Freeway,
+    /// Connections cars must take turns on: something crosses them or has
+    /// priority over them.
+    pub busy: Vec<bool>,
     /// Lanes whose only ways on are U-turns, such as one side of a dead-end
     /// street, which drivers do not choose to enter.
     pub pocket: Vec<bool>,
@@ -58,12 +63,18 @@ impl Net {
                 std::iter::once(0.0).chain(steps).collect()
             })
             .collect();
+        let mut freeway = Freeway::new(&g);
         let v_turn = g
             .connections
             .iter()
-            .map(|c| (TURN_ACCEL / curvature(&c.path).max(1e-6)).sqrt())
+            .enumerate()
+            .map(|(k, c)| match freeway.open[k] {
+                true => bend(&g, k as ConnId),
+                false => curvature(&c.path),
+            })
+            .map(|k| (TURN_ACCEL / k.max(1e-6)).sqrt())
             .collect();
-        let (conflicts, siblings, brushes) = crate::signals::conflicts(&g);
+        let (conflicts, siblings, brushes) = crate::signals::conflicts(&g, &freeway.barred);
         let mut brushed_by = vec![Vec::new(); g.lanes.len()];
         for (k, near) in brushes.iter().enumerate() {
             for &(lane, depth) in near {
@@ -78,26 +89,30 @@ impl Net {
         }
         let mut into = vec![Vec::new(); g.lanes.len()];
         for (id, c) in g.connections.iter().enumerate() {
-            into[c.to as usize].push(id as ConnId);
+            if !freeway.barred[id] {
+                into[c.to as usize].push(id as ConnId);
+            }
         }
-        let doomed = doomed(&g, &into);
+        let doomed = doomed(&g, &freeway.barred, &into);
         let busy: Vec<bool> = (0..g.connections.len())
             .map(|c| {
-                !conflicts[c].is_empty()
-                    || !brushes[c].is_empty()
-                    || !g.connections[c].yields_to.is_empty()
+                !freeway.open[c]
+                    && (!conflicts[c].is_empty()
+                        || !brushes[c].is_empty()
+                        || !g.connections[c].yields_to.is_empty())
             })
             .collect();
         let inner = crate::signals::inner(&g, &busy, &into);
         let zones = crate::signals::zones(&g, &node_in);
         let back = (0..g.lanes.len())
-            .map(|l| {
+            .map(|l: usize| {
                 let brushed = brushed_by[l].iter().map(|&(_, d)| d).fold(0.0, f64::max);
                 // A short lane must still hold a waiting car.
                 let room = (f64::from(g.lanes[l].length) - crate::signals::STAND).max(0.0);
                 brushed.max(zones[l]).min(room)
             })
-            .collect();
+            .collect::<Vec<f64>>();
+        freeway.meet(&g, &conflicts, &into, &back);
         let pocket = g
             .lanes
             .iter()
@@ -119,6 +134,8 @@ impl Net {
             brushes,
             brushed_by,
             back,
+            freeway,
+            busy,
             pocket,
         }
     }
@@ -172,14 +189,6 @@ impl Net {
 
     pub fn to(&self, c: ConnId) -> LaneId {
         self.g.connections[c as usize].to
-    }
-
-    /// Whether cars taking `c` must take turns with others: something crosses
-    /// it or has priority over it.
-    pub fn busy(&self, c: ConnId) -> bool {
-        !self.conflicts[c as usize].is_empty()
-            || !self.brushes[c as usize].is_empty()
-            || !self.g.connections[c as usize].yields_to.is_empty()
     }
 
     /// The edges after a car's current one along its route.
@@ -298,21 +307,22 @@ pub(crate) fn pick_next(net: &Net, rng: &mut fastrand::Rng, lane: LaneId) -> Opt
             w
         }
     };
-    let out = &g.lanes[lane as usize].outgoing;
-    let mut r = rng.f64() * out.iter().map(|&c| weight(c)).sum::<f64>();
-    out.iter()
-        .copied()
+    let out = g.lanes[lane as usize].outgoing.iter().copied();
+    let out = out.filter(|&c| !net.freeway.barred[c as usize]);
+    let mut r = rng.f64() * out.clone().map(weight).sum::<f64>();
+    out.clone()
         .find(|&c| {
             r -= weight(c);
             r <= 0.0
         })
-        .or(out.last().copied())
+        .or(out.last())
 }
 
 /// Marks the lanes from which every way on ends in a dead end: those with no
 /// way out, then those whose ways out all lead to such lanes.
-fn doomed(g: &RoadGraph, into: &[Vec<ConnId>]) -> Vec<bool> {
-    let mut open: Vec<usize> = g.lanes.iter().map(|l| l.outgoing.len()).collect();
+fn doomed(g: &RoadGraph, barred: &[bool], into: &[Vec<ConnId>]) -> Vec<bool> {
+    let ways = |l: &Lane| l.outgoing.iter().filter(|&&c| !barred[c as usize]).count();
+    let mut open: Vec<usize> = g.lanes.iter().map(ways).collect();
     let mut doomed: Vec<bool> = open.iter().map(|&n| n == 0).collect();
     let mut todo: Vec<usize> = (0..g.lanes.len()).filter(|&l| doomed[l]).collect();
     while let Some(lane) = todo.pop() {

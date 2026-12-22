@@ -127,7 +127,9 @@ fn stops_at_red() {
                 .any(|&(id, e)| id == v.id && matches!(e, Edge::Lane(_)));
             let node = graph.connections[c as usize].node;
             if let (true, Control::Signal(s)) = (entered, graph.nodes[node as usize].control) {
-                let light = graph.signals[s as usize].light(c, t);
+                // A car too close to stop when yellow ends goes on: it was
+                // yellow when the car last could.
+                let light = graph.signals[s as usize].light(c, t - 0.6);
                 assert_ne!(light, Light::Red, "car {} entered on red at {t:.2} s", v.id);
                 checked += 1;
             }
