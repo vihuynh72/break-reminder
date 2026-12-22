@@ -1,50 +1,98 @@
-//! Green guide signs in the gores of freeway exits, where the ramp leaves. An
-//! exit the map does not know the way of has none. `signs` says where they
-//! all stand, for drawing them and for the car to meet.
+//! Green guide signs: over the freeway's lanes to each exit, and in the gore
+//! where its ramp leaves. An exit the map does not
+//! know the way of has none. `signs` says where they all stand, for drawing
+//! them and for the car to meet.
 
 mod face;
 pub mod letters;
+mod panel;
 
 use crate::world::shape::{length, station};
 use crate::world::{Geometry, TileId};
-use bevy::{math::DVec3, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use face::Face;
 use letters::{On, LETTERS};
+use panel::Panel;
 use pitstop_map::{
     graph::{NodeId, RoadClass, RoadGraph, SegId, Segment},
+    ground::inside,
     tile::tile_of,
 };
 use pitstop_vehicle::collide::Post;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-/// From the ground to the lower edge of a sign, m.
+/// Meters before the split that the sign with the arrows hangs.
+const LEAVE: f64 = 40.0;
+/// A sign may stand this much further from its exit if something is in its
+/// way, trying every so many meters.
+const MOVES: f64 = 160.0;
+const TRY: f64 = 10.0;
+/// Signs over the road one after another are at least this far apart, m.
+const APART: f64 = 160.0;
+/// The road before an exit is looked at up to this far, m.
+const BACK: f64 = 400.0;
+/// Meters between the road and the lower edge of a sign over it, and of one
+/// beside it.
+const OVER: f64 = 5.6;
 const LOW: f64 = 2.1;
+/// From the edge of the pavement to a post, m.
+const BESIDE: f64 = 1.2;
+/// How much further out the post stands where another road runs alongside, m.
+const OUT: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
+/// Between two signs that hang together, m.
+const GAP: f64 = 0.5;
+/// The longest arm that one post holds, m: a longer one has a second post
+/// across the road, where there is room for it.
+const ARM: f64 = 11.0;
 /// A gore this wide has room for its sign, m, and that sign's unit.
 const NOSE: f64 = 3.0;
 const EXIT: f32 = 0.45;
-/// Radius of a sign's legs, m.
+/// Radius of a post, of a truss's long bars, of what holds them apart and of
+/// the legs of a sign in a gore, m.
+const POST: f64 = 0.28;
+const BAR: f64 = 0.11;
+const BRACE: f64 = 0.05;
 const LEG: f64 = 0.05;
 const METAL: Color = Color::srgb(0.55, 0.56, 0.57);
 
-/// The sign in the gore of an exit, for the drivers of the freeway.
+/// One sign, or several on one truss, for the drivers of a freeway.
 pub struct Sign {
-    /// The middle of its foot, at the road's height.
+    /// The foot of its post to the right, at the road's height.
     pub foot: DVec3,
     /// To the right of the drivers it faces.
     right: DVec3,
-    /// The exit's number.
-    number: String,
-    /// The way the ramp goes: `1` to the right, `-1` to the left.
-    side: f32,
+    kind: Kind,
+}
+
+enum Kind {
+    /// Signs on a truss over the road, each with how far left of the post its
+    /// middle hangs, and how far left of it the post across the road stands.
+    Over(Vec<(f64, Panel)>, Option<f64>),
+    /// The one in the gore, with the exit's number and the way the ramp goes:
+    /// `1` to the right, `-1` to the left.
+    Exit(String, f32),
 }
 
 impl Sign {
-    /// The foot, the radius and the height of each of its legs, m. They stand
-    /// right behind it.
-    fn legs(&self) -> [(DVec3, f64, f64); 2] {
+    /// The foot, the radius and the height of each of its posts, m. They
+    /// stand right behind it.
+    fn legs(&self) -> Vec<(DVec3, f64, f64)> {
         let (foot, ahead) = (self.foot, DVec3::Y.cross(self.right));
-        [-0.6, 0.6].map(|out| (foot + self.right * out + ahead * 0.08, LEG, LOW + 1.5))
+        match &self.kind {
+            Kind::Over(panels, across) => {
+                let left = [Some(0.0), *across].into_iter().flatten();
+                let foot = |left: f64| foot + ahead * (POST + BAR) - self.right * left;
+                left.map(|left| (foot(left), POST, OVER + lowest(panels)))
+                    .collect()
+            }
+            Kind::Exit(..) => [-0.6, 0.6]
+                .map(|out| (foot + self.right * out + ahead * 0.08, LEG, LOW + 1.5))
+                .to_vec(),
+        }
     }
 
     /// What the car meets.
@@ -54,10 +102,23 @@ impl Sign {
     }
 }
 
+/// The height of the lowest of the signs on a truss, m.
+fn lowest(panels: &[(f64, Panel)]) -> f64 {
+    let high = |(_, panel): &(f64, Panel)| f64::from(panel.size().y);
+    panels.iter().map(high).fold(f64::INFINITY, f64::min)
+}
+
+/// From the post to the far edge of the leftmost of the signs, m.
+fn reach(panels: &[(f64, Panel)]) -> f64 {
+    let end = |(left, panel): &(f64, Panel)| left + f64::from(panel.size().x) / 2.0;
+    panels.iter().map(end).fold(0.0, f64::max)
+}
+
 /// Every sign, by the tile it stands in.
 pub fn signs(graph: &RoadGraph) -> HashMap<TileId, Vec<Sign>> {
     let mut tiles: HashMap<TileId, Vec<Sign>> = HashMap::new();
-    for sign in gores(graph) {
+    let roads = Roads::new(graph);
+    for sign in over(&roads).into_iter().chain(gores(graph)) {
         let tile = tile_of(sign.foot.x, sign.foot.z);
         tiles.entry(tile).or_default().push(sign);
     }
@@ -91,24 +152,40 @@ fn ramps(graph: &RoadGraph, node: NodeId) -> Vec<SegId> {
     ramps.into_iter().flatten().collect()
 }
 
-/// A stretch of freeway on the way down the road from a node.
+/// A stretch of freeway on the way down the road from a node, or with `out`
+/// false up it.
 struct Piece {
     segment: SegId,
+    out: bool,
     /// Meters from the node to where it begins.
     from: f64,
 }
 
-fn pieces(graph: &RoadGraph, node: NodeId, far: f64) -> impl Iterator<Item = Piece> + '_ {
+fn pieces(
+    graph: &RoadGraph,
+    node: NodeId,
+    out: bool,
+    far: f64,
+) -> impl Iterator<Item = Piece> + '_ {
     let (mut node, mut run) = (node, 0.0);
     std::iter::from_fn(move || {
-        let id = freeway(graph, node, true).filter(|_| run < far)?;
+        let id = freeway(graph, node, out).filter(|_| run < far)?;
         let segment = &graph.segments[id as usize];
         let line = &segment.centerline;
+        let (first, last) = (line[0], line[line.len() - 1]);
+        let (near, far, end) = match out {
+            true => (first, last, segment.to),
+            false => (last, first, segment.from),
+        };
         let gap = |n: NodeId, p: DVec3| (graph.nodes[n as usize].pos - p).with_y(0.0).length();
-        let from = run + gap(node, line[0]);
-        run = from + length(line) + gap(segment.to, line[line.len() - 1]);
-        node = segment.to;
-        Some(Piece { segment: id, from })
+        let from = run + gap(node, near);
+        run = from + length(line) + gap(end, far);
+        node = end;
+        Some(Piece {
+            segment: id,
+            out,
+            from,
+        })
     })
 }
 
@@ -117,12 +194,146 @@ fn pieces(graph: &RoadGraph, node: NodeId, far: f64) -> impl Iterator<Item = Pie
 fn at(graph: &RoadGraph, pieces: &[Piece], far: f64) -> Option<(SegId, DVec3, DVec3)> {
     pieces.iter().find_map(|piece| {
         let line = &graph.segments[piece.segment as usize].centerline;
-        let s = far - piece.from;
-        let (p, right) = station(line, s);
-        (0.0..=length(line))
+        let (s, len) = (far - piece.from, length(line));
+        let (p, right) = station(line, if piece.out { s } else { len - s });
+        (0.0..=len)
             .contains(&s)
             .then_some((piece.segment, p, right))
     })
+}
+
+/// What may be in a sign's way.
+struct Roads<'a> {
+    graph: &'a RoadGraph,
+    /// Each road and joint in the box round it, to pass over most of them
+    /// quickly.
+    segments: Vec<(Around, &'a Segment)>,
+    joints: Vec<(Around, &'a [DVec2])>,
+}
+
+/// A box, from its least corner to its greatest.
+#[derive(Clone, Copy)]
+struct Around(DVec2, DVec2);
+
+impl Around {
+    fn new(points: impl Iterator<Item = DVec2>, room: f64) -> Self {
+        let none = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        let (lo, hi) = points.fold(none, |(lo, hi), p| (lo.min(p), hi.max(p)));
+        Self(lo - room, hi + room)
+    }
+
+    fn has(self, p: DVec2) -> bool {
+        p.cmpgt(self.0).all() && p.cmplt(self.1).all()
+    }
+}
+
+/// Whether any of `roads` runs over or under `p`, with `room` to its sides, up
+/// to `BESIDE`.
+fn crosses(roads: &[(Around, &Segment)], p: DVec3, room: f64) -> bool {
+    let mut near = roads.iter().filter(|(around, _)| around.has(p.xz()));
+    near.any(|(_, segment)| {
+        let within = f64::from(segment.width) / 2.0 + room;
+        segment.centerline.windows(2).any(|w| {
+            let d = w[1] - w[0];
+            let t = (p - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared();
+            let q = w[0] + d * t.clamp(0.0, 1.0);
+            (q - p).with_y(0.0).length() < within
+        })
+    })
+}
+
+impl<'a> Roads<'a> {
+    fn new(graph: &'a RoadGraph) -> Self {
+        let segments = graph.segments.iter().map(|s| {
+            let line = s.centerline.iter().map(|p| p.xz());
+            (Around::new(line, f64::from(s.width) / 2.0 + BESIDE), s)
+        });
+        let joints = graph.nodes.iter().map(|n| &n.outline[..]);
+        let joints = joints.map(|line| (Around::new(line.iter().copied(), 0.0), line));
+        Self {
+            graph,
+            segments: segments.collect(),
+            joints: joints.collect(),
+        }
+    }
+
+    /// Whether a post at `foot` is off every road and joint, at any height.
+    fn clear(&self, foot: DVec3) -> bool {
+        let p = foot.xz();
+        let mut joints = self.joints.iter();
+        !crosses(&self.segments, foot, BESIDE - 0.2)
+            && !joints.any(|(around, outline)| around.has(p) && inside(outline, p))
+    }
+}
+
+/// The signs over the freeways.
+fn over(roads: &Roads) -> Vec<Sign> {
+    let graph = roads.graph;
+    let exits: Vec<(NodeId, Vec<Piece>)> = (0..graph.nodes.len() as NodeId)
+        .filter(|&n| !ramps(graph, n).is_empty())
+        .map(|n| (n, pieces(graph, n, false, BACK).collect()))
+        .collect();
+    let mut hung: Vec<Sign> = Vec::new();
+    for (node, pieces) in &exits {
+        let spots = (0..=(MOVES / TRY) as u32).map(|k| LEAVE + TRY * f64::from(k));
+        let found = OUT.iter().find_map(|&out| {
+            spots.clone().find_map(|far| {
+                let (s, p, right) = at(graph, pieces, far)?;
+                let road = &graph.segments[s as usize];
+                let half = f64::from(road.width) / 2.0;
+                let foot = p + right * (half + BESIDE + out);
+                let crowds = |other: &Sign| {
+                    (other.foot - foot).with_y(0.0).length() < APART && other.right.dot(right) > 0.5
+                };
+                if road.bridge || !roads.clear(foot) || hung.iter().any(crowds) {
+                    return None;
+                }
+                let mut panels = leaving(graph, *node, half);
+                panels.iter_mut().for_each(|(left, _)| *left += out);
+                if panels.is_empty() {
+                    return None;
+                }
+                let across = 2.0 * (half + BESIDE) + out;
+                let room = reach(&panels) > ARM && roads.clear(foot - right * across);
+                Some(Sign {
+                    foot,
+                    right,
+                    kind: Kind::Over(panels, room.then_some(across)),
+                })
+            })
+        });
+        hung.extend(found);
+    }
+    hung
+}
+
+/// Whether a sign hangs over a road `half` to each side, and not past it.
+fn fits(panel: &(f64, Panel), half: f64) -> bool {
+    reach(std::slice::from_ref(panel)) < 2.0 * (half + BESIDE)
+}
+
+/// The signs before an exit, with arrows over the lanes to each ramp, where
+/// the road, `half` to each side, is wide enough.
+fn leaving(graph: &RoadGraph, node: NodeId, half: f64) -> Vec<(f64, Panel)> {
+    let ramps = ramps(graph, node).into_iter();
+    let mut panels: Vec<(f64, Panel)> = ramps
+        .filter_map(|ramp| {
+            let (middle, lanes) = lanes_to(graph, node, ramp)?;
+            let right = middle > 0.0;
+            let panel = Panel::new(&graph.segments[ramp as usize], right, lanes)?;
+            Some((half + BESIDE - middle, panel))
+        })
+        .collect();
+    panels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Side by side, the first no further out than its post.
+    let mut from = 0.0_f64;
+    for (left, panel) in &mut panels {
+        let half = f64::from(panel.size().x) / 2.0;
+        *left = left.max(from + half);
+        from = *left + half + GAP;
+    }
+    panels.retain(|p| fits(p, half));
+    panels
 }
 
 /// The number on an exit's signs: "1D-2" for a ramp that the map has as both
@@ -131,8 +342,9 @@ fn number(ramp: &Segment) -> String {
     ramp.exit.replace(';', "-")
 }
 
-/// How far right of the freeway's middle its lanes to `ramp` end at `node`.
-fn lanes_to(graph: &RoadGraph, node: NodeId, ramp: SegId) -> Option<f64> {
+/// How far right of the freeway's middle its lanes to `ramp` end at `node`,
+/// and how many there are.
+fn lanes_to(graph: &RoadGraph, node: NodeId, ramp: SegId) -> Option<(f64, usize)> {
     let segment = &graph.segments[freeway(graph, node, false)? as usize];
     let line = &segment.centerline;
     let (end, right) = station(line, length(line));
@@ -143,7 +355,7 @@ fn lanes_to(graph: &RoadGraph, node: NodeId, ramp: SegId) -> Option<f64> {
         .map(|lane| (lane.path[lane.path.len() - 1] - end).dot(right))
         .collect();
     let n = offsets.len();
-    (n > 0).then(|| offsets.iter().sum::<f64>() / n as f64)
+    (n > 0).then(|| (offsets.iter().sum::<f64>() / n as f64, n))
 }
 
 /// The sign between the freeway and each ramp that leaves it, where the two
@@ -156,8 +368,8 @@ fn gores(graph: &RoadGraph) -> impl Iterator<Item = Sign> + '_ {
         if ramp.places.is_empty() {
             return None;
         }
-        let middle = lanes_to(graph, node, id)?;
-        let pieces: Vec<Piece> = pieces(graph, node, 400.0).collect();
+        let (middle, _) = lanes_to(graph, node, id)?;
+        let pieces: Vec<Piece> = pieces(graph, node, true, 400.0).collect();
         let len = length(&ramp.centerline);
         (0..=(len / 2.0) as u32).find_map(|k| {
             let far = 2.0 * f64::from(k);
@@ -170,15 +382,14 @@ fn gores(graph: &RoadGraph) -> impl Iterator<Item = Sign> + '_ {
             (gap > NOSE && !ramp.bridge && !road.bridge).then(|| Sign {
                 foot: (edge + main * gap / 2.0).with_y((p.y + q.y) / 2.0),
                 right,
-                number: number(ramp),
-                side: middle.signum() as f32,
+                kind: Kind::Exit(number(ramp), middle.signum() as f32),
             })
         })
     })
 }
 
-/// Draws one tile's signs with their legs. `ground` is how high the land lies
-/// at a place.
+/// Draws one tile's signs with what holds them up. `ground` is how high the
+/// land lies at a place.
 pub fn build(geometry: &mut Geometry, signs: &[Sign], ground: impl Fn(f64, f64) -> f64) {
     for sign in signs {
         for (foot, radius, high) in sign.legs() {
@@ -191,20 +402,54 @@ pub fn build(geometry: &mut Geometry, signs: &[Sign], ground: impl Fn(f64, f64) 
                 8,
             );
         }
-        let mut face = Face {
-            geometry,
-            foot: sign.foot + DVec3::Y * LOW,
-            right: sign.right,
-            scale: EXIT,
-        };
-        let number = sign.number.as_str();
-        let size = Vec2::new(5.0, if number.is_empty() { 4.2 } else { 5.6 });
-        face.board(size.with_x(0.0) / 2.0, size);
-        for (text, y) in [("EXIT", size.y - 1.5), (number, 2.6)] {
-            let wide = LETTERS.width(On::Green, text);
-            face.text(text, [0.0, y], wide, 1.0, On::Green);
+        let (foot, right) = (sign.foot, sign.right);
+        match &sign.kind {
+            Kind::Over(panels, across) => {
+                let post = foot + DVec3::Y.cross(right) * (POST + BAR);
+                let long = across.unwrap_or(reach(panels) - 0.3);
+                truss(
+                    geometry,
+                    post,
+                    right * -long,
+                    [OVER + 0.4, OVER + lowest(panels) - 0.4],
+                );
+                for (left, panel) in panels {
+                    let at = foot + DVec3::Y * OVER - right * *left;
+                    panel.draw(geometry, at, right);
+                }
+            }
+            Kind::Exit(number, side) => {
+                let mut face = Face {
+                    geometry,
+                    foot: foot + DVec3::Y * LOW,
+                    right,
+                    scale: EXIT,
+                };
+                let size = Vec2::new(5.0, if number.is_empty() { 4.2 } else { 5.6 });
+                face.board(size.with_x(0.0) / 2.0, size);
+                for (text, y) in [("EXIT", size.y - 1.5), (number.as_str(), 2.6)] {
+                    let wide = LETTERS.width(On::Green, text);
+                    face.text(text, [0.0, y], wide, 1.0, On::Green);
+                }
+                face.arrow(Vec2::new(0.0, 1.35), 1.9, *side);
+            }
         }
-        face.arrow(Vec2::new(0.0, 1.35), 1.9, sign.side);
+    }
+}
+
+/// Two bars at two heights over `from`, `along` from there, with braces
+/// between them.
+fn truss(geometry: &mut Geometry, from: DVec3, along: DVec3, [low, high]: [f64; 2]) {
+    for y in [low, high] {
+        let from = from + DVec3::Y * y;
+        tube(geometry, from, from + along, BAR, 6);
+    }
+    let bays = (along.length() / (high - low)).round().max(1.0);
+    let at = |k: f64, y: f64| from + along * (k / bays) + DVec3::Y * y;
+    for k in 0..bays as u32 {
+        let (a, b) = if k % 2 == 0 { (low, high) } else { (high, low) };
+        let k = f64::from(k);
+        tube(geometry, at(k, a), at(k + 1.0, b), BRACE, 4);
     }
 }
 
@@ -232,19 +477,59 @@ mod tests {
     use super::*;
     use crate::world::markings::freeway::tests::exit;
 
-    #[test]
-    fn the_exit_is_named_in_its_gore() {
+    fn all(graph: &RoadGraph) -> Vec<Sign> {
+        signs(graph).into_values().flatten().collect()
+    }
+
+    /// The fixture's exit at z = -505, the way to it known.
+    fn known() -> RoadGraph {
         let mut graph = exit();
-        assert_eq!(gores(&graph).count(), 0, "it is not known where it leads");
         graph.segments[2].exit = "5B".to_string();
         graph.segments[2].places = vec!["Santa Cruz".to_string()];
+        graph
+    }
+
+    /// What the signs over the road say, with how far before the exit each
+    /// stands and how far right of the road's middle.
+    fn read(graph: &RoadGraph) -> Vec<(f64, f64, Vec<String>)> {
+        let over = over(&Roads::new(graph)).into_iter();
+        over.map(|sign| {
+            let Kind::Over(panels, _) = sign.kind else {
+                unreachable!("only signs over the road")
+            };
+            let words = panels.iter().map(|(_, p)| p.words()).collect();
+            (sign.foot.z + 505.0, sign.foot.x, words)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn arrows_hang_over_the_lanes_to_an_exit() {
+        assert!(all(&exit()).is_empty(), "it is not known where it leads");
+        let found = read(&known());
+        let [(at, right, words)] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(words, &["EXIT 5B / ->"]);
+        assert!((at - LEAVE).abs() < 0.1, "{at}");
+        // The pavement reaches 6.6 m from its middle at 0.
+        assert!((right - 6.6 - BESIDE).abs() < 0.1, "{right}");
+    }
+
+    #[test]
+    fn the_exit_is_named_in_its_gore() {
+        let graph = known();
         let gore: Vec<Sign> = gores(&graph).collect();
-        let [sign] = &gore[..] else {
+        let [Sign {
+            foot,
+            kind: Kind::Exit(number, side),
+            ..
+        }] = &gore[..]
+        else {
             panic!("{} signs", gore.len())
         };
-        assert_eq!((sign.number.as_str(), sign.side), ("5B", 1.0));
+        assert_eq!((number.as_str(), *side), ("5B", 1.0));
         // Between the freeway's edge at 3.0 and the ramp's left one.
-        let foot = sign.foot;
         let ramp = 1.8 + (-foot.z - 510.0) / 10.0 - 3.6;
         assert!(foot.x > 3.0 && foot.x < ramp, "{foot}, ramp at {ramp}");
     }
