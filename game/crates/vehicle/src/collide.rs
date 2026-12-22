@@ -59,17 +59,16 @@ impl Wall {
     /// from there back to the other: it turns a car that slides along the
     /// other one aside, where the bare end would stop it dead.
     fn ramp(&self, end: DVec2, walls: &[Wall]) -> Option<Wall> {
-        let others = walls.iter().filter(|w| *w != self);
-        let gaps = others.map(|w| (w, w.nearest(end).distance(end)));
-        let gaps: Vec<(&Wall, f64)> = gaps.filter(|g| g.1 < NARROW).collect();
-        if gaps.iter().any(|g| g.1 < 0.01 || self.runs_on(g.0, end)) {
+        let others = || walls.iter().filter(|w| *w != self);
+        if others().any(|w| self.runs_on(w, end)) {
             return None;
         }
+        let gaps = others().map(|w| (w, w.nearest(end).distance(end)));
+        // One that touches it there, as a cap across its end does, is no gap.
+        let gaps = gaps.filter(|g| (0.01..NARROW).contains(&g.1));
         // How far back along this wall's line a ramp to `to` leans, 0 to 1.
         let lean = |to: DVec2| (to - end).normalize_or_zero().dot(self.off(end));
-        let to = gaps
-            .iter()
-            .map(|(w, gap)| w.nearest(end + self.off(end) * gap * SLANT));
+        let to = gaps.map(|(w, gap)| w.nearest(end + self.off(end) * gap * SLANT));
         let to = to.max_by(|p, q| lean(*p).total_cmp(&lean(*q)))?;
         (lean(to) > 0.5).then_some(Wall {
             a: end,
@@ -203,10 +202,11 @@ fn level(car: &Car) -> f64 {
 /// `Car::step` with the walls near the car.
 pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
     let ground = level(car);
-    let mut walls: Vec<Wall> = walls.iter().filter(|w| w.meets(ground)).copied().collect();
-    let ends = walls.iter().flat_map(|w| [(w, w.a), (w, w.b)]);
-    let ramps: Vec<Wall> = ends.filter_map(|(w, end)| w.ramp(end, &walls)).collect();
-    walls.extend(ramps);
+    let met: Vec<Wall> = walls.iter().filter(|w| w.meets(ground)).copied().collect();
+    let ends = met.iter().flat_map(|w| [(w, w.a), (w, w.b)]);
+    // The ramps first, so they turn the car before it meets a cap square on.
+    let mut walls: Vec<Wall> = ends.filter_map(|(w, end)| w.ramp(end, &met)).collect();
+    walls.extend(met);
     let joined: Vec<[bool; 2]> = walls
         .iter()
         .map(|w| [w.a, w.b].map(|end| walls.iter().any(|o| w.runs_on(o, end))))

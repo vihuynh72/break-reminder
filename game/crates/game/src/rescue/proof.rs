@@ -558,7 +558,9 @@ fn a_car_that_meets_a_freeways_wall_slides_along_it_and_drives_on() {
             n if n.contains("Nimitz") || n.contains("880") => "880",
             _ => return None,
         };
-        if lane.kind != LaneKind::Drive || segment.class != RoadClass::Motorway {
+        // Where the lane ends with the map there is nowhere to drive on to.
+        let onward = lane.kind == LaneKind::Drive && !map.dead_ends[id];
+        if !onward || segment.class != RoadClass::Motorway {
             return None;
         }
         let along = (0..(lane.length / 10.0) as usize).map(|k| k as f64 * 10.0);
