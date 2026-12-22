@@ -165,7 +165,7 @@ fn a_main_road_keeps_most_of_its_traffic_where_it_bends() {
     let mut rng = fastrand::Rng::with_seed(7);
     let n = 4000;
     let straight = (0..n)
-        .filter(|_| crate::net::pick_next(&net, &mut rng, main, &|_| false) == Some(ahead))
+        .filter(|_| crate::net::pick_next(&net, &mut rng, main, false, &|_| false) == Some(ahead))
         .count();
     // Three to one by turn alone; the side street takes barely half.
     let share = straight as f64 / f64::from(n);

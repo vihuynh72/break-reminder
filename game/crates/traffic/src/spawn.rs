@@ -44,6 +44,8 @@ pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
 const FREEWAY_RADIUS: f64 = 675.0;
 const FREEWAY_AHEAD: f64 = 225.0;
 const STREETS_BELOW: f64 = 250.0;
+/// What share of a motorway's traffic is trucks, in its two right lanes.
+const TRUCKS: f64 = 0.07;
 /// There may be this many times as many cars there.
 const FREEWAY_MORE: f64 = 1.5;
 
@@ -212,8 +214,9 @@ impl TrafficSim {
             // Where the freeway leaves the map a car drives out of it, near
             // enough unseen, rather than stop for good.
             let gone = stuck && pool == 0 && flat_dist(p, player.pos) > 160.0;
+            let lost = pool == 1 && self.vehicles[i].kind.is_truck();
             let unseen = !visible(player, p, self.spawn.freeway);
-            if gone || (far || extra[pool] || stuck) && unseen {
+            if gone || (far || extra[pool] || stuck || lost) && unseen {
                 extra[pool] = false;
                 count[pool] -= 1;
                 self.remove(i);
@@ -245,7 +248,14 @@ impl TrafficSim {
         let r = self.rng.f64() * total;
         let k = lanes.partition_point(|&(_, c)| c < r);
         let lane = lanes[k.min(lanes.len() - 1)].0;
+        let freeway = pool == 0;
+        let (k, n) = self.net.across(lane);
+        let right = n.min(2);
+        let truck =
+            freeway && k + right >= n && { self.rng.f64() < TRUCKS * n as f64 / right as f64 };
         let kind = match self.rng.u32(0..100) {
+            0..60 if truck => Kind::BoxTruck,
+            _ if truck => Kind::Semi,
             0..35 => Kind::Sedan,
             35..50 => Kind::Hatchback,
             50..80 => Kind::Suv,
@@ -264,7 +274,6 @@ impl TrafficSim {
         }
         let p = self.net.at(Edge::Lane(lane), s).0;
         let dist = flat_dist(p, player.pos);
-        let freeway = pool == 0;
         let hidden = if fill {
             dist > if freeway { 80.0 } else { 40.0 }
         } else {
@@ -275,12 +284,12 @@ impl TrafficSim {
         }
         // On a motorway a driver starts in the lane for its speed.
         let me = if freeway {
-            let (k, n) = self.net.across(lane);
             let rank = 1.0 - (k as f64 + self.rng.f64()) / n as f64;
             Personality::ranked(rank, &mut self.rng)
         } else {
             Personality::draw(&mut self.rng)
         };
+        let me = if truck { me.in_truck() } else { me };
         let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
         // The room to what is ahead and its speed: on a freeway nothing
         // stops at a lane's end.

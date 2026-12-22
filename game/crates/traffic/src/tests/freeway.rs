@@ -228,6 +228,11 @@ fn freeway_traffic_comes_and_goes_out_of_sight() {
         "no car further than {furthest:.0} m ahead"
     );
     assert!(seen.len() > 60, "{} cars", seen.len());
+    // Some are trucks, all of them on the right.
+    let trucks = || sim.vehicles().iter().filter(|v| v.kind.is_truck());
+    let share = trucks().count() as f64 / seen.len() as f64;
+    assert!((0.03..0.15).contains(&share), "{share:.2} of them trucks");
+    assert!(trucks().all(|v| v.pos.z > 1.5 * 3.6 && v.speed < 27.5));
 }
 
 /// The lane line of a drive down the freeway from the motorway lane nearest

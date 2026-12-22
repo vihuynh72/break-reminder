@@ -13,6 +13,12 @@ pub enum Kind {
     Suv,
     Pickup,
     Van,
+    /// A truck with a box behind its cab.
+    BoxTruck,
+    /// A tractor with a trailer, drawn and driven as one stiff box.
+    // shortcut: it does not bend at the hitch, which shows only on turns
+    // tighter than a freeway's; give it a second pose once trucks drive those.
+    Semi,
 }
 
 impl Kind {
@@ -24,7 +30,27 @@ impl Kind {
             Kind::Suv => (4.9, 1.95),
             Kind::Pickup => (5.6, 2.0),
             Kind::Van => (5.2, 2.0),
+            Kind::BoxTruck => (7.6, 2.4),
+            Kind::Semi => (16.8, 2.55),
         }
+    }
+
+    /// Mass by body, for sharing a shove, kg.
+    pub fn mass(self) -> f64 {
+        match self {
+            Kind::Sedan => 1450.0,
+            Kind::Hatchback => 1250.0,
+            Kind::Suv => 2000.0,
+            Kind::Pickup => 2300.0,
+            Kind::Van => 2200.0,
+            Kind::BoxTruck => 6000.0,
+            Kind::Semi => 24_000.0,
+        }
+    }
+
+    /// Whether it is too long for the streets, and keeps to the motorway.
+    pub fn is_truck(self) -> bool {
+        matches!(self, Kind::BoxTruck | Kind::Semi)
     }
 }
 
@@ -133,7 +159,7 @@ impl Vehicle {
     /// Whether this driver stays in a lane that leaves the freeway.
     pub(crate) fn exits(&self) -> bool {
         let roll = self.id.wrapping_mul(0x9E37_79B1) >> 16;
-        f64::from(roll) < crate::freeway::EXITS * 65536.0
+        !self.kind.is_truck() && f64::from(roll) < crate::freeway::EXITS * 65536.0
     }
 }
 
