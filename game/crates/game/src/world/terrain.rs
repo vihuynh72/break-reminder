@@ -6,7 +6,11 @@
 
 use super::landcover::Cover;
 use super::Geometry;
-use bevy::{math::DVec3, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
+use pitstop_map::ground::inside;
 use pitstop_map::tile::{HeightGrid, Tile};
 
 /// Samples from one vertex to the next in the far mesh.
@@ -14,6 +18,8 @@ pub const FAR_STEP: usize = 4;
 /// How far the skirt hangs below the edge. On the downtown pack a far edge
 /// strays at most 4.4 m from the near one.
 const SKIRT: f64 = 6.0;
+/// How far the ground is lowered under a joint or intersection, m.
+const DIP: f32 = 0.1;
 
 /// One drawing of a tile's ground: `m` by `m` vertices `cell` meters apart.
 struct Grid {
@@ -87,13 +93,51 @@ impl Grid {
 
 /// Adds the ground of the tile at `corner`, marked with its cover, from
 /// every `step`th sample, or from every one when `step` does not divide the
-/// grid.
-pub fn build(geometry: &mut Geometry, tile: &Tile, corner: DVec3, step: usize) {
+/// grid, and a little lower under the joints and intersections of `outlines`.
+pub fn build<'a>(
+    geometry: &mut Geometry,
+    tile: &Tile,
+    corner: DVec3,
+    step: usize,
+    outlines: impl Iterator<Item = &'a Vec<DVec2>>,
+) {
     let cover = Cover::new(tile, corner);
-    paint(geometry, &tile.terrain, corner, step, |p| {
+    let first = geometry.vertex_count();
+    let grid = paint(geometry, &tile.terrain, corner, step, |p| {
         let ground = cover.at(p);
         (ground.uv, ground.shares)
     });
+    dip(geometry, first as usize, &grid, outlines);
+}
+
+/// Lowers the vertices of the `grid` that starts at vertex `first` where they
+/// lie under the pavement of one of `outlines`, so that between two of them
+/// the ground does not come up through a pavement that curves.
+fn dip<'a>(
+    geometry: &mut Geometry,
+    first: usize,
+    grid: &Grid,
+    outlines: impl Iterator<Item = &'a Vec<DVec2>>,
+) {
+    let cell = |p: DVec2| (p - DVec2::new(grid.corner.x, grid.corner.z)) / grid.cell;
+    for outline in outlines.filter(|o| !o.is_empty()) {
+        let lo = outline
+            .iter()
+            .fold(DVec2::INFINITY, |lo, &p| lo.min(cell(p)));
+        let hi = outline
+            .iter()
+            .fold(DVec2::NEG_INFINITY, |hi, &p| hi.max(cell(p)));
+        let across =
+            |lo: f64, hi: f64| lo.ceil() as usize..(hi.floor() + 1.0).min(grid.m as f64) as usize;
+        for j in across(lo.y, hi.y) {
+            for i in across(lo.x, hi.x) {
+                let p = grid.point(i, j);
+                if inside(outline, DVec2::new(p.x, p.z)) {
+                    geometry.positions[first + j * grid.m + i][1] -= DIP;
+                }
+            }
+        }
+    }
 }
 
 /// The ground from `heights`, each vertex given the uv and color of the
@@ -104,7 +148,7 @@ fn paint(
     corner: DVec3,
     step: usize,
     data: impl Fn(DVec3) -> (Vec2, Color),
-) {
+) -> Grid {
     let grid = Grid::new(heights, corner, step);
     let first = geometry.vertex_count();
     for ((i, j), hem) in grid.vertices() {
@@ -136,6 +180,7 @@ fn paint(
             at(ring[k]),
         ]);
     }
+    grid
 }
 
 #[cfg(test)]
@@ -179,6 +224,25 @@ mod tests {
                     assert!(normal.dot(out) > 0.0, "skirt faces in at {a}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_ground_dips_under_a_joint_and_nowhere_else() {
+        let (mut g, before) = (ground(1), ground(1));
+        let joint = [(7.0, 7.0), (21.0, 7.0), (21.0, 13.0), (7.0, 13.0)];
+        // One that only reaches this ground from the tile to the north-west.
+        let beside = [(-9.0, -9.0), (-1.0, -9.0), (-1.0, -1.0)];
+        let outlines = [
+            joint.map(DVec2::from).to_vec(),
+            beside.map(DVec2::from).to_vec(),
+        ];
+        let raw = grid();
+        let grid = Grid::new(&raw, DVec3::ZERO, 1);
+        dip(&mut g, 0, &grid, outlines.iter());
+        for (p, q) in g.positions[..289].iter().zip(&before.positions) {
+            let under = (7.0..21.0).contains(&p[0]) && (7.0..13.0).contains(&p[2]);
+            assert_eq!(q[1] - p[1] > 0.05, under, "{p:?} was {q:?}");
         }
     }
 
