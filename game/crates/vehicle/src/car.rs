@@ -38,6 +38,25 @@ const TIP: f64 = 0.3;
 const STEADY: f64 = 25.0;
 const RIGHTING: f64 = 6.0;
 const UPRIGHT_SPEED: f64 = 20.0;
+/// Where the body can touch the ground: heights over it at rest, m, of its
+/// underside and its roof, the friction each slides with, and points across
+/// and along each, as shares of its half width and half length. The
+/// underside is slick, so wheels still on a ledge can drag the car off it.
+const BODY: [(f64, f64, [&[f64]; 2]); 2] = [
+    (
+        0.13,
+        0.05,
+        [
+            &[-0.8, -0.4, 0.0, 0.4, 0.8],
+            &[-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9],
+        ],
+    ),
+    (1.2, 0.35, [&[-0.7, 0.7], &[-0.3, 0.4]]),
+];
+/// The body comes out of the ground at `RISE` m/s for each meter it is in,
+/// never faster than `MAX_RISE` m/s, so the ground never throws the car.
+const RISE: f64 = 10.0;
+const MAX_RISE: f64 = 1.0;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -513,6 +532,47 @@ impl Car {
         }
 
         self.body.integrate(h, force, torque);
+        let held = |w: &Wheel| w.contact && w.length > suspension::BUMP_STOP;
+        if !self.wheels.iter().all(held) {
+            self.rest_body(ground);
+        }
+    }
+
+    /// Stops the body where it touches the ground, as it can once a wheel
+    /// hangs or its spring is at its end: on its belly over an edge, on its
+    /// side or its roof, or down from a fall.
+    fn rest_body(&mut self, ground: &dyn Ground) {
+        let (half, spec, body) = (self.spec.half_extents, &self.spec, &mut self.body);
+        let mut points = Vec::new();
+        for (y, friction, [xs, zs]) in BODY {
+            for (x, z) in zs.iter().flat_map(|z| xs.iter().map(move |x| (x, z))) {
+                let at = DVec3::new(x * half.x, y - spec.cg_height, z * half.y + spec.box_offset);
+                let p = body.pos + body.rot * at;
+                let deep = ground
+                    .contact(p.x, p.z, p.y)
+                    .map_or(0.0, |c| c.height - p.y);
+                if deep > 0.0 {
+                    points.push((p, (deep * RISE).min(MAX_RISE), friction, 0.0));
+                }
+            }
+        }
+        // Each push turns the car on the other points, so in a few rounds
+        // each takes back what the others made too much.
+        for _ in 0..8 {
+            for (p, rise, _, push) in &mut points {
+                // Straight up, or a curb met at speed would be a ramp.
+                let short = *rise - body.point_velocity(*p).y;
+                let more = (short / body.inverse_mass(*p, DVec3::Y)).max(-*push);
+                *push += more;
+                body.apply_impulse(DVec3::Y * more, *p);
+            }
+        }
+        for (p, _, friction, push) in points {
+            let slide = body.point_velocity(p).with_y(0.0);
+            let way = slide.normalize_or_zero();
+            let rub = (friction * push).min(slide.length() / body.inverse_mass(p, way));
+            body.apply_impulse(-way * rub, p);
+        }
     }
 
     pub fn telemetry(&self) -> Telemetry {

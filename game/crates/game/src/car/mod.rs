@@ -45,7 +45,7 @@ use std::sync::atomic::Ordering::Relaxed;
 const LOST: f64 = 0.5;
 const AIRBORNE: f64 = 3.0;
 /// With its center this far under the ground, m, it is put back on the road
-/// at once: only its wheels hold it up, and not from a long fall.
+/// at once, as when the ground there loads over it.
 const DEEP: f64 = 1.0;
 /// Walls and posts this close to the car's middle are checked each step, m.
 const REACH: f64 = 6.0;
@@ -884,7 +884,6 @@ mod tests {
     fn a_car_falling_too_hard_for_its_springs_does_not_sink_into_the_ground() {
         // Off a deck 9 m up, leaning more and more.
         let (graph, lanes, world) = city(Vec::new(), &[]);
-        let mut through = 0;
         for lean in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
             let mut player = Player::new(DVec3::new(-150.0, 9.0, -179.0), 0.0);
             player.arrived = true;
@@ -901,9 +900,7 @@ mod tests {
             );
             assert!(lowest > -DEEP - 0.3, "leaning {lean}: {lowest:.1} m");
             assert!(player.now.pos.y > -0.1, "leaning {lean}: left there");
-            through += usize::from(player.stray);
         }
-        assert!(through > 0, "the springs held every fall");
     }
 
     #[test]
@@ -930,8 +927,9 @@ mod tests {
         assert!(set.is_some_and(|i| i < 120), "upright after {set:?} steps");
         assert!((t.rot * DVec3::Y).y > 0.99);
         assert!(t.speed < 0.1, "{} m/s", t.speed);
+        // No further off than rolling over its lower edge takes it.
         assert!(
-            t.pos.with_y(0.0).distance(at.with_y(0.0)) < 0.5,
+            t.pos.with_y(0.0).distance(at.with_y(0.0)) < 1.1,
             "at {}",
             t.pos
         );
