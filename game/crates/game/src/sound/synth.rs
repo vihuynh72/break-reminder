@@ -6,6 +6,7 @@ use super::dsp::*;
 use super::engine::{Drive, Engine, EngineVoice};
 use super::knock::{Knock, Struck};
 use super::playhead::Playhead;
+use super::rolling::{Bumps, Echo, Road, Rolling, Tires};
 use super::traffic::{Passer, Wash, VOICES};
 use crate::car::lights::FLASHES;
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
@@ -23,6 +24,8 @@ const RELAY: f32 = 0.1;
 const STALK: f32 = -0.05;
 const DASH: f32 = 0.3;
 const HANDBRAKE: f32 = 0.35;
+/// Where the wheels on the right are heard, and on the left the other way.
+const WHEELS: f32 = 0.6;
 /// The engine answers the throttle at once from these revs, rpm; below them
 /// the intake is slower to fill the slower it turns.
 const BREATHES: f32 = 2900.0;
@@ -46,6 +49,7 @@ pub struct Car {
     pub squeal: f32,
     /// Share of the wheels on the ground.
     pub grounded: f32,
+    pub road: Road,
 }
 
 impl Car {
@@ -59,6 +63,7 @@ impl Car {
             speed: m(self.speed, b.speed),
             squeal: m(self.squeal, b.squeal),
             grounded: m(self.grounded, b.grounded),
+            road: self.road.lerp(&b.road, s),
         }
     }
 }
@@ -161,18 +166,14 @@ pub struct Synth {
     pan: [f32; 2],
     at: [[f32; 2]; 2],
     engine: Engine,
-    /// Road roar and tread hiss from the tires, and wind, each heard a
-    /// little differently at either ear, with their levels for this block.
-    noise: [Noise; 2],
-    roar: [Svf; 2],
-    tread: [Svf; 2],
-    wind: [Svf; 2],
-    gust: Wander,
-    levels: [f32; 3],
     tires: Tires,
+    bumps: Bumps,
+    echo: Echo,
+    squealer: Squeal,
     horns: Horns,
     knocks: [Knock; KNOCKS],
     washes: [Wash; VOICES],
+    noise: Noise,
     bay: Svf,
     /// From the seat, other cars come in through the side windows.
     window: [Svf; 2],
@@ -203,17 +204,15 @@ impl Synth {
             pan: [0.0; 2],
             at: [[1.0; 2]; 2],
             engine: Engine::new(voice),
-            noise: [Noise::new(77), Noise::new(79)],
-            roar: [Svf::new(160.0, 0.6); 2],
-            tread: [Svf::new(1100.0, 0.8); 2],
-            wind: [Svf::new(400.0, 0.5); 2],
-            gust: Wander::new(3, 0.6, BLOCK_DT),
-            levels: [0.0; 3],
             tires: Tires::new(),
+            bumps: Bumps::new(),
+            echo: Echo::new(),
+            squealer: Squeal::new(),
             horns: Horns::new(),
             knocks: Default::default(),
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
-            bay: Svf::new(2800.0, 0.7),
+            noise: Noise::new(83),
+            bay: Svf::new(1700.0, 0.7),
             window: [Svf::new(2500.0, 0.6); 2],
             body: [Svf::new(1000.0, 0.6); 2],
             cabin: [Svf::new(70.0, 1.0); 2],
@@ -321,7 +320,9 @@ impl Synth {
                 .is_some_and(|own| (own * FLASHES / 60.0).fract() < 0.5);
             if lit != self.lit {
                 self.lit = lit;
-                self.knock(Knock::relay(lit, place(RELAY)));
+                // Behind the car it has the tires to be heard over.
+                let over = 1.0 + 4.0 * self.view;
+                self.knock(Knock::relay(lit, place(RELAY).map(|g| g * over)));
             }
         }
         let c = self.playhead.next();
@@ -366,38 +367,39 @@ impl Synth {
         self.count = self.count.wrapping_add(1);
 
         let engine = self.engine.next(&drive);
-        let squeal = self.tires.next(self.squeal);
-        let [roar, tread, wind] = self.levels;
+        let squeal = self.squealer.next(self.squeal);
+        let rolling = self.tires.next();
+        let bumps = self.bumps.next(self.speed, &c.road);
         let (horn, other, other_at) = self.horns.next(self.horn);
         let [bay, pipes] = self.at;
         // What the body muffles from the seat, what comes in through the
         // floor and firewall, and the chase view's mix.
         let (mut out, mut inside, mut chase) = ([0.0; 2], [0.0; 2], [0.0; 2]);
-        for ear in 0..2 {
-            let n = self.noise[ear].next();
-            let roar = self.roar[ear].low(n) * roar;
-            let tread = self.tread[ear].band(n) * tread;
-            let wind = self.wind[ear].band(self.noise[ear].next()) * wind;
+        for (ear, Rolling { roar, tread, wind }) in rolling.into_iter().enumerate() {
             out[ear] += 0.6 * tread + 0.4 * wind;
             inside[ear] += roar;
-            chase[ear] += 0.5 * roar + tread + 0.7 * wind;
+            chase[ear] += 0.4 * roar + tread + 0.2 * wind;
+        }
+        for (side, bump) in [-WHEELS, WHEELS].into_iter().zip(bumps) {
+            add(&mut inside, bump, place(side));
+            add(&mut chase, 0.5 * bump, place(side));
         }
         add(&mut out, 0.5 * engine.exhaust, pipes);
         add(&mut chase, engine.exhaust, pipes);
         add(
             &mut inside,
-            0.7 * self.bay.low(engine.intake) + 0.5 * engine.turbo,
+            self.bay.low(0.7 * engine.intake + 0.5 * engine.turbo),
             bay,
         );
         add(&mut chase, 0.45 * engine.intake + 0.8 * engine.turbo, bay);
         add(&mut out, 0.55 * squeal, [1.0; 2]);
         add(&mut chase, squeal, [1.0; 2]);
-        add(&mut out, 0.45 * horn, bay);
+        add(&mut out, 0.7 * horn, bay);
         add(&mut chase, horn, bay);
-        add(&mut out, 0.45 * other, other_at);
+        add(&mut out, 0.7 * other, other_at);
         add(&mut chase, other, other_at);
         for knock in &mut self.knocks {
-            let knocked = knock.next(&mut self.noise[0]);
+            let knocked = knock.next(&mut self.noise);
             let (bus, seat, gain) = if knock.inside {
                 (&mut inside, 1.0, 0.5)
             } else {
@@ -406,10 +408,16 @@ impl Synth {
             add(bus, seat * knocked, knock.at);
             add(&mut chase, gain * knocked, knock.at);
         }
+        // What stands around sends the car's own noise back.
+        let back = self.echo.next(0.5 * (chase[0] + chase[1]));
         let mut window = [0.0; 2];
+        for ear in 0..2 {
+            window[ear] += 1.3 * back[ear];
+            chase[ear] += 1.6 * back[ear];
+        }
         for (wash, car) in self.washes.iter_mut().zip(&f.traffic) {
             let heard = wash.next(car);
-            add(&mut window, heard * (0.35 + 0.45 * car.pan.abs()), wash.at);
+            add(&mut window, heard * (0.35 + 0.45 * wash.pan.abs()), wash.at);
             add(&mut chase, heard, wash.at);
         }
         let mut mix = [0.0; 2];
@@ -425,7 +433,10 @@ impl Synth {
 
     fn retune(&mut self, d: &Drive) {
         self.engine.retune(d);
-        self.tires.retune(self.squeal);
+        self.squealer.retune(self.squeal);
+        self.tires
+            .retune(self.speed, self.car.grounded, &self.car.road);
+        self.echo.retune(&self.car.road);
         for (wash, car) in self.washes.iter_mut().zip(&self.frame.traffic) {
             wash.retune(car);
         }
@@ -437,25 +448,13 @@ impl Synth {
             );
             self.at[i] = place(self.pan[i]);
         }
-        let v = self.speed / 30.0;
-        for ear in 0..2 {
-            self.roar[ear].tune(90.0 + 3.0 * self.speed, 0.6);
-            self.wind[ear].tune(200.0 + 12.0 * self.speed, 0.5);
-        }
-        let grounded = self.car.grounded;
-        let gust = 1.0 + 0.35 * self.gust.next();
-        self.levels = [
-            0.6 * v * v.sqrt().sqrt() * grounded,
-            0.03 * v * v.sqrt() * grounded,
-            0.25 * (self.speed / 35.0).powi(2) * gust,
-        ];
     }
 }
 
 /// Rubber squealing as it slides: noise ringing three of the tire's own
 /// modes, unrelated in pitch, which climb with the slip and wander as the
 /// tread sticks and lets go, over a broad scrub on a heavy slide.
-struct Tires {
+struct Squeal {
     hz: f32,
     level: f32,
     scrub_level: f32,
@@ -469,7 +468,7 @@ struct Tires {
 /// The modes' pitches against the lowest, and how much each sings.
 const MODES: [(f32, f32, f32); 3] = [(1.0, 30.0, 1.0), (1.52, 25.0, 0.55), (2.27, 20.0, 0.3)];
 
-impl Tires {
+impl Squeal {
     fn new() -> Self {
         Self {
             hz: 800.0,

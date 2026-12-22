@@ -3,6 +3,7 @@
 //! `PITSTOP_SOUND_OUT=<dir> cargo test -p pitstop-game sound::render -- --ignored --nocapture`
 
 use super::engine::{EngineVoice, VOICES};
+use super::rolling::Road;
 use super::*;
 use crate::car::Player;
 use pitstop_core::ground::FlatGround;
@@ -61,7 +62,7 @@ fn record(
                 }
             });
             Step {
-                car: watch::car(spec, &now),
+                car: watch::car(spec, &now, Road::default()),
                 cues,
                 gear: now.gear,
                 ..Step::default()
@@ -150,7 +151,7 @@ fn ride(
             player.step(STEP, controls, world, lanes, graph);
             let now = player.now;
             let spec = &player.spec;
-            let car = watch::car(spec, &now);
+            let car = watch::car(spec, &now, Road::default());
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
@@ -414,6 +415,7 @@ fn drives() {
             speed: 20.0,
             squeal: if i < 120 { 0.0 } else { 1.0 },
             grounded: 1.0,
+            ..synth::Car::default()
         },
         gear: 3,
         ..Step::default()
@@ -577,7 +579,8 @@ fn tapping_the_key_and_stopping_do_not_bang() {
 #[ignore = "measures time; run by hand"]
 fn cost() {
     // Everything sounding at once: flat out on boost, sliding, horn on,
-    // four cars going by and a pole ringing.
+    // four cars going by, a pole ringing, both sides on a rumble strip and
+    // walls and a bridge around.
     let mut synth = Synth::new(6800.0, &VOICES[0]);
     let car = traffic::Passer {
         gain: 0.3,
@@ -601,6 +604,12 @@ fn cost() {
             speed: 30.0,
             squeal: 0.8,
             grounded: 1.0,
+            road: Road {
+                strip: [1.0; 2],
+                wall: [0.7; 2],
+                roof: 0.5,
+                ..Road::default()
+            },
         },
     );
     synth.cue(

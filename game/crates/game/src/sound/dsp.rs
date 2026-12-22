@@ -165,6 +165,17 @@ impl Delay {
         self.buf[self.at]
     }
 
+    /// The sample stored `back` samples ago, from 1 to the length of the
+    /// line, between two where it falls between them.
+    pub fn back(&self, back: f32) -> f32 {
+        let n = self.buf.len();
+        let back = back.clamp(1.0, (n - 1) as f32);
+        let whole = back as usize;
+        let read = |k: usize| self.buf[(self.at + n - k) % n];
+        let (new, old) = (read(whole), read(whole + 1));
+        new + (old - new) * (back - whole as f32)
+    }
+
     pub fn push(&mut self, x: f32) {
         self.buf[self.at] = x;
         self.at = (self.at + 1) % self.buf.len();
@@ -217,6 +228,7 @@ mod tests {
             })
             .collect();
         assert_eq!(out, [0.0, 0.0, 0.0, 0.0, 1.0, 2.0]);
+        assert_eq!([1.0, 2.5, 3.0].map(|back| d.back(back)), [6.0, 4.5, 4.0]);
         assert!((soft(0.1) - 0.1_f32.tanh()).abs() < 1e-3 && soft(9.0) == 1.0);
         for i in 0..=8000 {
             let x = -(i as f32) / 100.0;
