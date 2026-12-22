@@ -9,8 +9,11 @@ use std::path::PathBuf;
 const VERSION: u32 = 1;
 
 /// `~/Library/Application Support/Pit Stop/save.json`, or `PITSTOP_SAVE`, so
-/// test runs leave the player's save alone.
+/// test runs leave the player's save alone; under `cargo test`, a scratch file.
 fn path() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("pitstop-test-{}/save.json", std::process::id()));
+    }
     std::env::var_os("PITSTOP_SAVE").map_or_else(
         || {
             let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
