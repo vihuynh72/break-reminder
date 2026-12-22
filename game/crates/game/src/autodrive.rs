@@ -42,6 +42,11 @@ const NEAR_LOCK: f64 = 0.6;
 /// except up to this crawl, m/s, so a car standing off its path, as one
 /// left at the curb does, sets off.
 const CRAWL: f64 = 2.0;
+/// Slower than this for a second, m/s, and than half the speed it should have,
+/// something holds the car.
+const HELD: f64 = 1.0;
+/// Seconds between steps.
+const DT: f64 = 1.0 / 60.0;
 
 #[derive(Resource, Default)]
 pub struct Autodrive {
@@ -63,6 +68,8 @@ pub struct Autodrive {
     blocks: Vec<(DVec3, DVec3, f64)>,
     /// Whether the last step asked for a shift.
     shifted: bool,
+    /// Seconds something has held the car.
+    held: f64,
     steps: u64,
 }
 
@@ -153,10 +160,14 @@ impl Autodrive {
             target = target.min(speed.max(CRAWL));
         }
         let error = target - speed;
+        // Held back, as on a bank beside a wall, it presses harder and harder.
+        let held = target > 0.5 && speed < (target / 2.0).min(HELD);
+        self.held = (self.held + if held { DT } else { -DT }).clamp(0.0, 3.0);
+        let push = if error > 0.0 { self.held - 1.0 } else { 0.0 };
         let throttle = if target < 0.5 {
             0.0
         } else {
-            (0.1 + 0.3 * error).clamp(0.0, 0.7)
+            ((0.1 + 0.3 * error).clamp(0.0, 0.7) + 0.5 * push.max(0.0)).min(1.0)
         };
         let brake = if target < 0.5 && speed < 0.5 {
             1.0
@@ -398,6 +409,21 @@ mod tests {
         for key in [KeyCode::Space, KeyCode::ArrowLeft] {
             assert!(press(KeyCode::KeyP, false) && !press(key, false));
         }
+    }
+
+    #[test]
+    fn presses_harder_on_the_throttle_when_something_holds_the_car() {
+        let graph = pitstop_map::fixtures::grid_city(3);
+        let lanes = LaneIndex::new(&graph);
+        let lane = &graph.lanes[graph.segments[0].lanes_fwd[0] as usize];
+        let (pos, dir) = route::at(&lane.path, 10.0);
+        // It never moves.
+        let player = Player::new(pos, route::yaw_of(dir));
+        let mut auto = Autodrive::new(true);
+        let mut pressed = || auto.drive(&player, &graph, &lanes).throttle;
+        let throttle: Vec<f64> = (0..240).map(|_| pressed()).collect();
+        assert!(throttle[..60].iter().all(|&t| t < 0.71), "{throttle:.2?}");
+        assert!(throttle[239] > 0.95, "{throttle:.2?}");
     }
 
     #[test]
