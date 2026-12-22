@@ -87,8 +87,8 @@ impl TileGround {
         outlines.extend(walls);
         columns.extend(more);
         let barriers = barriers(graph, (tile.tx, tile.tz));
-        // A pole or a tree at a barrier is part of it, or it would catch a
-        // car that slides along.
+        // A pole, a tree or a sign's post at a barrier is part of it, or it
+        // would catch a car that slides along.
         let part = |p: &Post| {
             let level = |w: &&Wall| (w.base - p.base).abs() < 1.5;
             let mut near = barriers.iter().filter(level);
@@ -96,6 +96,7 @@ impl TileGround {
         };
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
         let own = props::posts(tile).into_iter().filter(|p| !part(p));
+        let posts = posts.into_iter().filter(|p| !part(p));
         let posts = own.chain(columns).chain(posts).collect();
         let walls = outlines.iter().flat_map(|f| walled(tile, f));
         let walls = walls.chain(barriers).collect();
@@ -731,18 +732,19 @@ mod tests {
     #[test]
     fn a_pole_at_a_barrier_does_not_catch_a_car_that_slides_along_it() {
         // At 30 mph, 10 degrees into the bridge's south wall, with a light a
-        // little inside the wall 30 m on.
+        // little inside the wall 30 m on and a sign's post there after it.
         let half = f64::from(bridged().0.segments[0].width) / 2.0;
         let z = -180.0 + half - 0.1;
         let light = LightPole {
             pos: DVec3::new(-120.0, 7.0 + LIFT, z),
             height: 9.0,
         };
-        let city = bridged_over(Vec::new(), vec![light], Vec::new());
+        let sign = Post::standing(DVec3::new(-115.0, 7.0 + LIFT, z), 0.28, 8.0);
+        let city = bridged_over(Vec::new(), vec![light], vec![sign]);
         let from = DVec3::new(-155.0, 7.0, z - 1.5);
         let (sin, cos) = 10.0_f64.to_radians().sin_cos();
         let end = drive(&city, from, DVec3::new(cos, 0.0, sin), 13.4, 4.0);
-        assert!(end.now.pos.x > -118.0, "held at {}", end.now.pos);
+        assert!(end.now.pos.x > -111.0, "held at {}", end.now.pos);
     }
 
     /// Where the ways cars follow, lanes and turns, run into a barrier on the
