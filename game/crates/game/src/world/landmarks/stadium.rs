@@ -58,7 +58,7 @@ pub(super) const STEEL: Finish = Finish::Paint(0x7A8288, 0.55, 0.4);
 /// The upper deck's frame, painted a dark oxide red, and the weathered
 /// concrete of its precast steps, which the street sees from below.
 const FRAME: Finish = Finish::Paint(0x42191D, 0.6, 0.3);
-const SOFFIT: Finish = Finish::Paint(0x857F76, 0.9, 0.0);
+const SOFFIT: Finish = Finish::Paint(0x6E6A63, 0.9, 0.0);
 pub(super) const WHITE: Finish = Finish::Paint(0xEDEDE8, 0.6, 0.0);
 /// The light towers' frames and their lamps' rims.
 const LAMP_BACK: Finish = Finish::Paint(0x4E555A, 0.6, 0.4);
@@ -85,6 +85,8 @@ const DECK: [f64; 2] = [-52.5, -73.5];
 const DECK_ENDS: [f64; 2] = [-56.0, 61.0];
 const DECK_RISE: [f64; 2] = [14.6, 27.0];
 const STEP: f64 = 1.0;
+/// The thickness of the soffit under the steps.
+const SLAB: f64 = 0.3;
 /// The top of the blue fascia along the back of the upper deck.
 const FASCIA: f64 = 28.4;
 
@@ -140,16 +142,6 @@ pub(super) fn rows(
         let from = step.map_or(0.0, |s| tread - s);
         shapes.extrude(&outline, from, tread, risers, treads);
     }
-}
-
-/// The height of the tread of the row `s` m out from the front of rows
-/// like those [`rows`] lays.
-fn tread(s: f64, out: [f64; 2], rise: [f64; 2], count: usize) -> f64 {
-    let depth = (out[1] - out[0]) / count as f64;
-    let k = ((s - out[0]) / depth)
-        .floor()
-        .clamp(0.0, (count - 1) as f64);
-    rise[0] + (rise[1] - rise[0]) * k / (count - 1) as f64
 }
 
 /// A light tower on the ground at `p`: a steel pole to `top` m carrying a
@@ -334,6 +326,14 @@ fn upper_deck(kit: &mut Kit) {
     for v in [-44.0, -30.0, -16.0, -2.0, 12.0, 26.0, 40.0, 54.0] {
         stairs(&mut kit.fine, [front, back], v, DECK_RISE, 25);
     }
+    // The soffit under the steps, which the street sees in shade.
+    kit.body.slab(
+        &block([front, back], [north, south]),
+        [soffit(front), soffit(back)].map(|y| y + SLAB),
+        AXIS + 90.0,
+        SLAB,
+        SOFFIT,
+    );
     let fascia = block([back, back - 0.4], [north, south]);
     kit.body
         .extrude(&fascia, DECK_RISE[1] - 2.2, FASCIA, BLUE, BLUE);
@@ -351,33 +351,38 @@ fn upper_deck(kit: &mut Kit) {
     }
 }
 
+/// The underside of the upper deck's soffit `u` m across the field: a
+/// slab `SLAB` m thick under the back corners of its precast steps.
+fn soffit(u: f64) -> f64 {
+    let rise = (DECK_RISE[1] - DECK_RISE[0]) / 24.0;
+    let depth = (DECK[0] - DECK[1]) / 25.0;
+    DECK_RISE[0] - STEP - rise + rise / depth * (DECK[0] - u) - SLAB
+}
+
 /// The open steel frame under the upper deck: a bent of a column and a
 /// raking girder every 8.7 m or so, and along the back a row of V legs, two
 /// to a foot on the concourse, carrying the back of the deck.
 fn frame(kit: &mut Kit) {
     let [front, back] = DECK;
     let [north, south] = DECK_ENDS;
-    let out = [0.0, front - back];
-    let under = |u: f64| tread(front - u, out, DECK_RISE, 25) - STEP;
     let (inner, outer) = (front - 6.5, back + 0.6);
     let bays = 13;
     let bent = |k: u32| north + 1.0 + (south - north - 2.0) * f64::from(k) / f64::from(bays);
-    let top = under(outer) - 0.3;
+    let top = soffit(outer) - 0.3;
     for k in 0..=bays {
         let v = bent(k);
         let [x, z] = at(inner, v);
         kit.fine.extrude(
             &rect([x, z], [0.7, 0.7], AXIS),
             0.0,
-            under(inner),
+            soffit(inner) - 0.6,
             FRAME,
             FRAME,
         );
-        // Under the front corners of the steps, from the first to the last.
-        let last = front - (out[1] - out[0]) * 24.0 / 25.0;
-        let ([xa, za], [xb, zb]) = (at(front, v), at(last, v));
+        // The raking girder under the soffit, from the front to the back.
+        let ([xa, za], [xb, zb]) = (at(front, v), at(outer, v));
         kit.fine
-            .bar([xa, under(front) - 0.3, za], [xb, top, zb], 0.6, FRAME);
+            .bar([xa, soffit(front) - 0.3, za], [xb, top, zb], 0.6, FRAME);
         if k < bays {
             let foot = at(outer, (v + bent(k + 1)) / 2.0);
             for w in [v, bent(k + 1)] {
