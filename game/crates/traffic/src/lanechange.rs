@@ -93,6 +93,11 @@ impl TrafficSim {
             let Some(target) = target.filter(|&l| !leaving(l)) else {
                 continue;
             };
+            // Trucks keep to the two right lanes.
+            let (across, lanes) = self.net.across(target);
+            if v.kind.is_truck() && side == 0 && across + 2 < lanes {
+                continue;
+            }
             let s_t = s * self.net.len(Edge::Lane(target)) / lane_len;
             let cars = self.range(Edge::Lane(target));
             let n = cars.partition_point(|e| e.s > s_t);

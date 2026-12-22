@@ -362,6 +362,38 @@ fn flows(g: &Arc<RoadGraph>) {
     }
 }
 
+/// There is room for the evening's cars around a player who drives with them,
+/// and for the trucks among them.
+#[test]
+fn a_freeway_is_as_busy_as_the_hour_asks() {
+    let g = in_pieces(100, 60.0, false);
+    let (mut share, mut trucks, mut n) = (0.0, 0.0, 0.0);
+    for seed in 0..5 {
+        let cfg = TrafficConfig {
+            seed,
+            ..config(TrafficLevel::Real)
+        };
+        let mut sim = TrafficSim::new(g.clone(), cfg);
+        for k in 0..90 * 60 {
+            let t = f64::from(k) * DT;
+            let player = PlayerObs {
+                vel: DVec3::X * 29.0,
+                yaw: yaw_of(DVec3::X),
+                ..player_at(1000.0 + 29.0 * t, 3.6)
+            };
+            sim.step(DT, t, HOUR, &player);
+            let motorway = &sim.spawn.pools[0];
+            let cars = sim.vehicles();
+            share += motorway.cars as f64 / motorway.target;
+            trucks += cars.iter().filter(|v| v.kind.is_truck()).count() as f64 / cars.len() as f64;
+            n += 1.0;
+        }
+    }
+    let (share, trucks) = (share / n, trucks / n);
+    assert!(share > 0.75, "{share:.2} of the cars there should be");
+    assert!(trucks > 0.055, "{trucks:.3} of them trucks");
+}
+
 /// Counts it at 40 places on the real freeways, two minutes each.
 #[test]
 #[ignore]

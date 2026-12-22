@@ -2,7 +2,7 @@
 //! removed only where the player cannot see them.
 
 use crate::freeway::{is_freeway, EXITS};
-use crate::idm::{B_COMF, S0};
+use crate::idm::{self, B_COMF, S0};
 use crate::net::{apart, flat, flat_dist};
 use crate::personality::Personality;
 use crate::sim::TrafficSim;
@@ -48,6 +48,9 @@ const STREETS_BELOW: f64 = 250.0;
 const TRUCKS: f64 = 0.07;
 /// There may be this many times as many cars there.
 const FREEWAY_MORE: f64 = 1.5;
+
+/// Where one does not fit, a spot this much further along is tried, m.
+const FURTHER: f64 = 15.0;
 
 /// A player's car this far from where it was a step ago was put there, m: it
 /// cannot drive so far, nor be knocked.
@@ -260,9 +263,11 @@ impl TrafficSim {
         let lane = lanes[k.min(lanes.len() - 1)].0;
         let freeway = pool == 0;
         let (k, n) = self.net.across(lane);
-        let right = n.min(2);
-        let truck =
-            freeway && k + right >= n && { self.rng.f64() < TRUCKS * n as f64 / right as f64 };
+        // By how many there are, since a truck finds room less often than a
+        // car, and only half the time, so that one that does not lets cars by.
+        let trucks = || self.vehicles.iter().filter(|v| v.kind.is_truck()).count() as f64;
+        let few = || trucks() < TRUCKS * self.spawn.pools[0].cars as f64;
+        let truck = freeway && k + 2 >= n && self.rng.bool() && few();
         let kind = match self.rng.u32(0..100) {
             0..60 if truck => Kind::BoxTruck,
             _ if truck => Kind::Semi,
@@ -274,24 +279,15 @@ impl TrafficSim {
         };
         let length = f64::from(kind.size().0);
         let lane_len = self.net.len(Edge::Lane(lane));
-        if lane_len < length + 25.0 {
+        // Clear of the junctions on a street, and never inside the stretch
+        // where the lane merges with another.
+        let (clear, before) = if freeway { (0.0, 0.0) } else { (15.0, 10.0) };
+        let start = length + clear;
+        let end = lane_len - self.net.back[lane as usize].max(before);
+        if start > end {
             return;
         }
-        let s = length + 15.0 + self.rng.f64() * (lane_len - length - 25.0);
-        // Never inside the stretch where the lane merges with another.
-        if s > lane_len - self.net.back[lane as usize] {
-            return;
-        }
-        let p = self.net.at(Edge::Lane(lane), s).0;
-        let dist = flat_dist(p, player.pos);
-        let hidden = if fill {
-            dist > if freeway { 80.0 } else { 40.0 }
-        } else {
-            !visible(player, p, self.spawn.freeway)
-        };
-        if !hidden {
-            return;
-        }
+        let mut s = start + self.rng.f64() * (end - start);
         // On a motorway a driver starts in the lane for its speed.
         let me = if freeway {
             let rank = 1.0 - (k as f64 + self.rng.f64()) / n as f64;
@@ -300,15 +296,41 @@ impl TrafficSim {
             Personality::draw(&mut self.rng)
         };
         let me = if truck { me.in_truck() } else { me };
+        // On a freeway, look further along the lane for a gap.
+        while s <= end {
+            let p = self.net.at(Edge::Lane(lane), s).0;
+            let dist = flat_dist(p, player.pos);
+            let hidden = if fill {
+                dist > if freeway { 80.0 } else { 40.0 }
+            } else {
+                !visible(player, p, self.spawn.freeway)
+            };
+            if hidden {
+                if let Some(speed) = self.fits(lane, s, length, &me) {
+                    self.add(lane, s, speed, kind, me);
+                    self.spawn.pools[pool].cars += 1;
+                    return;
+                }
+            }
+            if !freeway {
+                return;
+            }
+            s += FURTHER;
+        }
+    }
+
+    /// The speed at which a car can appear at `s` on `lane` without it or
+    /// another having to brake hard, if there is room.
+    fn fits(&self, lane: LaneId, s: f64, length: f64, me: &Personality) -> Option<f64> {
+        let freeway = self.net.class(lane) == RoadClass::Motorway;
+        let lane_len = self.net.len(Edge::Lane(lane));
         let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
         // The room to what is ahead and its speed: on a freeway nothing
         // stops at a lane's end, but cars may stand past it.
-        let mut ahead = (lane_len - s, 0.0);
-        if freeway {
-            ahead = (f64::INFINITY, wanted);
-            let stopping = S0 + wanted * wanted / (2.0 * B_COMF);
-            self.past(lane, lane_len - s, stopping, &mut ahead);
-        }
+        let mut ahead = match freeway {
+            true => (f64::INFINITY, wanted),
+            false => (lane_len - s, 0.0),
+        };
         let near = |v: &&Vehicle| v.d.edge == Edge::Lane(lane) || v.d.from_lane == Some(lane);
         for v in self.vehicles.iter().filter(near).filter(|v| v.d.s > s) {
             let room = v.d.s - f64::from(v.length) - s;
@@ -316,27 +338,44 @@ impl TrafficSim {
                 ahead = (room, if freeway { v.speed } else { 0.0 });
             }
         }
-        let (room, lead) = ahead;
-        if room < S0 + 3.0 + lead * me.time_gap {
-            return;
+        if freeway {
+            let stopping = S0 + wanted * wanted / (2.0 * B_COMF);
+            self.past(lane, lane_len - s, stopping, &mut ahead);
         }
-        let speed = wanted.min((lead * lead + 2.0 * B_COMF * (room - S0)).sqrt());
-        // A car behind, here or on its way here, needs time to see this one
-        // and slow to its speed.
+        let (room, lead) = ahead;
+        let speed = wanted.min((lead * lead + 2.0 * B_COMF * (room - S0).max(0.0)).sqrt());
+        // On a freeway a car may appear closer to others than drivers keep, or
+        // there would be no room for the evening's, if nobody has to brake for
+        // it harder than is comfortable. On a street all have their full room.
+        let easy = |v: f64, me: &Personality, gap: f64, lead: f64| {
+            idm::cruise(v, f64::INFINITY, me.time_gap, gap, lead) > -B_COMF
+        };
+        let clear = match freeway {
+            true => easy(speed, me, room, lead),
+            false => room >= S0 + 3.0 + lead * me.time_gap,
+        };
+        // The same for a car behind, here or on its way here, by any way no
+        // shorter than the straight one.
+        let at = self.net.at(Edge::Lane(lane), s).0;
+        let beeline = |v: &Vehicle| flat_dist(v.pos, at) - f64::from(v.length) / 2.0 - length;
         let cut_off = |v: &Vehicle| {
-            let slowing = (v.speed.powi(2) - speed * speed).max(0.0) / 6.0;
             let to_come = if near(&v) {
                 (v.d.s <= s).then_some(-v.d.s)
+            } else if freeway && easy(v.speed, &v.d.me, beeline(v), speed) {
+                None
             } else {
                 self.until(v, lane)
             };
-            to_come.is_some_and(|d| s - length + d < S0 + 2.0 + v.speed + slowing)
+            let Some(gap) = to_come.map(|d| s - length + d) else {
+                return false;
+            };
+            if freeway {
+                return !easy(v.speed, &v.d.me, gap, speed);
+            }
+            let slowing = (v.speed.powi(2) - speed * speed).max(0.0) / 6.0;
+            gap < S0 + 2.0 + v.speed + slowing
         };
-        if self.vehicles.iter().any(cut_off) {
-            return;
-        }
-        self.add(lane, s, speed, kind, me);
-        self.spawn.pools[pool].cars += 1;
+        (clear && !self.vehicles.iter().any(cut_off)).then_some(speed)
     }
 
     /// Finds the nearest car within `far` meters on the lanes after `lane`,
