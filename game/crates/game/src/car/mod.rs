@@ -464,7 +464,7 @@ pub fn apply(player: &mut Player, s: &GameSettings) {
 
 /// Where a car without a save starts, and its yaw: on East Santa Clara Street
 /// among the shops, facing downtown's towers.
-const START: (DVec3, f64) = (DVec3::new(170.3, 25.2, -270.8), 2.093);
+pub const START: (DVec3, f64) = (DVec3::new(170.3, 25.2, -270.8), 2.093);
 
 /// The place in a lane nearest `START`.
 fn start(graph: &RoadGraph, lanes: &LaneIndex) -> (DVec3, f64) {
