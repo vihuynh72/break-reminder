@@ -50,10 +50,12 @@ const REACH: f64 = 6.0;
 const HALF_HEIGHT: f64 = 0.65;
 /// A car left further than this from a drive lane, or with a wall this close
 /// to its middle, starts by the nearest street instead, m.
-const ROADSIDE: f64 = 6.0;
+pub const ROADSIDE: f64 = 6.0;
 const CLEARANCE: f64 = 2.5;
-/// Places looked at for a free curb to start at.
+/// Places looked at for a free curb to start at, and how much further along
+/// the street the car was left on one may be than a free stretch of lane, m.
 const CURBS: usize = 60;
+const TO_CURB: f64 = 40.0;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct CarPlugin;
@@ -277,9 +279,10 @@ impl Player {
     }
 
     /// Sets the car on the ground where it was left, or at the curb beside
-    /// it when that is in the road; but by the nearest street that suits
-    /// when it was left off the road, on a freeway or a ramp, against
-    /// something or over no ground, as a save from another map can be. A
+    /// it when that is in the road; else at the nearest place that suits on
+    /// the same street, facing the same way; and by the nearest street that
+    /// suits when there is none, or it was left off the road, on a freeway
+    /// or a ramp, or over no ground, as a save from another map can be. A
     /// place it was not left at has a clear road straight ahead, as a
     /// driver's first press is the throttle: in the lane if no curb near it
     /// has.
@@ -292,16 +295,18 @@ impl Player {
             Spot { pos, ..spot }
         };
         let (p, yaw) = (self.now.pos, self.yaw());
-        let by_street = lanes.nearest(p, yaw).is_some_and(|(lane, along)| {
+        // How far off the nearest lane is, if a street's: in a junction, more
+        // than `ROADSIDE`.
+        let street = lanes.nearest(p, yaw).and_then(|(lane, along)| {
             let lane = &graph.lanes[lane as usize];
             let (q, _) = route::at(&lane.path, f64::from(along));
             let class = graph.segments[lane.segment as usize].class;
-            !matches!(class, RoadClass::Motorway | RoadClass::Ramp)
-                && q.with_y(0.0).distance(p.with_y(0.0)) < ROADSIDE
+            (!matches!(class, RoadClass::Motorway | RoadClass::Ramp))
+                .then(|| spot::flat(q).distance(spot::flat(p)))
         });
         let here = curb(p, yaw);
         let left_there = spot::flat(here.pos).distance(spot::flat(p)) < 0.01;
-        let clear = by_street
+        let clear = street.is_some_and(|away| away < ROADSIDE)
             && world.ground.contact(p.x, p.z, p.y).is_some()
             && !walled_in(world, p)
             && spot::fits(world, &self.spec, here, false)
@@ -313,25 +318,36 @@ impl Player {
         }
         let want = Want {
             at: spot::flat(p),
+            from: street.map(|_| (p.y, yaw)),
             ..default()
         };
         let places = spot::places(graph, &pitstop_traffic::dead_ends(graph), &want);
-        let at_curb = places.iter().take(CURBS).find_map(|place| {
+        let at_curb = |place: &Place| {
             let spot = curb(place.spot.pos, place.spot.yaw);
             let fits = spot::fits(world, &self.spec, spot, true)
                 && spot::way_out(world, lanes, graph, &self.spec, spot)
                 && spot::straight_ahead(world, &self.spec, spot);
             fits.then(|| spot::stand(world, &self.spec, spot, true))?
-        });
-        let in_lane = || {
-            let straight = |p: &&Place| {
-                let pos = world.settle(p.spot.pos);
-                spot::straight_ahead(world, &self.spec, Spot { pos, ..p.spot })
-            };
+        };
+        let straight = |p: &&Place| {
+            let pos = world.settle(p.spot.pos);
+            spot::straight_ahead(world, &self.spec, Spot { pos, ..p.spot })
+        };
+        let in_lane = |places: &[Place]| {
             let places = places.iter().filter(straight);
             spot::pick(world, graph, &self.spec, &[], places)
         };
-        match at_curb.or_else(in_lane) {
+        let (mut own, others): (Vec<Place>, Vec<Place>) = places.into_iter().partition(|p| p.own);
+        let away = |place: &Place| spot::flat(place.spot.pos).distance(want.at);
+        own.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        let by_curb = own.iter().find_map(|p| Some((away(p), at_curb(p)?)));
+        let nearer = by_curb.as_ref().map_or(f64::INFINITY, |(d, _)| d - TO_CURB);
+        let nearer = own.partition_point(|p| away(p) < nearer);
+        let car = in_lane(&own[..nearer])
+            .or(by_curb.map(|(_, car)| car))
+            .or_else(|| others.iter().take(CURBS).find_map(at_curb))
+            .or_else(|| in_lane(&others));
+        match car {
             Some(car) => self.put(car),
             None => self.stray = true,
         }
@@ -516,6 +532,7 @@ mod tests {
     use bevy::math::DVec2;
     use pitstop_map::{
         fixtures::shaped_city,
+        graph::Turn,
         street::{LIFT, WALK},
         tile::{tile_of, Building, HeightGrid, Tile, Tree, TreeKind},
     };
@@ -967,6 +984,29 @@ mod tests {
             }
             let gone = from.distance(player.now.pos);
             assert!(gone > 30.0, "{gone:.1} m on from {from:.1}");
+        }
+        // Left in the middle of a lane, either way along the street, which
+        // the last of the trees blocks 60 m along, or of a junction: further
+        // on, on the same side of the same street.
+        let street = &graph.segments[0];
+        let in_lane = [street.lanes_fwd[0], street.lanes_back[0]]
+            .into_iter()
+            .flat_map(|lane| [15.0, 27.0, 38.0, 51.0, 64.0].map(|along| (lane, along)))
+            .map(|(lane, along)| route::at(&graph.lanes[lane as usize].path, along));
+        let straight = graph
+            .connections
+            .iter()
+            .filter(|c| c.turn == Turn::Straight);
+        let crossing = straight.map(|c| route::at(&c.path, f64::from(c.length) / 2.0));
+        for (left, dir) in in_lane.chain(crossing) {
+            let mut player = Player::new(left, route::yaw_of(dir));
+            player.step(DT, Controls::default(), &world, &lanes, &graph);
+            let to = player.now.pos - left;
+            let ahead = to.dot(dir);
+            assert!(ahead.abs() < 60.0, "{ahead:.1} m on from {left:.1}");
+            let aside = (to - dir * ahead).with_y(0.0).length();
+            assert!(aside < 2.0, "{to:.1} from {left:.1}");
+            assert!((player.now.rot * DVec3::NEG_Z).dot(dir) > 0.99);
         }
     }
 
