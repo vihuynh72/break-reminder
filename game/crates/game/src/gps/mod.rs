@@ -33,6 +33,7 @@ use bevy::{
     prelude::*,
 };
 use guide::Maneuver;
+pub use map::FullMap;
 use pitstop_map::{graph::RoadGraph, index::LaneIndex, tile::tile_of};
 use places::{Places, Target};
 use std::collections::HashSet;
@@ -76,7 +77,7 @@ impl Plugin for GpsPlugin {
             .init_resource::<Nav>()
             .init_resource::<NextTurn>()
             .init_resource::<SearchBox>()
-            .init_resource::<map::FullMap>()
+            .init_resource::<FullMap>()
             .init_resource::<offer::Offer>()
             .add_sample(Sample {
                 show: map::sample,

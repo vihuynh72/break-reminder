@@ -87,6 +87,11 @@ impl Session {
         }
     }
 
+    /// Whether the drive is fading out or over.
+    pub fn ending(&self) -> bool {
+        matches!(self.phase, Phase::Fading { .. } | Phase::Over(_))
+    }
+
     /// Ends the drive at the next tick, parking the car: the menu, or Return
     /// once the break is over.
     pub fn park(&mut self) {
