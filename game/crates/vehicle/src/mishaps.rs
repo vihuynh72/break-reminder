@@ -184,6 +184,32 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             }
         }
     }
+    // Another rail starts half a meter inside it, beside it or 1.2 m from its
+    // end.
+    for (what, ends, starts) in [("beside", 200.0, 0.0), ("past", -2.0, -0.9)] {
+        for (mph, (deg, keeps)) in [30.0, 65.0]
+            .into_iter()
+            .flat_map(|mph| [(5.0_f64, 0.7), (15.0, 0.6)].map(|d| (mph, d)))
+        {
+            let name = format!("rail starts {what} another {mph} mph {deg} deg");
+            let mut m = Mishap::new(name, level(), mph);
+            let (s, c) = deg.to_radians().sin_cos();
+            let reach = half.x * c + (half.y + 0.2) * s;
+            m.at = DVec3::new(-20.0, 0.0, -reach - 0.3);
+            m.yaw = EAST - deg.to_radians();
+            let inside = DVec2::new(starts, -0.5);
+            let next = rail(0.0).into_iter().filter(|w| w.a.x >= 0.0);
+            let next = next.map(|w| Wall {
+                a: w.a + inside,
+                b: w.b + inside,
+                ..w
+            });
+            let first = rail(0.0).into_iter().filter(|w| w.b.x <= ends);
+            m.walls = first.chain(next).collect();
+            (m.light, m.keeps) = (true, keeps);
+            all.push(m);
+        }
+    }
     for mph in [30.0, 65.0] {
         let mut m = Mishap::new(format!("rail round a bend {mph} mph"), level(), mph);
         (m.at, m.walls) = (DVec3::ZERO, bend());
@@ -395,7 +421,12 @@ impl Run<'_> {
         };
         let before = self.car.telemetry();
         self.car.step(DT, c, &assists, &*self.m.ground);
-        resolve_static(&mut self.car, &self.m.walls);
+        // Those near it, as the game hands them over.
+        let at = self.car.telemetry().pos;
+        let at = DVec2::new(at.x, at.z);
+        let near = |w: &&Wall| w.nearest(at).distance(at) < 6.0;
+        let walls: Vec<Wall> = self.m.walls.iter().filter(near).copied().collect();
+        resolve_static(&mut self.car, &walls);
         resolve_posts(&mut self.car, &self.m.posts);
         if let Some(other) = &mut self.other {
             other.center += other.vel * DT;

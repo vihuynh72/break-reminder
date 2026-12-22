@@ -41,6 +41,8 @@ const ROOFLESS: f64 = 3.0;
 /// deck the car meets it.
 pub const BARRIER: f64 = 1.0;
 const BARRIER_FOOT: f64 = 0.5;
+/// A pole this close to a barrier's line stands at it, m.
+const AT_BARRIER: f64 = 0.4;
 /// Meters between the points a deck edge is tested at.
 const EDGE_STEP: f64 = 2.0;
 /// Just past a deck's edge, another road this close in height carries the
@@ -84,13 +86,20 @@ impl TileGround {
         let (walls, more) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(more);
-        let walls = outlines
-            .iter()
-            .flat_map(|f| walled(tile, f))
-            .chain(barriers(graph, (tile.tx, tile.tz)));
+        let barriers = barriers(graph, (tile.tx, tile.tz));
+        // A pole or a tree at a barrier is part of it, or it would catch a
+        // car that slides along.
+        let part = |p: &Post| {
+            let level = |w: &&Wall| (w.base - p.base).abs() < 1.5;
+            let mut near = barriers.iter().filter(level);
+            near.any(|w| w.nearest(p.at).distance(p.at) < AT_BARRIER)
+        };
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
-        let posts = props::posts(tile).into_iter().chain(columns).chain(posts);
-        let mut solids = Solids::new(walls.collect(), posts.collect());
+        let own = props::posts(tile).into_iter().filter(|p| !part(p));
+        let posts = own.chain(columns).chain(posts).collect();
+        let walls = outlines.iter().flat_map(|f| walled(tile, f));
+        let walls = walls.chain(barriers).collect();
+        let mut solids = Solids::new(walls, posts);
         let paved = |a: &&Area| matches!(a.kind, AreaKind::Parking | AreaKind::Plaza);
         let paving = tile.areas.iter().filter(paved);
         solids.paving = paving.map(|a| a.outline.clone()).collect();
@@ -278,11 +287,7 @@ impl WorldGround {
     /// The walls within `reach` meters of `(x, z)`.
     pub fn walls_near(&self, x: f64, z: f64, reach: f64) -> Vec<Wall> {
         let p = DVec2::new(x, z);
-        let near = |w: &Wall| {
-            let d = w.b - w.a;
-            let t = ((p - w.a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-            p.distance(w.a + d * t) < reach
-        };
+        let near = |w: &Wall| w.nearest(p).distance(p) < reach;
         let mut found = Vec::new();
         for solids in self.around(x, z) {
             let (walls, _) = solids.near(p, reach);
@@ -391,14 +396,23 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
     };
     for segment in graph.segments.iter().filter(|s| s.bridge) {
         let half = f64::from(segment.width) / 2.0;
-        for w in segment.centerline.windows(2) {
+        let line = &segment.centerline;
+        let right = |w: &[DVec3]| flat(w[1] - w[0]).normalize_or_zero().perp();
+        let rights: Vec<DVec2> = line.windows(2).map(right).collect();
+        for (k, w) in line.windows(2).enumerate() {
             let (a, b) = (flat(w[0]), flat(w[1]));
             if !near(a, b) {
                 continue;
             }
-            let right = (b - a).normalize_or_zero().perp();
-            for out in [-right, right] {
-                side(a + out * half, b + out * half, out, &|_, t| {
+            // At a bend the sides of the two pieces meet.
+            let right = rights[k];
+            let bend = |k: usize| match rights.get(k) {
+                Some(&next) => (right + next) / (1.0 + right.dot(next)).max(1.0),
+                _ => right,
+            };
+            let (from, to) = (bend(k.wrapping_sub(1)) * half, bend(k + 1) * half);
+            for way in [-1.0, 1.0] {
+                side(a + from * way, b + to * way, right * way, &|_, t| {
                     w[0].y + (w[1].y - w[0].y) * t
                 });
             }
@@ -678,6 +692,39 @@ mod tests {
         // Both sides, the whole way along.
         let along: f64 = edges.iter().map(|e| e.a.distance(e.b)).sum();
         assert!((along - 2.0 * 104.0).abs() < 1.0, "{along} m");
+    }
+
+    #[test]
+    fn the_barriers_of_a_deck_meet_at_its_bends() {
+        let mut graph = grid_city(3);
+        let bridge = &mut graph.segments[0];
+        bridge.bridge = true;
+        let line = &mut bridge.centerline;
+        let (a, b) = (line[0], line[line.len() - 1]);
+        *line = vec![a, (a + b) / 2.0 + DVec3::Z * 10.0, b];
+        line.iter_mut().for_each(|p| p.y += 7.0);
+        let edges = deck_edges(&graph, tile_of(-120.0, -180.0));
+        let ends: Vec<DVec3> = edges.iter().flat_map(|e| [e.a, e.b]).collect();
+        let met = |p: &&DVec3| ends.iter().filter(|q| q.distance(**p) < 1e-6).count() > 1;
+        // All but the two ends of each side.
+        assert_eq!(ends.iter().filter(|p| !met(p)).count(), 4);
+    }
+
+    #[test]
+    fn a_pole_at_a_barrier_does_not_catch_a_car_that_slides_along_it() {
+        // At 30 mph, 10 degrees into the bridge's south wall, with a light a
+        // little inside the wall 30 m on.
+        let half = f64::from(bridged().0.segments[0].width) / 2.0;
+        let z = -180.0 + half - 0.1;
+        let light = LightPole {
+            pos: DVec3::new(-120.0, 7.0 + LIFT, z),
+            height: 9.0,
+        };
+        let city = bridged_over(Vec::new(), vec![light], Vec::new());
+        let from = DVec3::new(-155.0, 7.0, z - 1.5);
+        let (sin, cos) = 10.0_f64.to_radians().sin_cos();
+        let end = drive(&city, from, DVec3::new(cos, 0.0, sin), 13.4, 4.0);
+        assert!(end.now.pos.x > -118.0, "held at {}", end.now.pos);
     }
 
     /// Where the ways cars follow, lanes and turns, run into a barrier on the
