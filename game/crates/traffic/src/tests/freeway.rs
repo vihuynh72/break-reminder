@@ -167,5 +167,5 @@ fn a_ramp_merges_without_stopping_anyone() {
         slowest = now.map(|v| v.speed).fold(slowest, f64::min);
     });
     assert_eq!(through, 8);
-    assert!(slowest > 9.0, "a car slowed to {slowest:.1} m/s");
+    assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
 }

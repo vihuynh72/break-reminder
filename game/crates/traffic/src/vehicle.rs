@@ -125,6 +125,14 @@ pub(crate) struct Driver {
     pub bumped: Option<(DVec3, f64)>,
 }
 
+impl Vehicle {
+    /// Whether this driver stays in a lane that leaves the freeway.
+    pub(crate) fn exits(&self) -> bool {
+        let roll = self.id.wrapping_mul(0x9E37_79B1) >> 16;
+        f64::from(roll) < crate::freeway::EXITS * 65536.0
+    }
+}
+
 impl Driver {
     pub fn holds(&self, c: ConnId) -> bool {
         self.held.iter().any(|h| h.conn == c)
