@@ -1,22 +1,28 @@
 //! The key that puts the car back on the road, held so that a tap does
 //! nothing by accident, and the line that says so: with a mark filling
-//! while the key is down, and by itself to a driver who gets nowhere.
+//! while the key is down, and by itself to a driver who gets nowhere or is
+//! off the road.
 
 use super::Rescue;
 use crate::autodrive::Autodrive;
 use crate::car::Player;
-use crate::coach::{Floor, Voice};
-use crate::hud::BOLD;
+use crate::coach::{cap, words, Floor, Voice};
+use crate::ground::WorldGround;
+use crate::hud::PANEL;
 use bevy::{math::DVec3, prelude::*};
+use pitstop_core::ground::{Ground, Surface};
+use std::ops::Range;
 
 /// Held this long the key moves the car, s; and the line stays this long
 /// after a tap.
 const HOLD: f64 = 0.5;
 const LINGER: f64 = 1.5;
 /// On the throttle this long, s, without getting this far, m, the driver
-/// is told of the key.
-const TRYING: f64 = 3.0;
-const NOWHERE: f64 = 1.0;
+/// is told of the key: at a stand, or rocking to and fro.
+const NOWHERE: [(f64, f64); 2] = [(3.0, 1.0), (5.0, 4.0)];
+/// So is one off the road and off any paving, from and until so long after
+/// leaving it, s.
+const OFF: Range<f64> = 5.0..13.0;
 
 #[derive(Resource, Default)]
 pub(super) struct Hold {
@@ -24,15 +30,17 @@ pub(super) struct Hold {
     /// it stays there, and how long the line still shows.
     held: f64,
     linger: f64,
-    /// How long the driver has tried to get away from a place.
-    tried: f64,
-    from: DVec3,
+    /// How long the driver has tried to get away from a place, for each of
+    /// `NOWHERE`, and how long the car has been off the road.
+    tried: [(f64, DVec3); 2],
+    off: f64,
 }
 
 impl Hold {
-    /// Moves on by `dt` s, the key `down` or not, the car at `at` and the
-    /// driver `trying` to drive it. Returns whether to move the car now.
-    fn tick(&mut self, dt: f64, down: bool, at: DVec3, trying: bool) -> bool {
+    /// Moves on by `dt` s, the key `down` or not, the car at `at`, `off` the
+    /// road or on it, and the driver `trying` to drive it. Returns whether to
+    /// move the car now.
+    fn tick(&mut self, dt: f64, down: bool, at: DVec3, off: bool, trying: bool) -> bool {
         let before = self.held;
         self.held = if down { before + dt } else { 0.0 };
         self.linger = match self.held {
@@ -40,16 +48,20 @@ impl Hold {
             held if held < HOLD => LINGER,
             _ => 0.0,
         };
-        if self.from.distance(at) > NOWHERE {
-            (self.tried, self.from) = (0.0, at);
-        } else if trying {
-            self.tried += dt;
+        for ((tried, from), (_, far)) in self.tried.iter_mut().zip(NOWHERE) {
+            if from.distance(at) > far {
+                (*tried, *from) = (0.0, at);
+            } else if trying {
+                *tried += dt;
+            }
         }
+        self.off = if off { self.off + dt } else { 0.0 };
         before < HOLD && self.held >= HOLD
     }
 
     fn stuck(&self) -> bool {
-        self.tried >= TRYING
+        let nowhere = |((tried, _), (long, _)): (&(f64, DVec3), (f64, f64))| *tried >= long;
+        self.tried.iter().zip(NOWHERE).any(nowhere) || OFF.contains(&self.off)
     }
 }
 
@@ -64,26 +76,15 @@ pub(super) struct Stuck;
 pub(super) struct Mark;
 
 pub(super) fn spawn(mut commands: Commands) {
+    const SIZE: f32 = 36.0;
     let px = Val::Px;
-    let words = |text: &str, color: Color| {
-        (
-            Text::new(text),
-            TextFont {
-                font: BOLD.into(),
-                font_size: 24.0.into(),
-                ..default()
-            },
-            TextColor(color),
-            TextLayout::no_wrap(),
-        )
-    };
-    let pale = Color::srgb(0.86, 0.88, 0.9);
-    let amber = Color::srgb(1.0, 0.82, 0.3);
+    let say = |text| words(text, SIZE, Color::WHITE);
     commands.spawn((
         Line,
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Percent(24.0),
+            // Where the coach's hints are.
+            bottom: px(40.0),
             width: Val::Percent(100.0),
             justify_content: JustifyContent::Center,
             display: Display::None,
@@ -92,23 +93,24 @@ pub(super) fn spawn(mut commands: Commands) {
         children![(
             Node {
                 flex_direction: FlexDirection::Column,
-                border_radius: BorderRadius::all(px(10.0)),
+                border_radius: BorderRadius::all(px(14.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.03, 0.035, 0.045, 0.88)),
+            BackgroundColor(PANEL),
             children![
                 (
                     Node {
-                        padding: UiRect::axes(px(22.0), px(12.0)),
-                        column_gap: px(8.0),
+                        padding: UiRect::axes(px(24.0), px(12.0)),
+                        column_gap: px(10.0),
+                        align_items: AlignItems::Center,
                         ..default()
                     },
                     children![
-                        (Stuck, words("Stuck?", Color::WHITE)),
-                        words("Hold", pale),
-                        words("R", amber),
-                        words("to get back on the road", pale),
+                        (Stuck, say("Stuck?")),
+                        say("Hold"),
+                        cap("R", SIZE * 0.9),
+                        say("to get back on the road"),
                     ]
                 ),
                 (
@@ -117,7 +119,7 @@ pub(super) fn spawn(mut commands: Commands) {
                         height: px(5.0),
                         ..default()
                     },
-                    BackgroundColor(amber),
+                    BackgroundColor(Color::srgb(1.0, 0.82, 0.3)),
                 ),
             ]
         )],
@@ -129,7 +131,7 @@ pub(super) fn spawn(mut commands: Commands) {
 pub(super) fn press(
     (time, drive): (Res<Time<Real>>, Res<Time<Virtual>>),
     keys: Res<ButtonInput<KeyCode>>,
-    (player, auto): (Res<Player>, Res<Autodrive>),
+    (player, auto, world): (Res<Player>, Res<Autodrive>, Res<WorldGround>),
     (mut hold, mut floor): (ResMut<Hold>, ResMut<Floor>),
     mut rescue: ResMut<Rescue>,
     mut lines: Query<&mut Node, (With<Line>, Without<Stuck>, Without<Mark>)>,
@@ -139,15 +141,21 @@ pub(super) fn press(
     let free = !drive.is_paused() && !rescue.busy();
     let trying = free && !auto.on && player.controls.throttle > 0.5 && player.now.gear != 0;
     let at = player.now.pos;
+    let ground = world.ground.contact(at.x, at.z, at.y);
+    let off = free
+        && !auto.on
+        && ground.is_some_and(|c| c.surface != Surface::Asphalt)
+        && !world.on_paving(at.x, at.z);
     let held = hold.tick(
         time.delta_secs_f64(),
         keys.pressed(KeyCode::KeyR),
         at,
+        off,
         trying,
     );
     if held && free {
         rescue.back_on_road();
-        hold.tried = 0.0;
+        (hold.tried, hold.off) = default();
     }
     let show = |on: bool| if on { Display::Flex } else { Display::None };
     let wants = free && (hold.stuck() || hold.linger > 0.0);
@@ -174,7 +182,7 @@ mod tests {
         let mut hold = Hold::default();
         let mut run = |seconds: f64, down: bool| {
             let steps = (seconds / DT) as usize;
-            let ticks = (0..steps).filter(|_| hold.tick(DT, down, DVec3::ZERO, false));
+            let ticks = (0..steps).filter(|_| hold.tick(DT, down, DVec3::ZERO, false, false));
             ticks.count()
         };
         assert_eq!((run(0.3, true), run(0.1, false), run(0.3, true)), (0, 0, 0));
@@ -187,10 +195,10 @@ mod tests {
     fn a_driver_who_gets_nowhere_is_told_until_the_car_moves() {
         let mut hold = Hold::default();
         let mut run = |seconds: f64, speed: f64, trying: bool| {
-            let mut at = hold.from;
+            let mut at = hold.tried[0].1;
             for _ in 0..(seconds / DT) as usize {
                 at.x += speed * DT;
-                hold.tick(DT, false, at, trying);
+                hold.tick(DT, false, at, false, trying);
             }
             hold.stuck()
         };
@@ -199,5 +207,35 @@ mod tests {
         assert!(!run(2.5, 0.0, true) && run(1.0, 0.05, true));
         assert!(run(2.0, 0.0, false), "and lets go to read it");
         assert!(!run(1.0, 2.0, true));
+    }
+
+    #[test]
+    fn a_driver_who_rocks_to_and_fro_or_is_off_the_road_is_told() {
+        let mut hold = Hold::default();
+        // Three meters forward, then back, a second and a half each way.
+        let mut told = (0..600_i32).filter(|k| {
+            let half = 90;
+            let along = f64::from((k % (2 * half) - half).abs()) / f64::from(half);
+            hold.tick(DT, false, DVec3::X * 3.0 * along, false, true);
+            hold.stuck()
+        });
+        let first = told.next().map(f64::from).unwrap() * DT;
+        assert!((4.9..5.1).contains(&first), "told after {first} s");
+        // Over the grass at a run: told for a while, and again next time.
+        let mut hold = Hold::default();
+        let mut run = |seconds: f64, off: bool| {
+            let ticks = (0..(seconds / DT) as i32).filter(|k| {
+                hold.tick(DT, false, DVec3::X * 0.2 * f64::from(*k), off, true);
+                hold.stuck()
+            });
+            ticks.count() as f64 * DT
+        };
+        let long = OFF.end - OFF.start;
+        for _ in 0..2 {
+            assert_eq!(run(OFF.start - 0.1, true), 0.0);
+            let told = run(60.0, true);
+            assert!((told - long).abs() < 0.1, "told for {told} s");
+            assert_eq!(run(1.0, false), 0.0);
+        }
     }
 }
