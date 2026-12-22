@@ -1,7 +1,9 @@
 //! Which OpenStreetMap ways are roads for cars, and what their tags say.
 
+use glam::DVec2;
 use pitstop_map::graph::RoadClass;
 
+use super::bridges::intersect;
 use crate::sources::{Osm, OsmWay, Tags};
 
 const MPH: f64 = 0.44704;
@@ -15,6 +17,9 @@ pub struct Way<'a> {
     pub reversed: bool,
     /// In the direction of travel for one-way roads.
     pub nodes: Vec<i64>,
+    /// 0 for a road on the ground, and for bridges one more for each bridge
+    /// below. A road over a tunnel is a bridge.
+    pub level: i32,
 }
 
 impl Way<'_> {
@@ -42,7 +47,7 @@ pub fn class(highway: &str) -> Option<RoadClass> {
 
 /// The ways cars may drive on; service roads, paths and closed roads are left out.
 pub fn select(osm: &Osm) -> Vec<Way<'_>> {
-    osm.ways
+    let mut ways: Vec<Way> = (osm.ways)
         .iter()
         .filter_map(|w| {
             let highway = w.tags.get("highway")?;
@@ -73,9 +78,25 @@ pub fn select(osm: &Osm) -> Vec<Way<'_>> {
                 oneway,
                 reversed,
                 nodes,
+                level: level(&w.tags),
             })
         })
-        .collect()
+        .collect();
+    let line = |w: &Way| -> Vec<DVec2> {
+        let at = w.nodes.iter().filter_map(|n| osm.nodes.get(n));
+        at.map(|n| n.pos).collect()
+    };
+    let tunnel = |w: &Way| w.tag("tunnel").is_some_and(|t| t != "no");
+    let below: Vec<Vec<DVec2>> = ways.iter().filter(|w| tunnel(w)).map(line).collect();
+    for w in ways.iter_mut().filter(|w| w.level == 0 && !tunnel(w)) {
+        let own = line(w);
+        let over = |t: &Vec<DVec2>| {
+            (own.windows(2))
+                .any(|p| (t.windows(2)).any(|q| intersect(p[0], p[1], q[0], q[1]).is_some()))
+        };
+        w.level = i32::from(below.iter().any(over));
+    }
+    ways
 }
 
 /// `maxspeed` in m/s: "25 mph", or a bare number in km/h.
@@ -107,14 +128,9 @@ pub fn name(tags: &Tags) -> String {
         .unwrap_or_default()
 }
 
-pub fn bridge(tags: &Tags) -> bool {
-    tags.get("bridge").is_some_and(|b| b != "no")
-}
-
-/// 0 for a road on the ground, and for bridges one more for each bridge below.
-pub fn level(tags: &Tags) -> i32 {
+fn level(tags: &Tags) -> i32 {
     let layer = tags.get("layer").and_then(|l| l.parse().ok()).unwrap_or(1);
-    if bridge(tags) {
+    if tags.get("bridge").is_some_and(|b| b != "no") {
         i32::max(layer, 1)
     } else {
         0

@@ -200,7 +200,8 @@ pub fn grade(graph: &mut RoadGraph, plan: &Plan, heights: &mut [Vec<f64>]) -> Br
             parts.extend(net.beside(c.under, v).map(|(v, part)| (v, -part)));
             limits.push(Limit {
                 parts,
-                range: (clear + 0.05, f64::INFINITY),
+                // The pieces of a road cut a little off its crests.
+                range: (clear + 0.12, f64::INFINITY),
                 // A street stays on the ground, and so does its bridge over
                 // a creek.
                 give: if laid(&graph.segments[c.under]) || over.contains(&c.under) {
@@ -785,25 +786,14 @@ fn beside(graph: &RoadGraph, plan: &Plan, s: usize, at_to: bool) -> Option<usize
     (main != s).then_some(main)
 }
 
-/// Ways that may break the rules of `breaches`, and why.
-const EXCEPTIONS: [(i64, &str); 1] = [(
-    37_116_636,
-    "a tunnel, laid on the ground with the roads above it",
-)];
-
 /// What is wrong with the heights of a finished graph: freeways and ramps too
 /// steep, or bent so sharply that a car leaves the ground at 70 mph, steps
 /// where they meet or lie side by side, and decks too low over other roads.
 pub fn breaches(graph: &RoadGraph) -> Vec<String> {
     let mut found = Vec::new();
-    let excepted = |s: &Segment| EXCEPTIONS.iter().any(|e| e.0 == s.way_id);
     let flat = |p: DVec3| DVec2::new(p.x, p.z);
     let run = |a: DVec3, b: DVec3| flat(a).distance(flat(b));
-    for s in graph
-        .segments
-        .iter()
-        .filter(|s| freeway(s.class) && !excepted(s))
-    {
+    for s in graph.segments.iter().filter(|s| freeway(s.class)) {
         let pieces = || s.centerline.windows(2).filter(|w| run(w[0], w[1]) > 2.0);
         let grades: Vec<(f64, f64)> = pieces()
             .map(|w| (run(w[0], w[1]), (w[1].y - w[0].y) / run(w[0], w[1])))
@@ -852,7 +842,7 @@ pub fn breaches(graph: &RoadGraph) -> Vec<String> {
         .collect();
     // The most two pavements side by side differ by in height, short of
     // `LEVEL`: past that one passes over the other.
-    let laid = |&(_, s): &(usize, &Segment)| laid(s) && !excepted(s);
+    let laid = |&(_, s): &(usize, &Segment)| laid(s);
     for (i, a) in graph.segments.iter().enumerate().filter(laid) {
         for (j, b) in graph.segments.iter().enumerate().filter(laid) {
             if i <= j || !overlap(boxes[i], boxes[j]) {
@@ -894,11 +884,7 @@ pub fn breaches(graph: &RoadGraph) -> Vec<String> {
                     };
                     let (up, low) = (p[0].lerp(p[1], s), q[0].lerp(q[1], t));
                     let (at, free) = (flat(up), (up.y - low.y).abs() - DECK);
-                    if free < HEADROOM
-                        && !excepted(a)
-                        && !excepted(b)
-                        && !beside_joint(graph, over, under, at)
-                    {
+                    if free < HEADROOM && !beside_joint(graph, over, under, at) {
                         found.push(format!(
                             "{free:.2} m free between ways {} and {} at {at:.0}",
                             a.way_id, b.way_id

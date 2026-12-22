@@ -373,6 +373,31 @@ fn a_freeway_bank_keeps_off_the_street_through_it() {
 }
 
 #[test]
+fn a_road_over_a_tunnel_is_a_bridge() {
+    let ramp = [("highway", "motorway_link"), ("oneway", "yes")];
+    let tunnel = [&ramp[..], &[("tunnel", "yes"), ("layer", "-1")]].concat();
+    let graph = build_graph(&map(
+        &[
+            (&ramp, &[(1, -240.0, 0.0), (2, 240.0, 0.0)]),
+            (&ramp, &[(3, 0.0, -240.0), (4, 0.0, -20.0)]),
+            (&tunnel, &[(4, 0.0, -20.0), (5, 0.0, 20.0)]),
+            (&ramp, &[(5, 0.0, 20.0), (6, 0.0, 240.0)]),
+        ],
+        &[],
+    ));
+    // The road nearest the crossing, of those that are bridges and those not.
+    let height = |bridge: bool| {
+        let roads = graph.segments.iter().filter(|s| s.bridge == bridge);
+        let points = roads.flat_map(|s| &s.centerline);
+        let far = |p: &DVec3| p.x.hypot(p.z);
+        points.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap().y
+    };
+    let free = height(true) - height(false);
+    assert!((5.0..8.0).contains(&free), "{free:.2} m");
+    assert_eq!(super::breaches(&graph), Vec::<String>::new());
+}
+
+#[test]
 fn a_short_bridge_over_a_cut_stays_gentle() {
     // Avenue A runs in a cut 6 m deep and 50 m wide; a street crosses it on
     // a bridge mapped only 20 m long, its ends on the slopes of the cut.
