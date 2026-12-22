@@ -15,8 +15,11 @@ pub struct Hit {
 }
 
 /// The last this much of bump travel is a stiff rubber stop, m.
-const BUMP_STOP: f64 = 0.02;
+pub const BUMP_STOP: f64 = 0.02;
 const BUMP_STOP_RATE: f64 = 250_000.0;
+/// Its rubber gives back little of a blow: extending this fast, m/s, it no
+/// longer pushes, and compressing this fast or faster it pushes twice.
+const BUMP_STOP_EASE: f64 = 1.0;
 /// A strut pointing less steeply down than this (about 70 degrees from
 /// straight down) touches nothing: a car that far over is on its side.
 const STEEP: f64 = 0.35;
@@ -63,7 +66,8 @@ pub fn cast(
 /// change (negative when compressing), N. Never pulls.
 pub fn force(spec: &AxleSpec, length: f64, rate: f64) -> f64 {
     let damping = if rate < 0.0 { spec.bump } else { spec.rebound };
-    let stop = BUMP_STOP_RATE * (BUMP_STOP - length).max(0.0);
+    let give = (1.0 - rate / BUMP_STOP_EASE).clamp(0.0, 2.0);
+    let stop = BUMP_STOP_RATE * (BUMP_STOP - length).max(0.0) * give;
     (spec.spring * (spec.free_length - length) - damping * rate + stop).max(0.0)
 }
 

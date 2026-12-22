@@ -285,10 +285,10 @@ fn missed_shift_with_manual_clutch() {
 
 /// A step `h` m high along x = `at`, square-edged, or felt through a ball of
 /// radius `round` as the map's curbs are.
-struct Curb {
-    at: f64,
-    h: f64,
-    round: f64,
+pub struct Curb {
+    pub at: f64,
+    pub h: f64,
+    pub round: f64,
 }
 
 impl Ground for Curb {

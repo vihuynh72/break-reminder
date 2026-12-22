@@ -1,15 +1,16 @@
-//! Rails, bends and corners, each car into each of them, checked for what a
-//! driver would call wrong. Every car faces +x and meets the trouble about
-//! where x is 0. Print the whole table with
+//! Curbs, walls, edges, drops and knocks, each car through each of them,
+//! checked for what a driver would call wrong. Every car faces +x and meets
+//! the trouble about where x is 0. Print the whole table with
 //! `cargo test -p pitstop-vehicle mishap -- --nocapture`.
 
 use crate::cars::catalogue;
-use crate::collide::{resolve_posts, resolve_static, Post, Wall};
-use crate::tests::{cruise, DT};
+use crate::collide::{resolve_box, resolve_posts, resolve_static, OtherBox, Post, Wall};
+use crate::drivetrain::Drivetrain;
+use crate::tests::{cruise, Curb, DT};
 use crate::{Assists, Car, CarSpec, Controls};
 use glam::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Contact, Ground, Surface};
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 const MPH: f64 = 0.44704;
 /// Yaw that faces +x.
@@ -29,6 +30,17 @@ impl<F: Fn(f64, f64, f64) -> (f64, DVec3)> Ground for Made<F> {
     }
 }
 
+/// Level ground at 0 but `h` high where `there` says so, square-edged. From
+/// half a meter under the higher one the lower goes on below it, as the
+/// ground does under a deck.
+fn block(h: f64, there: impl Fn(f64, f64) -> bool + 'static) -> Box<dyn Ground> {
+    let height = move |x, z| if there(x, z) { h } else { 0.0 };
+    Box::new(Made(move |x, z, near_y| {
+        let y = height(x, z);
+        (if y > near_y + 0.5 { h.min(0.0) } else { y }, DVec3::Y)
+    }))
+}
+
 fn level() -> Box<dyn Ground> {
     Box::new(Made(|_, _, _| (0.0, DVec3::Y)))
 }
@@ -39,17 +51,23 @@ struct Mishap {
     ground: Box<dyn Ground>,
     walls: Vec<Wall>,
     posts: Vec<Post>,
-    /// Where the car starts, its yaw and its speed.
+    other: Option<OtherBox>,
+    /// Where the car starts, its yaw, its tilt on top of that, and its speed.
     at: DVec3,
     yaw: f64,
+    tilt: DQuat,
     mph: f64,
     /// What the driver does for the first `seconds`, from the speed held.
     keys: Keys,
     seconds: f64,
     /// A light touch, which must not turn the car round.
     light: bool,
+    /// The gear asked for while it stands, if any.
+    gear: Option<i8>,
     /// The least share of its speed it keeps along a wall.
     keeps: f64,
+    /// Whether it can drive off after.
+    leaves: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +76,9 @@ enum Keys {
     Hold,
     /// The throttle down.
     Go,
+    None,
+    /// Brake and steering down together.
+    Panic,
 }
 
 impl Mishap {
@@ -67,14 +88,26 @@ impl Mishap {
             ground,
             walls: Vec::new(),
             posts: Vec::new(),
+            other: None,
             at: DVec3::new(-3.0 - mph * MPH * 0.2, 0.0, 0.0),
             yaw: EAST,
+            tilt: DQuat::IDENTITY,
             mph,
             keys: Keys::Hold,
             seconds: 2.0,
             light: false,
+            gear: None,
             keeps: 0.0,
+            leaves: true,
         }
+    }
+
+    /// Turned `deg` to the right about where x and z are 0.
+    fn turned(mut self, deg: f64) -> Self {
+        let turn = DQuat::from_rotation_y(-deg.to_radians());
+        self.at = turn * self.at;
+        self.yaw -= deg.to_radians();
+        self
     }
 }
 
@@ -118,6 +151,20 @@ fn bend() -> Vec<Wall> {
 
 fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
     let mut all = Vec::new();
+    let curb = || {
+        Box::new(Curb {
+            at: 0.0,
+            h: 0.15,
+            round: 0.32,
+        })
+    };
+    for mph in [5.0, 15.0, 30.0, 45.0] {
+        // From square on: straight, and clipped at 20 degrees to its line.
+        for (deg, how) in [(0.0, "straight"), (20.0, "20 deg off"), (70.0, "clipped")] {
+            let name = format!("curb {mph} mph {how}");
+            all.push(Mishap::new(name, curb(), mph).turned(deg));
+        }
+    }
     let half = spec.half_extents;
     for (what, out, speeds) in [
         ("rail", 0.0, &[10.0, 30.0, 65.0][..]),
@@ -170,6 +217,134 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
         (m.at, m.keys) = (DVec3::new(-3.0, 0.0, -0.4), Keys::Go);
         all.push(m);
     }
+    let track = spec.front.half_track;
+    let (front, rear) = (-spec.front.z, -spec.rear.z);
+    let over = |name: &str, x: f64, z: f64, there: fn(f64, f64) -> bool| {
+        let mut m = Mishap::new(name, block(-6.0, there), 0.0);
+        m.at = DVec3::new(x, 0.0, z);
+        m.keys = Keys::None;
+        m
+    };
+    all.push(over(
+        "front wheels over an edge",
+        0.2 - front,
+        0.0,
+        |x, _| x > 0.0,
+    ));
+    let mut m = over("rear wheels over an edge", -0.2 - rear, 0.0, |x, _| x < 0.0);
+    // With every driven wheel in the air, nothing moves it.
+    m.leaves = Drivetrain::new(spec).driven()[0];
+    all.push(m);
+    all.push(over("one side over an edge", 0.0, 0.2 - track, |_, z| {
+        z > 0.0
+    }));
+    all.push(over(
+        "one wheel over an edge",
+        0.2 - front,
+        0.2 - track,
+        |x, z| x > 0.0 && z > 0.0,
+    ));
+    for (mph, keys) in [(0.0, Keys::None), (10.0, Keys::Hold), (30.0, Keys::Hold)] {
+        let there = |x: f64, z: f64| (0.0..0.7).contains(&x) && z > 0.0;
+        let name = format!("wheel in a 0.3 m slot {mph} mph");
+        let mut m = Mishap::new(name, block(-0.3, there), mph);
+        if mph == 0.0 {
+            m.at.x = 0.35 - front;
+        }
+        m.keys = keys;
+        all.push(m);
+    }
+    for drop in [0.3, 1.0, 3.0] {
+        // Its lowest point is `drop` over the ground.
+        for (how, tilt, reach) in [
+            ("level", DQuat::IDENTITY, 0.0),
+            ("rolled 20 deg", DQuat::from_rotation_z(0.35), half.x),
+            ("nose down 20 deg", DQuat::from_rotation_x(-0.35), half.y),
+        ] {
+            let mut m = Mishap::new(format!("lands from {drop} m {how}"), level(), 20.0);
+            (m.at.y, m.tilt, m.keys) = (drop + reach * 0.35, tilt, Keys::None);
+            all.push(m);
+        }
+    }
+    let mut m = Mishap::new("full brake and steering 65 mph", level(), 65.0);
+    (m.keys, m.seconds) = (Keys::Panic, 5.0);
+    all.push(m);
+    for h in [0.05, 0.1, 0.2] {
+        let cm = h * 100.0;
+        let up = |x: f64, _: f64| x > 0.0;
+        let side = |x: f64, z: f64| x > 0.0 && z > 0.0;
+        let name = format!("step up {cm} cm 65 mph");
+        all.push(Mishap::new(name, block(h, up), 65.0));
+        let name = format!("step up {cm} cm one side 65 mph");
+        all.push(Mishap::new(name, block(h, side), 65.0));
+        let name = format!("step down {cm} cm 65 mph");
+        all.push(Mishap::new(name, block(-h, up), 65.0));
+    }
+    for (way, yaw, gear) in [
+        ("up", EAST, 0),
+        ("up", EAST, 1),
+        ("down", -EAST, 0),
+        ("down", -EAST, 1),
+        ("across", 0.0, 1),
+    ] {
+        let normal = DVec3::new(-0.15, 1.0, 0.0).normalize();
+        let slope = Box::new(Made(move |x, _, _| (0.15 * x, normal)));
+        let mut m = Mishap::new(
+            format!("stands {way} a 15% slope in gear {gear}"),
+            slope,
+            0.0,
+        );
+        (m.at, m.yaw, m.keys) = (DVec3::ZERO, yaw, Keys::None);
+        m.gear = Some(gear);
+        m.tilt = DQuat::from_rotation_y(-yaw)
+            * DQuat::from_rotation_arc(DVec3::Y, normal)
+            * DQuat::from_rotation_y(yaw);
+        all.push(m);
+    }
+    // Knocks from a car of the same mass, which slows down after.
+    let car = |x: f64, z: f64, yaw: f64, mph: f64| {
+        let ahead = DVec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        Some(OtherBox {
+            center: DVec3::new(x, 0.0, z),
+            yaw,
+            half_extents: DVec2::new(0.9, 2.3),
+            vel: ahead * mph * MPH,
+            mass: spec.mass,
+        })
+    };
+    for (own, mph) in [(0.0, 10.0), (0.0, 30.0), (30.0, 45.0)] {
+        for (z, how) in [(0.0, ""), (0.8, " off its middle")] {
+            let name = format!("hit from behind{how} at {own} by {mph} mph");
+            let mut m = Mishap::new(name, level(), own);
+            (m.at, m.light) = (DVec3::ZERO, mph - own < 20.0);
+            m.keys = if own == 0.0 { Keys::None } else { Keys::Hold };
+            m.other = car(-6.0, z, EAST, mph);
+            all.push(m);
+        }
+    }
+    for (own, mph) in [(0.0, 10.0), (0.0, 30.0), (30.0, 20.0)] {
+        for (x, how) in [(0.0, "side"), (-1.6, "rear side"), (1.6, "front side")] {
+            let mut m = Mishap::new(
+                format!("hit in the {how} at {own} by {mph} mph"),
+                level(),
+                own,
+            );
+            let away = own / mph * 5.0;
+            (m.at, m.light) = (DVec3::new(-away, 0.0, 0.0), mph < 15.0);
+            m.keys = if own == 0.0 { Keys::None } else { Keys::Hold };
+            m.other = car(x, -8.2, PI, mph);
+            all.push(m);
+        }
+    }
+    for (z, how) in [(0.0, "square on"), (1.5, "on its corner")] {
+        for mph in [3.0, 10.0] {
+            let name = format!("nudges a parked car {how} {mph} mph");
+            let mut m = Mishap::new(name, level(), mph);
+            m.light = true;
+            m.other = car(2.4, z, EAST, 0.0);
+            all.push(m);
+        }
+    }
     all
 }
 
@@ -204,6 +379,7 @@ const BELLY: f64 = 0.10;
 struct Run<'a> {
     m: &'a Mishap,
     car: Car,
+    other: Option<OtherBox>,
     worst: Worst,
     t: f64,
     landed: bool,
@@ -221,6 +397,14 @@ impl Run<'_> {
         self.car.step(DT, c, &assists, &*self.m.ground);
         resolve_static(&mut self.car, &self.m.walls);
         resolve_posts(&mut self.car, &self.m.posts);
+        if let Some(other) = &mut self.other {
+            other.center += other.vel * DT;
+            let hit = resolve_box(&mut self.car, other).is_some();
+            if hit || self.m.other.is_some_and(|o| o.vel != other.vel) {
+                let v = other.vel.length();
+                other.vel *= (v - 6.0 * DT).max(0.0) / v.max(1e-9);
+            }
+        }
         self.t += DT;
         self.look(before.rot);
     }
@@ -286,9 +470,11 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
     if speed > 0.0 {
         car.roll(speed, (speed / 9.0).ceil().clamp(1.0, 5.0) as i8);
     }
+    car.set_rotation(car.telemetry().rot * m.tilt);
     let mut run = Run {
         m,
         car,
+        other: m.other,
         worst: Worst {
             kept: 1.0,
             through: f64::NEG_INFINITY,
@@ -297,6 +483,15 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
         t: 0.0,
         landed: false,
         turned: 0.0,
+    };
+    let hold = |run: &Run| Controls {
+        gear: m.gear,
+        brake: if run.car.telemetry().speed < 1.0 {
+            1.0
+        } else {
+            0.0
+        },
+        ..Default::default()
     };
     let along = |run: &Run| run.car.telemetry().speed;
     let (from, mut touched) = (along(&run), false);
@@ -309,6 +504,12 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
             },
             Keys::Go => Controls {
                 throttle: 1.0,
+                ..Default::default()
+            },
+            Keys::None => hold(&run),
+            Keys::Panic => Controls {
+                brake: 1.0,
+                steer: 1.0,
                 ..Default::default()
             },
         };
@@ -326,6 +527,7 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
     // Brought to a stop and left to stand, then driven off either way.
     let stop = Controls {
         brake: 1.0,
+        gear: m.gear,
         ..Default::default()
     };
     for _ in 0..(6.0 / DT) as usize {
@@ -336,10 +538,10 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
         run.step(&stop);
         run.worst.shakes += run.car.telemetry().pos.distance(before);
     }
-    let (car, mut worst) = (run.car.clone(), std::mem::take(&mut run.worst));
+    let (car, other, mut worst) = (run.car.clone(), run.other, std::mem::take(&mut run.worst));
     worst.turn = run.turned.to_degrees().abs();
     for gear in [-1, 1] {
-        run.car = car.clone();
+        (run.car, run.other) = (car.clone(), other);
         let from = run.car.telemetry().pos;
         let c = Controls {
             throttle: 1.0,
@@ -371,7 +573,10 @@ fn wrong(m: &Mishap, w: &Worst) -> Vec<String> {
         (w.stays > 0.05, format!("left {:.2} m in a wall", w.stays)),
         (w.kept < m.keeps, format!("kept {:.0}%", w.kept * 100.0)),
         (w.shakes > 0.01, format!("shakes {:.3} m/s", w.shakes)),
-        (w.leaves < 3.0, format!("stuck, {:.1} m in 5 s", w.leaves)),
+        (
+            m.leaves && w.leaves < 3.0,
+            format!("stuck, {:.1} m in 5 s", w.leaves),
+        ),
     ];
     let found = checks.into_iter().filter(|(bad, _)| *bad);
     found.map(|(_, what)| what).collect()
