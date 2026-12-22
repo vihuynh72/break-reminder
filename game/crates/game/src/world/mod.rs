@@ -20,7 +20,7 @@ mod roofs;
 mod shape;
 pub mod signals;
 pub mod sky;
-mod streaming;
+pub mod streaming;
 mod terrain;
 mod trees;
 

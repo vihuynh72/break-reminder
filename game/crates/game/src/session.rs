@@ -9,6 +9,7 @@ use crate::car::{Lanes, Player};
 use crate::ground::WorldGround;
 use crate::ipc::{self, Received};
 use crate::origin::WorldPos;
+use crate::rescue::Rescue;
 use crate::world::Roads;
 use crate::{route, save};
 use bevy::{input::InputSystems, math::DVec3, prelude::*};
@@ -22,6 +23,8 @@ const SPOT_AHEAD: f64 = 60.0;
 /// A car this close to the curb spot beside it is parked at the curb, m;
 /// one in the middle of the lane, about half a meter off, is moved to it.
 const AT_CURB: f64 = 0.2;
+/// The glowing bay lies this far over the road, m.
+const GLOW: f64 = 0.03;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spot {
@@ -75,6 +78,13 @@ impl Session {
                 ends: now + f64::from(break_seconds),
             },
         };
+    }
+
+    /// Marks another bay to park at, for a car put down somewhere else since.
+    pub fn mark(&mut self, bay: Spot) {
+        if let Phase::Parking { spot, .. } = &mut self.phase {
+            *spot = bay;
+        }
     }
 
     /// Ends the drive at the next tick, parking the car: the menu, or Return
@@ -161,6 +171,10 @@ pub fn curbside(
     }
 }
 
+/// The glowing bay the car may park at.
+#[derive(Component)]
+struct Bay;
+
 pub struct SessionPlugin;
 
 impl Plugin for SessionPlugin {
@@ -225,6 +239,8 @@ fn advance(
     mut session: ResMut<Session>,
     mut player: ResMut<Player>,
     (world, lanes, roads): (Res<WorldGround>, Res<Lanes>, Res<Roads>),
+    (rescue, mut moves): (Res<Rescue>, Local<u32>),
+    mut bays: Query<(&mut WorldPos, &mut Transform), With<Bay>>,
     mut exit: MessageWriter<AppExit>,
     mut seen: Local<Option<Phase>>,
 ) {
@@ -245,19 +261,28 @@ fn advance(
         }
     };
     let here = || curbside(&world, &lanes.0, &roads.0, at, yaw, half_width);
+    if std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves() {
+        let spot = bay();
+        session.mark(spot);
+        for (mut pos, mut transform) in &mut bays {
+            pos.0 = spot.pos + DVec3::Y * GLOW;
+            transform.rotation = Quat::from_rotation_y(spot.yaw as f32);
+        }
+    }
     session.tick(now(&time), player.parked(), bay, &here);
     *seen = Some(session.phase);
     match (before, session.phase) {
         (Phase::Driving { .. }, Phase::Parking { spot, .. }) => {
             // A glowing bay at the curb.
             commands.spawn((
+                Bay,
                 Mesh3d(meshes.add(Cuboid::new(2.4, 0.04, 5.5))),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: Color::BLACK,
                     emissive: LinearRgba::rgb(0.1, 1.0, 0.4) * 1.5,
                     ..default()
                 })),
-                WorldPos(spot.pos + DVec3::Y * 0.03),
+                WorldPos(spot.pos + DVec3::Y * GLOW),
                 Transform::from_rotation(Quat::from_rotation_y(spot.yaw as f32)),
             ));
         }
@@ -319,6 +344,18 @@ mod tests {
         assert_eq!(s.phase, fading(322.0, HERE, ParkReason::Player));
         s.tick(322.0 + FADE, true, none, none);
         assert_eq!(s.phase, Phase::Over(ParkReason::Player));
+    }
+
+    #[test]
+    fn a_car_put_down_elsewhere_parks_at_a_bay_there_in_the_same_time() {
+        let mut s = Session::default();
+        s.show(Mode::Break, 300, 60, 0.0);
+        s.mark(HERE);
+        assert_eq!(s.phase, Phase::Driving { ends: 300.0 });
+        s.tick(300.0, false, || BAY, none);
+        s.mark(HERE);
+        s.tick(360.0, false, none, none);
+        assert_eq!(s.phase, fading(360.0, HERE, ParkReason::Autopilot));
     }
 
     #[test]

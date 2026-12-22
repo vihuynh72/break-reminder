@@ -144,6 +144,9 @@ pub struct Player {
     lost: f64,
     /// Whether the car has been set on the loaded ground.
     pub(crate) arrived: bool,
+    /// Off the map or thrown where it cannot be set on its wheels, until it
+    /// is put back on the road (`rescue`).
+    pub(crate) stray: bool,
 }
 
 impl Player {
@@ -170,6 +173,7 @@ impl Player {
             driven_at: 0,
             lost: 0.0,
             arrived: false,
+            stray: false,
         }
     }
 
@@ -230,7 +234,15 @@ impl Player {
         self.car = car;
         self.now = self.car.telemetry();
         self.before = self.now;
-        self.lost = 0.0;
+        (self.lost, self.stray) = (0.0, false);
+    }
+
+    /// Keeps the car at rest at `spot`, no control pressed, wherever it was
+    /// left before.
+    pub fn hold(&mut self, spot: Spot) {
+        self.arrived = true;
+        self.controls = Controls::default();
+        self.place(spot.pos, spot.yaw);
     }
 
     /// The driver's eye in the car's frame: x right, y up, z back.
@@ -307,14 +319,14 @@ impl Player {
         });
         match at_curb.or_else(|| spot::pick(world, graph, &self.spec, &[], &places)) {
             Some(car) => self.put(car),
-            None => self.place(here.pos, here.yaw),
+            None => self.stray = true,
         }
     }
 
     /// One fixed step: drives, pushes the car out of walls and posts, and sets
     /// it back on its wheels once none has touched ground for `LOST` seconds,
     /// or `AIRBORNE` seconds upright over ground: where it is in the open,
-    /// else on the nearest lane.
+    /// else it is `stray`.
     /// The first step sets the car on the ground first.
     pub fn step(
         &mut self,
@@ -344,13 +356,12 @@ impl Player {
         if self.lost >= if landing { AIRBORNE } else { LOST } {
             // On its side, its roof or sunk into the ground in the open it
             // is set back on its wheels where it lies, under its center of
-            // mass; off the map or against a wall, on a lane.
+            // mass; off the map or against a wall, back on the road.
             if over.is_some() && !walled_in(world, p) {
                 let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
                 self.place(world.settle(cg.with_y(p.y)), self.yaw());
-            } else if let Some((lane, along)) = lanes.nearest(self.now.pos, self.yaw()) {
-                let (p, dir) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
-                self.place(world.settle(p), route::yaw_of(dir));
+            } else {
+                self.stray = true;
             }
         }
     }
@@ -805,41 +816,6 @@ mod tests {
         assert!(player.choose("fixture", 0));
         assert_eq!(car(&player), ("fixture".into(), 0));
         assert_eq!(player.start_in(Some("nonesuch"), None), Some("nonesuch"));
-    }
-
-    #[test]
-    fn off_map_recovers() {
-        let (graph, lanes, world) = city(Vec::new(), &[]);
-        // Driven off the east edge of the map: it falls for half a second,
-        // then stands at rest on the nearest lane.
-        let mut player = Player::new(DVec3::new(600.0, 0.0, 20.0), 0.0);
-        player.arrived = true;
-        let (mut steps, mut lowest) = (0, 0.0_f64);
-        while steps == 0 || player.now.speed > 0.0 {
-            player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
-            lowest = lowest.min(player.now.pos.y);
-            steps += 1;
-            assert!(steps <= 31, "still falling");
-        }
-        assert!(steps >= 30 && lowest < -1.0, "{steps} {lowest}");
-        let t = player.now;
-        assert_eq!((t.speed, t.gear), (0.0, 0));
-        let (lane, along) = lanes.nearest(t.pos, player.yaw()).unwrap();
-        let (on_lane, _) = route::at(&graph.lanes[lane as usize].path, f64::from(along));
-        assert!(
-            t.pos.distance(on_lane + DVec3::Y * LIFT) < 1e-6,
-            "{} {on_lane}",
-            t.pos
-        );
-
-        // And stays there.
-        for _ in 0..120 {
-            player.step(1.0 / 60.0, Controls::default(), &world, &lanes, &graph);
-        }
-        assert!(
-            player.now.speed < 0.05 && player.now.pos.distance(on_lane + DVec3::Y * LIFT) < 0.05
-        );
-        assert!(player.now.wheels.iter().all(|w| w.contact));
     }
 
     #[test]

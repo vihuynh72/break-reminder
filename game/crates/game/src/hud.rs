@@ -276,6 +276,7 @@ fn update(
     session: Res<Session>,
     player: Res<Player>,
     whereabouts: Res<Whereabouts>,
+    rescue: Res<crate::rescue::Rescue>,
     time: Res<Time<Real>>,
     mut floor: ResMut<Floor>,
     mut texts: Query<(&Hud, &mut Text, &mut TextColor)>,
@@ -335,5 +336,5 @@ fn update(
         Phase::Over(_) => 1.0,
         _ => 0.0,
     };
-    fade.0 = Color::BLACK.with_alpha(dark as f32);
+    fade.0 = Color::BLACK.with_alpha(dark.max(rescue.shade()) as f32);
 }

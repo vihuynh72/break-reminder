@@ -199,6 +199,7 @@ pub(crate) fn follow(
     pointer: Res<pointer::Pointer>,
     mut player: ResMut<Player>,
     (world, traffic): (Res<WorldGround>, Option<Res<Traffic>>),
+    (rescue, mut moves): (Res<crate::rescue::Rescue>, Local<u32>),
     mut view: ResMut<View>,
     mut camera: Single<(&mut WorldPos, &mut Transform, &mut Projection), With<Camera3d>>,
 ) {
@@ -208,6 +209,10 @@ pub(crate) fn follow(
         view.rig.gaze = look::Gaze::default();
     }
     let (chase, rig) = (view.chase, &mut view.rig);
+    if std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves() {
+        // Put down somewhere else: straight behind it, not swinging round.
+        rig.chase = None;
+    }
     let dt = time.delta_secs_f64();
     let m = Motion::of(
         &player,

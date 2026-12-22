@@ -454,10 +454,12 @@ fn navigate(
     time: Res<Time<Real>>,
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    (rescue, mut moves): (Res<crate::rescue::Rescue>, Local<u32>),
     mut nav: ResMut<Nav>,
 ) {
     let now = time.elapsed_secs_f64();
     let nav = &mut *nav;
+    let moved = std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves();
     let Some(trip) = &mut nav.trip else {
         return;
     };
@@ -466,8 +468,8 @@ fn navigate(
         .nearest(player.now.pos, player.yaw())
         .and_then(|(lane, _)| ways.0.of_lane[lane as usize]);
     match trip.follow(player.now.pos, player.now.vel, way, now) {
-        Follow::On => {}
-        Follow::Lost => {
+        Follow::On if !moved => {}
+        Follow::On | Follow::Lost => {
             let at = (player.now.pos, player.yaw());
             trip.replan(&roads.0, &ways.0, &lanes.0, at, now);
             info!("off the route: planned again to {}", trip.name);

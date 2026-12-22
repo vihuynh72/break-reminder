@@ -7,6 +7,7 @@ use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
 use crate::ground::{TileGround, WorldGround};
 use crate::ipc::{READY, WORLD_LOADED};
 use crate::origin::{OriginFocus, WorldPos};
+use crate::rescue::Rescue;
 use bevy::prelude::*;
 use pitstop_map::ground::TilePlanner;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
@@ -77,6 +78,11 @@ pub struct Streaming {
 }
 
 impl Streaming {
+    /// Whether all there is around `(x, z)` has loaded, once the camera is there.
+    pub fn settled(&self, x: f64, z: f64) -> bool {
+        self.pending == 0 && self.ring.wanted.contains(&tile_of(x, z))
+    }
+
     pub fn new(source: Arc<dyn WorldSource>) -> Self {
         let (requests, jobs) = mpsc::channel::<TileId>();
         let jobs = Arc::new(Mutex::new(jobs));
@@ -126,6 +132,7 @@ pub fn stream(
     mut tiles: ResMut<Tiles>,
     mut meshes: ResMut<Assets<Mesh>>,
     palette: Res<Palette>,
+    rescue: Res<Rescue>,
 ) {
     let Streaming {
         ring,
@@ -146,9 +153,11 @@ pub fn stream(
             commands.entity(root).despawn();
         }
     }
-    // Until the game is ready every loaded tile goes in at once; then one a
-    // frame, as each brings meshes to upload and props to place.
-    let take = if READY.load(Relaxed) { 1 } else { usize::MAX };
+    // Until the game is ready, and behind the black of a move, every loaded
+    // tile goes in at once; else one a frame, as each brings meshes to
+    // upload and props to place.
+    let shown = READY.load(Relaxed) && !rescue.busy();
+    let take = if shown { 1 } else { usize::MAX };
     for (id, loaded) in results.get_mut().unwrap().try_iter().take(take) {
         *pending -= 1;
         // Dropped while it loaded, or loaded twice after a quick return.

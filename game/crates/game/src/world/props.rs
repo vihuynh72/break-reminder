@@ -203,8 +203,10 @@ pub fn place_some(
     mut unplaced: ResMut<Unplaced>,
     mut tiles: Query<&mut Shelves>,
     graphics: Res<Graphics>,
+    rescue: Res<crate::rescue::Rescue>,
 ) {
-    let shown = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    let ready = crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    let shown = ready && !rescue.busy();
     let mut budget = if shown { PER_FRAME } else { usize::MAX };
     while budget > 0 {
         let Some((root, k, visit, i)) = unplaced.0.pop_front() else {
@@ -753,6 +755,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Graphics(Quality::Medium))
             .init_resource::<Unplaced>()
+            .init_resource::<crate::rescue::Rescue>()
             .add_systems(Update, (shelve, place_some).chain());
         let part = |x: f32, band| {
             let at = Transform::from_xyz(x, 0.0, 10.0);
