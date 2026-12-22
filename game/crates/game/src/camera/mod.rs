@@ -87,9 +87,12 @@ const MAX_NOD: f64 = 0.04;
 const INTO: f64 = 0.12;
 const MAX_INTO: f64 = 0.08;
 const ROLL: f64 = 0.5;
-/// The driver's view tilts down this far, rad, bringing the tops of the
-/// dials into view under the road ahead.
-const TILT: f64 = 0.052;
+/// The driver's view tilts down this far, rad, and the driver sits up to this
+/// much higher than the seat has it, but this far below the top of the head
+/// room, m: the road fills the view and the tops of the dials show under it.
+const TILT: f64 = 0.028;
+const RAISE: f64 = 0.035;
+const ROOF: f64 = 0.03;
 
 /// Which camera is on, and its springs.
 #[derive(Resource, Default)]
@@ -259,7 +262,9 @@ fn follow(
             .collect();
         rig.chase(&m, look, &world.ground, &walls, &cars, dt)
     } else {
-        rig.driver(&m, player.eye(), player.head_room(), look, dt)
+        let (mut eye, room) = (player.eye(), player.head_room());
+        eye.y = (eye.y + RAISE).min(room[1].y - ROOF).max(eye.y);
+        rig.driver(&m, eye, room, look, dt)
     };
     let (at, transform, projection) = &mut *camera;
     at.0 = shot.at;

@@ -1,10 +1,12 @@
-//! Overlays until the cockpit gauges exist: speed, gear and revs bottom
-//! left, the break time left top right, the parking message with its keys,
-//! and the fade to black as the drive ends. All on-screen text is set in
+//! The overlays both views share: speed, the road's limit, gear and revs
+//! bottom left, the break time left top right, the parking message with its
+//! keys, and the fade to black as the drive ends. All on-screen text is set in
 //! Barlow Semi Condensed, drawn from California's road signs and plates.
 
 use crate::car::Player;
+use crate::minimap::MARGIN;
 use crate::session::{Phase, Session, FADE};
+use crate::street_names::Whereabouts;
 use bevy::{asset::uuid_handle, prelude::*, text::FontFeatureTag};
 
 /// The heavier weight, for figures and names read at a glance. Every
@@ -19,6 +21,7 @@ pub fn tabular() -> bevy::text::FontFeatures {
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum Hud {
     Speed,
+    Limit,
     Gear,
     Clock,
     Message,
@@ -26,9 +29,9 @@ pub enum Hud {
     Hint,
 }
 
-/// The speed, gear and revs, hidden in the cockpit, whose dials show them.
+/// The speed limit's sign, out of sight until the car has been on a street.
 #[derive(Component)]
-struct Gauges;
+struct LimitSign;
 
 /// The rev bar's fill.
 #[derive(Component)]
@@ -45,11 +48,16 @@ const PARK: &str = "Break's over. Time to park.";
 const PARK_KEYS: &str =
     "Stop anywhere and pull the handbrake (Space)   ·   Return parks for you   ·   Esc menu";
 const PARKING: &str = "Parking";
-/// The rev bar: its width and height, points, and the colors below and near
-/// the redline.
-const REV_BAR: (f32, f32) = (150.0, 5.0);
+/// The dark panel under text over the view.
+pub const PANEL: Color = Color::srgba(0.03, 0.035, 0.045, 0.78);
+/// The speed turns this far over the limit, mph.
+const WELL_OVER: u32 = 10;
+/// The rev bar's height, points, and the colors below and near the redline.
+const REV_BAR: f32 = 6.0;
 const AMBER: Color = Color::srgb(1.0, 0.82, 0.3);
 const RED: Color = Color::srgb(1.0, 0.3, 0.22);
+/// The speed's color well over the limit.
+const FAST: Color = Color::srgb(1.0, 0.5, 0.36);
 
 pub struct HudPlugin;
 
@@ -97,78 +105,112 @@ fn spawn(mut commands: Commands) {
             shadow,
         )
     };
-    let label = |words: &str| {
-        (
-            Text::new(words),
-            TextFont::from_font_size(15.0),
-            TextColor(Color::srgb(0.78, 0.8, 0.83)),
-            shadow,
-        )
-    };
-    // Bottom left: the speed large, its unit and the gear beside it, and
-    // the revs as a bar underneath.
+    // Bottom left, on a dark panel that reads over pale asphalt and dark
+    // trees alike: the speed large, the gear and unit beside it, the road's
+    // limit as its sign, and the revs as a bar underneath.
+    let black = Color::srgb(0.05, 0.05, 0.06);
     commands
         .spawn((
-            Gauges,
             Node {
                 position_type: PositionType::Absolute,
-                left: px(32.0),
-                bottom: px(26.0),
+                left: px(MARGIN),
+                bottom: px(MARGIN),
+                padding: UiRect::new(px(16.0), px(18.0), px(6.0), px(14.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4.0),
+                border_radius: BorderRadius::all(px(10.0)),
                 ..default()
             },
+            BackgroundColor(PANEL),
         ))
         .with_children(|gauges| {
             gauges
                 .spawn(Node {
-                    align_items: AlignItems::FlexEnd,
-                    column_gap: px(8.0),
+                    align_items: AlignItems::Center,
+                    column_gap: px(14.0),
                     ..default()
                 })
                 .with_children(|row| {
                     row.spawn((
-                        text(Hud::Speed, 64.0, true),
+                        text(Hud::Speed, 78.0, true),
                         Node {
-                            min_width: px(96.0),
-                            justify_content: JustifyContent::FlexEnd,
+                            min_width: px(112.0),
                             ..default()
                         },
                         TextLayout::justify(Justify::Right),
                     ));
-                    // Lifted from the bottom of the line to the figures' baseline.
-                    row.spawn((
-                        label("MPH"),
-                        Node {
-                            margin: UiRect::bottom(px(13.0)),
-                            ..default()
-                        },
-                    ));
-                    row.spawn((
-                        Node {
-                            min_width: px(30.0),
-                            padding: UiRect::axes(px(6.0), px(1.0)),
-                            margin: UiRect {
-                                left: px(6.0),
-                                bottom: px(12.0),
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: px(4.0),
+                        ..default()
+                    })
+                    .with_children(|column| {
+                        column
+                            .spawn((
+                                Node {
+                                    min_width: px(38.0),
+                                    padding: UiRect::axes(px(6.0), px(1.0)),
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::all(px(1.5)),
+                                    border_radius: BorderRadius::all(px(4.0)),
+                                    ..default()
+                                },
+                                BorderColor::all(AMBER),
+                            ))
+                            .with_child(text(Hud::Gear, 24.0, true));
+                        column.spawn((
+                            Text::new("MPH"),
+                            TextFont {
+                                font: BOLD.into(),
+                                font_size: 20.0.into(),
                                 ..default()
                             },
-                            justify_content: JustifyContent::Center,
-                            border: UiRect::all(px(1.5)),
-                            border_radius: BorderRadius::all(px(4.0)),
+                            TextColor(Color::srgb(0.86, 0.88, 0.9)),
+                        ));
+                    });
+                    row.spawn((
+                        LimitSign,
+                        Node {
+                            min_width: px(54.0),
+                            padding: UiRect::axes(px(6.0), px(3.0)),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(px(2.0)),
+                            border_radius: BorderRadius::all(px(5.0)),
                             ..default()
                         },
-                        BorderColor::all(AMBER),
-                        BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.55)),
+                        BorderColor::all(black),
+                        BackgroundColor(Color::srgb(0.95, 0.95, 0.94)),
+                        Outline::new(px(2.0), px(0.0), Color::srgb(0.95, 0.95, 0.94)),
+                        Visibility::Hidden,
                     ))
-                    .with_child(text(Hud::Gear, 24.0, true));
+                    .with_children(|sign| {
+                        for (hud, words, size) in
+                            [(None, "LIMIT", 13.0), (Some(Hud::Limit), "", 32.0)]
+                        {
+                            let mut line = sign.spawn((
+                                Text::new(words),
+                                TextFont {
+                                    font: BOLD.into(),
+                                    font_size: size.into(),
+                                    font_features: tabular(),
+                                    ..default()
+                                },
+                                TextColor(black),
+                            ));
+                            if let Some(hud) = hud {
+                                line.insert(hud);
+                            }
+                        }
+                    });
                 });
             gauges
                 .spawn((
                     Node {
-                        width: px(REV_BAR.0),
-                        height: px(REV_BAR.1),
-                        border_radius: BorderRadius::all(px(2.0)),
+                        width: Val::Percent(100.0),
+                        height: px(REV_BAR),
+                        border_radius: BorderRadius::all(px(3.0)),
                         ..default()
                     },
                     BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.18)),
@@ -177,7 +219,7 @@ fn spawn(mut commands: Commands) {
                     Revs,
                     Node {
                         height: Val::Percent(100.0),
-                        border_radius: BorderRadius::all(px(2.0)),
+                        border_radius: BorderRadius::all(px(3.0)),
                         ..default()
                     },
                     BackgroundColor(AMBER),
@@ -232,10 +274,10 @@ fn spawn(mut commands: Commands) {
 fn update(
     session: Res<Session>,
     player: Res<Player>,
-    cockpit: Res<crate::car::CockpitView>,
+    whereabouts: Res<Whereabouts>,
     time: Res<Time<Real>>,
-    mut texts: Query<(&Hud, &mut Text)>,
-    mut gauges: Single<&mut Visibility, (With<Gauges>, Without<Banner>)>,
+    mut texts: Query<(&Hud, &mut Text, &mut TextColor)>,
+    mut sign: Single<&mut Visibility, (With<LimitSign>, Without<Banner>)>,
     mut banner: Single<&mut Visibility, With<Banner>>,
     mut revs: Single<(&mut Node, &mut BackgroundColor), (With<Revs>, Without<Fade>)>,
     mut fade: Single<&mut BackgroundColor, With<Fade>>,
@@ -243,9 +285,12 @@ fn update(
     // The session's clock, which the break's times are on.
     let now = crate::session::now(&time);
     let t = &player.now;
-    for (hud, mut text) in &mut texts {
+    let speed = (t.vel.length() / 0.44704).round() as u32;
+    let limit = whereabouts.limit;
+    for (hud, mut text, mut color) in &mut texts {
         let wanted = match (hud, session.phase) {
-            (Hud::Speed, _) => format!("{:.0}", t.vel.length() / 0.44704),
+            (Hud::Speed, _) => speed.to_string(),
+            (Hud::Limit, _) => limit.to_string(),
             (Hud::Gear, _) => crate::car::gear_label(&player),
             (Hud::Clock, Phase::Driving { ends }) => {
                 let left = (ends - now).max(0.0).ceil() as u64;
@@ -259,11 +304,18 @@ fn update(
         if text.0 != wanted {
             text.0 = wanted;
         }
+        if *hud == Hud::Speed {
+            color.set_if_neq(TextColor(if limit > 0 && speed > limit + WELL_OVER {
+                FAST
+            } else {
+                Color::WHITE
+            }));
+        }
     }
-    gauges.set_if_neq(if cockpit.0 {
-        Visibility::Hidden
-    } else {
+    sign.set_if_neq(if limit > 0 {
         Visibility::Inherited
+    } else {
+        Visibility::Hidden
     });
     banner.set_if_neq(match session.phase {
         Phase::Parking { .. } | Phase::Fading { .. } => Visibility::Inherited,

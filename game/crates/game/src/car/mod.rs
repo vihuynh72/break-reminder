@@ -10,8 +10,6 @@ pub mod mirrors;
 mod model;
 pub(crate) mod paint;
 
-pub use cockpit::CockpitView;
-
 use crate::autodrive::{self, Autodrive};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
@@ -75,10 +73,8 @@ impl Plugin for CarPlugin {
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
-            .init_resource::<CockpitView>()
             .init_resource::<mirrors::MirrorQuality>()
             .add_plugins(MaterialPlugin::<glass::Glass>::default())
-            .add_systems(Startup, cockpit::spawn_gear)
             .add_systems(FixedUpdate, drive)
             .add_systems(
                 Update,
@@ -88,8 +84,6 @@ impl Plugin for CarPlugin {
                     model::build,
                     model::place.after(model::build),
                     cockpit::animate,
-                    cockpit::view,
-                    cockpit::show_gear,
                     lights::glow,
                     lights::raise,
                 ),
