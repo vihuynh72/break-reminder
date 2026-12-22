@@ -56,6 +56,10 @@ if [ -n "$PACK" ]; then
 	mkdir -p "$GAME/Contents/Resources/packs"
 	cp -R "$PACK" "$GAME/Contents/Resources/packs/downtown"
 fi
+# What the app's Credits window reads.
+mkdir -p "$APP/Contents/Resources"
+cp LICENSE assets/CREDITS.md assets/fonts/OFL.txt "$APP/Contents/Resources/"
+python3 third-party/notices.py "$APP/Contents/Resources/THIRD-PARTY.txt"
 cat > "$GAME/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
