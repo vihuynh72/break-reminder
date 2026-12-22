@@ -89,6 +89,10 @@ fn add_street(graph: &mut RoadGraph, from: NodeId, to: NodeId) {
         lanes_back: vec![back],
         bridge: false,
         way_id: 0,
+        route: String::new(),
+        exit: String::new(),
+        toward: Vec::new(),
+        places: Vec::new(),
     });
     graph.nodes[from as usize].segments.push(segment);
     graph.nodes[to as usize].segments.push(segment);

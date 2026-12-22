@@ -56,6 +56,10 @@ fn road(
         lanes_back: Vec::new(),
         bridge: false,
         way_id: 0,
+        route: String::new(),
+        exit: String::new(),
+        toward: Vec::new(),
+        places: Vec::new(),
     });
     for n in [ends.0, ends.1] {
         g.nodes[n as usize].segments.push(segment);

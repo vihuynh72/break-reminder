@@ -22,7 +22,7 @@ use std::{
 
 /// Goes up when the files change, and when the game drives on the same roads
 /// in a way older ones were not laid for.
-pub const PACK_VERSION: u32 = 3;
+pub const PACK_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {

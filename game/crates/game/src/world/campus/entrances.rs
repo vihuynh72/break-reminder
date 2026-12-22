@@ -375,6 +375,10 @@ mod tests {
             lanes_back: Vec::new(),
             bridge: false,
             way_id: 0,
+            route: String::new(),
+            exit: String::new(),
+            toward: Vec::new(),
+            places: Vec::new(),
         });
         let drives = driveways(&graph);
         assert_eq!(drives.len(), 1);

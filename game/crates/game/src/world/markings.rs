@@ -453,6 +453,10 @@ mod tests {
                 lanes_back: Vec::new(),
                 bridge: false,
                 way_id: 0,
+                route: String::new(),
+                exit: String::new(),
+                toward: Vec::new(),
+                places: Vec::new(),
             }],
             lanes: vec![
                 lane(-1.65, LaneKind::Drive, 3.3, 0),

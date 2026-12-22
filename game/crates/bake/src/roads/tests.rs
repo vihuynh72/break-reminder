@@ -379,6 +379,42 @@ fn a_freeway_bank_keeps_off_the_street_through_it() {
 }
 
 #[test]
+fn ramps_carry_the_number_of_their_exit_and_where_they_lead() {
+    let freeway = [("highway", "motorway"), ("lanes", "3"), ("ref", "CA 87")];
+    let exit = [
+        ("highway", "motorway_link"),
+        ("destination:ref", "CA 82"),
+        ("destination:street", "Park Avenue; San Carlos Street"),
+    ];
+    let own = [
+        ("highway", "motorway_link"),
+        ("junction:ref", "7B"),
+        ("destination", "Gilroy"),
+        ("destination:street", "First Street"),
+    ];
+    let graph = build_graph(&map(
+        &[
+            (&freeway, &[(1, -240.0, 0.0), (2, -100.0, 0.0)]),
+            (&freeway, &[(2, -100.0, 0.0), (3, 100.0, 0.0)]),
+            (&freeway, &[(3, 100.0, 0.0), (4, 240.0, 0.0)]),
+            (&exit, &[(2, -100.0, 0.0), (5, 240.0, 90.0)]),
+            (&own, &[(3, 100.0, 0.0), (6, 240.0, -50.0)]),
+        ],
+        &[(2, &[("highway", "motorway_junction"), ("ref", "6A")])],
+    ));
+    let signs = |way: i64| {
+        let s = graph.segments.iter().find(|s| s.way_id == way).unwrap();
+        let [toward, places] = [&s.toward, &s.places].map(|v| v.join("+"));
+        [s.route.clone(), s.exit.clone(), toward, places]
+    };
+    assert_eq!(signs(1000), ["CA 87", "", "", ""]);
+    assert_eq!(signs(1001), ["CA 87", "", "", ""]);
+    let streets = "Park Avenue+San Carlos Street";
+    assert_eq!(signs(1003), ["", "6A", "CA 82", streets]);
+    assert_eq!(signs(1004), ["", "7B", "", "Gilroy"]);
+}
+
+#[test]
 fn the_pavement_of_a_fork_reaches_each_road() {
     let freeway = [("highway", "motorway"), ("lanes", "3")];
     let exit = [("highway", "motorway_link"), ("lanes", "2")];
