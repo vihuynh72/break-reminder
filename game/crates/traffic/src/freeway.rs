@@ -404,43 +404,53 @@ fn paces(g: &RoadGraph, open: &[bool]) -> Vec<Pace> {
 }
 
 impl TrafficSim {
-    /// How car `i`, `dist` meters before open connection `c`, makes room for
-    /// the car that will reach the merge just before it: an acceleration no
-    /// harder than there is time for.
+    /// How car `i`, `dist` meters before open connection `c`, or on it if
+    /// `dist` is negative, makes room for the cars that go through the merge
+    /// before it: an acceleration no harder than there is time for.
     pub(crate) fn merge(&self, i: usize, c: ConnId, dist: f64, v0: f64) -> f64 {
         let v = &self.vehicles[i];
-        let mine = dist + self.net.len(Edge::Conn(c));
-        let eta = |d: f64, speed: f64| d / speed.max(3.0);
-        let me = (eta(mine, v.speed), v.id);
-        let mut ahead: Option<((f64, u32), f64, usize, f64)> = None;
+        let len = self.net.len(Edge::Conn(c));
+        let from = self.net.g.connections[c as usize].from;
+        // How far a car has to go to the merge, and to where the lanes
+        // before it close in.
+        let mine = (dist + len, (dist - self.net.back[from as usize]).max(0.0));
+        let eta = |run: f64, speed: f64| run / speed.max(3.0);
+        let mut acc = f64::INFINITY;
         for rival in &self.net.freeway.rivals[c as usize] {
             for &(edge, end) in &rival.road {
                 let len = self.net.len(edge);
                 for e in self.range(edge).iter().filter(|e| !e.ghost()) {
                     let (car, d) = (self.car(e), end + len - e.s);
-                    let its = (eta(d, car.speed), car.id);
-                    if d > MERGE || its >= me {
-                        continue;
-                    }
+                    let run = (d - rival.close).max(0.0);
+                    // The first to get there goes first, and once one has,
+                    // the one that is further along.
+                    let closed = mine.1.min(run) == 0.0;
+                    let first = match closed {
+                        true => (d, car.id) < (mine.0, v.id),
+                        false => (eta(run, car.speed), car.id) < (eta(mine.1, v.speed), v.id),
+                    };
                     let heads = edge == Edge::Conn(rival.conn)
                         || car.d.route.iter().take(8).any(|&r| r == rival.conn);
-                    if heads && ahead.is_none_or(|a| its > a.0) {
-                        ahead = Some((its, d, e.car(), rival.close));
+                    if d > MERGE || !first || !heads {
+                        continue;
                     }
+                    // The gap there will be once the other gets there, given
+                    // that this car, if it is slower, comes less far by then.
+                    let less = (v.speed / car.speed.max(0.1)).min(1.0);
+                    let gap = (mine.0 - run * less) - (d - run) - f64::from(car.length);
+                    // The braking that opens it in time.
+                    let left = eta(run, car.speed).max(0.5);
+                    let needed = 2.0 * (2.0 * S0 - gap).max(0.0) / (left * left);
+                    let hardest = match closed {
+                        true => DECEL_MAX,
+                        false => needed.clamp(B_COMF, DECEL_MAX),
+                    };
+                    let behind = idm::cruise(v.speed, v0, v.d.me.time_gap, gap, car.speed);
+                    acc = acc.min(behind.max(-hardest));
                 }
             }
         }
-        let Some((_, d, k, close)) = ahead else {
-            return f64::INFINITY;
-        };
-        let car = &self.vehicles[k];
-        // Where this car will be when the other, if it is faster, gets there.
-        let gap = mine - d * (v.speed / car.speed.max(0.1)).min(1.0) - f64::from(car.length);
-        // The braking that opens the gap by the time the lanes close in.
-        let left = eta((d - close).max(0.0), car.speed).max(0.5);
-        let needed = 2.0 * (2.0 * S0 - gap).max(0.0) / (left * left);
-        let hardest = needed.clamp(B_COMF, DECEL_MAX);
-        idm::cruise(v.speed, v0, v.d.me.time_gap, gap, car.speed).max(-hardest)
+        acc
     }
 }
 

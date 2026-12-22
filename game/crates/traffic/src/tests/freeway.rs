@@ -188,6 +188,45 @@ fn a_ramp_merges_without_stopping_anyone() {
     assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
 }
 
+/// The right two lanes of a freeway close in on one another and become one,
+/// some with a slow car ahead: the cars take turns, and none touches another.
+#[test]
+fn two_lanes_become_one() {
+    let mut g = nodes(3);
+    let lanes = |x0: f64, x1: f64, n: u32| {
+        let lane = |k| east(x0, 3.6 * f64::from(k), x1, 3.6 * f64::from(k));
+        (0..n).map(lane).collect::<Vec<_>>()
+    };
+    let two = road(&mut g, RoadClass::Motorway, (0, 1), &lanes(0.0, 398.0, 2));
+    let one = road(
+        &mut g,
+        RoadClass::Motorway,
+        (1, 2),
+        &lanes(440.0, 1200.0, 1),
+    );
+    join(&mut g, 1, &two, &one);
+    let mut rng = fastrand::Rng::with_seed(7);
+    for round in 0..100 {
+        let mut sim = manual(g.clone());
+        let mut slow = calm();
+        slow.speed = 0.2 + 0.8 * rng.f64();
+        place(&mut sim, one[0], 20.0, 5.0, slow, None);
+        for (l, &lane) in two.iter().enumerate() {
+            let mut s = 350.0;
+            for _ in 0..6 {
+                s -= 40.0 * rng.f64();
+                let me = Personality::draw(&mut rng);
+                place(&mut sim, lane, s, 20.0, me, Some(l as ConnId));
+                s -= 25.0;
+            }
+        }
+        run(&mut sim, 0.0, 60.0, &player_far(), |sim, t| {
+            let touching = overlapping(sim.vehicles());
+            assert_eq!(touching, None, "at {t:.1} s, round {round}");
+        });
+    }
+}
+
 /// Six kilometers of freeway east, four lanes wide, in pieces as on the map.
 fn four_lanes() -> Arc<RoadGraph> {
     in_pieces(20, 300.0, true)

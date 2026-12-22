@@ -405,6 +405,11 @@ impl TrafficSim {
         let (mut edge, mut dist) = (v.d.edge, self.net.len(v.d.edge) - v.d.s);
         let (mut cap, mut merge, mut k) = (f64::INFINITY, f64::INFINITY, 0);
         let v0 = self.desired(v);
+        if let Edge::Conn(c) = edge {
+            if self.net.open(c) {
+                merge = self.merge(i, c, -v.d.s, v0);
+            }
+        }
         // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
         let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
         while dist < gap && dist < far {
