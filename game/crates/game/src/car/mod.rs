@@ -16,6 +16,7 @@ use crate::autodrive::{self, Autodrive};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
+use crate::rescue::Rescue;
 use crate::world::Roads;
 use crate::Args;
 use crate::{route, save};
@@ -373,7 +374,7 @@ fn start(graph: &RoadGraph, lanes: &LaneIndex) -> (DVec3, f64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn drive(
+pub(crate) fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: ResMut<Player>,
@@ -383,10 +384,12 @@ fn drive(
     roads: Res<Roads>,
     switches: Res<Switches>,
     mut state: ResMut<PlayerState>,
+    rescue: Res<Rescue>,
     mut last_keys: Local<Controls>,
 ) {
-    // Nothing moves until the ground around the car has loaded.
-    if !READY.load(Relaxed) {
+    // Nothing moves until the ground around the car has loaded, nor while
+    // the car is being put down somewhere else.
+    if !READY.load(Relaxed) || rescue.busy() {
         return;
     }
     let automatic = player.assists.auto_shift;
