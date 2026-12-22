@@ -5,8 +5,9 @@
 
 use super::real::downtown;
 use super::*;
+use crate::idm::DECEL_MAX;
 use crate::net::{flat, flat_dist, yaw_of};
-use crate::vehicle::Edge;
+use crate::vehicle::{Cause, Edge};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -185,10 +186,8 @@ fn a_ramp_merges_without_stopping_anyone() {
     assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
 }
 
-/// Along a freeway cars are kept further out than on streets, and none
-/// comes or goes where a player driving it could see.
-#[test]
-fn freeway_traffic_comes_and_goes_out_of_sight() {
+/// Six kilometers of freeway east, four lanes wide, in pieces as on the map.
+fn four_lanes() -> Arc<RoadGraph> {
     let mut g = nodes(21);
     let mut before: Vec<LaneId> = Vec::new();
     for n in 0..20 {
@@ -199,7 +198,14 @@ fn freeway_traffic_comes_and_goes_out_of_sight() {
         join(&mut g, n, &before, &on);
         before = on;
     }
-    let mut sim = TrafficSim::new(Arc::new(g), config(TrafficLevel::Real));
+    Arc::new(g)
+}
+
+/// Along a freeway cars are kept further out than on streets, and none
+/// comes or goes where a player driving it could see.
+#[test]
+fn freeway_traffic_comes_and_goes_out_of_sight() {
+    let mut sim = TrafficSim::new(four_lanes(), config(TrafficLevel::Real));
     let mut seen: HashMap<u32, DVec3> = HashMap::new();
     let mut furthest = 0.0_f64;
     for k in 0..60 * 60 {
@@ -233,6 +239,97 @@ fn freeway_traffic_comes_and_goes_out_of_sight() {
     let share = trucks().count() as f64 / seen.len() as f64;
     assert!((0.03..0.15).contains(&share), "{share:.2} of them trucks");
     assert!(trucks().all(|v| v.pos.z > 1.5 * 3.6 && v.speed < 27.5));
+}
+
+/// Where a player stands on `lane` a share `at` of the way along it, facing
+/// along it.
+fn standing(g: &RoadGraph, lane: LaneId, at: f64) -> PlayerObs {
+    let path = &g.lanes[lane as usize].path;
+    let (mut k, mut into) = (0, at * path_length(path) as f64);
+    while k + 2 < path.len() && into > path[k].distance(path[k + 1]) {
+        into -= path[k].distance(path[k + 1]);
+        k += 1;
+    }
+    let dir = (path[k + 1] - path[k]).normalize();
+    PlayerObs {
+        pos: path[k] + dir * into,
+        yaw: yaw_of(dir),
+        ..player_at(0.0, 0.0)
+    }
+}
+
+/// A player stands in one lane while the traffic settles for 15 s, then is
+/// put in another for 20 s: the cars that touch it, each once, and those that
+/// stop for it harder than a car can.
+fn run_into(g: &Arc<RoadGraph>, seed: u64, lanes: [LaneId; 2], at: f64) -> Vec<String> {
+    let cfg = TrafficConfig {
+        // As the game sets it.
+        radius_m: 400.0,
+        max_vehicles: 250,
+        seed,
+        ..config(TrafficLevel::Real)
+    };
+    let mut sim = TrafficSim::new(g.clone(), cfg);
+    let spots = lanes.map(|l| standing(g, l, at));
+    let (mut found, mut touched) = (Vec::new(), Vec::new());
+    for k in 0..35 * 60 {
+        let (t, player) = (f64::from(k) * DT, spots[usize::from(k >= 900)]);
+        // Contact comes before the step, as in the game.
+        sim.make_room(&player);
+        for v in sim.vehicles() {
+            let level = (v.pos.y - player.pos.y).abs() < 3.0;
+            if level && !touched.contains(&v.id) && boxes_overlap(player_box(&player), body(v)) {
+                touched.push(v.id);
+                found.push(format!(
+                    "{} touches it at {t:.1} s, {:.1} m/s",
+                    v.id, v.speed
+                ));
+            }
+        }
+        let before: HashMap<u32, f64> = sim.vehicles().iter().map(|v| (v.id, v.speed)).collect();
+        sim.step(DT, t, AFTERNOON, &player);
+        for v in sim.vehicles().iter().filter(|v| v.d.cause == Cause::Player) {
+            let slower = before.get(&v.id).map_or(0.0, |b| b - v.speed) / DT;
+            if slower > DECEL_MAX + 2.0 {
+                found.push(format!("{} brakes at {slower:.0} m/s² at {t:.1} s", v.id));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn nobody_runs_into_a_player_standing_in_a_lane() {
+    let g = four_lanes();
+    for seed in 0..40 {
+        // On the tenth piece of the road.
+        let lanes = [seed % 4, (seed + 2) % 4].map(|k| 36 + k as LaneId);
+        let found = run_into(&g, seed, lanes, 0.6);
+        assert!(found.is_empty(), "seed {seed}: {found:?}");
+    }
+}
+
+/// The same at 300 places on the real freeways.
+#[test]
+#[ignore]
+fn freeway_standing() {
+    let Some(g) = downtown() else { return };
+    let mut rng = fastrand::Rng::with_seed(7);
+    let lanes: Vec<LaneId> = (0..g.lanes.len() as LaneId)
+        .filter(|&l| class(&g, l) == RoadClass::Motorway && g.lanes[l as usize].length > 40.0)
+        .collect();
+    let mut bad = 0;
+    for seed in 0..300 {
+        let lane = lanes[rng.usize(0..lanes.len())];
+        let beside = &g.segments[g.lanes[lane as usize].segment as usize].lanes_fwd;
+        let other = beside[rng.usize(0..beside.len())];
+        let found = run_into(&g, seed, [lane, other], rng.f64());
+        if !found.is_empty() {
+            bad += 1;
+            println!("  lanes {lane} and {other}: {found:?}");
+        }
+    }
+    println!("{bad} of 300 starts run into");
 }
 
 /// The lane line of a drive down the freeway from the motorway lane nearest
