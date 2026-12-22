@@ -20,7 +20,9 @@ use std::{
     sync::Arc,
 };
 
-pub const PACK_VERSION: u32 = 2;
+/// Goes up when the files change, and when the game drives on the same roads
+/// in a way older ones were not laid for.
+pub const PACK_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -212,6 +214,13 @@ mod tests {
         assert_eq!(*pack.neighborhoods(), neighborhoods);
         assert_eq!(pack.tile(-1, 0), Some(tile));
         assert_eq!(pack.tile(0, 0), None);
+
+        // One made for another version of the game is not opened.
+        let area = "test".into();
+        let version = PACK_VERSION - 1;
+        write_manifest(&dir, &Manifest { version, area }).unwrap();
+        let err = Pack::open(&dir).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         fs::remove_dir_all(dir).unwrap();
     }
 }

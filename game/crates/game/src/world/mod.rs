@@ -44,7 +44,7 @@ use pitstop_map::{
     tile::{tile_of, Neighborhood, Tile, TILE_SIZE},
 };
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Where the drawn world comes from: a map pack, or the demo city.
@@ -74,25 +74,42 @@ impl WorldSource for Pack {
 
 /// The pack in `dir` if given, else the installed downtown pack if there is
 /// one, else the one in the app bundle's Contents/Resources, else the demo
-/// city.
+/// city. An installed pack made for another version of the game is passed over
+/// for the bundled one.
 pub fn source(dir: Option<&Path>) -> Result<Arc<dyn WorldSource>, String> {
     let installed = std::env::var_os("HOME")
         .map(|home| Path::new(&home).join("Library/Application Support/Pit Stop/packs/downtown"));
     let bundled = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("../Resources/packs/downtown"));
-    let Some(dir) = dir
-        .map(Path::to_path_buf)
-        .or(installed.filter(|d| d.is_dir()))
-        .or(bundled.filter(|d| d.is_dir()))
-    else {
-        return Ok(Arc::new(demo::DemoWorld::new()));
+    let dirs = match dir {
+        Some(dir) => vec![dir.to_path_buf()],
+        None => (installed.into_iter().chain(bundled))
+            .filter(|d| d.is_dir())
+            .collect(),
     };
-    let pack = Pack::open(&dir)
-        .map_err(|err| format!("cannot open the map pack at {}: {err}", dir.display()))?;
+    if dirs.is_empty() {
+        return Ok(Arc::new(demo::DemoWorld::new()));
+    }
+    let (dir, pack) = first_pack(&dirs)?;
     // Logging starts with the app, after this.
     eprintln!("pitstop-game: drawing the map pack at {}", dir.display());
     Ok(Arc::new(campus::Grounds::new(pack)))
+}
+
+/// The first of `dirs` whose pack opens; what is wrong with the last if none does.
+fn first_pack(dirs: &[PathBuf]) -> Result<(&Path, Pack), String> {
+    let mut wrong = String::new();
+    for dir in dirs {
+        match Pack::open(dir) {
+            Ok(pack) => return Ok((dir, pack)),
+            Err(err) => {
+                wrong = format!("cannot open the map pack at {}: {err}", dir.display());
+                eprintln!("pitstop-game: {wrong}");
+            }
+        }
+    }
+    Err(wrong)
 }
 
 pub type TileId = (i32, i32);
@@ -560,6 +577,24 @@ impl Geometry {
 mod tests {
     use super::*;
     use bevy::camera::primitives::MeshAabb;
+
+    #[test]
+    fn a_map_for_another_version_is_passed_over() {
+        use pitstop_map::pack::{self, Manifest, PACK_VERSION};
+        let root = std::env::temp_dir().join(format!("pitstop-packs-{}", std::process::id()));
+        let dirs = [PACK_VERSION - 1, PACK_VERSION].map(|version| {
+            let dir = root.join(version.to_string());
+            let area = "test".into();
+            pack::write_manifest(&dir, &Manifest { version, area }).unwrap();
+            pack::write_graph(&dir, &RoadGraph::default()).unwrap();
+            pack::write_neighborhoods(&dir, &[]).unwrap();
+            dir
+        });
+        assert_eq!(first_pack(&dirs).ok().unwrap().0, dirs[1]);
+        let wrong = first_pack(&dirs[..1]).err().unwrap();
+        assert!(wrong.contains("version"), "{wrong}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_tile_mesh_comes_with_the_bounds_the_engine_would_find() {
