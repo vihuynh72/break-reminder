@@ -14,9 +14,24 @@ pub(crate) const DECEL_MAX: f64 = 8.0;
 /// with something `gap` meters ahead moving at `v_lead`. An infinite gap means
 /// the road is clear.
 pub(crate) fn accel(v: f64, v0: f64, time_gap: f64, gap: f64, v_lead: f64) -> f64 {
-    let free = 1.0 - (v / v0.max(0.1)).powi(4);
-    let wanted = S0 + (v * time_gap + v * (v - v_lead) / (2.0 * (A_MAX * B_COMF).sqrt())).max(0.0);
+    let (free, wanted) = terms(v, v0, time_gap, v_lead);
     (A_MAX * (free - (wanted / gap.max(0.1)).powi(2))).max(-DECEL_MAX)
+}
+
+/// The same on a freeway, where the free road and the gap each set a limit
+/// and the lower one holds: a car goes its own speed at the time gap it keeps,
+/// where `accel` would have it hang back to two or three times that.
+pub(crate) fn cruise(v: f64, v0: f64, time_gap: f64, gap: f64, v_lead: f64) -> f64 {
+    let (free, wanted) = terms(v, v0, time_gap, v_lead);
+    (A_MAX * free.min(1.0 - (wanted / gap.max(0.1)).powi(2))).max(-DECEL_MAX)
+}
+
+/// How much of its usual acceleration a free road leaves a car, and the gap
+/// it wants to what is ahead.
+fn terms(v: f64, v0: f64, time_gap: f64, v_lead: f64) -> (f64, f64) {
+    let free = 1.0 - (v / v0.max(0.1)).powi(4);
+    let closing = v * (v - v_lead) / (2.0 * (A_MAX * B_COMF).sqrt());
+    (free, S0 + (v * time_gap + closing).max(0.0))
 }
 
 #[cfg(test)]

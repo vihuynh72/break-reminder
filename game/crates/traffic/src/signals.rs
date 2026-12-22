@@ -111,10 +111,17 @@ pub(crate) type Brushes = Vec<(LaneId, f64)>;
 
 /// For each connection, the connections at its node whose cars could touch
 /// its cars, and the connections from the same lane with how far along them a
-/// car's rear must be before it is clear of this one.
-pub(crate) fn conflicts(g: &RoadGraph) -> (Vec<Vec<ConnId>>, Vec<Siblings>, Vec<Brushes>) {
+/// car's rear must be before it is clear of this one. Nothing touches the
+/// connections in `barred`, as no car takes them.
+pub(crate) fn conflicts(
+    g: &RoadGraph,
+    barred: &[bool],
+) -> (Vec<Vec<ConnId>>, Vec<Siblings>, Vec<Brushes>) {
     // A car leaving a connection still covers the start of the next lane.
-    let shape = |c: &Connection| {
+    let shape = |(k, c): (usize, &Connection)| {
+        if barred[k] {
+            return Vec::new();
+        }
         let mut pts: Vec<DVec2> = c.path.iter().map(|&p| flat(p)).collect();
         let mut left = LONGEST;
         for w in g.lanes[c.to as usize].path.windows(2) {
@@ -128,7 +135,7 @@ pub(crate) fn conflicts(g: &RoadGraph) -> (Vec<Vec<ConnId>>, Vec<Siblings>, Vec<
         }
         pts
     };
-    let shapes: Vec<Vec<DVec2>> = g.connections.iter().map(shape).collect();
+    let shapes: Vec<Vec<DVec2>> = g.connections.iter().enumerate().map(shape).collect();
     // How far the middle of a car's box sits inside a curve.
     let sag: Vec<f64> = g
         .connections
@@ -408,7 +415,7 @@ impl TrafficSim {
             v.d.stopped_at = Some((c, t));
         }
         let (held, speed, stopped) = (v.d.holds(c), v.speed, at_line && v.speed < 0.5);
-        let busy = self.net.busy(c);
+        let busy = self.net.busy[c as usize];
         // The busy connections after `c` the car cannot stop short of.
         let (mut chain, mut n) = ([(0, 0.0); 8], 0);
         let mut also = |next, at| {
@@ -461,7 +468,7 @@ impl TrafficSim {
     pub(crate) fn passable(&self, i: usize, c: ConnId, dist: f64, t: f64) -> bool {
         let held = self.vehicles[i].d.holds(c);
         let free = || self.free(i, c, t) == Way::Free;
-        self.allowed(i, c, dist, t) && (held || !self.net.busy(c) || free())
+        self.allowed(i, c, dist, t) && (held || !self.net.busy[c as usize] || free())
     }
 
     /// Whether lights, stop signs and closures let car `i` past the line
@@ -600,7 +607,7 @@ impl TrafficSim {
                 return false;
             }
             edge = Edge::Conn(next);
-            if self.net.busy(next) {
+            if self.net.busy[next as usize] {
                 // It cannot stop in this one either: go on past it.
                 let stuck = self.range(edge).iter().any(|e| self.car(e).speed < 1.0);
                 if stuck {
@@ -666,7 +673,7 @@ mod tests {
     #[test]
     fn crossing_paths_conflict_and_parallel_ones_do_not() {
         let g = grid_city(2);
-        let (conflicts, _, _) = conflicts(&g);
+        let (conflicts, _, _) = conflicts(&g, &vec![false; g.connections.len()]);
         let center = 4;
         let conns: Vec<usize> = (0..g.connections.len())
             .filter(|&c| g.connections[c].node == center)

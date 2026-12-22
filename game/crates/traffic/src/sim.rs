@@ -1,7 +1,7 @@
 //! The simulation: who is on which edge, car following, and moving every
 //! car one step.
 
-use crate::idm::{self, B_COMF, S0};
+use crate::idm::{B_COMF, S0};
 use crate::net::{pick_next, Net};
 use crate::personality::Personality;
 use crate::spawn::Spawner;
@@ -26,6 +26,8 @@ pub(crate) struct Sight {
     cause: Cause,
     /// The highest speed from which the turns and limits ahead can still be met.
     cap: f64,
+    /// The acceleration that makes room for others merging ahead.
+    merge: f64,
 }
 
 const NO_CLAIM: (f64, u32) = (f64::INFINITY, u32::MAX);
@@ -45,6 +47,11 @@ impl Entry {
     /// The car's index in `vehicles`.
     pub fn car(&self) -> usize {
         (self.idx & !GHOST) as usize
+    }
+
+    /// Whether this stands for a car on its way out of the edge.
+    pub fn ghost(&self) -> bool {
+        self.idx & GHOST != 0
     }
 }
 
@@ -232,7 +239,7 @@ impl TrafficSim {
         });
         self.slot.resize(self.vehicles.len(), 0);
         for (k, e) in self.index.iter().enumerate() {
-            if e.idx & GHOST == 0 {
+            if !e.ghost() {
                 self.slot[e.car()] = k;
             }
         }
@@ -349,7 +356,8 @@ impl TrafficSim {
         let v = &self.vehicles[i];
         let (far, taste) = (horizon(v.speed), v.d.me.speed);
         let (mut edge, mut dist) = (v.d.edge, self.net.len(v.d.edge) - v.d.s);
-        let (mut cap, mut k) = (f64::INFINITY, 0);
+        let (mut cap, mut merge, mut k) = (f64::INFINITY, f64::INFINITY, 0);
+        let v0 = self.desired(v);
         // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
         let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
         while dist < gap && dist < far {
@@ -366,7 +374,9 @@ impl TrafficSim {
                         (gap, speed, cause) = (dist - keep, 0.0, Cause::End);
                         break;
                     };
-                    if !self.line(i, c, k, dist, keep, t) {
+                    if self.net.open(c) {
+                        merge = merge.min(self.merge(i, c, dist, v0));
+                    } else if !self.line(i, c, k, dist, keep, t) {
                         let back = self.net.back[l as usize];
                         (gap, speed, cause) = ((dist - back).max(0.0), 0.0, Cause::Line(c));
                         break;
@@ -396,6 +406,7 @@ impl TrafficSim {
             speed,
             cause,
             cap,
+            merge,
         }
     }
 
@@ -448,7 +459,8 @@ impl TrafficSim {
         } else {
             (v0, me.time_gap)
         };
-        let mut acc = idm::accel(speed, v0, time_gap, sight.gap, sight.speed);
+        let follow = self.net.follow(v.d.edge);
+        let mut acc = follow(speed, v0, time_gap, sight.gap, sight.speed).min(sight.merge);
         let mut room = sight.gap;
         // About every half second, see whether the next lane over is better.
         let car_ahead = matches!(sight.cause, Cause::Car(_) | Cause::Nothing);
@@ -476,7 +488,6 @@ impl TrafficSim {
         let Self {
             vehicles,
             net,
-
             holders,
             ..
         } = self;
