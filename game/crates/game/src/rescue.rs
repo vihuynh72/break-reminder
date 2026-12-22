@@ -1,8 +1,9 @@
 //! Puts the car down safely somewhere else: back on the road where it is,
 //! or near any point of the map. The picture fades to black, the car waits
 //! at the place found while the ground there loads, is stood on its wheels
-//! where nothing is in its way, and the picture comes back. When no place
-//! will do, it goes back to where it last drove well.
+//! where nothing is in its way, and the picture comes back. The road is the
+//! one it last drove down, and its way the way it went there. When no place
+//! will do, it goes back to that very spot.
 
 mod prompt;
 #[cfg(test)]
@@ -47,9 +48,15 @@ const AREA: f64 = 400.0;
 const AREAS: usize = 3;
 /// A car thrown off the road is not moved again sooner than this, s.
 const REST: f64 = 2.0;
-/// The place to go back to is noted this often, s, at this speed, m/s.
+/// The place to go back to is noted this often, s, at this speed down the
+/// lane, m/s, with the car facing along it: the cosine of the most it may be
+/// aslant.
 const NOTE: f64 = 0.5;
 const DRIVING: f64 = 3.0;
+const ALONG: f64 = 0.9;
+/// What a car put back on the road is told, this long, s.
+const BACK_ON: &str = "Back on the road";
+const TOLD: f64 = 2.5;
 /// A point this far from any road the car can go to has none near it, m.
 const NEAR: f64 = 250.0;
 /// A car this far from where it was put down got away from there, m.
@@ -58,7 +65,7 @@ const AWAY: f64 = 20.0;
 /// Where the car is asked to go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
-    /// The road nearest where it is.
+    /// The road it last drove down.
     Road,
     /// The road nearest this ground point, `(x, z)`.
     Near(DVec2),
@@ -78,8 +85,10 @@ pub struct Rescue {
     moves: u32,
     /// Where it was last put down, until it gets away from there.
     put: Option<DVec2>,
-    /// Where it last drove well.
+    /// Where it last drove well, or stood when it began or was put down.
     good: Option<Spot>,
+    /// What to say of the last move.
+    title: String,
     /// Seconds since `good` was noted, and since the last move.
     noted: f64,
     rested: f64,
@@ -150,7 +159,7 @@ impl Rescue {
         }
     }
 
-    /// Puts the car back on the road near where it is.
+    /// Puts the car back on the road it last drove down, near there.
     pub fn back_on_road(&mut self) {
         self.ask(Ask::Road);
     }
@@ -188,6 +197,16 @@ impl Rescue {
         self.shade
     }
 
+    /// What to say of the move, if anything, from when the picture is black.
+    pub fn says(&self) -> Option<&str> {
+        let told = match self.stage {
+            Stage::Idle => self.rested < TOLD,
+            Stage::Out => false,
+            _ => true,
+        };
+        (told && !self.title.is_empty()).then_some(&self.title)
+    }
+
     /// How many times the car was put down, for what follows it.
     pub fn moves(&self) -> u32 {
         self.moves
@@ -222,8 +241,9 @@ impl Rescue {
             }
             Stage::Search(search) => {
                 if let Some(car) = search.step(dt, a) {
-                    self.put = Some(flat(car.telemetry().pos));
                     a.player.put(car);
+                    let (pos, yaw) = (a.player.now.pos, a.player.yaw());
+                    (self.put, self.good) = (Some(flat(pos)), Some(Spot { pos, yaw }));
                     self.moves += 1;
                     self.stage = Stage::Black(BLACK.0, BLACK.1);
                 }
@@ -238,18 +258,25 @@ impl Rescue {
         }
     }
 
-    fn search(&self, ask: Ask, a: &Around) -> Search {
+    fn search(&mut self, ask: Ask, a: &Around) -> Search {
         let (pos, yaw) = (a.player.now.pos, a.player.yaw());
+        let home = Spot { pos, yaw };
+        self.title.clear();
         let want = match ask {
-            Ask::Road => Want {
-                at: flat(pos),
-                from: Some((pos.y, yaw)),
-                freeway: spot::on_freeway(a.graph, flat(pos), Some(pos.y)),
-                avoid: self.put,
-            },
+            Ask::Road => {
+                self.title += BACK_ON;
+                // Not where it is: a car thrown over a median lies beside
+                // the road that goes the other way.
+                let Spot { pos, yaw } = self.good.unwrap_or(home);
+                Want {
+                    at: flat(pos),
+                    from: Some((pos.y, yaw)),
+                    freeway: spot::on_freeway(a.graph, flat(pos), Some(pos.y)),
+                    avoid: self.put,
+                }
+            }
             Ask::Near(at) => want(a.graph, at),
         };
-        let home = Spot { pos, yaw };
         let mut search = Search {
             places: spot::places(a.graph, &self.dead_ends, &want),
             picked: matches!(ask, Ask::Near(_)),
@@ -267,8 +294,9 @@ impl Rescue {
         search
     }
 
-    /// Notes where the car drives well, on a road and not on a ramp, and
-    /// whether it has got away from where it was put.
+    /// Notes where the car drives well, down a lane and not on a ramp, or
+    /// else where it begins, and whether it has got away from where it was
+    /// put.
     fn note(&mut self, dt: f64, a: &Around) {
         self.noted += dt;
         if self.noted < NOTE {
@@ -278,19 +306,19 @@ impl Rescue {
         let (t, yaw) = (&a.player.now, a.player.yaw());
         let at = flat(t.pos);
         self.put = self.put.filter(|p| p.distance(at) < AWAY);
-        let steady =
-            t.speed > DRIVING && (t.rot * DVec3::Y).y > 0.9 && t.wheels.iter().all(|w| w.contact);
-        let Some((lane, along)) = a.lanes.nearest(t.pos, yaw).filter(|_| steady) else {
-            return;
-        };
-        let lane = &a.graph.lanes[lane as usize];
-        let (middle, _) = crate::route::at(&lane.path, f64::from(along));
-        let paved = |c: pitstop_core::ground::Contact| c.surface == Surface::Asphalt;
         let contact = a.world.ground.contact(t.pos.x, t.pos.z, t.pos.y);
-        if middle.distance(t.pos) < f64::from(lane.width)
-            && a.graph.segments[lane.segment as usize].class != RoadClass::Ramp
-            && contact.is_some_and(paved)
-        {
+        let stands = (t.rot * DVec3::Y).y > 0.9
+            && t.wheels.iter().all(|w| w.contact)
+            && contact.is_some_and(|c| c.surface == Surface::Asphalt);
+        let drives = a.lanes.nearest(t.pos, yaw).is_some_and(|(lane, along)| {
+            let lane = &a.graph.lanes[lane as usize];
+            let (middle, way) = crate::route::at(&lane.path, f64::from(along));
+            middle.distance(t.pos) < f64::from(lane.width)
+                && a.graph.segments[lane.segment as usize].class != RoadClass::Ramp
+                && t.vel.dot(way) > DRIVING
+                && (t.rot * DVec3::NEG_Z).dot(way) > ALONG
+        });
+        if stands && (drives || self.good.is_none()) {
             self.good = Some(Spot { pos: t.pos, yaw });
         }
     }
@@ -498,6 +526,54 @@ pub(crate) mod tests {
         run(&mut rescue, &mut player, &city, true);
         assert!(flat(player.now.pos).distance(end) > 30.0);
         assert!(on_the_road(&player, &city) && rescue.moves() == 2);
+    }
+
+    #[test]
+    fn a_car_thrown_over_the_road_goes_back_to_the_way_it_drove() {
+        let city = city(&ALL, Vec::new());
+        // The street at z = -180: eastward south of its middle, back north.
+        let east = -std::f64::consts::FRAC_PI_2;
+        let (there, over) = (
+            DVec3::new(-130.0, 0.0, -178.35),
+            DVec3::new(-120.0, 0.0, -181.65),
+        );
+        let mut player = Player::new(there, east);
+        let mut rescue = Rescue::new(&city.graph);
+        let mut see = |player: &mut Player, vel: DVec3| {
+            let none = pitstop_vehicle::Controls::default();
+            player.step(DT, none, &city.world, &city.lanes, &city.graph);
+            (player.now.vel, player.now.speed) = (vel, vel.length());
+            for _ in 0..40 {
+                let mut around = Around {
+                    player,
+                    world: &city.world,
+                    lanes: &city.lanes,
+                    graph: &city.graph,
+                    cars: &[],
+                    loaded: &|_| true,
+                };
+                rescue.tick(DT, &mut around);
+            }
+        };
+        see(&mut player, DVec3::X * 20.0);
+        // Over the middle, turned round, and sliding on the way it went.
+        player.place(over, -east);
+        see(&mut player, DVec3::X * 8.0);
+        player.place(over, -east);
+        rescue.back_on_road();
+        assert_eq!(rescue.says(), None);
+        run(&mut rescue, &mut player, &city, true);
+        let (at, way) = (player.now.pos, player.now.rot * DVec3::NEG_Z);
+        assert!((at.z + 178.35).abs() < 0.5 && way.x > 0.99, "{at} {way}");
+        assert_eq!(rescue.says(), Some(BACK_ON));
+        // Put down elsewhere since, that is the road to go back to.
+        rescue.move_to(DVec2::new(20.0, 50.0));
+        run(&mut rescue, &mut player, &city, true);
+        assert_eq!(rescue.says(), None);
+        let there = flat(player.now.pos);
+        rescue.back_on_road();
+        run(&mut rescue, &mut player, &city, true);
+        assert!(flat(player.now.pos).distance(there) < 150.0);
     }
 
     #[test]

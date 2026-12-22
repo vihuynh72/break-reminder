@@ -25,8 +25,8 @@ const KEEP: f64 = 150.0;
 /// m: a freeway's main lane, or a street where a freeway is wanted; a ramp,
 /// a lane that leads nowhere else, steeper than `STEEP`, a drive or an
 /// alley, on another level than the car, facing back the way it came, not
-/// in the right-hand lane, or where it was put last and has not left; and
-/// for each unit of slope.
+/// in a street's right-hand lane, or where it was put last and has not left;
+/// and for each unit of slope.
 const FREEWAY: f64 = 1_000.0;
 const OFF_FREEWAY: f64 = 60.0;
 const RAMP: f64 = 2_000.0;
@@ -260,6 +260,10 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
             let start = own.as_ref().filter(|_| suits);
             let start = start.and_then(|(street, _)| street.get(&(lane.segment, lane.forward)));
             if side.iter().filter(drives).next_back() != Some(&(id as LaneId)) {
+                // On a freeway the others are no place to stand.
+                if freeway {
+                    continue;
+                }
                 cost += OUTSIDE_RIGHT;
             }
             let n = ((length - 2.0 * FROM_END) / EVERY) as usize;
@@ -627,6 +631,40 @@ mod tests {
             height: 3.0,
             kind: Default::default(),
             name: None,
+        }
+    }
+
+    #[test]
+    fn on_a_freeway_a_car_is_put_in_the_right_hand_lane_alone() {
+        let mut graph = grid_city(3);
+        let (mut left, mut at) = (Vec::new(), DVec3::ZERO);
+        for s in &mut graph.segments {
+            if !s.centerline.iter().all(|p| (p.z + 180.0).abs() < 1.0) {
+                continue;
+            }
+            // A second lane inside the one there is.
+            s.class = RoadClass::Motorway;
+            let mut lane = graph.lanes[s.lanes_fwd[0] as usize].clone();
+            let (_, dir) = route::at(&lane.path, 0.0);
+            let aside = DVec3::new(dir.z, 0.0, -dir.x) * f64::from(lane.width);
+            lane.path.iter_mut().for_each(|p| *p += aside);
+            at = lane.path[0].lerp(lane.path[lane.path.len() - 1], 0.5);
+            let id = graph.lanes.len() as LaneId;
+            graph.lanes.push(lane);
+            s.lanes_fwd.insert(0, id);
+            left.push(id);
+        }
+        let (_, dir) = route::at(&graph.lanes[left[left.len() - 1] as usize].path, 1.0);
+        for from in [Some((0.0, route::yaw_of(dir))), None] {
+            let want = Want {
+                at: flat(at),
+                from,
+                freeway: true,
+                ..Default::default()
+            };
+            let places = places(&graph, &vec![false; graph.lanes.len()], &want);
+            assert!(flat(places[0].spot.pos).distance(want.at) < 10.0);
+            assert!(places.iter().all(|p| !left.contains(&p.lane)));
         }
     }
 
