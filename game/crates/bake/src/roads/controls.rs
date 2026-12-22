@@ -3,11 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::DVec2;
-use pitstop_map::graph::{path_length, ConnId, Control, LaneId, NodeId, RoadGraph, SegId, Turn};
+use pitstop_map::graph::{
+    path_length, ConnId, Control, LaneId, NodeId, RoadClass, RoadGraph, SegId, Turn,
+};
 use pitstop_map::street;
 
 use super::connections::{approaches, Approach};
-use super::{geom, timing, ways, Context};
+use super::{ends_at, geom, timing, ways, Context};
 use crate::sources::Osm;
 
 /// A sign or signal on a road this close to a node applies to that node.
@@ -21,8 +23,19 @@ const CLEAR: f64 = 2.3;
 /// at which node, which connections, and from which approach.
 type Unit = (bool, bool, NodeId, Vec<ConnId>, usize);
 
+/// Whether only freeways and ramps meet at node `n`, so nothing there stops.
+fn freeway(graph: &RoadGraph, n: NodeId) -> bool {
+    graph.nodes[n as usize].segments.iter().all(|&s| {
+        matches!(
+            graph.segments[s as usize].class,
+            RoadClass::Motorway | RoadClass::Ramp
+        )
+    })
+}
+
 /// The nodes and approaches an OpenStreetMap node with a sign applies to:
 /// the node itself, or the end of the road it stands on that traffic reaches.
+/// One on a ramp or a freeway applies only to the street the ramp ends at.
 fn targets(
     graph: &RoadGraph,
     ctx: &Context,
@@ -31,7 +44,20 @@ fn targets(
     direction_key: &str,
 ) -> Vec<(NodeId, Option<(SegId, bool)>)> {
     if let Some(&n) = ctx.node_of.get(&id) {
-        return vec![(n, None)];
+        if !freeway(graph, n) {
+            return vec![(n, None)];
+        }
+        return ends_at(&graph.segments, n, &graph.nodes[n as usize].segments)
+            .into_iter()
+            .filter(|&(s, at_to)| {
+                let ahead = &graph.segments[s as usize];
+                !at_to
+                    && ahead.oneway
+                    && ctx.lengths[s as usize] <= REACH
+                    && !freeway(graph, ahead.to)
+            })
+            .map(|(s, _)| (graph.segments[s as usize].to, Some((s, true))))
+            .collect();
     }
     let tags = &osm.nodes[&id].tags;
     let mut out = Vec::new();
@@ -45,8 +71,9 @@ fn targets(
             _ => len - at < at,
         };
         let dist = if at_to { len - at } else { at };
-        if dist <= REACH {
-            out.push((if at_to { seg.to } else { seg.from }, Some((s, at_to))));
+        let n = if at_to { seg.to } else { seg.from };
+        if dist <= REACH && !freeway(graph, n) {
+            out.push((n, Some((s, at_to))));
         }
     }
     out
@@ -68,7 +95,13 @@ fn signs(graph: &RoadGraph, ctx: &Context, osm: &Osm) -> Signs {
     };
     for (&id, node) in &osm.nodes {
         match node.tags.get("highway").map(String::as_str) {
-            Some("traffic_signals") => {
+            // A ramp meter paces the ramp's cars; it is no junction's signal.
+            Some("traffic_signals")
+                if !node
+                    .tags
+                    .get("traffic_signals")
+                    .is_some_and(|v| v.starts_with("ramp")) =>
+            {
                 for (n, _) in targets(graph, ctx, osm, id, "traffic_signals:direction") {
                     signs.signalized.insert(n);
                 }

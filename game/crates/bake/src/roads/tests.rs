@@ -964,6 +964,65 @@ fn lanes_stay_in_line_where_their_count_changes() {
     }
 }
 
+/// A four-lane eastbound freeway along z = -60 with an off-ramp to a street
+/// along z = 30 and a metered on-ramp back from it. The off-ramp's signal
+/// stands 12 m up it, where it widens.
+fn interchange() -> Raw {
+    let freeway = [("highway", "motorway"), ("lanes", "4"), ("ref", "I 0")];
+    let ramp = |lanes| [("highway", "motorway_link"), ("lanes", lanes)];
+    map(
+        &[
+            (
+                &freeway,
+                &[
+                    (1, -300.0, -60.0),
+                    (2, -120.0, -60.0),
+                    (3, 120.0, -60.0),
+                    (4, 300.0, -60.0),
+                ],
+            ),
+            (
+                &ramp("1"),
+                &[(2, -120.0, -60.0), (10, -60.0, -45.0), (11, -5.0, 19.0)],
+            ),
+            (&ramp("2"), &[(11, -5.0, 19.0), (5, 0.0, 30.0)]),
+            (
+                &ramp("1"),
+                &[
+                    (5, 0.0, 30.0),
+                    (12, 20.0, -10.0),
+                    (13, 60.0, -45.0),
+                    (3, 120.0, -60.0),
+                ],
+            ),
+            (
+                &[("highway", "secondary"), ("lanes", "4")],
+                &[(6, -300.0, 30.0), (5, 0.0, 30.0), (7, 300.0, 30.0)],
+            ),
+        ],
+        &[
+            (11, &[("highway", "traffic_signals")]),
+            (
+                13,
+                &[
+                    ("highway", "traffic_signals"),
+                    ("traffic_signals", "ramp_meter"),
+                ],
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_ramp_stops_only_at_its_street() {
+    let g = build_graph(&interchange());
+    let lit: Vec<usize> = (0..g.nodes.len())
+        .filter(|&n| matches!(g.nodes[n].control, Control::Signal(_)))
+        .collect();
+    assert_eq!(lit, nodes_near(&g, 0.0, 30.0, 5.0));
+    assert_eq!(g.signals.len(), 1);
+}
+
 /// The real downtown sources from the cache in `PITSTOP_CACHE`.
 fn real() -> Raw {
     let cache = std::env::var("PITSTOP_CACHE")
