@@ -27,6 +27,8 @@ pub const HOTEL_MONTGOMERY: Landmark = Landmark {
 
 /// The bearing of 1st and 2nd Streets, toward San Carlos Street.
 pub(super) const DOWN: f64 = 149.2;
+/// The bearing the fronts on their east sides face.
+pub(super) const WEST: f64 = DOWN + 90.0;
 
 pub(super) const ROOF: Finish = Finish::Deck(0);
 
@@ -135,6 +137,23 @@ impl Front {
             let bars = bars.map(|u| [[u, 0.4], [u, top]]);
             s.strokes(self.on(0.0, 0.0, 0.07), self.facing, &bars, 0.1, frame);
         }
+    }
+
+    /// A canvas awning from `u0` to `u1` hung from `top` m up on the wall,
+    /// falling to a valance `out` m in front of it.
+    pub(super) fn awning(
+        &self,
+        s: &mut Shapes,
+        [u0, u1]: [f64; 2],
+        top: f64,
+        out: f64,
+        cloth: Finish,
+    ) {
+        let [x, _, z] = self.on((u0 + u1) / 2.0, 0.0, (out - 0.1) / 2.0);
+        let plan = rect([x, z], [u1 - u0, out + 0.1], self.facing - 90.0);
+        let hem = top - 0.3 - 0.55 * out;
+        let inward = self.facing + 180.0;
+        s.sloped(&plan, hem, [hem + 0.3, top], inward, cloth, cloth);
     }
 
     /// Upright strokes about `spacing` m apart from `u0` to `u1`: the
