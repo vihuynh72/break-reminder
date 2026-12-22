@@ -35,6 +35,9 @@ const LIT: f32 = 0.16;
 /// middle of a turning car's path.
 const BEHIND_CURB: f64 = 0.6;
 const TURNING: f64 = 2.5;
+/// The farthest a pole stands past the edge of its road, to keep out of the
+/// lanes of another, m.
+const FARTHER: u32 = 12;
 
 /// A head over the arriving lanes, on a pole at the far right corner.
 pub struct Head {
@@ -93,8 +96,8 @@ impl Mast {
 }
 
 /// The mast arm for traffic arriving at `node` on `segment`, if it has a
-/// lane that goes on.
-pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
+/// lane that goes on. It keeps out of the lanes `decks` knows.
+pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId, decks: &Decks) -> Option<Mast> {
     let id = node;
     let node = &graph.nodes[id as usize];
     let segment = &graph.segments[segment as usize];
@@ -154,15 +157,20 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
             let past = foot - end;
             let score = (foot - node.pos).with_y(0.0).dot(corner);
             let ahead_right = past.dot(ahead) > 0.0 && past.dot(right) > 0.0;
-            if ahead_right && best.is_none_or(|b| score > b.0) && clear(flat(foot)) {
+            let open = || clear(flat(foot)) && !decks.in_lane(foot, SIGNAL_POLE.0, SIGNAL_POLE.1);
+            if ahead_right && best.is_none_or(|b| score > b.0) && open() {
                 best = Some((score, foot));
             }
         }
     }
-    // Where no walk turns that corner, just past the road's edge.
+    // Where no walk turns that corner, just past the road's edge, or the least
+    // way off to the right, ahead or back where another road runs there.
     let across = 2.0 * (node.pos - end).dot(ahead);
     let edge = end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0);
-    let pole = best.map_or(edge, |b| b.1);
+    let ways = [right, right + ahead, right - ahead, ahead];
+    let out = (0..=FARTHER).flat_map(|m| ways.map(|way| edge + way * f64::from(m)));
+    let mut out = out.filter(|&p| !decks.in_lane(p, SIGNAL_POLE.0, SIGNAL_POLE.1));
+    let pole = best.map(|b| b.1).or_else(|| out.next()).unwrap_or(edge);
     Some(Mast {
         pole,
         ahead,
@@ -173,13 +181,7 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId) -> Option<Mast> {
 }
 
 pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
-    let at = |&id: &NodeId| {
-        let p = graph.nodes[id as usize].pos;
-        DVec2::new(p.x, p.z)
-    };
-    let lo = nodes.iter().map(at).fold(DVec2::INFINITY, DVec2::min);
-    let hi = nodes.iter().map(at).fold(DVec2::NEG_INFINITY, DVec2::max);
-    let decks = Decks::between(graph, lo, hi);
+    let decks = Decks::around(graph, nodes);
     let mut heads = Vec::new();
     for &id in nodes {
         let node = &graph.nodes[id as usize];
@@ -187,7 +189,7 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
             continue;
         };
         for &s in &node.segments {
-            let Some(mast) = mast(graph, id, s).filter(|m| !m.pierces(&decks)) else {
+            let Some(mast) = mast(graph, id, s, &decks).filter(|m| !m.pierces(&decks)) else {
                 continue;
             };
             let lane = &graph.lanes[mast.lane as usize];
@@ -473,12 +475,13 @@ mod tests {
         let graph = shaped_city(2);
         let flat = |p: DVec3| DVec2::new(p.x, p.z);
         let mut masts = 0;
+        let decks = Decks::between(&graph, DVec2::NEG_INFINITY, DVec2::INFINITY);
         for (id, node) in graph.nodes.iter().enumerate() {
             if !matches!(node.control, Control::Signal(_)) {
                 continue;
             }
             for &s in &node.segments {
-                let Some(m) = mast(&graph, id as NodeId, s) else {
+                let Some(m) = mast(&graph, id as NodeId, s, &decks) else {
                     continue;
                 };
                 masts += 1;

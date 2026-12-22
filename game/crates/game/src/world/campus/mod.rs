@@ -93,6 +93,7 @@ pub use objects::{lots, placed, sample as sample_object, spawn, Placed};
 use super::decks::Decks;
 use super::ground::Paving;
 use super::landmarks::kit::Kit;
+use super::props::POLE;
 use super::shape::triangulate;
 use super::{corner, Geometry, Part, WorldSource};
 use bevy::{
@@ -229,8 +230,10 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
         }
         let graph = self.graph();
         let decks = Decks::over(&graph, (tx, tz));
-        (tile.trees).retain(|t| !decks.pierced(t.pos, f64::from(t.height)));
-        (tile.lights).retain(|l| !decks.pierced(l.pos, f64::from(l.height)));
+        // The trunks of trees are about as thick as a pole.
+        let block = |foot, height: f32| decks.block(foot, POLE.into(), height.into());
+        (tile.trees).retain(|t| !block(t.pos, t.height));
+        (tile.lights).retain(|l| !block(l.pos, l.height));
         Some(tile)
     }
 
