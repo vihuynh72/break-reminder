@@ -13,7 +13,8 @@ final class StatusItemController {
 
     /// `onBack` brings the break's drive to the front again.
     init(
-        onAction: @escaping (UserAction) -> Void, onBack: @escaping () -> Void, onSettings: @escaping () -> Void
+        onAction: @escaping (UserAction) -> Void, onBack: @escaping () -> Void, onSettings: @escaping () -> Void,
+        onCredits: @escaping () -> Void
     ) {
         item.button?.image = NSImage(systemSymbolName: "car.fill", accessibilityDescription: "Pit Stop")
         item.button?.imagePosition = .imageLeading
@@ -37,6 +38,7 @@ final class StatusItemController {
         menu.items = [
             startNow, back, pause, resume, skip, .separator(),
             ActionItem("Settings…", onSettings),
+            ActionItem("Credits", onCredits),
             ActionItem("Quit Pit Stop") { NSApp.terminate(nil) },
         ]
         item.menu = menu
