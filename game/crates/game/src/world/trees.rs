@@ -16,11 +16,16 @@
 use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
 use super::roads::hash;
 use super::sky::Graphics;
+use crate::camera::CHASE_NEAR;
 use crate::origin::OriginFocus;
 use bevy::{
+    asset::embedded_asset,
     camera::visibility::VisibilityRange,
     math::{DVec2, DVec3},
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
 };
 use pitstop_core::ipc::Quality;
 use pitstop_map::tile::{inside, Tile, Tree, TreeKind};
@@ -35,6 +40,47 @@ pub const TALLEST_TREE: f32 = 30.0;
 /// across; records past either are the inventory's mistakes.
 pub const CROWN_PER_HEIGHT: f32 = 1.2;
 pub const WIDEST_CROWN: f32 = 20.0;
+
+/// What trees are drawn with: see `foliage.wesl`.
+pub type TreeMaterial = ExtendedMaterial<StandardMaterial, Thin>;
+
+/// How a tree thins out before the camera behind the car.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct Thin {
+    /// The near plane that view is known by, how near a tree is gone, from
+    /// where on it is whole, and how far off the way to the car is kept
+    /// clear, m.
+    #[uniform(100)]
+    pub off: Vec4,
+    /// Where the car is in that view and how far round it is kept clear, as
+    /// slopes from straight ahead.
+    #[uniform(100)]
+    pub car: Vec4,
+}
+
+pub const THIN: Thin = Thin {
+    off: Vec4::new(CHASE_NEAR, 2.0, 5.0, 7.0),
+    car: Vec4::new(0.0, -0.2, 0.36, 0.0),
+};
+
+impl MaterialExtension for Thin {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://pitstop_game/world/foliage.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        Self::fragment_shader()
+    }
+}
+
+pub struct TreePlugin;
+
+impl Plugin for TreePlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "foliage.wesl");
+        app.add_plugins(MaterialPlugin::<TreeMaterial>::default());
+    }
+}
 
 /// Crown shapes. Broadleaf crowns are one meter wide and tall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -370,7 +416,7 @@ impl Plant {
         &self,
         kit: &TreeKit,
         q: Quality,
-    ) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> {
+    ) -> Vec<(Handle<Mesh>, Handle<TreeMaterial>, Transform)> {
         let pose = self.pose();
         let (trunk, bark) = match self.shape {
             Shape::FanPalm | Shape::Clump => (&kit.fan_trunk, &kit.palm_bark),
@@ -535,6 +581,12 @@ pub fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
             let part = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
             world.spawn((part, ChildOf(stand)));
         }
+        // And a square's cards, which fade out far off.
+        let cards = (
+            Mesh3d(kit.cards[light][0].clone()),
+            MeshMaterial3d(kit.leaves[0].clone()),
+        );
+        world.spawn((cards, far_range(q), ChildOf(stand)));
     }
     true
 }
@@ -627,16 +679,16 @@ pub struct TreeKit {
     fan: [Handle<Mesh>; 2],
     feather: Handle<Mesh>,
     clump: Handle<Mesh>,
-    bark: Handle<StandardMaterial>,
-    palm_bark: Handle<StandardMaterial>,
+    bark: Handle<TreeMaterial>,
+    palm_bark: Handle<TreeMaterial>,
     /// Leaves in a few greens.
-    leaves: [Handle<StandardMaterial>; 4],
-    palm_leaves: [Handle<StandardMaterial>; 2],
+    leaves: [Handle<TreeMaterial>; 4],
+    palm_leaves: [Handle<TreeMaterial>; 2],
     /// A conifer's or cypress's darker, bluer needles.
-    needles: Handle<StandardMaterial>,
+    needles: Handle<TreeMaterial>,
     /// A flowering shrub's flowers, and their color.
     blooms: Handle<Mesh>,
-    petals: Handle<StandardMaterial>,
+    petals: Handle<TreeMaterial>,
 }
 
 /// Greens a crown's leaves are tinted, as sRGB multipliers.
@@ -712,9 +764,15 @@ impl TreeKit {
         let feather = meshes.add(feather_palm());
         let clump = meshes.add(clump_palm());
         let blooms = meshes.add(blooms());
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let mut materials = world.resource_mut::<Assets<TreeMaterial>>();
+        let mut add = |base| {
+            materials.add(TreeMaterial {
+                base,
+                extension: THIN,
+            })
+        };
         let mut leaves = |tint: (f32, f32, f32)| {
-            materials.add(StandardMaterial {
+            add(StandardMaterial {
                 base_color: Color::srgb(tint.0, tint.1, tint.2),
                 base_color_texture: Some(atlas.clone()),
                 alpha_mode: AlphaMode::Mask(0.5),
@@ -730,7 +788,7 @@ impl TreeKit {
         let palm_leaves = PALM_TINTS.map(&mut leaves);
         let needles = leaves(NEEDLES);
         let mut matte = |color: Color, texture: Option<Handle<Image>>| {
-            materials.add(StandardMaterial {
+            add(StandardMaterial {
                 base_color: color,
                 base_color_texture: texture,
                 perceptual_roughness: 0.9,
