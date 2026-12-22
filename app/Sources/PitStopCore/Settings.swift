@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// The app's settings, with the defaults from spec 5.5. Times are in seconds.
+/// The app's settings and their defaults. Times are in seconds.
 public struct Settings: Codable, Equatable, Sendable {
     public var interval: TimeInterval = 50 * 60
     public var breakLength: TimeInterval = 5 * 60
