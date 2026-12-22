@@ -38,6 +38,7 @@ use bevy::{
     prelude::*,
     shape::Aabb3d,
 };
+use freeway::signs;
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
     pack::Pack,
@@ -195,6 +196,8 @@ pub enum Part {
     /// Bridge decks, which shade the streets under them.
     Deck,
     Marking,
+    /// The guide signs of freeways, with their posts.
+    Sign,
     Building,
     /// A landmark's small parts, drawn only near it.
     Detail,
@@ -210,12 +213,13 @@ pub enum Part {
 const NEAR_TERRAIN: f32 = 700.0;
 
 impl Part {
-    const ALL: [Part; 9] = [
+    const ALL: [Part; 10] = [
         Part::Terrain,
         Part::FarTerrain,
         Part::Road,
         Part::Deck,
         Part::Marking,
+        Part::Sign,
         Part::Building,
         Part::Detail,
         Part::Campus,
@@ -224,7 +228,10 @@ impl Part {
 
     /// Whether it casts no shadow: flat on the ground, or seen through.
     fn shadeless(self) -> bool {
-        !matches!(self, Part::Deck | Part::Building | Part::Detail)
+        !matches!(
+            self,
+            Part::Deck | Part::Sign | Part::Building | Part::Detail
+        )
     }
 
     /// How far from the camera this part shows, measured to the tile's middle.
@@ -246,6 +253,7 @@ pub struct Palette {
     campus: Handle<StandardMaterial>,
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
+    sign: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
     /// Chain link: unlit, so though it is blended over what lies behind it
     /// it is never shaded as that is.
@@ -306,6 +314,7 @@ impl Palette {
             campus: matte(Color::WHITE),
             road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
+            sign: matte(Color::WHITE),
             building,
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
@@ -320,6 +329,7 @@ impl Palette {
             Part::Campus => self.campus.clone(),
             Part::Road | Part::Deck => self.road.clone(),
             Part::Marking => self.marking.clone(),
+            Part::Sign => self.sign.clone(),
             Part::Building | Part::Detail => self.building.clone(),
             Part::Mesh => self.mesh.clone(),
         }
@@ -336,13 +346,17 @@ pub struct BuiltTile {
     campus: Vec<campus::Placed>,
 }
 
-/// The segments and nodes each tile draws: those that start in it.
+/// The segments and nodes each tile draws, those that start in it, and the
+/// freeway signs that stand in it.
 #[derive(Default)]
-pub struct TileIndex(HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>);
+pub struct TileIndex(
+    HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>,
+    HashMap<TileId, Vec<signs::Sign>>,
+);
 
 impl TileIndex {
     pub fn new(graph: &RoadGraph) -> Self {
-        let mut index = Self::default();
+        let mut index = Self(HashMap::new(), signs::signs(graph));
         for (id, segment) in graph.segments.iter().enumerate() {
             let p = segment.centerline[0];
             index
@@ -362,6 +376,10 @@ impl TileIndex {
                 .push(id as NodeId);
         }
         index
+    }
+
+    fn signs(&self, id: TileId) -> &[signs::Sign] {
+        self.1.get(&id).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -396,9 +414,8 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
     let (mut road, mut decks) = (Geometry::new(middle), Geometry::new(middle));
     roads::build(&mut road, &mut decks, graph, segments, nodes);
-    roads::piers(&mut decks, graph, segments, |x, z| {
-        tile.terrain.sample(x - corner.x, z - corner.z)
-    });
+    let ground = |x: f64, z: f64| tile.terrain.sample(x - corner.x, z - corner.z);
+    roads::piers(&mut decks, graph, segments, ground);
     roads::parapets(&mut decks, &crate::ground::deck_edges(graph, id));
     freeway::rail::build(&mut decks, &freeway::rail::rails(graph, id));
     freeway::median::build(&mut decks, &freeway::median::barriers(graph, id));
@@ -408,6 +425,9 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     let mut paint = Geometry::new(middle);
     markings::build(&mut paint, graph, segments, nodes);
     add(Part::Marking, paint);
+    let mut over = Geometry::new(middle);
+    signs::build(&mut over, index.signs(id), ground);
+    add(Part::Sign, over);
     let mut walls = Geometry::new(middle);
     let fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
     add(Part::Building, walls);
@@ -422,7 +442,8 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
 }
 
-/// The parked cars and street furniture of `tile` as the car meets them.
+/// The parked cars, street furniture and freeway signs of `tile` as the car
+/// meets them.
 #[cfg(test)]
 pub fn posts(
     tile: &Tile,
@@ -431,7 +452,9 @@ pub fn posts(
 ) -> Vec<pitstop_vehicle::collide::Post> {
     let id = (tile.tx, tile.tz);
     let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
-    props::Props::new(tile, graph, segments, nodes, corner(id)).posts()
+    let mut posts = props::Props::new(tile, graph, segments, nodes, corner(id)).posts();
+    posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
+    posts
 }
 
 /// The entity a tile's meshes and props hang from.

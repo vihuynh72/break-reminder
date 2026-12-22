@@ -24,7 +24,7 @@ pub fn right_of(a: DVec3, b: DVec3) -> DVec3 {
 
 /// The point at arc length `s` and the right vector there. Beyond either end
 /// the line continues straight.
-fn station(line: &[DVec3], s: f64) -> (DVec3, DVec3) {
+pub fn station(line: &[DVec3], s: f64) -> (DVec3, DVec3) {
     let mut s = s;
     let last = line.len() - 2;
     for k in 0..=last {

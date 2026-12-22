@@ -397,13 +397,13 @@ fn curve(a: &Lane, b: &Lane, side: f64, height: impl Fn(DVec2) -> f64) -> Vec<DV
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use pitstop_map::graph::{Connection, LaneId, LaneKind, Node, Turn};
 
     /// Two lanes running 500 m north that part past a 10 m joint: the left
     /// one stays on the freeway, the right one leaves on a ramp.
-    fn exit() -> RoadGraph {
+    pub fn exit() -> RoadGraph {
         let lane = |segment, x: [f64; 2], z: [f64; 2], outgoing| Lane {
             segment,
             forward: true,
