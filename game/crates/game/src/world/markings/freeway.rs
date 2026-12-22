@@ -427,6 +427,10 @@ mod tests {
             lanes_back: Vec::new(),
             bridge: false,
             way_id: 0,
+            route: String::new(),
+            exit: String::new(),
+            toward: Vec::new(),
+            places: Vec::new(),
         };
         let lanes = vec![
             lane(0, [-1.8, -1.8], [0.0, -500.0], vec![0]),

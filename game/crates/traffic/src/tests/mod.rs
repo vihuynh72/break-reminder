@@ -89,6 +89,10 @@ pub(crate) fn two_lane_road() -> RoadGraph {
         lanes_back: Vec::new(),
         bridge: false,
         way_id: 0,
+        route: String::new(),
+        exit: String::new(),
+        toward: Vec::new(),
+        places: Vec::new(),
     });
     g
 }
@@ -130,6 +134,10 @@ pub(crate) fn chain_to_red(n: u32, piece: f64) -> RoadGraph {
             lanes_back: Vec::new(),
             bridge: false,
             way_id: 0,
+            route: String::new(),
+            exit: String::new(),
+            toward: Vec::new(),
+            places: Vec::new(),
         });
         if k > 0 {
             let path = vec![g.lanes[k as usize - 1].path[1], a];

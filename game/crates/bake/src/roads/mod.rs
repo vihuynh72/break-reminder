@@ -194,6 +194,10 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             lanes_back: Vec::new(),
             bridge: way.level > 0,
             way_id: way.osm.id,
+            route: way.tag("ref").unwrap_or_default().into(),
+            exit: way.exit(&raw.osm),
+            toward: way.list("destination:ref"),
+            places: way.places(),
         });
         ctx.end_ways.push(edge.end_ways);
         ctx.lengths.push(geom::length(&edge.points));

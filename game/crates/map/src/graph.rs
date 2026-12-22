@@ -84,6 +84,14 @@ pub struct Segment {
     pub bridge: bool,
     /// The OpenStreetMap way this came from, or 0.
     pub way_id: i64,
+    /// The number of the route it is part of, such as "I 280", or empty.
+    pub route: String,
+    /// The number of the exit it starts at, or empty.
+    pub exit: String,
+    /// The routes its signs lead to, such as "CA 82".
+    pub toward: Vec<String>,
+    /// The cities or streets its signs lead to.
+    pub places: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

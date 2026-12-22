@@ -30,6 +30,35 @@ impl Way<'_> {
     pub fn tag(&self, key: &str) -> Option<&str> {
         self.osm.tags.get(key).map(String::as_str)
     }
+
+    /// The parts of a tag that lists more than one.
+    pub fn list(&self, key: &str) -> Vec<String> {
+        let parts = self.tag(key).into_iter().flat_map(|v| v.split(';'));
+        let named = parts.map(str::trim).filter(|p| !p.is_empty());
+        named.map(String::from).collect()
+    }
+
+    /// Where its signs lead: cities, or the streets where it names no city.
+    pub fn places(&self) -> Vec<String> {
+        let places = self.list("destination");
+        if places.is_empty() {
+            return self.list("destination:street");
+        }
+        places
+    }
+
+    /// The number of the exit it starts at, from its own tag or from the
+    /// place it leaves the freeway.
+    pub fn exit(&self, osm: &Osm) -> String {
+        let start = || {
+            let node = osm.nodes.get(self.nodes.first()?)?;
+            let gore = node.tags.get("highway")? == "motorway_junction";
+            node.tags.get("ref").filter(|_| gore).map(String::as_str)
+        };
+        let ramp = self.class == RoadClass::Ramp;
+        let number = self.tag("junction:ref").or_else(start).filter(|_| ramp);
+        number.unwrap_or_default().into()
+    }
 }
 
 pub fn class(highway: &str) -> Option<RoadClass> {

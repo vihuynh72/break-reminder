@@ -30,6 +30,10 @@ fn lane(g: &mut RoadGraph, a: NodeId, b: NodeId, path: Vec<DVec3>) -> LaneId {
         lanes_back: Vec::new(),
         bridge: false,
         way_id: 0,
+        route: String::new(),
+        exit: String::new(),
+        toward: Vec::new(),
+        places: Vec::new(),
     });
     g.nodes[a as usize].segments.push(seg);
     g.nodes[b as usize].segments.push(seg);
