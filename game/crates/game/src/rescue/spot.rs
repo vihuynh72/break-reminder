@@ -1,6 +1,7 @@
 //! Finds a place on the road for the car: which stretches of lane suit,
 //! best first, and whether the car can stand on one and drive on.
 
+use crate::car::ROADSIDE;
 use crate::ground::WorldGround;
 use crate::route;
 use crate::session::Spot;
@@ -87,6 +88,8 @@ pub struct Want {
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
     pub spot: Spot,
+    /// On the street the car is on, facing its way (see `KEEP`).
+    pub own: bool,
     lane: LaneId,
     along: f64,
 }
@@ -138,7 +141,8 @@ type Side = (SegId, bool);
 /// The street a car at `at`, at the height and yaw `from`, is on, followed
 /// straight on and back the way it came for `KEEP`: where each stretch of it
 /// starts, m ahead of the car, and the way it goes at the car. Its side is
-/// the one the car faces along, or the only one of a one-way road.
+/// the one the car faces along, or the only one of a one-way road; where
+/// streets cross, the street is the one it faces along.
 fn own_street(
     graph: &RoadGraph,
     at: DVec2,
@@ -149,8 +153,11 @@ fn own_street(
     let dir = |lane: LaneId, along| route::at(&graph.lanes[lane as usize].path, along).1;
     let against = |&(away, lane, along): &(f64, LaneId, f64)| {
         let oneway = graph.segments[graph.lanes[lane as usize].segment as usize].oneway;
-        let back = !oneway && dir(lane, along).dot(facing) < 0.0;
-        away + if back { ON } else { 0.0 }
+        let faced = dir(lane, along).dot(facing);
+        // A car the wrong way round on a one-way road is still on it; in a
+        // junction, that is the other half of a divided street.
+        let on_it = oneway && away < ROADSIDE;
+        away + ON * (1.0 - if on_it { faced.abs() } else { faced })
     };
     let (_, lane, along) =
         near(graph, at, Some(height)).min_by(|a, b| against(a).total_cmp(&against(b)))?;
@@ -239,8 +246,7 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
                 cost += DEAD_END;
             }
             let freeway = segment.class == RoadClass::Motorway;
-            let suits =
-                !dead_ends[id] && segment.class != RoadClass::Ramp && freeway == want.freeway;
+            let suits = segment.class != RoadClass::Ramp && freeway == want.freeway;
             let start = own.as_ref().filter(|_| suits);
             let start = start.and_then(|(street, _)| street.get(&(lane.segment, lane.forward)));
             if side.iter().filter(drives).next_back() != Some(&(id as LaneId)) {
@@ -285,6 +291,7 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
                 };
                 let place = Place {
                     spot: Spot { pos, yaw },
+                    own: rank < 2,
                     lane: id as LaneId,
                     along,
                 };
