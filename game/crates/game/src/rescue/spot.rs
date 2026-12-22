@@ -4,7 +4,7 @@
 use crate::ground::WorldGround;
 use crate::route;
 use crate::session::Spot;
-use bevy::math::{DVec2, DVec3};
+use bevy::math::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, Turn};
 use pitstop_map::index::LaneIndex;
@@ -45,6 +45,10 @@ const SAME: f64 = 40.0;
 const ROOM: f64 = 0.3;
 const AHEAD: f64 = 35.0;
 const STEP: f64 = 3.0;
+/// Off a start it looks for a step in the ground too, this high within this
+/// far, m: no street is as steep.
+const BUMP: f64 = 0.1;
+const FINE: f64 = 0.25;
 /// The cosine of the sharpest bend to face on that way.
 const SHARP: f64 = 0.5;
 /// Traffic keeps this far ahead and behind, m, and those behind the way
@@ -55,6 +59,9 @@ const REACT: f64 = 1.5;
 const OVERHEAD: f64 = 40.0;
 /// A car at the curb is back in its lane this much further on, m.
 const PULL_OUT: f64 = 12.0;
+/// Further above its lane than this it stands on a ledge, and grounds itself
+/// driving off, m.
+const LEDGE: f64 = 0.3;
 /// Places tried on their wheels at once.
 const TRIES: usize = 24;
 
@@ -305,15 +312,32 @@ pub fn way_out(
     let path = &graph.lanes[lane as usize].path;
     let beside = |s: f64| route::at(path, f64::from(along) + s);
     let aside = spot.pos - beside(0.0).0;
-    (1..=4).all(|k| {
-        let part = f64::from(k) / 4.0;
-        let (pos, dir) = beside(part * PULL_OUT);
-        let there = Spot {
-            pos: world.settle(pos + aside * (1.0 - part)),
-            yaw: route::yaw_of(dir),
-        };
-        fits(world, spec, there, false)
-    })
+    aside.y.abs() < LEDGE
+        && (1..=4).all(|k| {
+            let part = f64::from(k) / 4.0;
+            let (pos, dir) = beside(part * PULL_OUT);
+            let there = Spot {
+                pos: world.settle(pos + aside * (1.0 - part)),
+                yaw: route::yaw_of(dir),
+            };
+            fits(world, spec, there, false)
+        })
+}
+
+/// Whether a car at `spot` driven off without steering stays on the road and
+/// clear of everything for `AHEAD`, with no step in the ground on the way.
+pub fn straight_ahead(world: &WorldGround, spec: &CarSpec, spot: Spot) -> bool {
+    let fwd = DQuat::from_rotation_y(spot.yaw) * DVec3::NEG_Z;
+    let mut pos = spot.pos;
+    let mut smooth = |k: usize| {
+        let last = pos;
+        pos = world.settle(spot.pos.with_y(last.y) + fwd * FINE * k as f64);
+        (pos.y - last.y).abs() < BUMP && {
+            let whole = k % (STEP / FINE) as usize == 0;
+            !whole || fits(world, spec, Spot { pos, ..spot }, true)
+        }
+    };
+    (0..=(AHEAD / FINE) as usize).all(|k| smooth(k))
 }
 
 /// Whether the segment from `a` to `b` reaches into the box round the origin
@@ -467,5 +491,20 @@ mod tests {
         assert!(fits(east, 0.0));
         assert!(!fits(0.0, 0.0) && !fits(std::f64::consts::PI, 0.0));
         assert!(!fits(east + 0.8, 0.0));
+    }
+
+    #[test]
+    fn there_is_no_way_out_from_up_on_a_ledge() {
+        let city = city(&[(-1, -1)], Vec::new());
+        let lanes = LaneIndex::new(&city.graph);
+        let spec = pitstop_vehicle::coupe90();
+        // Beside the eastbound lane of the street at z = -180.
+        let out = |up: f64| {
+            let pos = city.world.settle(DVec3::new(-130.0, 0.0, -178.0)) + DVec3::Y * up;
+            let yaw = -std::f64::consts::FRAC_PI_2;
+            super::way_out(&city.world, &lanes, &city.graph, &spec, Spot { pos, yaw })
+        };
+        assert!(out(0.0) && out(0.15));
+        assert!(!out(0.48));
     }
 }

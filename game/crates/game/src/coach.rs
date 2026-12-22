@@ -3,9 +3,10 @@
 //! which is when nothing above it in this list is asking:
 //!
 //! 1. the break is over;
-//! 2. the next turn;
-//! 3. the arrival;
-//! 4. the offer of a place to drive to.
+//! 2. how to get back on the road;
+//! 3. the next turn;
+//! 4. the arrival;
+//! 5. the offer of a place to drive to.
 
 use bevy::prelude::*;
 
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Voice {
     BreakOver,
+    Stuck,
     Turn,
     Arrival,
     Offer,
@@ -53,7 +55,9 @@ mod tests {
         assert!(floor.ask(Voice::Offer, true));
         assert!(floor.ask(Voice::Turn, true));
         assert!(!floor.ask(Voice::Offer, true));
-        assert!(floor.ask(Voice::BreakOver, true));
+        assert!(floor.ask(Voice::Stuck, true) && !floor.ask(Voice::Turn, true));
+        assert!(floor.ask(Voice::BreakOver, true) && !floor.ask(Voice::Stuck, true));
+        assert!(!floor.ask(Voice::Stuck, false));
         assert!(!floor.ask(Voice::Turn, true) && !floor.ask(Voice::Arrival, true));
         assert!(!floor.ask(Voice::BreakOver, false));
         assert!(floor.ask(Voice::Turn, true));

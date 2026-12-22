@@ -5,6 +5,7 @@
 use super::Rescue;
 use crate::autodrive::Autodrive;
 use crate::car::Player;
+use crate::coach::{Floor, Voice};
 use crate::hud::BOLD;
 use bevy::{math::DVec3, prelude::*};
 
@@ -129,7 +130,7 @@ pub(super) fn press(
     (time, drive): (Res<Time<Real>>, Res<Time<Virtual>>),
     keys: Res<ButtonInput<KeyCode>>,
     (player, auto): (Res<Player>, Res<Autodrive>),
-    mut hold: ResMut<Hold>,
+    (mut hold, mut floor): (ResMut<Hold>, ResMut<Floor>),
     mut rescue: ResMut<Rescue>,
     mut lines: Query<&mut Node, (With<Line>, Without<Stuck>, Without<Mark>)>,
     mut stuck: Query<&mut Node, (With<Stuck>, Without<Line>, Without<Mark>)>,
@@ -149,8 +150,10 @@ pub(super) fn press(
         hold.tried = 0.0;
     }
     let show = |on: bool| if on { Display::Flex } else { Display::None };
+    let wants = free && (hold.stuck() || hold.linger > 0.0);
+    let speaks = floor.ask(Voice::Stuck, wants);
     for mut line in &mut lines {
-        line.display = show(free && (hold.stuck() || hold.linger > 0.0));
+        line.display = show(speaks);
     }
     for mut words in &mut stuck {
         words.display = show(hold.stuck());
