@@ -23,7 +23,7 @@
 //! Behind the menu, the search box and the full map the coach is silent, and
 //! so it is while the car drives itself.
 
-mod start;
+pub mod start;
 
 use crate::autodrive::Autodrive;
 use crate::car::Player;
@@ -311,8 +311,8 @@ fn begin(
         coach.lessons.away =
             player.driven_at > 0 && today().saturating_sub(player.driven_at) > AWAY_DAYS * 86_400;
     }
-    // Too late to choose once the break is over.
-    if !matches!(session.phase, Phase::Free | Phase::Driving { .. }) {
+    // Chosen elsewhere, or too late to choose once the break is over.
+    if player.learned.start || !matches!(session.phase, Phase::Free | Phase::Driving { .. }) {
         coach.picker = None;
     }
     coach.moving &= rescue.busy();

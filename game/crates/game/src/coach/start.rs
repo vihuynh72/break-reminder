@@ -3,7 +3,7 @@
 //! left alone, it starts where the car stands.
 
 use super::{cap, words, Coach, Floor, Voice};
-use crate::car::Player;
+use crate::car::{Player, START};
 use crate::gps::{FullMap, Offer, SearchBox, LANDMARK};
 use crate::hud::CARD;
 use crate::menu::{self, Menu};
@@ -19,26 +19,34 @@ use bevy::{
 };
 
 /// The places: a name, what it is like, and a point on the road to start
-/// near, `(x, z)`. The first is where a new car stands, and needs no move.
-const PLACES: [(&str, &str, Option<DVec2>); 5] = [
-    ("Downtown", "Shops and towers", None),
+/// near, `(x, z)`. The first is where a new car stands.
+pub const PLACES: [(&str, &str, DVec2); 5] = [
+    (
+        "Downtown",
+        "Shops and towers",
+        DVec2::new(START.0.x, START.0.z),
+    ),
     (
         "The university",
         "Along the campus",
-        Some(DVec2::new(575.0, -224.0)),
+        DVec2::new(575.0, -224.0),
     ),
-    (
-        "The freeway",
-        "Wide and fast",
-        Some(DVec2::new(-805.0, -470.6)),
-    ),
-    ("The arena", "Wide avenues", Some(DVec2::new(-874.0, 324.0))),
+    ("The freeway", "Wide and fast", DVec2::new(-805.0, -470.6)),
+    ("The arena", "Wide avenues", DVec2::new(-874.0, 324.0)),
     (
         "A quiet street",
         "Houses and trees",
-        Some(DVec2::new(1477.0, -552.0)),
+        DVec2::new(1477.0, -552.0),
     ),
 ];
+
+/// Starts afresh near `at`, a point on the ground: a place offered is one
+/// near there, and where to start is not asked again.
+pub fn go(at: DVec2, player: &mut Player, rescue: &mut Rescue, offer: &mut Offer) {
+    rescue.move_to(at);
+    offer.renew();
+    player.learned.start = true;
+}
 
 /// The card comes up once the view has been seen for this long, s; with no
 /// key pressed for `WAIT` s after, the drive starts at the place picked.
@@ -191,11 +199,9 @@ fn show(
     }
     let (name, _, at) = PLACES[picker.pick];
     info!("starting at {name}");
-    if let Some(at) = at {
-        rescue.move_to(at);
+    if picker.pick > 0 {
+        go(at, &mut player, &mut rescue, &mut offer);
         coach.moving = true;
-        // One made already was for the place left behind.
-        offer.renew();
     }
     player.learned.start = true;
     coach.picker = None;
@@ -390,7 +396,6 @@ mod tests {
         let dead_ends = pitstop_traffic::dead_ends(&graph);
         let lanes = pitstop_map::index::LaneIndex::new(&graph);
         for (name, _, at) in PLACES {
-            let Some(at) = at else { continue };
             let want = Want {
                 at,
                 freeway: on_freeway(&graph, at, None),

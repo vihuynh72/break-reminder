@@ -2,17 +2,20 @@
 //! drive pauses while the break clock runs on, the pointer is let go and the
 //! sound hushes. The up and down keys or the pointer pick an entry, Return
 //! or a click takes it, and Esc resumes. The left and right keys change the
-//! car and its paint while it stands still. It lists every key. The drive also
+//! car and its paint while it stands still, and where to start afresh. It
+//! puts the car back on the road, too, and lists every key. The drive also
 //! stands still while the player is in another app and as it fades out.
 
 use crate::car::Player;
-use crate::gps::FullMap;
+use crate::coach::start::{self, PLACES};
+use crate::gps::{FullMap, Offer};
 use crate::hud::BOLD;
 use crate::input::KEYS;
 use crate::ipc::READY;
+use crate::rescue::Rescue;
 use crate::session::{self, Phase, Session};
 use bevy::{
-    ecs::message::MessageCursor,
+    ecs::{message::MessageCursor, system::SystemParam},
     input::{keyboard::KeyboardInput, ButtonState, InputSystems},
     picking::events::{PointerClick, PointerOver},
     prelude::*,
@@ -31,10 +34,24 @@ pub enum Entry {
     Resume,
     Car,
     Paint,
+    Road,
+    Start,
     Park,
 }
 
-const ENTRIES: [Entry; 4] = [Entry::Resume, Entry::Car, Entry::Paint, Entry::Park];
+const ENTRIES: [Entry; 6] = [
+    Entry::Resume,
+    Entry::Car,
+    Entry::Paint,
+    Entry::Road,
+    Entry::Start,
+    Entry::Park,
+];
+
+/// `at` stepped `by` places along `n`, round from the last to the first.
+fn step(at: usize, by: isize, n: usize) -> usize {
+    (at as isize + by).rem_euclid(n as isize) as usize
+}
 
 impl Entry {
     fn label(self, phase: Phase) -> &'static str {
@@ -42,6 +59,8 @@ impl Entry {
             (Entry::Resume, _) => "Resume",
             (Entry::Car, _) => "Car",
             (Entry::Paint, _) => "Paint",
+            (Entry::Road, _) => "Get back on the road",
+            (Entry::Start, _) => "Start somewhere else",
             (Entry::Park, Phase::Free) => "Park and quit",
             (Entry::Park, _) => "Park and end the break",
         }
@@ -49,38 +68,44 @@ impl Entry {
 
     /// What a row that chooses shows beside its label: the choice, or why
     /// it cannot change now.
-    fn value(self, player: &Player) -> String {
+    fn value(self, player: &Player, start: usize) -> String {
         let choice = match self {
             Entry::Car => &player.entry.name,
             Entry::Paint => &player.entry.paints[player.paint].name,
-            Entry::Resume | Entry::Park => return String::new(),
+            Entry::Start if start == 0 => "Pick on the map",
+            Entry::Start => PLACES[start - 1].0,
+            _ => return String::new(),
         };
-        if player.at_rest() {
+        if self.ready(player) {
             format!("\u{2039}   {choice}   \u{203a}")
         } else {
             format!("{choice}   \u{b7}   stop the car to change it")
         }
     }
 
+    /// Whether the row's choice can change now: only a car at rest does.
+    fn ready(self, player: &Player) -> bool {
+        self == Entry::Start || player.at_rest()
+    }
+
     /// Steps the car, or its paint, `by` places along the catalogue's,
     /// leaving out test cars. Only a car at rest changes.
     fn change(self, by: isize, player: &mut Player) {
-        let step = |at: usize, n: usize| (at as isize + by).rem_euclid(n as isize) as usize;
         let entry = player.entry;
         match self {
             Entry::Car => {
                 let list: Vec<_> = cars::catalogue().iter().filter(|e| !e.fixture).collect();
                 let next = match list.iter().position(|e| e.id == entry.id) {
-                    Some(at) => step(at, list.len()),
+                    Some(at) => step(at, by, list.len()),
                     None if by > 0 => 0,
                     None => list.len() - 1,
                 };
                 player.choose(&list[next].id, 0);
             }
             Entry::Paint => {
-                player.choose(&entry.id, step(player.paint, entry.paints.len()));
+                player.choose(&entry.id, step(player.paint, by, entry.paints.len()));
             }
-            Entry::Resume | Entry::Park => {}
+            _ => {}
         }
     }
 }
@@ -90,6 +115,8 @@ pub struct Menu {
     pub open: bool,
     /// The entry the keys or the pointer are on.
     pick: usize,
+    /// Where to start afresh: a place picked on the map, then `PLACES`.
+    start: usize,
     /// The window had focus and lost it to another app. A window kept out
     /// of sight, as in picture runs and while the game waits for a break,
     /// never had it.
@@ -104,16 +131,37 @@ impl Menu {
         self.open || self.away
     }
 
-    fn take(&mut self, entry: Entry, session: &mut Session, player: &mut Player) {
-        match entry {
-            Entry::Car | Entry::Paint => entry.change(1, player),
-            Entry::Resume => self.open = false,
-            Entry::Park => {
-                self.open = false;
-                session.park();
-            }
+    /// Steps the choice on the row picked, if it has one.
+    fn change(&mut self, by: isize, player: &mut Player) {
+        match ENTRIES[self.pick] {
+            Entry::Start => self.start = step(self.start, by, 1 + PLACES.len()),
+            entry => entry.change(by, player),
         }
     }
+
+    fn take(&mut self, entry: Entry, player: &mut Player, does: &mut Does) {
+        self.open = matches!(entry, Entry::Car | Entry::Paint);
+        match entry {
+            Entry::Car | Entry::Paint => entry.change(1, player),
+            Entry::Resume => {}
+            Entry::Road => does.rescue.back_on_road(),
+            Entry::Start if self.start == 0 => does.map.asked = true,
+            Entry::Start => {
+                let (_, _, at) = PLACES[self.start - 1];
+                start::go(at, player, &mut does.rescue, &mut does.offer);
+            }
+            Entry::Park => does.session.park(),
+        }
+    }
+}
+
+/// What the entries act on, besides the car.
+#[derive(SystemParam)]
+pub(crate) struct Does<'w> {
+    session: ResMut<'w, Session>,
+    rescue: ResMut<'w, Rescue>,
+    offer: ResMut<'w, Offer>,
+    map: ResMut<'w, FullMap>,
 }
 
 pub struct MenuPlugin;
@@ -140,8 +188,8 @@ pub(crate) fn choose(
     mut seen: Local<MessageCursor<KeyboardInput>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<Menu>,
-    mut session: ResMut<Session>,
     mut player: ResMut<Player>,
+    mut does: Does,
 ) {
     let new: Vec<_> = seen.read(&typed).cloned().collect();
     if !menu.open {
@@ -159,15 +207,15 @@ pub(crate) fn choose(
                 menu.pick = (menu.pick + 1).min(ENTRIES.len() - 1);
             }
             KeyCode::ArrowLeft | KeyCode::KeyA if down && !key.repeat => {
-                ENTRIES[menu.pick].change(-1, &mut player);
+                menu.change(-1, &mut player);
             }
             KeyCode::ArrowRight | KeyCode::KeyD if down && !key.repeat => {
-                ENTRIES[menu.pick].change(1, &mut player);
+                menu.change(1, &mut player);
             }
             KeyCode::Escape if down && !key.repeat => menu.open = false,
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space if down && !key.repeat => {
                 let entry = ENTRIES[menu.pick];
-                menu.take(entry, &mut session, &mut player);
+                menu.take(entry, &mut player, &mut does);
             }
             _ => {}
         }
@@ -187,7 +235,7 @@ fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut
         menu.open = false;
     } else if !menu.open && keys.just_pressed(KeyCode::Escape) {
         menu.open = true;
-        menu.pick = 0;
+        (menu.pick, menu.start) = (0, 0);
     }
 }
 
@@ -322,6 +370,7 @@ fn spawn(mut commands: Commands) {
                                 Node {
                                     height: px(54.0),
                                     padding: UiRect::left(px(18.0)),
+                                    column_gap: px(18.0),
                                     align_items: AlignItems::Center,
                                     border: UiRect::left(px(4.0)),
                                     border_radius: BorderRadius::all(px(8.0)),
@@ -332,7 +381,7 @@ fn spawn(mut commands: Commands) {
                                         // Wide enough to line up the values, and
                                         // never narrower than its label's one line.
                                         Node {
-                                            min_width: px(130.0),
+                                            min_width: px(112.0),
                                             flex_shrink: 0.0,
                                             ..default()
                                         },
@@ -347,10 +396,10 @@ fn spawn(mut commands: Commands) {
                             .observe(
                                 move |_: On<PointerClick>,
                                       mut menu: ResMut<Menu>,
-                                      mut session: ResMut<Session>,
-                                      mut player: ResMut<Player>| {
+                                      mut player: ResMut<Player>,
+                                      mut does: Does| {
                                     if menu.open {
-                                        menu.take(ENTRIES[k], &mut session, &mut player);
+                                        menu.take(ENTRIES[k], &mut player, &mut does);
                                     }
                                 },
                             );
@@ -440,11 +489,11 @@ fn show(
         };
     }
     for (value, mut text, mut color) in &mut values {
-        let words = ENTRIES[value.0].value(&player);
+        let words = ENTRIES[value.0].value(&player, menu.start);
         if text.0 != words {
             text.0 = words;
         }
-        color.0 = if value.0 == menu.pick && player.at_rest() {
+        color.0 = if value.0 == menu.pick && ENTRIES[value.0].ready(&player) {
             AMBER
         } else {
             PALE
@@ -470,6 +519,8 @@ mod tests {
             .init_resource::<Session>()
             .init_resource::<Menu>()
             .init_resource::<FullMap>()
+            .init_resource::<Rescue>()
+            .init_resource::<Offer>()
             .init_resource::<Time<Virtual>>()
             .init_resource::<Seen>()
             .insert_resource(Player::new(bevy::math::DVec3::ZERO, 0.0))
@@ -511,6 +562,20 @@ mod tests {
     fn tap(app: &mut App, code: KeyCode) {
         key(app, code, ButtonState::Pressed);
         key(app, code, ButtonState::Released);
+    }
+
+    /// Opens the menu, goes `down` to an entry, steps its choice `right` and
+    /// takes it, which closes the menu.
+    fn take(app: &mut App, down: usize, right: usize) {
+        tap(app, KeyCode::Escape);
+        for _ in 0..down {
+            tap(app, KeyCode::ArrowDown);
+        }
+        for _ in 0..right {
+            tap(app, KeyCode::ArrowRight);
+        }
+        tap(app, KeyCode::Enter);
+        assert!(!app.world().resource::<Menu>().open);
     }
 
     fn paused(app: &App) -> bool {
@@ -565,13 +630,8 @@ mod tests {
         // Esc again resumes.
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<Menu>().open && !paused(&app));
-        // Down past the car and its paint to Park, and Return takes it.
-        tap(&mut app, KeyCode::Escape);
-        for _ in 0..3 {
-            tap(&mut app, KeyCode::ArrowDown);
-        }
-        tap(&mut app, KeyCode::Enter);
-        assert!(!app.world().resource::<Menu>().open);
+        // Down to the last, Park, and Return takes it.
+        take(&mut app, ENTRIES.len() - 1, 0);
         let mut session = app.world_mut().resource_mut::<Session>();
         let here = session::Spot {
             pos: bevy::math::DVec3::ZERO,
@@ -585,6 +645,32 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_menu_puts_the_car_back_or_somewhere_else() {
+        // The row, the steps right, and whether the car is to be moved and
+        // the map to open.
+        for (down, right, moves, map) in [
+            (0, 0, false, false),
+            (3, 0, true, false),
+            (4, 0, false, true),
+            (4, 1, true, false),
+            (4, PLACES.len(), true, false),
+            // Round to the first again.
+            (4, PLACES.len() + 1, false, true),
+        ] {
+            let mut app = app();
+            // On the move, too.
+            app.world_mut().resource_mut::<Player>().now.speed = 9.0;
+            take(&mut app, down, right);
+            let world = app.world();
+            assert_eq!(world.resource::<Rescue>().busy(), moves, "{down} {right}");
+            assert_eq!(world.resource::<FullMap>().asked, map, "{down} {right}");
+        }
+        let player = Player::new(bevy::math::DVec3::ZERO, 0.0);
+        assert!(Entry::Start.value(&player, 0).contains("map"));
+        assert!(Entry::Start.value(&player, 1).contains(PLACES[0].0));
     }
 
     #[test]
@@ -629,7 +715,7 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         assert_eq!(car(&app), before);
         let player = app.world().resource::<Player>();
-        assert!(Entry::Car.value(player).contains("stop the car"));
+        assert!(Entry::Car.value(player, 0).contains("stop the car"));
         assert!(app.world().resource::<Menu>().open);
     }
 

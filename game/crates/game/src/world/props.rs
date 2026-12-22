@@ -24,11 +24,7 @@ pub(crate) use super::trees::Grove;
 use super::trees::{self, paint_mesh};
 use super::{Palette, Roads};
 use crate::origin::{OriginFocus, WorldPos};
-use bevy::{
-    camera::visibility::VisibilityRange,
-    math::{DVec2, DVec3},
-    prelude::*,
-};
+use bevy::{camera::visibility::VisibilityRange, math::DVec3, prelude::*};
 use pitstop_core::ipc::Quality;
 use pitstop_map::graph::{NodeId, RoadGraph, SegId};
 use pitstop_map::tile::Tile;
@@ -642,6 +638,7 @@ fn lamp() -> Mesh {
 mod tests {
     use super::*;
     use crate::world::trees::Plant;
+    use bevy::math::DVec2;
     use pitstop_map::tile::{HeightGrid, LightPole, Tree, TreeKind};
 
     fn tile(trees: Vec<Tree>) -> Tile {

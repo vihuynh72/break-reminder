@@ -1,8 +1,9 @@
 //! The map of the whole area, on M: north up, the roads and the bigger
 //! streets' names, the neighborhoods, the route and its destination, and
 //! where the car is and which way it faces, with places to drive to listed
-//! beside it (see `list`). M or Escape closes it. The drive waits while it
-//! is open, as the map covers the road (see `menu::pause`).
+//! beside it (see `list`). The menu opens it, too, and M or Escape closes
+//! it. The drive waits while it is open, as the map covers the road (see
+//! `menu::pause`).
 
 mod list;
 
@@ -44,6 +45,8 @@ const LAYER: usize = 3;
 #[derive(Resource, Default)]
 pub struct FullMap {
     pub open: bool,
+    /// Asked for from elsewhere than its key: it opens at the next chance.
+    pub asked: bool,
     /// The places listed, by their index among all places.
     rows: Vec<usize>,
     pick: usize,
@@ -66,6 +69,7 @@ impl FullMap {
         let size = hi - lo;
         *self = FullMap {
             open: true,
+            asked: false,
             rows,
             pick: 0,
             middle: (lo + hi) / 2.0,
@@ -256,7 +260,7 @@ pub(super) fn keys(
         let Some(places) = nav.places.clone() else {
             return;
         };
-        if m && !command && !search.open {
+        if map.asked || (m && !command && !search.open) {
             let from = DVec2::new(player.now.pos.x, player.now.pos.z);
             let goal = nav.trip.as_ref().map(|t| flat(t.point));
             map.open(&places, from, flat(player.now.pos), goal);

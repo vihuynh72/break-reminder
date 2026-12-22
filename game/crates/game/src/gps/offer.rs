@@ -10,6 +10,7 @@ use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
 use crate::coach::{Coach, Floor, Voice};
+use crate::rescue::Rescue;
 use crate::session::{Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
@@ -150,13 +151,14 @@ pub(super) fn make(
     coach: Res<Coach>,
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
-    nav: Res<Nav>,
+    (nav, rescue): (Res<Nav>, Res<Rescue>),
     mut offer: ResMut<Offer>,
 ) {
     let Some(places) = &nav.places else {
         return;
     };
-    if offer.made || !coach.under_way() {
+    // Not from a place the car is leaving.
+    if offer.made || !coach.under_way() || rescue.busy() {
         return;
     }
     offer.made = true;
