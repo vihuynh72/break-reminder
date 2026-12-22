@@ -199,7 +199,6 @@ fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
         // Busy streets paved to the curb; side streets downtown are paved
         // too, but nobody meters them.
         let downtown = strip == 0.0 && segment.class != RoadClass::Residential;
-        let middle = segment.centerline[segment.centerline.len() / 2];
         for &l in segment.lanes_fwd.iter().chain(&segment.lanes_back) {
             let lane = &graph.lanes[l as usize];
             if lane.kind != LaneKind::Parking {
@@ -208,7 +207,12 @@ fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
             for (s, bay) in bays(lane, graph) {
                 let (p, dir) = crate::route::at(&lane.path, s);
                 let right = DVec3::new(-dir.z, 0.0, dir.x);
-                // The curb is on the side of the lane away from the middle.
+                // The curb is on the side of the lane away from the middle of
+                // the road there.
+                let near = |a: &&DVec3, b: &&DVec3| {
+                    a.distance_squared(p).total_cmp(&b.distance_squared(p))
+                };
+                let middle = *segment.centerline.iter().min_by(near).expect("a line");
                 let toward = if (p - middle).dot(right) > 0.0 {
                     right
                 } else {
@@ -880,6 +884,42 @@ mod tests {
             lights: Vec::new(),
             areas: Vec::new(),
             rails: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn meters_keep_to_the_curb_round_a_bend() {
+        let arc = |r: f64| -> Vec<DVec3> {
+            let turn = (0..=20).map(|k| f64::from(k) * std::f64::consts::FRAC_PI_2 / 20.0);
+            turn.map(|a| DVec3::new(r * a.cos(), 0.0, r * a.sin()))
+                .collect()
+        };
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        let mut parking = |r: f64| {
+            let path = arc(r);
+            let length = path.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() as f32;
+            graph.lanes.push(pitstop_map::graph::Lane {
+                kind: LaneKind::Parking,
+                path,
+                length,
+                ..graph.lanes[0].clone()
+            });
+            graph.lanes.len() as u32 - 1
+        };
+        let lanes = vec![parking(55.0), parking(65.0)];
+        let half = 5.0 + f64::from(graph.lanes[0].width) / 2.0;
+        let street = &mut graph.segments[0];
+        street.class = RoadClass::Arterial;
+        street.centerline = arc(60.0);
+        street.width = half as f32 * 2.0;
+        street.lanes_fwd = lanes;
+        street.lanes_back.clear();
+        let mut out = Vec::new();
+        curbs(&graph, &[0], &mut out);
+        assert!(out.len() > 10, "{out:?}");
+        for p in out {
+            let off = (p.at.x.hypot(p.at.z) - 60.0).abs();
+            assert!(off > half, "{p:?} stands {off} m from the middle");
         }
     }
 
