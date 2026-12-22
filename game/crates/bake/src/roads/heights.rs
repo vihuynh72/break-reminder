@@ -31,7 +31,7 @@ const SLACK: f64 = 0.03;
 const BESIDE: f64 = 4.0;
 /// How hard that holds them: harder than a road is to bend, but it gives way to
 /// the rules for grades, bends and headroom.
-const YIELD: f64 = 5.0;
+const YIELD: f64 = 10.0;
 
 /// The steepest a road is built. A ramp from one street to another goes up
 /// and down as they do.
@@ -530,7 +530,8 @@ impl Net {
                 }
             }
         }
-        // And with the pavement of an intersection they run into or past.
+        // And with the pavement of an intersection they run into or past, as long
+        // as it is no farther from them than a corner is rounded.
         for (n, node) in graph.nodes.iter().enumerate() {
             let street =
                 plan.through[n].is_none() && ends_at(segments, n as u32, &node.segments).len() > 2;
@@ -539,10 +540,15 @@ impl Net {
             }
             let area = bounds(&node.outline);
             for s in (0..segments.len()).filter(|&s| overlap(area, boxes[s])) {
-                let steps = (geom::length(&plan.lines[s]) / BESIDE).ceil();
+                let steps = (geom::length(&plan.lines[s]) / BESIDE).ceil() * 2.0;
                 for k in 0..=steps as usize {
                     let u = geom::length(&plan.lines[s]) * k as f64 / steps;
-                    if inside(&node.outline, geom::at(&plan.lines[s], u).0) {
+                    let (p, d) = geom::at(&plan.lines[s], u);
+                    let side = geom::right(d) * (half(s) + 2.0);
+                    if [p, p - side, p + side]
+                        .iter()
+                        .any(|&p| inside(&node.outline, p))
+                    {
                         let mut parts = self.beside(s, u).to_vec();
                         parts.push((n, -1.0));
                         hold(parts);
