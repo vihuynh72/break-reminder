@@ -8,11 +8,12 @@
 # view, facing a long wall on the South Campus, and on South 7th Street by the
 # stadium. After ready it does what a player can: the chase view and back,
 # glances, signals, hazards, lamps, wipers, horn and brakes, the map, the
-# search, the pause menu through every car in both views and a paint, and R to
-# get back on the road; then the self-driving until the break ends, the park
-# prompt, the parking and the fade. Each break that made a pipeline late lists
-# it with what it was first made for, and one that did not draw every car twice
-# fails too, having shown less.
+# search and a place found in it, the pause menu through every car in both
+# views and a paint, and R to get back on the road; then the self-driving to
+# that place until the break ends, the park prompt, the parking and the fade.
+# Each break that made a pipeline late lists it with what it was first made
+# for, and one that did not draw every car twice or found no route fails too,
+# having shown less.
 #
 # It runs the release build (cd game && cargo build --release -p pitstop-game,
 # or GAME=<path>) on the installed downtown pack, takes about four minutes a
@@ -26,7 +27,7 @@ out=${OUT:-/tmp/first-use}
 seats="gate:583.96,27.63,322.91,-2.7188 wall:2566.11,28,1971.34,0.7040 south:1785.7,28,1683.5,-2.6066"
 keys="7-9:left,9-11:right,11-12:up,12-13:down,13-14:k,14-15:j,15-16:l,16-17:h,17-18:s"
 keys="$keys,2:v,6:v,19:z,20:z,21:c,22:c,23:x,24:x,25:f,26:f,27:t,28:t,30:m,33:esc"
-keys="$keys,35:slash,36:a,36.5:n,37:down,38:esc"
+keys="$keys,35:slash,36:a,36.5:n,37:down,38:return"
 # Stopped, as only a car at rest changes: every car in the chase view, long
 # enough apart that each one loads and is drawn, and a paint; then every car
 # from the seat. Held keys count the time driven, which the map stopped for 3 s.
@@ -53,9 +54,10 @@ for quality in "${@:-medium}"; do
     code=$?
     late=$(grep -c "made after ready" "$dir/game.log")
     cars=$(grep -o "showing [a-z0-9]* in paint 0" "$dir/game.log" | sort | uniq -c | awk '$1 >= 2' | wc -l)
-    echo "$name: exit $code, $late pipelines made after ready,$cars cars drawn twice"
+    routes=$(grep -c "route to" "$dir/game.log")
+    echo "$name: exit $code, $late pipelines made after ready,$cars cars drawn twice, $routes routes"
     grep -E "made after ready|first made for" "$dir/game.log" | sed 's/^.*WARN [a-z_:]*: /  /'
-    [ "$code" = 0 ] && [ "$cars" -ge 4 ] || failed=1
+    [ "$code" = 0 ] && [ "$cars" -ge 4 ] && [ "$routes" -ge 1 ] || failed=1
   done
 done
 exit $failed
