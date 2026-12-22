@@ -14,6 +14,8 @@ pitstop-crowd.workspace = true
 bevy.workspace = true
 rodio.workspace = true
 serde_json.workspace = true
+# What the engine draws its text with, to letter road signs.
+swash = "0.2.10"
 
 # What winit already builds on, to place the window, activate the game and
 # size a timing to the main display.

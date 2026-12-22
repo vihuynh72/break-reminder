@@ -3,13 +3,15 @@
 //! all stand, for drawing them and for the car to meet.
 
 mod face;
+pub mod letters;
 
 use crate::world::shape::{length, station};
 use crate::world::{Geometry, TileId};
 use bevy::{math::DVec3, prelude::*};
 use face::Face;
+use letters::{On, LETTERS};
 use pitstop_map::{
-    graph::{NodeId, RoadClass, RoadGraph, SegId},
+    graph::{NodeId, RoadClass, RoadGraph, SegId, Segment},
     tile::tile_of,
 };
 use pitstop_vehicle::collide::Post;
@@ -31,6 +33,8 @@ pub struct Sign {
     pub foot: DVec3,
     /// To the right of the drivers it faces.
     right: DVec3,
+    /// The exit's number.
+    number: String,
     /// The way the ramp goes: `1` to the right, `-1` to the left.
     side: f32,
 }
@@ -121,6 +125,12 @@ fn at(graph: &RoadGraph, pieces: &[Piece], far: f64) -> Option<(SegId, DVec3, DV
     })
 }
 
+/// The number on an exit's signs: "1D-2" for a ramp that the map has as both
+/// 1D and 2.
+fn number(ramp: &Segment) -> String {
+    ramp.exit.replace(';', "-")
+}
+
 /// How far right of the freeway's middle its lanes to `ramp` end at `node`.
 fn lanes_to(graph: &RoadGraph, node: NodeId, ramp: SegId) -> Option<f64> {
     let segment = &graph.segments[freeway(graph, node, false)? as usize];
@@ -160,6 +170,7 @@ fn gores(graph: &RoadGraph) -> impl Iterator<Item = Sign> + '_ {
             (gap > NOSE && !ramp.bridge && !road.bridge).then(|| Sign {
                 foot: (edge + main * gap / 2.0).with_y((p.y + q.y) / 2.0),
                 right,
+                number: number(ramp),
                 side: middle.signum() as f32,
             })
         })
@@ -186,9 +197,14 @@ pub fn build(geometry: &mut Geometry, signs: &[Sign], ground: impl Fn(f64, f64) 
             right: sign.right,
             scale: EXIT,
         };
-        let size = Vec2::new(5.0, 4.2);
+        let number = sign.number.as_str();
+        let size = Vec2::new(5.0, if number.is_empty() { 4.2 } else { 5.6 });
         face.board(size.with_x(0.0) / 2.0, size);
-        face.arrow(size.with_x(0.0) / 2.0, 1.9, sign.side);
+        for (text, y) in [("EXIT", size.y - 1.5), (number, 2.6)] {
+            let wide = LETTERS.width(On::Green, text);
+            face.text(text, [0.0, y], wide, 1.0, On::Green);
+        }
+        face.arrow(Vec2::new(0.0, 1.35), 1.9, sign.side);
     }
 }
 
@@ -202,7 +218,7 @@ fn tube(geometry: &mut Geometry, a: DVec3, b: DVec3, radius: f64, sides: u32) {
         let (sin, cos) = (TAU * f64::from(k) / f64::from(sides)).sin_cos();
         let out = across * cos + up * sin;
         for end in [a, b] {
-            geometry.vertex(end + out * radius, out.as_vec3(), Vec2::ZERO, METAL);
+            geometry.vertex(end + out * radius, out.as_vec3(), LETTERS.plain, METAL);
         }
     }
     for k in 0..sides {
@@ -217,15 +233,16 @@ mod tests {
     use crate::world::markings::freeway::tests::exit;
 
     #[test]
-    fn an_exit_has_a_sign_in_its_gore() {
+    fn the_exit_is_named_in_its_gore() {
         let mut graph = exit();
         assert_eq!(gores(&graph).count(), 0, "it is not known where it leads");
+        graph.segments[2].exit = "5B".to_string();
         graph.segments[2].places = vec!["Santa Cruz".to_string()];
         let gore: Vec<Sign> = gores(&graph).collect();
         let [sign] = &gore[..] else {
             panic!("{} signs", gore.len())
         };
-        assert_eq!(sign.side, 1.0);
+        assert_eq!((sign.number.as_str(), sign.side), ("5B", 1.0));
         // Between the freeway's edge at 3.0 and the ramp's left one.
         let foot = sign.foot;
         let ramp = 1.8 + (-foot.z - 510.0) / 10.0 - 3.6;
