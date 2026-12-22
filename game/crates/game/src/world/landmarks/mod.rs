@@ -107,6 +107,9 @@ mod central_classroom;
 mod childrens_museum;
 mod city_hall;
 mod clark_hall;
+mod convention_center;
+mod convention_hotels;
+mod convention_wing;
 mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
@@ -204,6 +207,10 @@ const LANDMARKS: &[Landmark] = &[
     rec_center::REC_CENTER,
     spartan_complex::SPARTAN_COMPLEX,
     clark_hall::CLARK_HALL,
+    convention_center::CONVENTION_CENTER,
+    convention_hotels::EAST_HOTEL,
+    convention_hotels::WEST_HOTEL,
+    convention_wing::CONVENTION_WING,
     duncan_hall::DUNCAN_HALL,
     sweeney_hall::SWEENEY_HALL,
     west_garage::WEST_GARAGE,
