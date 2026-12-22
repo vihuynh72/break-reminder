@@ -321,22 +321,35 @@ pub fn choose(
         return;
     };
     let place = &places.list[k];
-    let mut trip = Trip::new(graph, ways, &place.name, &place.target, now);
+    let to = (place.name.as_str(), &place.target);
+    set_out(nav, to, graph, ways, lanes, player, now);
+    nav.recent.retain(|&r| r != k);
+    nav.recent.insert(0, k);
+    nav.recent.truncate(RECENT);
+}
+
+/// Sets out for a target by its name.
+fn set_out(
+    nav: &mut Nav,
+    (name, target): (&str, &Target),
+    graph: &RoadGraph,
+    ways: &Ways,
+    lanes: &LaneIndex,
+    player: &Player,
+    now: f64,
+) {
+    let mut trip = Trip::new(graph, ways, name, target, now);
     trip.replan(graph, ways, lanes, (player.now.pos, player.yaw()), now);
     match &trip.plan {
         Some(plan) => info!(
-            "route to {} ({}): {:.0} m, {:.0} s, {} turns",
+            "route to {}: {:.0} m, {:.0} s, {} turns",
             trip.name,
-            place.kind.label(),
             plan.line.length(),
             plan.route.time,
             plan.steps.len() - 1
         ),
         None => warn!("no route to {}", trip.name),
     }
-    nav.recent.retain(|&r| r != k);
-    nav.recent.insert(0, k);
-    nav.recent.truncate(RECENT);
     nav.trip = Some(trip);
     nav.arrived = None;
     nav.version += 1;

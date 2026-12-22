@@ -50,6 +50,8 @@ const REST: f64 = 2.0;
 /// The place to go back to is noted this often, s, at this speed, m/s.
 const NOTE: f64 = 0.5;
 const DRIVING: f64 = 3.0;
+/// A point this far from any road the car can go to has none near it, m.
+const NEAR: f64 = 250.0;
 /// A car this far from where it was put down got away from there, m.
 const AWAY: f64 = 20.0;
 
@@ -113,6 +115,15 @@ struct Search {
     total: f64,
 }
 
+/// What a place picked at the ground point `at` is wanted for.
+fn want(graph: &RoadGraph, at: DVec2) -> Want {
+    Want {
+        at,
+        freeway: spot::on_freeway(graph, at, None),
+        ..default()
+    }
+}
+
 impl Search {
     fn go(&mut self, goal: Spot) {
         (self.goal, self.waited, self.frames) = (goal, 0.0, 0);
@@ -131,7 +142,7 @@ struct Around<'a> {
 }
 
 impl Rescue {
-    fn new(graph: &RoadGraph) -> Self {
+    pub fn new(graph: &RoadGraph) -> Self {
         Self {
             dead_ends: pitstop_traffic::dead_ends(graph),
             rested: REST,
@@ -148,6 +159,16 @@ impl Rescue {
     /// world meters, anywhere on the map.
     pub fn move_to(&mut self, at: DVec2) {
         self.ask(Ask::Near(at));
+    }
+
+    /// The road `move_to` looks on first for the ground point `at`: the name
+    /// of its street, empty where it has none, and the point on it nearest.
+    /// None where no road is near.
+    pub fn road_near(&self, graph: &RoadGraph, at: DVec2) -> Option<(String, DVec2)> {
+        let places = spot::places(graph, &self.dead_ends, &want(graph, at));
+        let first = places.first()?;
+        let on = flat(first.spot.pos);
+        (on.distance(at) < NEAR).then(|| (first.street(graph).to_string(), on))
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -226,11 +247,7 @@ impl Rescue {
                 freeway: spot::on_freeway(a.graph, flat(pos), Some(pos.y)),
                 avoid: self.put,
             },
-            Ask::Near(at) => Want {
-                at,
-                freeway: spot::on_freeway(a.graph, at, None),
-                ..default()
-            },
+            Ask::Near(at) => want(a.graph, at),
         };
         let home = Spot { pos, yaw };
         let mut search = Search {

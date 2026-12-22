@@ -1,38 +1,53 @@
 //! The map of the whole area, on M: north up, the roads and the bigger
 //! streets' names, the neighborhoods, the route and its destination, and
 //! where the car is and which way it faces, with places to drive to listed
-//! beside it (see `list`). The menu opens it, too, and M or Escape closes
-//! it. The drive waits while it is open, as the map covers the road (see
+//! beside it (see `list`). A click picks any other point, scrolling zooms and
+//! dragging moves the map. Return sets out for what is picked, and Space
+//! puts the car there. The menu opens it, too, and M or Escape closes it.
+//! The drive waits while it is open, as the map covers the road (see
 //! `menu::pause`).
 
 mod list;
 
-use super::places::{Kind, Places};
+use super::places::{Kind, Places, Target};
 use super::search::font;
-use super::{choose, Nav, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
+use super::{choose, set_out, Nav, Offer, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::{Lanes, Player};
+use crate::coach::start;
 use crate::minimap::{arrow_mesh, background, flat, Shapes, ROADS};
+use crate::rescue::Rescue;
 use crate::session::Session;
+use crate::street_names::abbreviate;
 use crate::world::Roads;
 use bevy::{
     camera::{visibility::RenderLayers, RenderTarget, ScalingMode},
+    input::mouse::MouseScrollUnit,
     math::DVec2,
+    picking::events::{PointerClick, PointerDrag, PointerPress, PointerScroll},
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureFormat},
         view::{DebandDither, Msaa, Tonemapping},
     },
 };
+use pitstop_map::graph::RoadGraph;
 
 /// The map's frame, points.
 const WIDTH: f32 = 960.0;
 const HEIGHT: f32 = 860.0;
 /// Pixels drawn to each point of the frame at a UI scale of one.
 const SHARPNESS: f32 = 1.5;
-/// The map spans at least this many meters from top to bottom, and this
-/// much more than the car and the places on it.
+/// The map opens on at least this many meters from top to bottom, and this
+/// much more than the car and the places on it. Zoomed in, it shows no less
+/// than `CLOSE`.
 const LEAST: f32 = 1_600.0;
 const ROOM: f32 = 1.3;
+const CLOSE: f32 = 400.0;
+/// How much a line and a pixel scrolled zoom, and how far the pointer goes
+/// with its button down before that is a drag and no click, points.
+const LINE: f32 = 0.2;
+const PIXEL: f32 = 0.002;
+const DRAG: f32 = 4.0;
 /// The route's width, the car arrow's length and a pin's width, points.
 const ROUTE_WIDTH: f32 = 8.0;
 const CAR: f32 = 30.0;
@@ -50,15 +65,34 @@ pub struct FullMap {
     /// The places listed, by their index among all places.
     rows: Vec<usize>,
     pick: usize,
+    /// A ground point clicked on, picked instead of a place listed.
+    pin: Option<DVec2>,
+    /// The ground point of what is picked, and the road the car would be put
+    /// on for it, if one is near (see `Rescue::road_near`).
+    at: Option<DVec2>,
+    road: Option<(String, DVec2)>,
+    /// A button pressed with the pointer.
+    asks: Option<Act>,
+    /// The pointer has moved the map since its button went down.
+    dragged: bool,
     /// The middle of the view on the map plane, and meters top to bottom.
     middle: Vec2,
     span: f32,
+    /// The part of the map plane with roads.
+    area: Rect,
+}
+
+/// What to do with the place picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Drive,
+    Start,
 }
 
 impl FullMap {
     /// Opens on the landmarks and the places near `from`, framing them with
-    /// the car at `car` and the destination, if any.
-    fn open(&mut self, places: &Places, from: DVec2, car: Vec2, goal: Option<Vec2>) {
+    /// the car at `car` and the destination, if any. The roads lie in `area`.
+    fn open(&mut self, places: &Places, area: Rect, from: DVec2, car: Vec2, goal: Option<Vec2>) {
         let rows = list::listed(places, from);
         let at = |k: usize| {
             let p = places.list[k].nearest(from).0;
@@ -69,12 +103,60 @@ impl FullMap {
         let size = hi - lo;
         *self = FullMap {
             open: true,
-            asked: false,
             rows,
-            pick: 0,
             middle: (lo + hi) / 2.0,
             span: (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST),
+            area,
+            ..default()
         };
+    }
+
+    /// Picks the place on row `i`.
+    fn choose(&mut self, i: usize) {
+        (self.pick, self.pin) = (i, None);
+    }
+
+    /// The ground point of what is picked, of a place's points the one
+    /// nearest `from`.
+    fn picked(&self, places: &Places, from: DVec2) -> Option<DVec2> {
+        let listed = || Some(places.list[*self.rows.get(self.pick)?].nearest(from).0);
+        self.pin.or_else(listed)
+    }
+
+    /// Whether `act` can be done with what is picked.
+    fn can(&self, act: Act) -> bool {
+        self.road.is_some() || act == Act::Drive && self.pin.is_none() && !self.rows.is_empty()
+    }
+
+    /// The name of the road the car would be put on.
+    fn street(&self) -> Option<String> {
+        let (name, _) = self.road.as_ref()?;
+        Some(if name.is_empty() {
+            "the nearest road".into()
+        } else {
+            abbreviate(name)
+        })
+    }
+
+    /// The ground point at a point of the frame, from -0.5 to 0.5 each way.
+    fn ground(&self, at: Vec2) -> DVec2 {
+        let p = self.middle + Vec2::new(at.x * WIDTH, -at.y * HEIGHT) * self.span / HEIGHT;
+        DVec2::new(p.x.into(), (-p.y).into())
+    }
+
+    /// Moves the view, its middle staying where the roads are.
+    fn shift(&mut self, by: Vec2) {
+        self.middle = (self.middle + by).clamp(self.area.min, self.area.max);
+    }
+
+    /// Shows `by` times as much, the ground at `at` in the frame staying
+    /// there.
+    fn zoom(&mut self, by: f32, at: Vec2) {
+        let was = self.ground(at);
+        let all = self.area.height().max(self.area.width() * HEIGHT / WIDTH);
+        self.span = (self.span * by).clamp(CLOSE, all.max(LEAST));
+        let off = was - self.ground(at);
+        self.shift(Vec2::new(off.x as f32, -off.y as f32));
     }
 
     /// Where a point of the map plane falls in the frame, points from its
@@ -111,10 +193,51 @@ pub(super) fn sample(world: &mut World, _: [Entity; 2]) -> bool {
     };
     let car = world.resource::<Player>().now.pos;
     let from = DVec2::new(car.x, car.z);
+    let area = area(&world.resource::<Roads>().0);
     world
         .resource_mut::<FullMap>()
-        .open(&places, from, flat(car), None);
+        .open(&places, area, from, flat(car), None);
     true
+}
+
+/// The part of the map plane with roads.
+fn area(graph: &RoadGraph) -> Rect {
+    let nodes = graph.nodes.iter().map(|n| flat(n.pos));
+    nodes.fold(Rect::EMPTY, |r, p| r.union_point(p))
+}
+
+/// Picks the place whose pin is clicked on, else the point itself. A click
+/// that ends a drag picks nothing.
+fn click(click: On<PointerClick>, mut map: ResMut<FullMap>, nav: Res<Nav>, player: Res<Player>) {
+    let Some(at) = click.hit.position.filter(|_| !map.dragged) else {
+        return;
+    };
+    let at = at.truncate();
+    let from = DVec2::new(player.now.pos.x, player.now.pos.z);
+    let frame = (at + 0.5) * Vec2::new(WIDTH, HEIGHT);
+    let row = nav.places.as_ref();
+    match row.and_then(|places| list::row_at(&map, places, from, frame)) {
+        Some(i) => map.choose(i),
+        None => map.pin = Some(map.ground(at)),
+    }
+}
+
+fn drag(drag: On<PointerDrag>, ui: Res<UiScale>, mut map: ResMut<FullMap>) {
+    map.dragged |= drag.distance.length() > DRAG;
+    if map.dragged {
+        let per = map.span / HEIGHT / ui.0;
+        map.shift(Vec2::new(-drag.delta.x, drag.delta.y) * per);
+    }
+}
+
+fn scroll(scroll: On<PointerScroll>, mut map: ResMut<FullMap>) {
+    let by = match scroll.unit {
+        MouseScrollUnit::Line => scroll.y * LINE,
+        MouseScrollUnit::Pixel => scroll.y * PIXEL,
+    };
+    if let Some(at) = scroll.hit.position {
+        map.zoom((-by).exp(), at.truncate());
+    }
 }
 
 pub(super) fn hide_sample(world: &mut World) {
@@ -207,16 +330,21 @@ pub(super) fn spawn(
                 ),
             ))
             .with_children(|panel| {
-                panel.spawn((
-                    Pins,
-                    ImageNode::new(image),
-                    Node {
-                        width: px(WIDTH),
-                        height: px(HEIGHT),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                ));
+                panel
+                    .spawn((
+                        Pins,
+                        ImageNode::new(image),
+                        Node {
+                            width: px(WIDTH),
+                            height: px(HEIGHT),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                    ))
+                    .observe(|_: On<PointerPress>, mut map: ResMut<FullMap>| map.dragged = false)
+                    .observe(click)
+                    .observe(drag)
+                    .observe(scroll);
                 list::side(panel);
             });
         });
@@ -233,8 +361,9 @@ pub(super) fn keys(
     search: Res<SearchBox>,
     session: Res<Session>,
     time: Res<Time<Real>>,
-    player: Res<Player>,
+    mut player: ResMut<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
+    (mut rescue, mut offer): (ResMut<Rescue>, ResMut<Offer>),
     mut nav: ResMut<Nav>,
 ) {
     let mut tap = |key: KeyCode| {
@@ -246,24 +375,26 @@ pub(super) fn keys(
         }
         down && !was
     };
-    let [m, up, down, enter, escape] = [
+    let [m, up, down, enter, space, escape] = [
         KeyCode::KeyM,
         KeyCode::ArrowUp,
         KeyCode::ArrowDown,
         KeyCode::Enter,
+        KeyCode::Space,
         KeyCode::Escape,
     ]
     .map(&mut tap);
     // Command-M is the system's, not the map's.
     let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let Some(places) = nav.places.clone() else {
+        return;
+    };
+    let from = DVec2::new(player.now.pos.x, player.now.pos.z);
     if !map.open {
-        let Some(places) = nav.places.clone() else {
-            return;
-        };
         if map.asked || (m && !command && !search.open) {
-            let from = DVec2::new(player.now.pos.x, player.now.pos.z);
             let goal = nav.trip.as_ref().map(|t| flat(t.point));
-            map.open(&places, from, flat(player.now.pos), goal);
+            let car = flat(player.now.pos);
+            map.open(&places, area(&roads.0), from, car, goal);
         }
         return;
     }
@@ -271,15 +402,36 @@ pub(super) fn keys(
         map.open = false;
         return;
     }
-    if let Some(k) = map.press([up, down, enter, escape || m]) {
-        let now = time.elapsed_secs_f64();
-        choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
+    map.step(up, down);
+    let at = map.picked(&places, from);
+    if map.at != at {
+        map.at = at;
+        map.road = at.and_then(|at| rescue.road_near(&roads.0, at));
+    }
+    let now = time.elapsed_secs_f64();
+    match (map.press([enter, space, escape || m]), at) {
+        (Some(Act::Start), Some(at)) => start::go(at, &mut player, &mut rescue, &mut offer),
+        (Some(Act::Drive), _) => match (map.pin, map.street(), &map.road) {
+            (Some(_), Some(name), Some((_, on))) => {
+                let to = (name.as_str(), &Target::Point(*on));
+                set_out(&mut nav, to, &roads.0, &ways.0, &lanes.0, &player, now);
+            }
+            _ => {
+                let k = map.rows[map.pick];
+                choose(&mut nav, k, &roads.0, &ways.0, &lanes.0, &player, now);
+            }
+        },
+        _ => {}
     }
     let pressed: Vec<KeyCode> = keys.get_pressed().copied().collect();
     for key in pressed.into_iter().filter(|&k| k != KeyCode::KeyM) {
         keys.reset(key);
     }
 }
+
+/// What the map was last drawn from: the route and what is picked, for the
+/// list, too, and the view.
+type Drawn = ((u32, usize, Option<DVec2>), (Vec2, f32));
 
 /// Draws the map while it is open: the view, the car, the route, the names
 /// and the places listed.
@@ -297,8 +449,11 @@ pub(super) fn show(
     mut line: Single<&mut Mesh2d, With<RouteMark>>,
     mut root: Single<&mut Node, With<Root>>,
     pins: Single<Entity, With<Pins>>,
-    rows: Single<Entity, With<list::Rows>>,
-    mut drawn: Local<Option<(u32, usize)>>,
+    (rows, foot): (
+        Single<Entity, With<list::Rows>>,
+        Single<Entity, With<list::Foot>>,
+    ),
+    mut drawn: Local<Option<Drawn>>,
 ) {
     let (mut camera, mut view, mut projection, target) = camera.into_inner();
     if !map.open {
@@ -345,10 +500,12 @@ pub(super) fn show(
         t.rotation = Quat::from_rotation_z(yaw);
         t.scale = Vec3::splat(scale * CAR * per);
     }
-    if *drawn == Some((nav.version, map.pick)) {
+    let picked = (nav.version, map.pick, map.at);
+    let view = (map.middle, map.span);
+    let before = drawn.replace((picked, view));
+    if before == Some((picked, view)) {
         return;
     }
-    *drawn = Some((nav.version, map.pick));
 
     let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
     let mut shapes = Shapes::default();
@@ -407,6 +564,7 @@ pub(super) fn show(
                 }
                 taken.push(rect);
                 pins.spawn((
+                    Pickable::IGNORE,
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(at.x - half.x),
@@ -417,6 +575,7 @@ pub(super) fn show(
                     },
                     BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.8)),
                     children![(
+                        Pickable::IGNORE,
                         Text::new(street.name.clone()),
                         font(13.0, true),
                         TextColor(Color::srgb(0.85, 0.87, 0.9)),
@@ -424,17 +583,23 @@ pub(super) fn show(
                     )],
                 ));
             }
-            // The neighborhoods' names, faint, where no street's name is.
+            // The neighborhoods' names, faint, where no street's name is, and
+            // none past the last street.
             for place in places.list.iter().filter(|p| p.kind == Kind::Neighborhood) {
                 let p = place.points[0];
-                let at = map.project(Vec2::new(p.x as f32, -p.y as f32));
+                let p = Vec2::new(p.x as f32, -p.y as f32);
+                let at = map.project(p);
                 let half = Vec2::new(place.name.chars().count() as f32 * 4.6, 9.0);
                 let rect = Rect::from_center_half_size(at, half);
-                if !inside(at) || taken.iter().any(|r| !r.intersect(rect).is_empty()) {
+                if !map.area.contains(p)
+                    || !inside(at)
+                    || taken.iter().any(|r| !r.intersect(rect).is_empty())
+                {
                     continue;
                 }
                 taken.push(rect);
                 pins.spawn((
+                    Pickable::IGNORE,
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(at.x),
@@ -445,6 +610,7 @@ pub(super) fn show(
                         ..default()
                     },
                     children![(
+                        Pickable::IGNORE,
                         Text::new(place.name.to_uppercase()),
                         font(14.0, true),
                         TextColor(Color::srgba(0.8, 0.82, 0.9, 0.5)),
@@ -454,6 +620,7 @@ pub(super) fn show(
             }
             // North is up.
             pins.spawn((
+                Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(WIDTH / 2.0 - 14.0),
@@ -466,15 +633,24 @@ pub(super) fn show(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.05, 0.05, 0.06, 0.9)),
-                children![(Text::new("N"), font(17.0, true), TextColor(LANDMARK))],
+                children![(
+                    Pickable::IGNORE,
+                    Text::new("N"),
+                    font(17.0, true),
+                    TextColor(LANDMARK)
+                )],
             ));
             if let Some(trip) = &nav.trip {
                 let at = map.project(flat(trip.point));
                 pins.spawn(dot(at, PIN * 0.8, GOAL, Color::WHITE));
             }
             list::pins(pins, &map, places, from);
+            list::pin(pins, &map);
         });
 
+    if before.is_some_and(|(was, _)| was == picked) {
+        return;
+    }
     commands
         .entity(*rows)
         .despawn_children()
@@ -482,11 +658,16 @@ pub(super) fn show(
             let to = nav.trip.as_ref().map(|t| t.name.as_str());
             list::rows(list, &map, places, from, to);
         });
+    commands
+        .entity(*foot)
+        .despawn_children()
+        .with_children(|foot| list::foot(foot, &map));
 }
 
 /// A round pin `size` points across, centered on `at` in the frame.
 pub(super) fn dot(at: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
     (
+        Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(at.x - size / 2.0),
@@ -516,7 +697,7 @@ mod tests {
         let places = Places::build(&graph, &[], tiles, &[museum]);
         let mut map = FullMap::default();
         let (from, car) = (DVec2::new(300.0, 300.0), Vec2::new(300.0, -300.0));
-        map.open(&places, from, car, None);
+        map.open(&places, area(&graph), from, car, None);
         assert!(map.open && map.span >= LEAST);
         let frame = Vec2::new(WIDTH, HEIGHT);
         let museum = places.list[places.landmarks(from)[0]].nearest(from).0;
@@ -527,5 +708,32 @@ mod tests {
         // North is up: a point north of the middle is straight above it.
         let up = map.project(map.middle + Vec2::Y * 100.0) - frame / 2.0;
         assert!(up.y < 0.0 && up.x.abs() < 1e-3, "{up}");
+    }
+
+    #[test]
+    fn the_ground_stays_under_the_pointer_while_zooming() {
+        let mut map = FullMap {
+            middle: Vec2::new(300.0, -200.0),
+            span: 4_000.0,
+            area: Rect::from_center_half_size(Vec2::ZERO, Vec2::splat(4_000.0)),
+            ..default()
+        };
+        // A quarter right of the middle and a quarter up: east and north.
+        let at = Vec2::new(0.25, -0.25);
+        let under = map.ground(at);
+        assert!(under.x > 300.0 && under.y < 200.0, "{under}");
+        let seen = map.project(Vec2::new(under.x as f32, -under.y as f32));
+        let want = (at + 0.5) * Vec2::new(WIDTH, HEIGHT);
+        assert!(seen.distance(want) < 0.01, "{seen}");
+        for by in [0.5, 0.01, 1.7] {
+            map.zoom(by, at);
+            assert!(map.ground(at).distance(under) < 0.01);
+        }
+        assert!((map.span - CLOSE * 1.7).abs() < 0.01, "{}", map.span);
+        // All of it at most, and never off its roads.
+        map.zoom(100.0, at);
+        assert_eq!(map.span, 8_000.0);
+        map.shift(Vec2::splat(1e6));
+        assert_eq!(map.middle, map.area.max);
     }
 }

@@ -1,9 +1,10 @@
 //! The pointer looks round. While the player drives in the shown, focused
 //! window, it is hidden and held still, and its movement and two-finger
 //! scrolling turn the view. It is let go when the window loses focus or
-//! hides, while the menu is open, when the drive ends, and as the game
-//! exits, even after a panic. Picture runs never take it.
+//! hides, while the menu or the full map is open, when the drive ends, and
+//! as the game exits, even after a panic. Picture runs never take it.
 
+use crate::gps::FullMap;
 use crate::ipc::READY;
 use crate::menu::Menu;
 use crate::session::{Phase, Session};
@@ -50,7 +51,7 @@ pub struct Pointer {
 pub fn take(
     args: Res<Args>,
     session: Res<Session>,
-    menu: Res<Menu>,
+    (menu, map): (Res<Menu>, Res<FullMap>),
     motion: Res<AccumulatedMouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
     mut focus: MessageReader<WindowFocused>,
@@ -69,7 +70,8 @@ pub fn take(
         && window.visible
         && pointer.focused
         && driving
-        && !menu.open;
+        && !menu.open
+        && !map.open;
     if want != pointer.held {
         pointer.held = want;
         pointer.settle = SETTLE;

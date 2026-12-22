@@ -333,6 +333,8 @@ fn spawn(mut commands: Commands) {
         },
         BackgroundColor(Color::NONE),
         GlobalZIndex(10),
+        // It lies over the open map, whose clicks it would take.
+        Pickable::IGNORE,
     ));
 }
 
