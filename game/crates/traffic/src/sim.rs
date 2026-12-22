@@ -19,6 +19,11 @@ pub(crate) fn horizon(v: f64) -> f64 {
     50.0 + v * v / B_COMF
 }
 
+/// How fast a car at `v` m/s eases back onto its path sideways, m/s.
+pub(crate) fn ease(v: f64) -> f64 {
+    (0.3 * v).min(1.5)
+}
+
 /// What a driver sees ahead.
 pub(crate) struct Sight {
     /// The gap to the nearest car or closed stop line, its speed, and what it is.
@@ -140,8 +145,12 @@ impl TrafficSim {
         self.events.clear();
         self.steps += 1;
         self.player = *player;
+        let put = self.was_put(player);
         self.maintain(player, hour);
         self.plan();
+        if put {
+            self.clear_way(player);
+        }
         self.build_index();
         for i in 0..self.vehicles.len() {
             if self.due(i) {
@@ -500,6 +509,7 @@ impl TrafficSim {
         let follow = self.net.follow(v.d.edge);
         let mut acc = follow(speed, v0, time_gap, sight.gap, sight.speed).min(sight.merge);
         let mut room = sight.gap;
+        let ahead = self.player_ahead(i, player);
         // About every half second, see whether the next lane over is better.
         let car_ahead = matches!(sight.cause, Cause::Car(_) | Cause::Nothing);
         // Going round the player's car takes some room before it.
@@ -507,14 +517,26 @@ impl TrafficSim {
             && v.d.back == 0.0
             && v.d.room > ROOM - 0.5;
         if (car_ahead || blocked) && (self.steps + u64::from(v.id)).is_multiple_of(30) {
-            if let Some((acc, room)) = self.change_lane(i, acc, blocked, player) {
+            let held_up = ahead.map_or(acc, |(gap, v_p)| {
+                acc.min(follow(speed, v0, time_gap, gap, v_p))
+            });
+            if let Some((acc, room)) = self.change_lane(i, held_up, blocked, player) {
                 let d = &mut self.vehicles[i].d;
                 (d.acc, d.room, d.blocked, d.back) = (acc, room.max(0.0), None, 0.0);
                 return;
             }
         }
         let merging = merging.filter(|_| !pushy);
-        let first = self.react(i, t, player, (v0, time_gap), merging, &mut acc, &mut room);
+        let first = self.react(
+            i,
+            t,
+            player,
+            ahead,
+            (v0, time_gap),
+            merging,
+            &mut acc,
+            &mut room,
+        );
         let (blocked, back) = self.make_way(i, t, player, first, (sight.gap, sight.cause));
         let d = &mut self.vehicles[i].d;
         (d.blocked, d.back) = (blocked, back);
@@ -580,7 +602,7 @@ impl TrafficSim {
         // Ease back onto the path after a lane change or a bump.
         let off = d.offset.length();
         if off > 0.0 {
-            let left = (off - (0.3 * speed).min(1.5) * dt).max(0.0);
+            let left = (off - ease(speed) * dt).max(0.0);
             d.offset *= left / off;
             if left <= 0.8 {
                 d.from_lane = None;

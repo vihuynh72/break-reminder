@@ -3,15 +3,17 @@
 //! recovering after being hit.
 
 use crate::idm::{self, B_COMF, S0};
-use crate::net::{apart, flat, Net, LEVEL};
-use crate::sim::TrafficSim;
+use crate::lanechange::B_SAFE;
+use crate::net::{apart, flat, flat_dist, Net, LEVEL};
+use crate::sim::{ease, TrafficSim};
 use crate::vehicle::{Cause, Edge, Vehicle};
 use crate::{Event, PlayerObs};
 use glam::{DVec2, DVec3};
 
-/// Cars further than this from the player pay it no attention.
+/// Cars further than this from the player do not make room for its signal.
 const NEAR: f64 = 70.0;
-/// How far ahead along its route a car looks for the player.
+/// How far ahead along its route a car looks for the player, and further when
+/// it needs more to stop comfortably.
 const LOOK: f64 = 40.0;
 /// Braking at least this hard is a hard stop, m/s².
 const HARD: f64 = 4.0;
@@ -67,13 +69,14 @@ impl TrafficSim {
     /// events its driver makes. `merging` is the player signalling into this
     /// car's lane, when the driver is willing to make room. Returns the gap to
     /// the player and its speed along the lane when it is the nearest thing
-    /// ahead.
+    /// ahead. `ahead` is the player on this car's way (see `player_ahead`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn react(
         &mut self,
         i: usize,
         t: f64,
         p: &PlayerObs,
+        ahead: Option<(f64, f64)>,
         (v0, time_gap): (f64, f64),
         merging: Option<(f64, f64)>,
         acc: &mut f64,
@@ -85,7 +88,7 @@ impl TrafficSim {
             self.vehicles[i].id,
         );
         let (mut honk, mut first) = (false, None);
-        if let Some((gap, v_p)) = self.player_ahead(i, p) {
+        if let Some((gap, v_p)) = ahead {
             first = (gap < *room).then_some((gap, v_p));
             // On a ramp with one lane, leave the player room to back up.
             let kept = match self.vehicles[i].d.edge {
@@ -182,27 +185,83 @@ impl TrafficSim {
         d.s > 0.5 && room > 1.0
     }
 
-    /// The player's car on this car's route ahead, now or in a second: the gap
-    /// to it and its speed along the route.
-    fn player_ahead(&self, i: usize, p: &PlayerObs) -> Option<(f64, f64)> {
+    /// The player's car on this car's way, now or in a second: the gap to it
+    /// and its speed along the way.
+    pub(crate) fn player_ahead(&self, i: usize, p: &PlayerObs) -> Option<(f64, f64)> {
         let v = &self.vehicles[i];
-        if apart(v.pos, p.pos) > NEAR {
+        let on = self.net.upcoming(&v.d);
+        self.meets(v, (v.d.edge, v.d.s), on, v.d.offset, p)
+    }
+
+    /// Where car `v` would meet the player's car, were its front `s` meters
+    /// along `edge` and `offset` off that path, with the edges `on` to come:
+    /// the gap to it and its speed along the path.
+    pub(crate) fn meets(
+        &self,
+        v: &Vehicle,
+        (edge, s): (Edge, f64),
+        on: impl Iterator<Item = Edge>,
+        offset: DVec3,
+        p: &PlayerObs,
+    ) -> Option<(f64, f64)> {
+        let far = LOOK.max(v.speed * v.speed / (2.0 * B_COMF));
+        let pad = f64::from(v.width) / 2.0 + 0.3;
+        let size = p.half_extents.x.hypot(p.half_extents.z) + pad;
+        if flat_dist(v.pos, p.pos) > far + p.vel.length() + size + f64::from(v.length) {
             return None;
         }
-        let pad = f64::from(v.width) / 2.0 + 0.3;
-        let (front, dir) = self.net.at(v.d.edge, v.d.s);
+        let (front, dir) = self.net.at(edge, s);
         // Where the player will be is worth a look only if it is not behind.
         let ahead = flat(p.pos - front).dot(flat(dir)) > -f64::from(v.length);
         let later = ahead.then(|| p.pos + p.vel);
+        // Off its path it still comes past where it is now (see `advance`).
+        let (off, ease) = (offset.length(), ease(v.speed) / v.speed.max(0.1));
         let mut hit = None;
-        self.walk(i, LOOK, |dist, q, dir| {
-            let found = covers(p, p.pos, q, pad) || later.is_some_and(|c| covers(p, c, q, pad));
-            if found {
+        self.walk((edge, s), on, far, |dist, q, dir| {
+            let left = (1.0 - ease * dist / off.max(1e-9)).max(0.0);
+            let q = q + offset * left;
+            let spots = [Some(p.pos), later].into_iter().flatten();
+            if spots.clone().any(|at| covers(p, at, q, pad)) {
                 hit = Some(((dist - 0.5).max(0.0), p.vel.dot(dir)));
+                return None;
             }
-            found
+            // No nearer than this can it meet the car.
+            let clear = spots.map(|at| flat_dist(at, q) - size);
+            Some((0.9 * clear.fold(f64::INFINITY, f64::min)).max(0.5))
         });
         hit
+    }
+
+    /// Makes room for the player's car if it was put where it is since the last
+    /// step. `step` does so too: this is for looking for contact before it.
+    pub fn make_room(&mut self, player: &PlayerObs) {
+        if self.was_put(player) {
+            self.clear_way(player);
+        }
+    }
+
+    /// Takes away the cars that the player's car, just put where it is, stands
+    /// on, and those too close and too fast to stop for it.
+    pub(crate) fn clear_way(&mut self, p: &PlayerObs) {
+        let mut i = 0;
+        while i < self.vehicles.len() {
+            let v = &self.vehicles[i];
+            let half = f64::from(v.length) / 2.0;
+            let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
+            let pad = f64::from(v.width) / 2.0 + 0.3;
+            let under = |k: i32| covers(p, p.pos, v.pos + fwd * half * f64::from(k) / 8.0, pad);
+            let late = |(gap, v_p): (f64, f64)| {
+                let closing = (v.speed - v_p).max(0.0);
+                closing * closing > 2.0 * B_SAFE * (gap - S0)
+            };
+            // One moving over beside it may be moving onto it.
+            let beside = v.d.from_lane.is_some() && apart(v.pos, p.pos) < half + 12.0;
+            if beside || (-8..=8).any(under) || self.player_ahead(i, p).is_some_and(late) {
+                self.remove(i);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// The player signalling to move into this car's lane from the next lane
@@ -237,28 +296,33 @@ impl TrafficSim {
         level && (0.0..25.0).contains(&rel.dot(fwd)) && rel.dot(right).abs() < 2.0
     }
 
-    /// Calls `f` with the distance, point and direction every half meter
-    /// along car `i`'s route ahead, until it returns true.
-    fn walk(&self, i: usize, max: f64, mut f: impl FnMut(f64, DVec3, DVec3) -> bool) {
-        let d = &self.vehicles[i].d;
-        let (mut edge, mut s, mut dist) = (d.edge, d.s, 0.0);
-        let mut ahead = self.net.upcoming(d);
+    /// Calls `f` with the distance, point and direction along a way that
+    /// starts `s` meters along `edge` and goes on over `on`. `f` says how far
+    /// further on to look next, if at all.
+    fn walk(
+        &self,
+        (mut edge, mut s): (Edge, f64),
+        mut on: impl Iterator<Item = Edge>,
+        max: f64,
+        mut f: impl FnMut(f64, DVec3, DVec3) -> Option<f64>,
+    ) {
+        let mut dist = 0.0;
         while dist <= max {
             let len = self.net.len(edge);
             if s > len {
                 s -= len;
-                match ahead.next() {
+                match on.next() {
                     Some(next) => edge = next,
                     None => return,
                 }
                 continue;
             }
             let (q, dir) = self.net.at(edge, s);
-            if f(dist, q, dir) {
+            let Some(further) = f(dist, q, dir) else {
                 return;
-            }
-            s += 0.5;
-            dist += 0.5;
+            };
+            s += further;
+            dist += further;
         }
     }
 }

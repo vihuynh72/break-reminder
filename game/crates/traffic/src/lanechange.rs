@@ -10,9 +10,13 @@ use crate::vehicle::Edge;
 use crate::PlayerObs;
 use glam::DVec3;
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
+use std::iter::empty;
 
-/// The hardest a lane change may make the new follower brake, m/s².
-const B_SAFE: f64 = 3.0;
+/// The hardest a lane change, or the player's car put on the road, may make
+/// the car behind brake, m/s².
+pub(crate) const B_SAFE: f64 = 3.0;
+/// Braking harder than this for the player's car is being held up by it, m/s².
+const HELD_UP: f64 = 0.5;
 /// How much more acceleration the next lane must offer, m/s².
 const GAIN: f64 = 0.3;
 /// Drivers lean toward the right lane by this much, m/s².
@@ -47,7 +51,7 @@ impl TrafficSim {
     }
 
     /// Moves car `i` to the next lane over when that pays, given its
-    /// acceleration behind the car ahead in its own lane, or whenever it can
+    /// acceleration behind what is ahead in its own lane, or whenever it can
     /// when `blocked` by the player's car. Returns its acceleration and room in
     /// the new lane.
     pub(crate) fn change_lane(
@@ -110,9 +114,26 @@ impl TrafficSim {
             // Going round the player's car takes a lane it leaves free.
             let near_player = match blocked {
                 true => (0..12).any(|k| covers(p, p.pos, at(s_t + 2.0 * f64::from(k)), 1.2)),
-                false => apart(at(s_t), p.pos) < 12.0,
+                false => [0.0, 0.5, 1.0]
+                    .iter()
+                    .any(|k| apart(at(s_t - k * len), p.pos) < 12.0),
             };
-            if gap < S0 + 1.0 || braked < -B_SAFE || near_player {
+            // Nor does it start one that would not take its front, and its rear
+            // after it, clear of the player's car.
+            let off = self.net.at(v.d.edge, s).0 - at(s_t);
+            let met = [0.0, len].map(|back| {
+                let from = (Edge::Lane(target), s_t - back);
+                self.meets(v, from, empty(), off, p)
+            });
+            let mut held_up = false;
+            for (room, v_p) in met.into_iter().flatten() {
+                let closing = (speed - v_p).max(0.0);
+                held_up |= closing * closing > 2.0 * HELD_UP * room;
+                if room < gap {
+                    (gap, v_lead) = (room, v_p);
+                }
+            }
+            if gap < S0 + 1.0 || braked < -B_SAFE || near_player || held_up {
                 continue;
             }
             let acc = follow(speed, v0, me.time_gap, gap, v_lead);

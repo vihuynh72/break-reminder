@@ -49,6 +49,10 @@ const TRUCKS: f64 = 0.07;
 /// There may be this many times as many cars there.
 const FREEWAY_MORE: f64 = 1.5;
 
+/// A player's car this far from where it was a step ago was put there, m: it
+/// cannot drive so far, nor be knocked.
+const PUT: f64 = 2.0;
+
 /// Whether the player could see a point: anything close, or ahead within a
 /// few blocks; from a freeway, with nothing in the way and mirrors that show
 /// the road behind, twice as far.
@@ -93,6 +97,12 @@ impl TrafficSim {
     pub fn set_level(&mut self, level: TrafficLevel) {
         self.cfg.level = level;
         self.spawn.built = None;
+    }
+
+    /// Whether the player's car was put where it is since the last step.
+    pub(crate) fn was_put(&self, player: &PlayerObs) -> bool {
+        let last = self.spawn.last_pos;
+        !self.spawn.manual && last.is_none_or(|p| p.distance(player.pos) > PUT)
     }
 
     /// Removes cars that are too far or too many and adds cars where there are too few.
