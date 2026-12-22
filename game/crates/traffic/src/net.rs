@@ -1,12 +1,16 @@
 //! The road graph with the lookups drivers need: lengths along paths,
 //! points on them, speed limits, and where a car's box sits.
 
-use crate::freeway::{bend, Freeway};
+use crate::freeway::{bend, is_freeway, Freeway};
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{path_length, ConnId, Lane, LaneId, RoadClass, RoadGraph, Turn};
 use std::sync::Arc;
 
+/// Roads further apart in height than this pass over one another, m.
+const LEVEL: f64 = 3.5;
+/// How long a freeway must run on for cars to take it off the map, m.
+const FAR_END: f64 = 800.0;
 /// Sideways acceleration drivers accept in a turn, m/s².
 pub(crate) const TURN_ACCEL: f64 = 3.0;
 
@@ -340,16 +344,26 @@ pub(crate) fn pick_next(
 }
 
 /// Marks the lanes from which every way on ends in a dead end: those with no
-/// way out, then those whose ways out all lead to such lanes.
+/// way out, then those whose ways out all lead to such lanes. A freeway that
+/// runs on for `FAR_END` meters before it leaves the map is no dead end yet.
 fn doomed(g: &RoadGraph, barred: &[bool], into: &[Vec<ConnId>]) -> Vec<bool> {
     let ways = |l: &Lane| l.outgoing.iter().filter(|&&c| !barred[c as usize]).count();
     let mut open: Vec<usize> = g.lanes.iter().map(ways).collect();
     let mut doomed: Vec<bool> = open.iter().map(|&n| n == 0).collect();
     let mut todo: Vec<usize> = (0..g.lanes.len()).filter(|&l| doomed[l]).collect();
+    // How far each lane is from its dead end at most.
+    let mut left: Vec<f64> = g.lanes.iter().map(|l| f64::from(l.length)).collect();
     while let Some(lane) = todo.pop() {
+        let class = g.segments[g.lanes[lane].segment as usize].class;
+        if is_freeway(class) && left[lane] > FAR_END {
+            doomed[lane] = false;
+            continue;
+        }
         for &k in &into[lane] {
             let from = g.connections[k as usize].from as usize;
             open[from] -= 1;
+            let on = f64::from(g.lanes[from].length) + left[lane];
+            left[from] = left[from].max(on);
             if open[from] == 0 && !doomed[from] {
                 doomed[from] = true;
                 todo.push(from);
@@ -384,6 +398,15 @@ pub(crate) fn flat(p: DVec3) -> DVec2 {
 
 pub(crate) fn flat_dist(a: DVec3, b: DVec3) -> f64 {
     flat(a).distance(flat(b))
+}
+
+/// How far apart two points are on the ground plane, or infinitely far when
+/// they are on different levels, as on a freeway and the street under it.
+pub(crate) fn apart(a: DVec3, b: DVec3) -> f64 {
+    if (a.y - b.y).abs() > LEVEL {
+        return f64::INFINITY;
+    }
+    flat_dist(a, b)
 }
 
 #[cfg(test)]

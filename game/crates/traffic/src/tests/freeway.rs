@@ -1,6 +1,21 @@
-//! Forks and merges on freeways.
+//! Forks, merges and traffic on freeways. The reports on the baked road graph
+//! are not run in CI, since they need the pack:
+//!
+//! `PITSTOP_ROADS=<osm/roads.bin> cargo test -p pitstop-traffic freeway -- --ignored --nocapture`
 
+use super::real::downtown;
 use super::*;
+use crate::net::{flat, flat_dist, yaw_of};
+use crate::vehicle::Edge;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+/// The afternoon hour the game runs at.
+const AFTERNOON: f32 = 14.0;
+
+fn class(g: &RoadGraph, l: LaneId) -> RoadClass {
+    g.segments[g.lanes[l as usize].segment as usize].class
+}
 
 /// Adds a one-way road whose lanes run along `lanes`, from left to right,
 /// between two nodes.
@@ -45,9 +60,9 @@ fn road(
     ids
 }
 
-/// Joins every lane of `from` to every lane of `to` at node 1, as the map
+/// Joins every lane of `from` to every lane of `to` at `node`, as the map
 /// does where freeways fork and merge.
-fn join(g: &mut RoadGraph, from: &[LaneId], to: &[LaneId]) {
+fn join(g: &mut RoadGraph, node: u32, from: &[LaneId], to: &[LaneId]) {
     for &a in from {
         for &b in to {
             let path = vec![g.lanes[a as usize].path[1], g.lanes[b as usize].path[0]];
@@ -57,7 +72,7 @@ fn join(g: &mut RoadGraph, from: &[LaneId], to: &[LaneId]) {
             g.connections.push(Connection {
                 from: a,
                 to: b,
-                node: 1,
+                node,
                 turn: Turn::Straight,
                 length: path_length(&path),
                 path,
@@ -109,8 +124,8 @@ fn an_exit_takes_only_the_lane_beside_it() {
         (1, 3),
         &[east(602.0, 7.2, 1200.0, 90.0)],
     );
-    join(&mut g, &main, &on);
-    join(&mut g, &main, &off);
+    join(&mut g, 1, &main, &on);
+    join(&mut g, 1, &main, &off);
     let net = manual(g).net;
     let taken: Vec<(LaneId, LaneId)> = net
         .g
@@ -148,8 +163,8 @@ fn a_ramp_merges_without_stopping_anyone() {
         (1, 2),
         &[east(602.0, 0.0, 2000.0, 0.0)],
     );
-    join(&mut g, &main, &on);
-    join(&mut g, &ramp, &on);
+    join(&mut g, 1, &main, &on);
+    join(&mut g, 1, &ramp, &on);
     let mut sim = manual(g);
     for k in 0..5 {
         let back = 50.0 * f64::from(k);
@@ -168,4 +183,334 @@ fn a_ramp_merges_without_stopping_anyone() {
     });
     assert_eq!(through, 8);
     assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
+}
+
+/// Along a freeway cars are kept further out than on streets, and none
+/// comes or goes where a player driving it could see.
+#[test]
+fn freeway_traffic_comes_and_goes_out_of_sight() {
+    let mut g = nodes(21);
+    let mut before: Vec<LaneId> = Vec::new();
+    for n in 0..20 {
+        let x = 300.0 * f64::from(n);
+        let lane = |k| east(x + 2.0, 3.6 * f64::from(k), x + 298.0, 3.6 * f64::from(k));
+        let lanes: Vec<_> = (0..4).map(lane).collect();
+        let on = road(&mut g, RoadClass::Motorway, (n, n + 1), &lanes);
+        join(&mut g, n, &before, &on);
+        before = on;
+    }
+    let mut sim = TrafficSim::new(Arc::new(g), config(TrafficLevel::Real));
+    let mut seen: HashMap<u32, DVec3> = HashMap::new();
+    let mut furthest = 0.0_f64;
+    for k in 0..60 * 60 {
+        let t = f64::from(k) * DT;
+        let player = player_east(1500.0 + 29.0 * t, 3.6, 29.0);
+        sim.step(DT, t, HOUR, &player);
+        let now: HashMap<u32, DVec3> = sim.vehicles().iter().map(|v| (v.id, v.pos)).collect();
+        let hidden = |p: DVec3| {
+            let ahead = p.x - player.pos.x;
+            !(-150.0..590.0).contains(&ahead)
+        };
+        if k > 0 {
+            for (id, &p) in now.iter().filter(|(id, _)| !seen.contains_key(id)) {
+                assert!(hidden(p), "car {id} came at {p} at {t:.1} s");
+            }
+            for (id, &p) in seen.iter().filter(|(id, _)| !now.contains_key(id)) {
+                assert!(hidden(p), "car {id} went at {p} at {t:.1} s");
+            }
+        }
+        let ahead = now.values().map(|p| p.x - player.pos.x);
+        furthest = ahead.fold(furthest, f64::max);
+        seen = now;
+    }
+    assert!(
+        furthest > 700.0,
+        "no car further than {furthest:.0} m ahead"
+    );
+    assert!(seen.len() > 60, "{} cars", seen.len());
+}
+
+/// The lane line of a drive down the freeway from the motorway lane nearest
+/// `from` that heads along `toward`, taking the motorway on at every fork.
+fn route(g: &RoadGraph, from: DVec3, toward: DVec3) -> Vec<DVec3> {
+    let near = |l: &Lane| {
+        l.path
+            .iter()
+            .map(|&p| flat_dist(p, from))
+            .fold(f64::MAX, f64::min)
+    };
+    let mut lane = (0..g.lanes.len() as LaneId)
+        .filter(|&l| class(g, l) == RoadClass::Motorway)
+        .filter(|&l| {
+            let p = &g.lanes[l as usize].path;
+            (p[p.len() - 1] - p[0]).dot(toward) > 0.0
+        })
+        .min_by(|&a, &b| near(&g.lanes[a as usize]).total_cmp(&near(&g.lanes[b as usize])))
+        .unwrap();
+    let mut line = Vec::new();
+    for _ in 0..80 {
+        line.extend(&g.lanes[lane as usize].path);
+        let next = g.lanes[lane as usize]
+            .outgoing
+            .iter()
+            .find(|&&c| class(g, g.connections[c as usize].to) == RoadClass::Motorway);
+        let Some(&c) = next else { break };
+        lane = g.connections[c as usize].to;
+    }
+    line
+}
+
+/// Middle and tenths of a list of numbers.
+fn spread(mut v: Vec<f64>) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    v.sort_by(f64::total_cmp);
+    let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+    format!("{:.2} / {:.2} / {:.2}", at(0.1), at(0.5), at(0.9))
+}
+
+/// Drives down the freeway for `secs` at `speed` and prints the traffic
+/// around the player: how dense, how fast, how close, and where cars came
+/// and went.
+fn drive(g: &Arc<RoadGraph>, label: &str, from: DVec3, toward: DVec3, speed: f64, secs: f64) {
+    let line = route(g, from, toward);
+    // As the game sets it.
+    let cfg = TrafficConfig {
+        radius_m: 400.0,
+        max_vehicles: 250,
+        ..config(TrafficLevel::Real)
+    };
+    let mut sim = TrafficSim::new(g.clone(), cfg);
+    let (mut i, mut into) = (0, 0.0);
+    let mut last: HashMap<u32, (DVec3, bool)> = HashMap::new();
+    let (mut ratio, mut headway, mut came, mut went) = (vec![], vec![], vec![], vec![]);
+    let mut by_lane: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
+    let (mut changes, mut km, mut density, mut took) = (0, 0.0, vec![], Duration::ZERO);
+    let (mut most, mut slowest) = (0, Duration::ZERO);
+    let mut overlaps = 0;
+    let steps = (secs / DT) as u32;
+    // Fifteen seconds of settling, as the game runs before its first frame.
+    for k in 0..steps + 900 {
+        if k >= 900 {
+            into += speed * DT;
+        }
+        while i + 2 < line.len() && into > line[i].distance(line[i + 1]) {
+            into -= line[i].distance(line[i + 1]);
+            i += 1;
+        }
+        if i + 2 >= line.len() {
+            println!("  (ran out of freeway after {:.0} s)", f64::from(k) * DT);
+            break;
+        }
+        let dir = (line[i + 1] - line[i]).normalize_or(DVec3::X);
+        let player = PlayerObs {
+            pos: line[i] + dir * into,
+            vel: dir * if k >= 900 { speed } else { 0.0 },
+            yaw: yaw_of(dir),
+            half_extents: DVec3::new(0.9, 0.7, 2.3),
+            ..PlayerObs::default()
+        };
+        let start = Instant::now();
+        sim.step(DT, f64::from(k) * DT, AFTERNOON, &player);
+        let one = start.elapsed();
+        if k < 900 {
+            last = sim
+                .vehicles()
+                .iter()
+                .map(|v| (v.id, (v.pos, false)))
+                .collect();
+            continue;
+        }
+        took += one;
+        slowest = slowest.max(one);
+        most = most.max(sim.vehicles().len());
+        let mut now = HashMap::new();
+        let rel = |p: DVec3| {
+            let r = flat(p - player.pos);
+            (r.length(), r.dot(flat(dir)))
+        };
+        for v in sim.vehicles() {
+            let over = v.d.from_lane.is_some();
+            match last.get(&v.id) {
+                None => came.push((rel(v.pos), (v.pos.y - player.pos.y).abs() < 6.0)),
+                Some(&(_, was)) if over && !was => changes += 1,
+                _ => {}
+            }
+            now.insert(v.id, (v.pos, over));
+        }
+        for (id, &(p, _)) in &last {
+            if !now.contains_key(id) {
+                went.push(rel(p));
+            }
+        }
+        last = now;
+        if k % 30 != 0 {
+            continue;
+        }
+        overlaps += usize::from(overlapping(sim.vehicles()).is_some());
+        // Only what shares the road: motorway lanes the player's way, 300 m
+        // either side of it.
+        let (mut meters, mut cars) = (0.0, 0);
+        for (l, lane) in g.lanes.iter().enumerate() {
+            if class(g, l as LaneId) != RoadClass::Motorway {
+                continue;
+            }
+            let (a, b) = (lane.path[0], lane.path[lane.path.len() - 1]);
+            if (a.min(b) - player.pos)
+                .max(player.pos - a.max(b))
+                .max_element()
+                > 300.0
+            {
+                continue;
+            }
+            for w in lane.path.windows(2) {
+                let n = (w[0].distance(w[1]) / 5.0).ceil();
+                for j in 0..n as u32 {
+                    if flat_dist(w[0].lerp(w[1], f64::from(j) / n), player.pos) < 300.0 {
+                        meters += w[0].distance(w[1]) / n;
+                    }
+                }
+            }
+            for (j, e) in sim.range(Edge::Lane(l as LaneId)).iter().enumerate() {
+                let v = sim.car(e);
+                if flat_dist(v.pos, player.pos) > 300.0 {
+                    continue;
+                }
+                cars += 1;
+                let limit = sim.net.limit(Edge::Lane(l as LaneId), 0.0);
+                ratio.push(v.speed / limit);
+                by_lane.entry(lane.index).or_default().push(v.speed * 2.237);
+                km += v.speed * 0.5 / 1000.0;
+                if j > 0 && v.speed > 5.0 {
+                    let ahead = sim.range(Edge::Lane(l as LaneId))[j - 1];
+                    let gap = ahead.s - f64::from(sim.car(&ahead).length) - e.s;
+                    headway.push(gap / v.speed);
+                }
+            }
+        }
+        if meters > 100.0 {
+            density.push(f64::from(cars) / (meters / 1000.0));
+        }
+    }
+    println!(
+        "{label}: {most} cars at most, {overlaps} overlaps, {:?} per step, slowest {slowest:?}",
+        took / steps
+    );
+    println!("  cars per lane-km (p10/p50/p90): {}", spread(density));
+    println!("  share of the limit: {}", spread(ratio));
+    println!("  gap to the car ahead, s: {}", spread(headway));
+    println!("  lane changes per car-km: {:.2}", f64::from(changes) / km);
+    for (l, v) in by_lane {
+        println!(
+            "  lane {l} from the left: {} mph over {} sightings",
+            spread(v.clone()),
+            v.len()
+        );
+    }
+    let ahead = |v: &[(f64, f64)]| {
+        v.iter()
+            .filter(|(d, a)| a > &(0.5 * d))
+            .map(|x| x.0)
+            .collect::<Vec<_>>()
+    };
+    let (seen, gone) = (
+        came.iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>(),
+        went,
+    );
+    println!(
+        "  came on the player's level: {} in all, {} ahead at {} m; nearest {:.0} m",
+        seen.len(),
+        ahead(&seen).len(),
+        spread(ahead(&seen)),
+        seen.iter().map(|x| x.0).fold(f64::MAX, f64::min)
+    );
+    println!(
+        "  went: {} in all, {} ahead at {} m",
+        gone.len(),
+        ahead(&gone).len(),
+        spread(ahead(&gone))
+    );
+}
+
+#[test]
+#[ignore]
+fn freeway_drive() {
+    let Some(g) = downtown() else { return };
+    let start = DVec3::new(781.0, 38.0, 868.0);
+    drive(
+        &g,
+        "west on the freeway at 65 mph",
+        start,
+        DVec3::new(-1.0, 0.0, 0.4),
+        29.0,
+        90.0,
+    );
+    drive(
+        &g,
+        "east on the freeway at 65 mph",
+        start,
+        DVec3::new(1.0, 0.0, -0.3),
+        29.0,
+        90.0,
+    );
+}
+
+/// Queues at the lines ramps end at, watched for ten minutes from where the
+/// ramps of one interchange are all in reach.
+#[test]
+#[ignore]
+fn freeway_ramps() {
+    let Some(g) = downtown() else { return };
+    for (x, z) in [(860.0, 780.0), (-700.0, 900.0), (2300.0, 400.0)] {
+        let mut sim = TrafficSim::new(g.clone(), config(TrafficLevel::Real));
+        let player = player_at(x, z);
+        // By ramp: the longest queue, the room it has, and each car's wait.
+        let mut queues: BTreeMap<SegId, (usize, f64, Vec<f64>)> = BTreeMap::new();
+        let mut waits: HashMap<u32, (SegId, f64)> = HashMap::new();
+        for k in 0..600 * 60 {
+            let t = f64::from(k) * DT;
+            sim.step(DT, t, AFTERNOON, &player);
+            if k % 30 != 0 || k < 900 {
+                continue;
+            }
+            let mut stopped: BTreeMap<SegId, usize> = BTreeMap::new();
+            let mut on = HashMap::new();
+            for v in sim.vehicles() {
+                let l = match v.d.edge {
+                    Edge::Lane(l) => l,
+                    Edge::Conn(c) => g.connections[c as usize].from,
+                };
+                if class(&g, l) != RoadClass::Ramp || flat_dist(v.pos, player.pos) > 380.0 {
+                    continue;
+                }
+                let seg = g.lanes[l as usize].segment;
+                if v.speed < 1.0 {
+                    *stopped.entry(seg).or_default() += 1;
+                }
+                let before = waits.get(&v.id).filter(|w| w.0 == seg).map_or(0.0, |w| w.1);
+                on.insert(v.id, (seg, before + if v.speed < 1.0 { 0.5 } else { 0.0 }));
+            }
+            for (id, &(seg, w)) in &waits {
+                if on.get(id).is_none_or(|n| n.0 != seg) {
+                    queues.entry(seg).or_default().2.push(w);
+                }
+            }
+            waits = on;
+            for (seg, n) in stopped {
+                let q = queues.entry(seg).or_default();
+                q.0 = q.0.max(n);
+                q.1 += n as f64;
+            }
+        }
+        println!("ramps around ({x:.0}, {z:.0}):");
+        let mut worst: Vec<_> = queues.into_iter().collect();
+        worst.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        for (seg, (most, sum, waited)) in worst.into_iter().take(8) {
+            let s = &g.segments[seg as usize];
+            let end = g.nodes[s.to as usize].control;
+            let p = s.centerline[s.centerline.len() - 1];
+            println!("  ramp {seg} to ({:.0}, {:.0}) {end:?}, {:.0} m by {} lanes: {most} stopped at most, {:.1} on average; {} through, waits {} s", p.x, p.z, path_length(&s.centerline), s.lanes_fwd.len(), sum / 1170.0, waited.len(), spread(waited));
+        }
+    }
 }

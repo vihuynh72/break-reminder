@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The downtown road graph, or `None` when it has not been baked here.
-fn downtown() -> Option<Arc<RoadGraph>> {
+pub(super) fn downtown() -> Option<Arc<RoadGraph>> {
     let roads = std::env::var("PITSTOP_ROADS")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
