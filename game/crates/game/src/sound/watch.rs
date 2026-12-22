@@ -5,7 +5,7 @@ use super::dsp::smoothstep;
 use super::knock::Struck;
 use super::synth::{Car, Cue};
 use bevy::math::DVec3;
-use pitstop_vehicle::{Assists, CarSpec, Controls, Telemetry};
+use pitstop_vehicle::{CarSpec, Telemetry};
 
 /// A change of velocity over one step beyond this is a hit, m/s².
 const HIT: f64 = 30.0;
@@ -16,14 +16,7 @@ const CURB: f64 = 1.0;
 const CURB_FULL: f64 = 8.0;
 
 /// What the synthesizer needs from the car after a step.
-pub fn car(spec: &CarSpec, now: &Telemetry, controls: &Controls, assists: &Assists) -> Car {
-    // The automatic clutch shuts the throttle while the lever moves.
-    let shifting = now.shift_progress > 0.0 || now.gear != now.shift_from;
-    let throttle = if now.stalled || (shifting && assists.auto_clutch) {
-        0.0
-    } else {
-        controls.throttle.clamp(0.0, 1.0)
-    };
+pub fn car(spec: &CarSpec, now: &Telemetry) -> Car {
     let mut squeal = 0.0;
     for (i, w) in now.wheels.iter().enumerate().filter(|(_, w)| w.contact) {
         let tire = if i < 2 {
@@ -42,7 +35,7 @@ pub fn car(spec: &CarSpec, now: &Telemetry, controls: &Controls, assists: &Assis
     let full = spec.turbo.max_boost_bar;
     Car {
         rpm: now.rpm as f32,
-        throttle: throttle as f32,
+        throttle: if now.stalled { 0.0 } else { now.throttle } as f32,
         boost: if full > 0.0 { now.boost / full } else { 0.0 } as f32,
         speed: now.speed as f32,
         squeal,
@@ -83,7 +76,11 @@ impl Watch {
         }
         let shifting = now.shift_progress > 0.0 || now.gear != now.shift_from;
         if self.shifting && !shifting && now.gear != 0 {
-            send(Cue::Clunk((0.4 + 0.6 * throttle) as f32));
+            send(Cue::Gate);
+            // With nothing pulling, as when slowing to a stop, or the clutch
+            // slipping to pull away, the slack is taken up all but silently.
+            let pull = if last.shift_from == 0 { 0.0 } else { throttle };
+            send(Cue::Clunk((0.08 + 0.92 * pull) as f32));
         }
         self.shifting = shifting;
         let wheels = before.wheels.iter().zip(&now.wheels);

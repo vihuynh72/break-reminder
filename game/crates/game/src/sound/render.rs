@@ -12,7 +12,7 @@ use pitstop_map::{
     index::LaneIndex,
     tile::{tile_of, HeightGrid, LightPole, Tile, Tree, TreeKind},
 };
-use pitstop_vehicle::{coupe90, Assists, Car, Controls};
+use pitstop_vehicle::{cars::catalogue, coupe90, Assists, Car, Controls};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -36,14 +36,14 @@ struct Step {
     flasher: Option<f32>,
 }
 
-/// Drives the car on flat ground, the script choosing controls from the
+/// Drives a car on flat ground, the script choosing controls from the
 /// time and the car's state.
 fn record(
+    spec: &CarSpec,
     seconds: f64,
     assists: Assists,
     mut script: impl FnMut(f64, &Telemetry) -> Controls,
 ) -> Vec<Step> {
-    let spec = coupe90();
     let mut car = Car::new(spec.clone(), DVec3::ZERO, 0.0);
     let mut watch = Watch::default();
     let ground = FlatGround(0.0);
@@ -54,11 +54,14 @@ fn record(
             car.step(STEP, &controls, &assists, &ground);
             let now = car.telemetry();
             let mut cues = Vec::new();
-            watch.see(&spec, &before, &now, controls.throttle, STEP, |c| {
-                cues.push(c)
+            watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
+                // As the game leaves out an automatic's lever.
+                if !(assists.auto_shift && matches!(c, Cue::Shift(_) | Cue::Gate)) {
+                    cues.push(c)
+                }
             });
             Step {
-                car: watch::car(&spec, &now, &controls, &assists),
+                car: watch::car(spec, &now),
                 cues,
                 gear: now.gear,
                 ..Step::default()
@@ -147,7 +150,7 @@ fn ride(
             player.step(STEP, controls, world, lanes, graph);
             let now = player.now;
             let spec = &player.spec;
-            let car = watch::car(spec, &now, &controls, &player.assists);
+            let car = watch::car(spec, &now);
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
@@ -169,8 +172,13 @@ fn ride(
 
 /// Renders a recorded drive and returns the left and right samples and the
 /// seconds spent.
-fn render(steps: &[Step], chase: bool, voice: &'static EngineVoice) -> (Vec<[f32; 2]>, f64) {
-    let mut synth = Synth::new(coupe90().engine.redline_rpm as f32, voice);
+fn render(
+    steps: &[Step],
+    chase: bool,
+    spec: &CarSpec,
+    voice: &'static EngineVoice,
+) -> (Vec<[f32; 2]>, f64) {
+    let mut synth = Synth::new(spec.engine.redline_rpm as f32, voice);
     let total = steps.len() * PER_STEP;
     let mut out = Vec::with_capacity(total);
     let started = Instant::now();
@@ -278,6 +286,33 @@ fn cruise(gear: i8, speed: f64, shift: f64) -> impl FnMut(f64, &Telemetry) -> Co
     }
 }
 
+/// Twenty seconds by the key alone in automatic: stand, pull away flat out
+/// into third, tap the key five times, hold it, lift, and brake to a stop.
+fn tapped(spec: &CarSpec) -> Vec<Step> {
+    let assists = Assists {
+        auto_shift: true,
+        ..Default::default()
+    };
+    let mut third = None;
+    record(spec, 20.5, assists, |t, c| {
+        if c.gear == 3 && c.shift_from == 3 {
+            third.get_or_insert(t);
+        }
+        // Seconds since the key was let go for the first tap.
+        let since = third.map_or(-1.0, |at| t - at - 1.0);
+        let on = match since {
+            s if s < 0.0 => t > 1.5,
+            s if s < 2.5 => s % 0.5 >= 0.3,
+            s => s < 3.5,
+        };
+        Controls {
+            throttle: f64::from(u8::from(on)),
+            brake: if since > 6.0 { 0.6 } else { 0.0 },
+            ..Default::default()
+        }
+    })
+}
+
 #[test]
 #[ignore = "writes WAV files; run by hand"]
 fn drives() {
@@ -285,12 +320,13 @@ fn drives() {
         panic!("set PITSTOP_SOUND_OUT to a folder");
     };
     std::fs::create_dir_all(&dir).unwrap();
+    let spec = coupe90();
 
     // Idle, then flat out through the gears: a second on the limiter in
     // first, then shifts at 6500 rpm to fourth, and a lift at boost.
     let mut up = false;
     let mut limiter = 0.0;
-    let gears = record(14.0, Assists::default(), move |t, c| {
+    let gears = record(&spec, 14.0, Assists::default(), move |t, c| {
         let mut controls = Controls {
             gear: (t > 1.5).then_some(1),
             throttle: f64::from(u8::from(t > 1.6)),
@@ -310,7 +346,7 @@ fn drives() {
 
     // Pull in third, lift on boost, pull again, lift.
     let mut up = false;
-    let lift = record(12.0, Assists::default(), move |t, c| {
+    let lift = record(&spec, 12.0, Assists::default(), move |t, c| {
         up = !up && c.gear < 3 && c.gear == c.shift_from && c.rpm > 4500.0;
         let on = !(5.0..6.5).contains(&t) && t < 8.5;
         Controls {
@@ -327,7 +363,7 @@ fn drives() {
         steering: false,
         ..Default::default()
     };
-    let corner = record(9.0, assists, move |t, c| {
+    let corner = record(&spec, 9.0, assists, move |t, c| {
         up = !up && c.gear < 2 && c.gear == c.shift_from && c.rpm > 4000.0;
         let turning = t > 4.5 && t < 7.5;
         Controls {
@@ -347,11 +383,21 @@ fn drives() {
 
     // Steady cruising, with a second on the horn at 30 mph and a knock from
     // traffic at 70.
-    let mut thirty = record(30.0, Assists::default(), cruise(3, 30.0 * 0.44704, 3000.0));
+    let mut thirty = record(
+        &spec,
+        30.0,
+        Assists::default(),
+        cruise(3, 30.0 * 0.44704, 3000.0),
+    );
     for step in &mut thirty[1500..1560] {
         step.horn = true;
     }
-    let mut seventy = record(50.0, Assists::default(), cruise(6, 70.0 * 0.44704, 3500.0));
+    let mut seventy = record(
+        &spec,
+        50.0,
+        Assists::default(),
+        cruise(6, 70.0 * 0.44704, 3500.0),
+    );
     seventy[2700].cues.push(Cue::Hit {
         what: Struck::Car,
         strength: 0.5,
@@ -478,7 +524,7 @@ fn drives() {
     for (name, steps) in runs {
         write_csv(&dir.join(format!("{name}.csv")), steps);
         for (view, chase) in [("seat", false), ("chase", true)] {
-            let (samples, spent) = render(steps, chase, &VOICES[0]);
+            let (samples, spent) = render(steps, chase, &spec, &VOICES[0]);
             let seconds = samples.len() as f64 / f64::from(dsp::RATE);
             println!(
                 "{name} {view}: {seconds:.1} s of sound in {:.1} ms, {:.2}% of one core",
@@ -488,12 +534,43 @@ fn drives() {
             write_wav(&dir.join(format!("{name}-{view}.wav")), &samples);
         }
     }
-    // Each voice through the same gears, from the seat. The first car's
-    // own drive, so a voice with a higher redline is not heard up there.
-    for voice in &VOICES {
-        let (samples, _) = render(&gears, false, voice);
-        write_wav(&dir.join(format!("voice-{}.wav", voice.name)), &samples);
+    for entry in catalogue().iter().filter(|e| !e.fixture) {
+        let (spec, voice) = (entry.spec(), engine::voice(&entry.voice));
+        let steps = tapped(&spec);
+        write_csv(&dir.join(format!("tapped-{}.csv", entry.id)), &steps);
+        for (view, chase) in [("seat", false), ("chase", true)] {
+            let (samples, _) = render(&steps, chase, &spec, voice);
+            write_wav(
+                &dir.join(format!("tapped-{}-{view}.wav", entry.id)),
+                &samples,
+            );
+        }
     }
+}
+
+#[test]
+fn tapping_the_key_and_stopping_do_not_bang() {
+    let spec = coupe90();
+    // From just before the first tap.
+    let (sound, _) = render(&tapped(&spec)[480..], false, &spec, &VOICES[0]);
+    // Its level above the rumble over each twentieth of a second, dB.
+    let mut high = dsp::Svf::new(200.0, 0.7);
+    let levels: Vec<f32> = sound
+        .chunks(dsp::RATE as usize / 20)
+        .map(|w| {
+            w.iter()
+                .map(|s| high.high(s[0] + s[1]).powi(2))
+                .sum::<f32>()
+        })
+        .map(|power| 10.0 * power.log10())
+        .collect();
+    let jump = |from: usize, to: usize| {
+        let steps = levels[from * 20..to * 20].windows(2);
+        steps.map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    };
+    let (taps, stop) = (jump(1, 5), jump(7, 12));
+    assert!(taps < 8.5, "a tap jumps {taps} dB");
+    assert!(stop < 4.5, "slowing to a stop jumps {stop} dB");
 }
 
 #[test]

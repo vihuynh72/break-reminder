@@ -23,6 +23,9 @@ const RELAY: f32 = 0.1;
 const STALK: f32 = -0.05;
 const DASH: f32 = 0.3;
 const HANDBRAKE: f32 = 0.35;
+/// The engine answers the throttle at once from these revs, rpm; below them
+/// the intake is slower to fill the slower it turns.
+const BREATHES: f32 = 2900.0;
 /// Seconds after each pull on the handbrake that its ratchet clicks.
 const PAWLS: [f32; 6] = [0.0, 0.045, 0.085, 0.12, 0.15, 0.175];
 /// The chime's two notes, Hz, and the gap between them, s.
@@ -82,8 +85,9 @@ pub struct Frame {
 pub enum Cue {
     /// The gear lever leaving its gate, 0 to 1.
     Shift(f32),
-    /// The lever clicking into the new gate and the clutch taking up the
-    /// drive, 0 to 1.
+    /// The lever clicking into the new gate.
+    Gate,
+    /// The clutch taking up the drive, 0 to 1.
     Clunk(f32),
     /// The signal stalk clicking into a detent, or the hazard button.
     Switch {
@@ -253,10 +257,8 @@ impl Synth {
         let later = |after: f32| clock + f64::from(after);
         let new = match cue {
             Cue::Shift(s) => Knock::unlatch(s, [1.0; 2]),
-            Cue::Clunk(s) => {
-                self.knock(Knock::lever(1.0, [1.0; 2]));
-                Knock::clunk(s, [1.0; 2])
-            }
+            Cue::Gate => Knock::lever(1.0, [1.0; 2]),
+            Cue::Clunk(s) => Knock::clunk(s, [1.0; 2]),
             Cue::Switch { stalk } => Knock::switch(stalk, place(if stalk { STALK } else { DASH })),
             Cue::Handbrake(true) => {
                 for (k, after) in PAWLS.iter().enumerate() {
@@ -336,7 +338,7 @@ impl Synth {
         // Rounds the corners between steps.
         ease(&mut self.rpm, rpm.max(0.0), pole(0.004));
         let k = if c.throttle > self.throttle {
-            pole(0.010)
+            pole(0.010) * (self.rpm / BREATHES).min(1.0).powi(3)
         } else {
             pole(0.035)
         };

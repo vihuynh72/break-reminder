@@ -412,6 +412,25 @@ impl MapGround {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// How far over `y` the lowest bridge that passes over a car standing
+    /// there at `(x, z)` is.
+    pub fn overhead(&self, x: f64, z: f64, y: f64) -> Option<f64> {
+        let p = DVec2::new(x, z);
+        let pieces = self.roads.at(x, z).iter().filter_map(|&i| {
+            let piece = &self.pieces[i as usize];
+            let (height, outside, _) = piece.at(p);
+            (piece.bridge && outside <= 0.0).then_some(height)
+        });
+        let joints = self.junction_grid.at(x, z).iter().filter_map(|&n| {
+            let patch = &self.patches[n as usize];
+            let on = patch.elevated && inside(&self.graph.nodes[n as usize].outline, p);
+            on.then(|| patch.height(p))
+        });
+        (pieces.chain(joints).map(|height| height - y))
+            .filter(|&over| over > HEADROOM)
+            .min_by(f64::total_cmp)
+    }
+
     /// The height of the ground level: road surface, the blend past a road
     /// edge, or terrain.
     fn ground_height(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
@@ -625,6 +644,24 @@ mod tests {
             assert_eq!(ground.contact(3.0, z, 0.7).unwrap().height, 0.7, "at {z}");
         }
         assert_eq!(ground.contact(3.0, -60.0, 0.0).unwrap().height, 0.0);
+    }
+
+    #[test]
+    fn a_bridge_is_overhead_only_under_it() {
+        // A bridge 6 m over the first street, 10 m wide, straight across it.
+        let mut graph = grid_city(1);
+        let deck = Segment {
+            bridge: true,
+            width: 10.0,
+            centerline: vec![DVec3::new(0.0, 6.0, -100.0), DVec3::new(0.0, 6.0, -20.0)],
+            ..graph.segments[0].clone()
+        };
+        graph.segments.push(deck);
+        let ground = MapGround::new(Arc::new(graph));
+        assert_eq!(ground.overhead(3.0, -60.0, 0.5), Some(5.5));
+        assert_eq!(ground.overhead(6.0, -60.0, 0.5), None);
+        // On the bridge itself there is only sky.
+        assert_eq!(ground.overhead(3.0, -60.0, 6.0), None);
     }
 
     #[test]

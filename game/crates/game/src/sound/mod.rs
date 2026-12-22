@@ -291,7 +291,7 @@ fn feed(
     let _ = tx.try_send(Packet::Frame(frame));
     let mut events = Vec::new();
     for (t, before, now, controls) in stepped.0.drain(..) {
-        let car = watch::car(&p.spec, &now, &controls, &p.assists);
+        let car = watch::car(&p.spec, &now);
         let _ = tx.try_send(Packet::Step(t, car));
         if controls.handbrake != feed.handbrake {
             feed.handbrake = controls.handbrake;
@@ -337,7 +337,7 @@ fn feed(
     for (t, now, event) in events {
         let cue = match event {
             // An automatic's lever stays in drive.
-            Cue::Shift(_) if p.assists.auto_shift => continue,
+            Cue::Shift(_) | Cue::Gate if p.assists.auto_shift => continue,
             Cue::Hit { strength, pan, .. } => {
                 let what = match bumped.take() {
                     Some(_) => Struck::Car,
