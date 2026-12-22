@@ -1,4 +1,5 @@
-//! The view. It rides in the car, chasing it or from the driver's seat (V),
+//! The view. It chases the car or rides in the driver's seat (V switches,
+//! and the save keeps the choice; `--chase` and `--driver` override it),
 //! and looks round where the pointer turns it (see `look` and `pointer`),
 //! or left, back or right while J, K or L is held. With `--at` it stands still; with `--fly`
 //! it flies: W A S D move, Space and Left Shift rise and sink, the arrow
@@ -29,25 +30,22 @@ use pitstop_traffic::Vehicle;
 use pitstop_vehicle::collide::Wall;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-/// Whether the car has a cockpit to sit in; then the game starts in it.
-const COCKPIT: bool = true;
-
 /// The chase camera at rest: this far behind the car's ground point and this
 /// high over it, aimed at a point `AIM` high and `AHEAD` in front of it, m.
-const BACK: f64 = 5.6;
-const HIGH: f64 = 1.9;
+const BACK: f64 = 7.0;
+const HIGH: f64 = 2.3;
 const AIM: f64 = 1.0;
-const AHEAD: f64 = 5.0;
+const AHEAD: f64 = 12.0;
 /// How much further back and higher it hangs at full speed, m.
-const PULL: f64 = 1.3;
-const LIFT: f64 = 0.3;
+const PULL: f64 = 0.6;
+const LIFT: f64 = 0.2;
 /// The speed by which the view has widened and pulled back fully, m/s.
 const FULL: f64 = 32.0;
 /// Vertical field of view at rest and the most speed adds, degrees. From
 /// the seat it is about the 70 degrees across of a racing game's cockpit
 /// view at 16:9, so the windscreen fills the view rather than the roof
 /// lining and the dashboard.
-const CHASE_FOV: (f64, f64) = (56.0, 14.0);
+const CHASE_FOV: (f64, f64) = (56.0, 12.0);
 const DRIVER_FOV: (f64, f64) = (44.0, 6.0);
 /// Nearest the views draw, m. From the seat the roof lining is a hand's
 /// width above the eye.
@@ -65,14 +63,16 @@ const STEADY: f64 = 10.0;
 const MAX_LAG: f64 = 0.2;
 /// The chase camera aims where the car will head this far ahead, s, turning
 /// by at most `MAX_LEAD`, rad.
-const LEAD: f64 = 0.6;
-const MAX_LEAD: f64 = 0.35;
+const LEAD: f64 = 0.3;
+const MAX_LEAD: f64 = 0.2;
 /// Meters the chase camera drops back per m/s² of pull, and the most.
 const SURGE: f64 = 0.06;
 const MAX_SURGE: f64 = 0.5;
-/// The chase camera keeps this far from walls and over the ground, m, rises
-/// up to `OVER` m as walls push it in, and slides back out at this rate, 1/s.
-const MARGIN: f64 = 0.4;
+/// The chase camera keeps this far from walls, over low ones and over the
+/// ground, m, rises up to `OVER` m as walls push it in, and slides back out
+/// at this rate, 1/s.
+const MARGIN: f64 = 0.5;
+const OVER_WALL: f64 = 0.3;
 const CLEAR: f64 = 0.5;
 const OVER: f64 = 1.8;
 const OUT: f64 = 1.5;
@@ -92,7 +92,7 @@ const ROLL: f64 = 0.5;
 const TILT: f64 = 0.052;
 
 /// Which camera is on, and its springs.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct View {
     pub chase: bool,
     rig: Rig,
@@ -117,12 +117,8 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         let args = app.world().resource::<Args>();
         let (flying, riding) = (args.fly, !args.fly && args.at.is_none());
-        let (chase, shot) = (!args.driver && (args.chase || !COCKPIT), args.offscreen());
-        app.insert_resource(View {
-            chase,
-            rig: Rig::default(),
-        })
-        .add_systems(Startup, spawn);
+        let shot = args.offscreen();
+        app.init_resource::<View>().add_systems(Startup, spawn);
         if flying {
             app.add_systems(Update, fly);
         }
@@ -136,7 +132,8 @@ impl Plugin for CameraPlugin {
     }
 }
 
-fn spawn(mut commands: Commands, args: Res<Args>, player: Res<Player>) {
+fn spawn(mut commands: Commands, args: Res<Args>, player: Res<Player>, mut view: ResMut<View>) {
+    view.chase = args.chase || !(args.driver || player.cockpit);
     // At the car unless told otherwise, so the world loads around it first.
     let [x, y, z, yaw, pitch] = args.at.unwrap_or_else(|| {
         let p = player.now.pos + DVec3::Y * player.eye().y;
@@ -197,13 +194,14 @@ fn follow(
     fixed: Res<Time<Fixed>>,
     args: Res<Args>,
     pointer: Res<pointer::Pointer>,
-    player: Res<Player>,
+    mut player: ResMut<Player>,
     (world, traffic): (Res<WorldGround>, Option<Res<Traffic>>),
     mut view: ResMut<View>,
     mut camera: Single<(&mut WorldPos, &mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     if keys.just_pressed(KeyCode::KeyV) {
         view.chase ^= true;
+        player.cockpit = !view.chase;
         view.rig.gaze = look::Gaze::default();
     }
     let (chase, rig) = (view.chase, &mut view.rig);
@@ -241,9 +239,7 @@ fn follow(
     let look = (glance + yaw * free, pitch * free);
     let shot = if chase {
         let arm = BACK + PULL + MAX_SURGE + HIGH + LIFT;
-        // Walls the arm can meet, not a deck's barriers high over the street.
-        let mut walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
-        walls.retain(|w| w.base < m.pos.y + HIGH + LIFT + OVER && w.top > m.pos.y);
+        let walls = world.walls_near(m.pos.x, m.pos.z, arm + MARGIN);
         let near = |v: &&Vehicle| v.pos.with_y(0.0).distance(m.pos.with_y(0.0)) < arm + 4.0;
         // Their cabins: the arm passes over hoods, trunks and beds.
         let cars: Vec<Solid> = traffic
@@ -441,9 +437,7 @@ impl Rig {
 
         // Walls and cars taller than the arm pull the camera in at once and
         // let it out slowly; drawn in close it rises to look over the roof.
-        let flat = |p: DVec3| DVec2::new(p.x, p.z);
-        let length = flat(full).distance(flat(pivot)).max(1e-6);
-        let room = (room(flat(pivot), flat(full), walls) / length)
+        let room = room(pivot, full, walls)
             .min(clear_of(pivot, full, cars))
             .min(1.0);
         self.reach = if room < self.reach {
@@ -550,11 +544,15 @@ fn clear_of(from: DVec3, to: DVec3, cars: &[Solid]) -> f64 {
     })
 }
 
-/// How far the camera can go from `from` toward `to` and stay `MARGIN`
-/// short of any wall in the way, m: all the way if none is.
-fn room(from: DVec2, to: DVec2, walls: &[Wall]) -> f64 {
-    let length = from.distance(to);
-    let dir = (to - from) / length.max(1e-9);
+/// The share of the way from `from` to `to` the camera can go and stay
+/// `MARGIN` short of every wall in the way: all of it if none is. It passes
+/// `OVER_WALL` or more over a low one, such as a ramp's barrier, and under
+/// one high over the street.
+fn room(from: DVec3, to: DVec3, walls: &[Wall]) -> f64 {
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let (start, way) = (flat(from), flat(to - from));
+    let length = way.length().max(1e-6);
+    let dir = way / length;
     let hit = walls
         .iter()
         .filter_map(|w| {
@@ -563,16 +561,16 @@ fn room(from: DVec2, to: DVec2, walls: &[Wall]) -> f64 {
             if across.abs() < 1e-12 {
                 return None;
             }
-            let d = w.a - from;
+            let d = w.a - start;
             let (s, u) = (d.perp_dot(side) / across, d.perp_dot(dir) / across);
-            ((0.0..=length + MARGIN).contains(&s) && (0.0..=1.0).contains(&u)).then_some(s)
+            let y = from.y + (to.y - from.y) * (s / length).min(1.0);
+            let met = (0.0..=length + MARGIN).contains(&s)
+                && (0.0..=1.0).contains(&u)
+                && (w.base..w.top + OVER_WALL).contains(&y);
+            met.then_some(s)
         })
         .fold(f64::INFINITY, f64::min);
-    if hit.is_finite() {
-        (hit - MARGIN).max(0.0)
-    } else {
-        length
-    }
+    ((hit - MARGIN) / length).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -664,7 +662,7 @@ mod tests {
         for k in 0..=200 {
             let speed = f64::from(k) * 0.5;
             let (c, d) = (chase_fov(speed), driver_fov(speed));
-            assert!((56.0..=70.0).contains(&c) && (44.0..=50.0).contains(&d));
+            assert!((56.0..=68.0).contains(&c) && (44.0..=50.0).contains(&d));
             assert!(c >= last && chase_fov(-speed) == c);
             last = c;
         }
@@ -675,7 +673,7 @@ mod tests {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
                 let (f, range) = if k % 2 == 0 {
                     let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
-                    (shot.fov, 56.0..=70.0)
+                    (shot.fov, 56.0..=68.0)
                 } else {
                     (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=50.0)
                 };
@@ -737,7 +735,22 @@ mod tests {
         assert!((last - BACK).abs() < 0.05, "{last}");
         // A wall beside the arm is not in the way.
         let side = Wall::tall(DVec2::new(1.0, -5.0), DVec2::new(1.0, 10.0));
-        assert_eq!(room(DVec2::ZERO, DVec2::new(0.0, 6.0), &[side]), 6.0);
+        let (from, to) = (DVec3::Y * AIM, DVec3::new(0.0, HIGH, BACK));
+        assert_eq!(room(from, to, &[side]), 1.0);
+        // Nor is the barrier a curving ramp puts behind the car, which the
+        // arm passes over, nor a deck's high above; one as tall as it is.
+        let low = Wall {
+            top: 1.0,
+            base: -0.5,
+            ..wall
+        };
+        let deck = Wall {
+            top: 7.0,
+            base: 5.5,
+            ..wall
+        };
+        assert_eq!(room(from, to, &[low, deck]), 1.0);
+        assert!(room(from, to, &[Wall { top: 2.0, ..low }]) < 0.6);
     }
 
     #[test]

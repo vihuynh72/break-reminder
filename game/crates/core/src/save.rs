@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SaveFile {
     pub version: u32,
     /// The car driven, by its catalogue id, and its paint from the catalogue's list.
@@ -18,6 +18,10 @@ pub struct SaveFile {
     pub yaw: f64,
     pub gear: i8,
     pub odometer_m: f64,
+    /// Whether the player last drove from the driver's seat rather than the
+    /// chase view.
+    #[serde(default)]
+    pub cockpit: bool,
 }
 
 /// Returns `None` when no save exists yet.
@@ -63,6 +67,7 @@ mod tests {
             yaw: 1.25,
             gear: 0,
             odometer_m: 4321.0,
+            cockpit: true,
         };
         store(&path, &save).unwrap();
         assert_eq!(load(&path).unwrap(), Some(save));
@@ -70,12 +75,12 @@ mod tests {
     }
 
     #[test]
-    fn saves_from_before_the_paint_still_load() {
+    fn old_saves_still_load() {
         let old = r#"{"version":1,"car":"coupe90","pos":[1.0,2.0,3.0],"yaw":0.5,"gear":0,"odometer_m":10.0}"#;
         let save: SaveFile = serde_json::from_str(old).unwrap();
         assert_eq!(
-            (save.car.as_str(), save.paint, save.app_car),
-            ("coupe90", 0, None)
+            (save.car.as_str(), save.paint, save.app_car, save.cockpit),
+            ("coupe90", 0, None, false)
         );
     }
 }
