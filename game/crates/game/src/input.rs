@@ -1,4 +1,4 @@
-//! The keyboard, as spec 6.4 lays it out. The camera, ride-along and Esc
+//! The keyboard. The camera, ride-along and Esc
 //! keys are read where they act; `KEYS` lists them all for the player.
 
 use bevy::prelude::*;
@@ -120,12 +120,24 @@ pub fn automatic(
     }
 }
 
-/// `c` with the brake holding a car at `speed` m/s that stands, or all but
-/// stands, with no foot on the throttle, so it does not roll away down a
-/// street's slope, nor as it settles on one when a drive starts.
-pub fn hold(mut c: Controls, speed: f64) -> Controls {
-    if speed < ROLL && c.throttle == 0.0 {
+/// A car in gear creeps on by itself slower than this, m/s, and is stopped
+/// with this much brake.
+const CREEP: f64 = 3.0;
+const GENTLE: f64 = 0.15;
+
+/// `c` with the brake stopping a car at `speed` m/s that is left to creep,
+/// with no foot on the throttle, and holding it where it stands, so it does
+/// not roll away down a street's slope, nor as it settles on one when a
+/// drive starts. The brake would stall the engine of a driver who works the
+/// `clutch`: there it holds only a car that all but stands.
+pub fn hold(mut c: Controls, speed: f64, clutch: bool) -> Controls {
+    if c.throttle > 0.0 {
+        return c;
+    }
+    if speed < if clutch { ROLL } else { STANDS } {
         c.brake = 1.0;
+    } else if speed < CREEP && !clutch {
+        c.brake = c.brake.max(GENTLE);
     }
     c
 }
@@ -311,7 +323,7 @@ mod tests {
             for _ in 0..600 {
                 let mut c = Controls::default();
                 if held {
-                    c = hold(c, car.telemetry().speed);
+                    c = hold(c, car.telemetry().speed, false);
                 }
                 car.step(1.0 / 60.0, &c, &Assists::default(), &Slope);
             }
@@ -325,8 +337,51 @@ mod tests {
             throttle: 0.2,
             ..Default::default()
         };
-        assert_eq!(hold(go, 0.0).brake, 0.0);
-        assert_eq!(hold(Controls::default(), 1.5).brake, 0.0);
+        assert_eq!(hold(go, 0.0, false).brake, 0.0);
+        assert_eq!(hold(Controls::default(), 3.5, false).brake, 0.0);
+        assert_eq!(hold(Controls::default(), 1.5, true).brake, 0.0);
+    }
+
+    #[test]
+    fn a_car_left_to_creep_comes_gently_to_rest() {
+        use pitstop_core::ground::FlatGround;
+        use pitstop_vehicle::{cars, Assists, Car};
+        const DT: f64 = 1.0 / 60.0;
+        // In drive and in reverse with the automatic, and in the manual's first.
+        for (auto_shift, gear) in [(true, 1), (true, -1), (false, 1)] {
+            for entry in cars::catalogue() {
+                let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+                let assists = Assists {
+                    auto_shift,
+                    auto_clutch: true,
+                    ..Default::default()
+                };
+                let mut speeds = Vec::new();
+                for i in 0..900 {
+                    let c = Controls {
+                        // Two seconds on the throttle, then no key at all.
+                        throttle: f64::from(u8::from(i < 120)),
+                        gear: (i < 120).then_some(gear),
+                        ..Default::default()
+                    };
+                    car.step(
+                        DT,
+                        &hold(c, car.telemetry().speed, false),
+                        &assists,
+                        &FlatGround(0.0),
+                    );
+                    speeds.push(car.telemetry().speed);
+                }
+                let id = &entry.id;
+                assert!(speeds[119] > CREEP, "{id} in {gear}: {} m/s", speeds[119]);
+                assert!(speeds[899] < 0.05, "{id} in {gear}: {} m/s", speeds[899]);
+                // Until it all but stands, and is held there.
+                let walking = speeds.windows(2).skip(120);
+                let walking = walking.filter(|v| v[0] < CREEP && v[1] > STANDS);
+                let hardest = walking.map(|v| (v[0] - v[1]) / DT).fold(0.0, f64::max);
+                assert!(hardest < 4.0, "{id} in {gear}: {hardest} m/s\u{b2}");
+            }
+        }
     }
 
     #[test]

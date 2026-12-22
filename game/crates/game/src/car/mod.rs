@@ -505,7 +505,7 @@ pub(crate) fn drive(
             let ahead = player.now.vel.dot(player.now.rot * DVec3::NEG_Z);
             keys = input::automatic(keys, &mut braking, player.now.gear, ahead, dt);
         }
-        input::hold(keys, player.now.speed)
+        input::hold(keys, player.now.speed, !player.assists.auto_clutch)
     };
     if automatic {
         // The autopilot's shifts too are the gearbox's to make.

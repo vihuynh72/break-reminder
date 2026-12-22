@@ -184,7 +184,7 @@ impl Map {
     fn creeps(&self, player: &mut Player) -> Option<String> {
         let from = player.now.pos;
         for _ in 0..180 {
-            let held = crate::input::hold(Controls::default(), player.now.speed);
+            let held = crate::input::hold(Controls::default(), player.now.speed, false);
             player.step(DT, held, &self.world, &self.lanes, &self.graph);
         }
         let crept = from.distance(player.now.pos);
