@@ -385,22 +385,22 @@ pub(crate) fn drive(
     switches: Res<Switches>,
     mut state: ResMut<PlayerState>,
     rescue: Res<Rescue>,
-    mut last_keys: Local<Controls>,
+    mut braking: Local<Option<f64>>,
 ) {
     // Nothing moves until the ground around the car has loaded, nor while
     // the car is being put down somewhere else.
     if !READY.load(Relaxed) || rescue.busy() {
         return;
     }
+    let dt = time.delta_secs_f64();
     let automatic = player.assists.auto_shift;
     let mut controls = if auto.on {
         auto.drive(&player, &roads.0, &lanes.0)
     } else {
         let keys = input::controls(&keys);
-        let last = std::mem::replace(&mut *last_keys, keys);
         if automatic {
             let ahead = player.now.vel.dot(player.now.rot * DVec3::NEG_Z);
-            input::automatic(keys, &last, player.now.gear, ahead)
+            input::automatic(keys, &mut braking, player.now.gear, ahead, dt)
         } else {
             keys
         }
@@ -410,7 +410,7 @@ pub(crate) fn drive(
         (controls.shift_up, controls.shift_down) = (false, false);
     }
     let was_parked = player.parked();
-    player.step(time.delta_secs_f64(), controls, &world, &lanes.0, &roads.0);
+    player.step(dt, controls, &world, &lanes.0, &roads.0);
     if player.parked() && !was_parked {
         save::store(&player);
     }

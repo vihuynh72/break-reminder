@@ -71,17 +71,36 @@ pub fn controls(keys: &ButtonInput<KeyCode>) -> Controls {
     }
 }
 
-/// What the keys mean with the automatic, from `keys` now and `last` step,
-/// in `gear` at `ahead` m/s: W drives and S brakes. Stopped, a fresh press
-/// of S, not one held from braking, as at a red light, selects reverse,
-/// where S drives and W brakes; stopped in reverse, W selects drive. The
-/// gear keys do nothing; the gearbox picks the forward gears.
-pub fn automatic(keys: Controls, last: &Controls, gear: i8, ahead: f64) -> Controls {
-    let stopped = ahead.abs() < 0.3;
-    let fresh = keys.brake > 0.0 && last.brake == 0.0;
-    let select = if stopped && gear >= 0 && fresh && keys.throttle == 0.0 {
+/// Slower than this the car stands, m/s; and slower than `ROLL` it may creep,
+/// or shake against a wall, with S held for `WAIT` s, before it reverses.
+const STANDS: f64 = 0.3;
+const ROLL: f64 = 1.0;
+const WAIT: f64 = 0.5;
+
+/// What the keys mean with the automatic, from `keys` this step of `dt` s,
+/// in `gear` at `ahead` m/s: W drives and S brakes. Stopped, S selects
+/// reverse, where S drives and W brakes: at once when pressed afresh, and
+/// after `WAIT` when held on from braking. Stopped in reverse, W selects
+/// drive. The gear keys do nothing; the gearbox picks the forward gears.
+/// `held` is how long S has been down with the car at rest, for the next
+/// step: none with S up.
+pub fn automatic(
+    keys: Controls,
+    held: &mut Option<f64>,
+    gear: i8,
+    ahead: f64,
+    dt: f64,
+) -> Controls {
+    let stands = ahead.abs() < STANDS;
+    let fresh = held.is_none() && stands;
+    *held = (keys.brake > 0.0).then(|| {
+        let still = if ahead.abs() < ROLL { dt } else { -dt };
+        (held.unwrap_or(0.0) + still).max(0.0)
+    });
+    let back = held.is_some_and(|t| fresh || t >= WAIT);
+    let select = if gear >= 0 && back && keys.throttle == 0.0 {
         Some(-1)
-    } else if stopped && gear < 0 && keys.throttle > 0.0 && keys.brake == 0.0 {
+    } else if stands && gear < 0 && keys.throttle > 0.0 && keys.brake == 0.0 {
         Some(1)
     } else {
         None
@@ -121,6 +140,7 @@ pub fn flip(keys: &ButtonInput<KeyCode>, s: &mut Switches) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::math::DVec3;
 
     #[test]
     fn keys_map_to_controls() {
@@ -164,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn with_the_automatic_s_reverses_on_a_fresh_press_at_rest() {
+    fn with_the_automatic_s_reverses_at_rest() {
         let keys = |w: f64, s: f64| Controls {
             throttle: w,
             brake: s,
@@ -172,24 +192,70 @@ mod tests {
             gear: Some(3),
             ..Default::default()
         };
-        let none = keys(0.0, 0.0);
+        const DT: f64 = 1.0 / 60.0;
         // Rolling, S brakes and the gear keys do nothing.
-        let c = automatic(keys(0.0, 1.0), &none, 2, 8.0);
+        let mut held = None;
+        let c = automatic(keys(0.0, 1.0), &mut held, 2, 8.0, DT);
         assert_eq!(
             (c.throttle, c.brake, c.gear, c.shift_up),
             (0.0, 1.0, None, false)
         );
-        // Stopped with S held from braking: still the brake.
-        let held = automatic(keys(0.0, 1.0), &keys(0.0, 1.0), 1, 0.0);
-        assert_eq!((held.brake, held.gear), (1.0, None));
-        // Pressed again: reverse, and S drives.
-        let back = automatic(keys(0.0, 1.0), &none, 1, 0.0);
+        // Held on through a stop, the brake for half a second, then reverse,
+        // though the car creeps and now and then jumps.
+        let mut steps = 0;
+        let back = loop {
+            let ahead = if steps % 10 == 9 { 2.0 } else { 0.6 };
+            let c = automatic(keys(0.0, 1.0), &mut held, 1, ahead, DT);
+            steps += 1;
+            if c.gear.is_some() || steps > 100 {
+                break c;
+            }
+            assert_eq!((c.throttle, c.brake), (0.0, 1.0));
+        };
+        assert!((28..45).contains(&steps), "{steps} steps");
+        assert_eq!((back.throttle, back.brake, back.gear), (1.0, 0.0, Some(-1)));
+        // Pressed at rest: reverse at once, and S drives.
+        let back = automatic(keys(0.0, 1.0), &mut None, 1, 0.0, DT);
         assert_eq!((back.throttle, back.brake, back.gear), (1.0, 0.0, Some(-1)));
         // In reverse W brakes, and held on to a stop it selects drive.
-        let c = automatic(keys(1.0, 0.0), &keys(1.0, 0.0), -1, -2.0);
+        let c = automatic(keys(1.0, 0.0), &mut None, -1, -2.0, DT);
         assert_eq!((c.throttle, c.brake, c.gear), (0.0, 1.0, None));
-        let c = automatic(keys(1.0, 0.0), &keys(1.0, 0.0), -1, -0.1);
+        let c = automatic(keys(1.0, 0.0), &mut None, -1, -0.1, DT);
         assert_eq!((c.throttle, c.brake, c.gear), (1.0, 0.0, Some(1)));
+    }
+
+    #[test]
+    fn a_car_braked_to_a_stop_backs_up_with_s_still_held() {
+        use pitstop_core::ground::FlatGround;
+        use pitstop_vehicle::{coupe90, Assists, Car};
+        const DT: f64 = 1.0 / 60.0;
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        let assists = Assists {
+            auto_shift: true,
+            ..Default::default()
+        };
+        let mut held = None;
+        let mut run = Vec::new();
+        for i in 0..480 {
+            let t = car.telemetry();
+            let ahead = t.vel.dot(t.rot * DVec3::NEG_Z);
+            run.push(ahead);
+            // Three seconds of W, then S alone.
+            let go = f64::from(u8::from(i < 180));
+            let keys = Controls {
+                throttle: go,
+                brake: 1.0 - go,
+                ..Default::default()
+            };
+            let c = automatic(keys, &mut held, t.gear, ahead, DT);
+            car.step(DT, &c, &assists, &FlatGround(0.0));
+        }
+        assert!(run[180] > 8.0, "{} m/s", run[180]);
+        let stopped = 180 + run[180..].iter().position(|v| *v < 0.1).unwrap();
+        let backing = run.iter().position(|v| *v < -1.0).unwrap();
+        let waited = (backing - stopped) as f64 * DT;
+        assert!((0.4..1.5).contains(&waited), "{waited} s");
+        assert!(*run.last().unwrap() < -3.0, "{run:?}");
     }
 
     #[test]
