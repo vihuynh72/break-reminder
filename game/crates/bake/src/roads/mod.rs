@@ -36,6 +36,7 @@ use pitstop_map::graph::{path_length, Control, Lane, LaneKind, Node, RoadGraph, 
 use crate::Raw;
 pub use bridges::BridgeStats;
 pub use clear::Roadway;
+pub use heights::breaches;
 use ways::Way;
 
 /// Points along roads are at most this far apart, so heights follow the terrain.

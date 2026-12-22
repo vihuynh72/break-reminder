@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::{DVec2, DVec3};
 use pitstop_core::{geo::to_latlon, ground::Ground};
-use pitstop_map::graph::{Control, LaneKind, Light, RoadGraph, Turn};
+use pitstop_map::graph::{Control, LaneKind, Light, RoadClass, RoadGraph, Turn};
 use pitstop_map::street::{CROSSWALK, STOP_GAP};
 use pitstop_map::{ground::MapGround, pack::Pack};
 
@@ -1021,6 +1021,40 @@ fn a_ramp_stops_only_at_its_street() {
         .collect();
     assert_eq!(lit, nodes_near(&g, 0.0, 30.0, 5.0));
     assert_eq!(g.signals.len(), 1);
+}
+
+/// Over a ridge 12 m high with sides of 60%, a freeway and its ramps, and a
+/// bridge across them, keep to gentle grades and leave room below the deck.
+#[test]
+fn freeway_heights_are_gentle_over_rough_ground() {
+    let mut raw = interchange();
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        let x = dem.origin.x + (k % dem.cols) as f64 * dem.spacing;
+        *h = 20.0 + (12.0 - 0.6 * (f64::abs(x) - 60.0).max(0.0)).max(0.0) as f32;
+    }
+    for (id, z) in [(40, -200.0), (41, -20.0)] {
+        let pos = DVec2::new(-200.0, z);
+        let tags = BTreeMap::new();
+        raw.osm.nodes.insert(id, OsmNode { pos, tags });
+    }
+    raw.osm.ways.push(OsmWay {
+        id: 105,
+        nodes: vec![40, 41],
+        tags: tags(&[("highway", "residential"), ("bridge", "yes")]),
+    });
+    let (mut g, stats) = super::build(&raw);
+    assert_eq!((stats.crossings, stats.raised), (1, 1));
+    assert_eq!(super::breaches(&g), Vec::<String>::new());
+
+    let deck = g.segments.iter_mut().find(|s| s.bridge).unwrap();
+    deck.centerline.iter_mut().for_each(|p| p.y -= 1.0);
+    let ramp = g.segments.iter_mut().find(|s| s.class == RoadClass::Ramp);
+    ramp.unwrap().centerline[2].y += 1.0;
+    let found = super::breaches(&g).join("; ");
+    for what in ["free between", "climbs", "bends"] {
+        assert!(found.contains(what), "{what} not in: {found}");
+    }
 }
 
 /// Where a ramp leaves or joins, each lane has a lane straight ahead of it,

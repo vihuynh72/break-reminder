@@ -120,7 +120,7 @@ pub fn crossings(graph: &RoadGraph, plan: &Plan) -> Vec<Crossing> {
 }
 
 /// Whether two roads meet close to point `p`, and so do not cross there.
-fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
+pub fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
     let ends = |s: usize| [graph.segments[s].from, graph.segments[s].to];
     ends(a).iter().filter(|n| ends(b).contains(n)).any(|&n| {
         let at = graph.nodes[n as usize].pos;
@@ -129,19 +129,19 @@ fn beside_joint(graph: &RoadGraph, a: usize, b: usize, p: DVec2) -> bool {
 }
 
 /// The corners of the box around a line.
-fn bounds(line: &[DVec2]) -> [DVec2; 2] {
+pub fn bounds(line: &[DVec2]) -> [DVec2; 2] {
     let start = [DVec2::INFINITY, DVec2::NEG_INFINITY];
     line.iter()
         .fold(start, |[lo, hi], &p| [lo.min(p), hi.max(p)])
 }
 
-fn overlap(a: [DVec2; 2], b: [DVec2; 2]) -> bool {
+pub fn overlap(a: [DVec2; 2], b: [DVec2; 2]) -> bool {
     (a[0].cmple(b[1]) & b[0].cmple(a[1])).all()
 }
 
 /// Where segments `a`–`b` and `c`–`d` cross: the fraction along each. Each
 /// range leaves out its far end, so a crossing at a shared point counts once.
-fn intersect(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<(f64, f64)> {
+pub fn intersect(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<(f64, f64)> {
     let (r, s) = (b - a, d - c);
     let denom = r.perp_dot(s);
     if denom.abs() < 1e-12 {

@@ -7,11 +7,13 @@
 
 use std::collections::HashSet;
 
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use pitstop_map::graph::{Control, RoadClass, RoadGraph, SegId, Segment};
 use pitstop_map::street::DECK;
 
-use super::bridges::{crossings, tops, BridgeStats, Crossing, HEADROOM};
+use super::bridges::{
+    beside_joint, bounds, crossings, intersect, overlap, tops, BridgeStats, Crossing, HEADROOM,
+};
 use super::shoulders::freeway;
 use super::{ends_at, geom, SMOOTHING, STEP};
 use crate::sources::Dem;
@@ -625,4 +627,105 @@ fn beside(graph: &RoadGraph, plan: &Plan, s: usize, at_to: bool) -> Option<usize
     let n = if at_to { segment.to } else { segment.from };
     let main = plan.through[n as usize]?[usize::from(!at_to)] as usize;
     (main != s).then_some(main)
+}
+
+/// Ways that may break the rules of `breaches`, and why.
+const EXCEPTIONS: [(i64, &str); 1] = [(
+    37_116_636,
+    "a tunnel, laid on the ground with the roads above it",
+)];
+
+/// What is wrong with the heights of a finished graph: freeways and ramps too
+/// steep, or bent so sharply that a car leaves the ground at 70 mph, steps
+/// where they meet, and decks too low over other roads.
+pub fn breaches(graph: &RoadGraph) -> Vec<String> {
+    let mut found = Vec::new();
+    let excepted = |s: &Segment| EXCEPTIONS.iter().any(|e| e.0 == s.way_id);
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let run = |a: DVec3, b: DVec3| flat(a).distance(flat(b));
+    for s in graph
+        .segments
+        .iter()
+        .filter(|s| freeway(s.class) && !excepted(s))
+    {
+        let pieces = || s.centerline.windows(2).filter(|w| run(w[0], w[1]) > 2.0);
+        let grades: Vec<(f64, f64)> = pieces()
+            .map(|w| (run(w[0], w[1]), (w[1].y - w[0].y) / run(w[0], w[1])))
+            .collect();
+        let steep = grades.iter().fold(0.0, |most: f64, g| most.max(g.1.abs()));
+        let bent = (grades.windows(2))
+            .map(|w| 2.0 * (w[1].1 - w[0].1).abs() / (w[0].0 + w[1].0))
+            .fold(0.0, f64::max);
+        let at = flat(s.centerline[0]);
+        if steep > steepest(s.class) + 0.01 {
+            found.push(format!(
+                "way {} at {at:.0} climbs {:.1}%",
+                s.way_id,
+                100.0 * steep
+            ));
+        }
+        if bent > 0.01 {
+            found.push(format!(
+                "way {} at {at:.0} bends by {bent:.4} a meter",
+                s.way_id
+            ));
+        }
+    }
+    for c in &graph.connections {
+        let [from, to] = [c.from, c.to].map(|l| &graph.lanes[l as usize]);
+        let arms = &graph.nodes[c.node as usize].segments;
+        let street = arms
+            .iter()
+            .any(|&s| !freeway(graph.segments[s as usize].class));
+        let (a, b) = (from.path[from.path.len() - 1], to.path[0]);
+        if !street && (a.y - b.y).abs() > 0.05 + 0.1 * run(a, b) {
+            found.push(format!("a step of {:.2} m at {:.0}", b.y - a.y, flat(a)));
+        }
+    }
+    // The pavement of a joint is part of the roads there.
+    let joint = |n: u32| {
+        let node = &graph.nodes[n as usize];
+        let mut arms = node.segments.iter().map(|&s| &graph.segments[s as usize]);
+        arms.all(|s| freeway(s.class)).then_some(node.pos)
+    };
+    let line = |s: &Segment| -> Vec<DVec3> {
+        let middle = s.centerline.iter().copied();
+        joint(s.from)
+            .into_iter()
+            .chain(middle)
+            .chain(joint(s.to))
+            .collect()
+    };
+    let lines: Vec<Vec<DVec3>> = graph.segments.iter().map(line).collect();
+    let boxes: Vec<_> = (lines.iter())
+        .map(|l| bounds(&l.iter().map(|&p| flat(p)).collect::<Vec<_>>()))
+        .collect();
+    for (over, a) in graph.segments.iter().enumerate().filter(|(_, s)| s.bridge) {
+        for (under, b) in graph.segments.iter().enumerate() {
+            if (b.bridge && under <= over) || !overlap(boxes[over], boxes[under]) {
+                continue;
+            }
+            for p in lines[over].windows(2) {
+                for q in lines[under].windows(2) {
+                    let ends = [p[0], p[1], q[0], q[1]].map(flat);
+                    let Some((s, t)) = intersect(ends[0], ends[1], ends[2], ends[3]) else {
+                        continue;
+                    };
+                    let (up, low) = (p[0].lerp(p[1], s), q[0].lerp(q[1], t));
+                    let (at, free) = (flat(up), (up.y - low.y).abs() - DECK);
+                    if free < HEADROOM
+                        && !excepted(a)
+                        && !excepted(b)
+                        && !beside_joint(graph, over, under, at)
+                    {
+                        found.push(format!(
+                            "{free:.1} m free between ways {} and {} at {at:.0}",
+                            a.way_id, b.way_id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
 }
