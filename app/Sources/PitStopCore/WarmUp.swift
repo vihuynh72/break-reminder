@@ -28,11 +28,16 @@ public struct WarmUp {
 
     /// `build` has not been warmed, and no break, nor its dimming or prompt, is near or under way.
     public func due(build: String, phase: Phase, untilDimming: TimeInterval) -> Bool {
-        guard environment["PITSTOP_NO_WARM_UP"] != "1", build != defaults.string(forKey: Self.key) else { return false }
+        guard environment["PITSTOP_NO_WARM_UP"] != "1", !warmed(build) else { return false }
         switch phase {
         case .working, .paused, .outsideHours: return untilDimming >= Self.clearance
         case .dimming, .waiting, .prompting, .onBreak: return false
         }
+    }
+
+    /// The game has been ready once as `build`, so its shaders are in the system's cache.
+    public func warmed(_ build: String) -> Bool {
+        build == defaults.string(forKey: Self.key)
     }
 
     /// The game exits 0 only once it is ready, with every shader compiled.
