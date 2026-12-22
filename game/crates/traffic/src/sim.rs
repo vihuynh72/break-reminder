@@ -2,13 +2,13 @@
 //! car one step.
 
 use crate::idm::{B_COMF, S0};
-use crate::net::{pick_next, Net};
+use crate::net::{flat_dist, pick_next, Net};
 use crate::personality::Personality;
 use crate::spawn::Spawner;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
-use pitstop_map::graph::{ConnId, LaneId, RoadGraph};
+use pitstop_map::graph::{ConnId, LaneId, RoadClass, RoadGraph};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -29,6 +29,11 @@ pub(crate) struct Sight {
     /// The acceleration that makes room for others merging ahead.
     merge: f64,
 }
+
+/// Cars on a motorway further than this from the player look around only
+/// every so many steps, m.
+const CLOSE: f64 = 150.0;
+const SELDOM: u64 = 4;
 
 /// A ramp whose last car is slower than this is full, m/s.
 const CREEP: f64 = 5.0;
@@ -138,12 +143,25 @@ impl TrafficSim {
         self.plan();
         self.build_index();
         for i in 0..self.vehicles.len() {
-            self.decide(i, t, player);
+            if self.due(i) {
+                self.decide(i, t, player);
+            }
         }
         for i in 0..self.vehicles.len() {
             self.advance(i, dt);
         }
         &self.events
+    }
+
+    /// Whether car `i` looks around in this step: each step near the player
+    /// or where there are lines to stop at, and every `SELDOM` steps further
+    /// off on a motorway, where nobody can tell.
+    fn due(&self, i: usize) -> bool {
+        let v = &self.vehicles[i];
+        let turn = (self.steps + u64::from(v.id)).is_multiple_of(SELDOM);
+        let motorway =
+            matches!(v.d.edge, Edge::Lane(l) if self.net.class(l) == RoadClass::Motorway);
+        turn || !motorway || v.d.odo == 0.0 || flat_dist(v.pos, self.player.pos) < CLOSE
     }
 
     /// Puts a new car on a lane with its front `s` meters along it.
@@ -519,6 +537,7 @@ impl TrafficSim {
             speed = speed.min(ds / dt);
         }
         v.speed = speed;
+        d.room -= ds;
         d.s += ds;
         d.odo += ds;
         while d.s > net.len(d.edge) {

@@ -69,7 +69,7 @@ fn class(g: &RoadGraph, l: LaneId) -> RoadClass {
     g.segments[g.lanes[l as usize].segment as usize].class
 }
 
-fn is_freeway(class: RoadClass) -> bool {
+pub(crate) fn is_freeway(class: RoadClass) -> bool {
     matches!(class, RoadClass::Motorway | RoadClass::Ramp)
 }
 

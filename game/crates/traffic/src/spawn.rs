@@ -1,11 +1,12 @@
 //! Keeping the right number of cars around the player. Cars are added and
 //! removed only where the player cannot see them.
 
+use crate::freeway::{is_freeway, EXITS};
 use crate::idm::{B_COMF, S0};
-use crate::net::{flat, flat_dist};
+use crate::net::{apart, flat, flat_dist};
 use crate::personality::Personality;
 use crate::sim::TrafficSim;
-use crate::vehicle::{Edge, Kind};
+use crate::vehicle::{Driver, Edge, Kind, Vehicle};
 use crate::PlayerObs;
 use glam::DVec3;
 use pitstop_core::ipc::TrafficLevel;
@@ -38,21 +39,47 @@ pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
     base * level * (RHYTHM[i] * (1.0 - f) + RHYTHM[(i + 1) % 24] * f)
 }
 
-/// Whether the player could see a point: anything close, or ahead within a few blocks.
-pub(crate) fn visible(player: &PlayerObs, p: DVec3) -> bool {
+/// On a freeway cars are kept this far around a point this far ahead of the
+/// player, m, on it and its ramps, and on the streets below only this near.
+const FREEWAY_RADIUS: f64 = 675.0;
+const FREEWAY_AHEAD: f64 = 225.0;
+const STREETS_BELOW: f64 = 250.0;
+/// There may be this many times as many cars there.
+const FREEWAY_MORE: f64 = 1.5;
+
+/// Whether the player could see a point: anything close, or ahead within a
+/// few blocks; from a freeway, with nothing in the way and mirrors that show
+/// the road behind, twice as far.
+pub(crate) fn visible(player: &PlayerObs, p: DVec3, freeway: bool) -> bool {
     let rel = flat(p - player.pos);
     let dist = rel.length();
     let ahead = -rel.x * player.yaw.sin() - rel.y * player.yaw.cos();
-    dist < 80.0 || (dist < 300.0 && ahead > 0.3 * dist)
+    let (near, far) = if freeway {
+        (160.0, 600.0)
+    } else {
+        (80.0, 300.0)
+    };
+    dist < near || (dist < far && ahead > 0.3 * dist)
+}
+
+/// Lanes near the player, with running totals of the cars they should hold,
+/// how many that makes in all, and how many are there.
+#[derive(Default)]
+pub(crate) struct Pool {
+    lanes: Vec<(LaneId, f64)>,
+    pub target: f64,
+    pub cars: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct Spawner {
     /// Cars are only added and removed by hand (tests).
     pub manual: bool,
-    /// Lanes near the player, with running totals of the cars they should hold.
-    lanes: Vec<(LaneId, f64)>,
-    target: f64,
+    /// The motorway's lanes near the player and the other roads', kept apart
+    /// so that neither fills up with the other's cars.
+    pub pools: [Pool; 2],
+    /// The player is on a freeway or a ramp.
+    freeway: bool,
     /// Where the player was, and the hour, when `lanes` was built.
     built: Option<(DVec3, f32)>,
     last_pos: Option<DVec3>,
@@ -85,41 +112,95 @@ impl TrafficSim {
             self.survey(player, hour);
         }
         self.cull(player);
-        let target = self.spawn.target as usize;
-        let mut tries = if fill { 4 * target } else { 3 };
-        while self.vehicles.len() < target && tries > 0 {
-            tries -= 1;
-            self.try_spawn(player, fill);
+        for pool in 0..2 {
+            let target = self.spawn.pools[pool].target as usize;
+            let mut tries = if fill { 4 * target } else { 3 };
+            while self.spawn.pools[pool].cars < target && tries > 0 {
+                tries -= 1;
+                self.try_spawn(player, pool, fill);
+            }
         }
     }
 
     fn survey(&mut self, player: &PlayerObs, hour: f32) {
-        let (g, sp) = (&self.net.g, &mut self.spawn);
-        sp.lanes.clear();
-        let mut total = 0.0;
+        self.spawn.freeway = self.on_freeway(player);
+        let g = &self.net.g;
+        let mut pools = [Pool::default(), Pool::default()];
         for (id, lane) in g.lanes.iter().enumerate() {
             let avoided = self.net.doomed[id] || self.net.pocket[id];
             if lane.kind != LaneKind::Drive || lane.path.len() < 2 || avoided {
                 continue;
             }
             let mid = (lane.path[0] + lane.path[lane.path.len() - 1]) / 2.0;
-            if flat_dist(mid, player.pos) > self.cfg.radius_m {
+            let class = g.segments[lane.segment as usize].class;
+            if !self.within(player, mid, class, 0.0) {
                 continue;
             }
-            let class = g.segments[lane.segment as usize].class;
-            total += density(class, hour, self.cfg.level) * f64::from(lane.length) / 1000.0;
-            sp.lanes.push((id as LaneId, total));
+            let pool = &mut pools[usize::from(class != RoadClass::Motorway)];
+            let freeway = &self.net.freeway;
+            let leaving = freeway.leaving(id as LaneId) || freeway.ending(id as LaneId);
+            let share = if leaving { EXITS } else { 1.0 };
+            let full = density(class, hour, self.cfg.level) * share;
+            pool.target += full * f64::from(lane.length) / 1000.0;
+            pool.lanes.push((id as LaneId, pool.target));
         }
-        sp.target = total.min(self.cfg.max_vehicles as f64);
+        let more = if self.spawn.freeway {
+            FREEWAY_MORE
+        } else {
+            1.0
+        };
+        let total: f64 = pools.iter().map(|p| p.target).sum();
+        let fits = (self.cfg.max_vehicles as f64 * more / total.max(1.0)).min(1.0);
+        for p in &mut pools {
+            p.target *= fits;
+        }
+        let sp = &mut self.spawn;
+        sp.pools = pools;
         sp.built = Some((player.pos, hour));
     }
 
+    /// Whether the player's car is on a motorway or a ramp.
+    fn on_freeway(&self, player: &PlayerObs) -> bool {
+        let g = &self.net.g;
+        let under = |a: DVec3, b: DVec3| {
+            let ab = b - a;
+            let k = ((player.pos - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            apart(player.pos, a + ab * k) < 6.0
+        };
+        g.lanes.iter().any(|l| {
+            is_freeway(g.segments[l.segment as usize].class)
+                && l.path.windows(2).any(|w| under(w[0], w[1]))
+        })
+    }
+
+    /// Whether cars are kept at `p` on a road of `class`, or `over` meters
+    /// past where they are.
+    fn within(&self, player: &PlayerObs, p: DVec3, class: RoadClass, over: f64) -> bool {
+        if !self.spawn.freeway {
+            return flat_dist(p, player.pos) < self.cfg.radius_m + over;
+        }
+        if !is_freeway(class) {
+            return flat_dist(p, player.pos) < STREETS_BELOW + over;
+        }
+        let ahead = DVec3::new(-player.yaw.sin(), 0.0, -player.yaw.cos()) * FREEWAY_AHEAD;
+        flat_dist(p, player.pos + ahead) < FREEWAY_RADIUS + over
+    }
+
     fn cull(&mut self, player: &PlayerObs) {
-        let mut extra = self.vehicles.len() as f64 > self.spawn.target + 5.0;
+        let mut count = [0; 2];
+        for v in &self.vehicles {
+            count[self.pool(&v.d)] += 1;
+        }
+        let mut extra = [0, 1].map(|k| count[k] as f64 > self.spawn.pools[k].target + 5.0);
         let mut i = 0;
         while i < self.vehicles.len() {
             let (p, d) = (self.vehicles[i].pos, &self.vehicles[i].d);
-            let far = flat_dist(p, player.pos) > self.cfg.radius_m + 30.0;
+            let pool = self.pool(d);
+            let lane = match d.edge {
+                Edge::Lane(l) => l,
+                Edge::Conn(c) => self.net.to(c),
+            };
+            let far = !self.within(player, p, self.net.class(lane), 30.0);
             // A car at a dead end, or queued on its last lane, has nowhere to go.
             let stuck = match d.edge {
                 Edge::Lane(l) => {
@@ -128,23 +209,42 @@ impl TrafficSim {
                 }
                 Edge::Conn(_) => false,
             };
-            if (far || extra || stuck) && !visible(player, p) {
-                extra = false;
+            // Where the freeway leaves the map a car drives out of it, near
+            // enough unseen, rather than stop for good.
+            let gone = stuck && pool == 0 && flat_dist(p, player.pos) > 160.0;
+            let unseen = !visible(player, p, self.spawn.freeway);
+            if gone || (far || extra[pool] || stuck) && unseen {
+                extra[pool] = false;
+                count[pool] -= 1;
                 self.remove(i);
             } else {
                 i += 1;
             }
         }
+        for (pool, cars) in self.spawn.pools.iter_mut().zip(count) {
+            pool.cars = cars;
+        }
     }
 
-    /// Tries one random spot, weighted by how many cars each lane should hold.
-    fn try_spawn(&mut self, player: &PlayerObs, fill: bool) {
-        let Some(&(_, total)) = self.spawn.lanes.last() else {
+    /// Which of the spawner's pools a car counts toward.
+    fn pool(&self, d: &Driver) -> usize {
+        let lane = match d.edge {
+            Edge::Lane(l) => l,
+            Edge::Conn(c) => self.net.to(c),
+        };
+        usize::from(self.net.class(lane) != RoadClass::Motorway)
+    }
+
+    /// Tries one random spot of a pool, weighted by how many cars each lane
+    /// should hold.
+    fn try_spawn(&mut self, player: &PlayerObs, pool: usize, fill: bool) {
+        let lanes = &self.spawn.pools[pool].lanes;
+        let Some(&(_, total)) = lanes.last() else {
             return;
         };
         let r = self.rng.f64() * total;
-        let k = self.spawn.lanes.partition_point(|&(_, c)| c < r);
-        let lane = self.spawn.lanes[k.min(self.spawn.lanes.len() - 1)].0;
+        let k = lanes.partition_point(|&(_, c)| c < r);
+        let lane = lanes[k.min(lanes.len() - 1)].0;
         let kind = match self.rng.u32(0..100) {
             0..35 => Kind::Sedan,
             35..50 => Kind::Hatchback,
@@ -164,31 +264,52 @@ impl TrafficSim {
         }
         let p = self.net.at(Edge::Lane(lane), s).0;
         let dist = flat_dist(p, player.pos);
+        let freeway = pool == 0;
         let hidden = if fill {
-            dist > 40.0
+            dist > if freeway { 80.0 } else { 40.0 }
         } else {
-            !visible(player, p)
+            !visible(player, p, self.spawn.freeway)
         };
-        if dist > self.cfg.radius_m || !hidden {
+        if !hidden {
             return;
         }
-        let mut room = lane_len - s;
-        for v in &self.vehicles {
-            if v.d.edge != Edge::Lane(lane) && v.d.from_lane != Some(lane) {
-                continue;
-            }
-            if v.d.s > s {
-                room = room.min(v.d.s - f64::from(v.length) - s);
-            } else if s - length - v.d.s < S0 + 2.0 + v.speed * (1.0 + v.speed / 6.0) {
-                return;
-            }
-        }
-        if room < S0 + 3.0 {
-            return;
-        }
-        let me = Personality::draw(&mut self.rng);
+        // On a motorway a driver starts in the lane for its speed.
+        let me = if freeway {
+            let (k, n) = self.net.across(lane);
+            let rank = 1.0 - (k as f64 + self.rng.f64()) / n as f64;
+            Personality::ranked(rank, &mut self.rng)
+        } else {
+            Personality::draw(&mut self.rng)
+        };
         let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
-        let speed = wanted.min((2.0 * B_COMF * (room - S0)).sqrt());
+        // The room to what is ahead and its speed: on a freeway nothing
+        // stops at a lane's end.
+        let mut ahead = if freeway {
+            (f64::INFINITY, wanted)
+        } else {
+            (lane_len - s, 0.0)
+        };
+        let near = |v: &&Vehicle| v.d.edge == Edge::Lane(lane) || v.d.from_lane == Some(lane);
+        for v in self.vehicles.iter().filter(near).filter(|v| v.d.s > s) {
+            let room = v.d.s - f64::from(v.length) - s;
+            if room < ahead.0 {
+                ahead = (room, if freeway { v.speed } else { 0.0 });
+            }
+        }
+        let (room, lead) = ahead;
+        if room < S0 + 3.0 + lead * me.time_gap {
+            return;
+        }
+        let speed = wanted.min((lead * lead + 2.0 * B_COMF * (room - S0)).sqrt());
+        // A car behind needs time to see this one and slow to its speed.
+        let cut_off = |v: &Vehicle| {
+            let slowing = (v.speed.powi(2) - speed * speed).max(0.0) / 6.0;
+            v.d.s <= s && s - length - v.d.s < S0 + 2.0 + v.speed + slowing
+        };
+        if self.vehicles.iter().filter(near).any(cut_off) {
+            return;
+        }
         self.add(lane, s, speed, kind, me);
+        self.spawn.pools[pool].cars += 1;
     }
 }
