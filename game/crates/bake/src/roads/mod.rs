@@ -35,7 +35,7 @@ use pitstop_map::graph::{path_length, Control, Lane, LaneKind, Node, RoadGraph, 
 
 use crate::Raw;
 pub use bridges::BridgeStats;
-pub use clear::Roadway;
+pub use clear::{Driven, Roadway};
 pub use heights::breaches;
 pub use shoulders::freeway;
 use ways::Way;

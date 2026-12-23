@@ -12,6 +12,7 @@ use pitstop_map::tile::{
 use crate::area::TileSet;
 use crate::cover;
 use crate::kinds::{tree_kind, Kinds, Source};
+use crate::roads::Driven;
 use crate::terrain::tile_terrain;
 use crate::Raw;
 
@@ -33,12 +34,14 @@ pub type KindCounts = BTreeMap<(BuildingKind, Source), usize>;
 
 /// Every tile of `area`, its terrain fitted to `roads`. Each building
 /// goes to the tile holding its centroid, and everything stands on that
-/// tile's terrain; ground cover and rails are cut at tile edges. Trees and
+/// tile's terrain; ground cover and rails are cut at tile edges, and buildings
+/// back from where cars are `driven`. Trees and
 /// light poles stand at `trees` and `poles`, one place for each in `raw`.
 pub fn build(
     raw: &Raw,
     area: &TileSet,
     roads: &MapGround,
+    driven: &Driven,
     trees: &[DVec2],
     poles: &[DVec2],
 ) -> (Vec<Tile>, KindCounts) {
@@ -59,6 +62,8 @@ pub fn build(
     }
     let kinds = Kinds::new(&raw.cover, &raw.land_use);
     let mut counts = KindCounts::new();
+    // The second part of a building that a road runs through, and so on.
+    let mut more = Vec::new();
     for b in &raw.buildings {
         let Some((footprint, centroid, area)) = b.rings.first().and_then(|ring| outline(ring))
         else {
@@ -67,15 +72,30 @@ pub fn build(
         if let Some((tile, y)) = ground(&mut tiles, centroid) {
             let height = b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT);
             let (kind, source, name) = kinds.kind(centroid, area, height);
-            *counts.entry((kind, source)).or_default() += 1;
-            tile.buildings.push(Building {
-                footprint,
-                base_y: y as f32,
-                height: height as f32,
-                kind,
-                name,
-            });
+            let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * TILE_SIZE;
+            let ground = |p: &DVec2| tile.terrain.sample(p.x - corner.x, p.y - corner.y);
+            let low = footprint.iter().map(ground).fold(y, f64::min);
+            let parts = driven.cut(footprint, low, y + height);
+            for (i, footprint) in parts.into_iter().enumerate() {
+                *counts.entry((kind, source)).or_default() += 1;
+                let part = Building {
+                    footprint,
+                    base_y: y as f32,
+                    height: height as f32,
+                    kind,
+                    name: name.clone(),
+                };
+                if i == 0 {
+                    tile.buildings.push(part);
+                } else {
+                    more.push(((tile.tz, tile.tx), part));
+                }
+            }
         }
+    }
+    // Last, so the others keep their places.
+    for (at, part) in more {
+        tiles.entry(at).and_modify(|t| t.buildings.push(part));
     }
     for (t, &pos) in raw.trees.iter().zip(trees) {
         if let Some((tile, y)) = ground(&mut tiles, pos) {
@@ -191,11 +211,10 @@ mod tests {
     fn build_here(raw: &Raw, bbox: &Bbox) -> Vec<Tile> {
         let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
         let poles: Vec<DVec2> = raw.lights.iter().map(|p| p.pos).collect();
-        build(raw, &area::whole(bbox), &no_roads(), &trees, &poles).0
-    }
-
-    fn no_roads() -> MapGround {
-        MapGround::new(std::sync::Arc::new(pitstop_map::graph::RoadGraph::default()))
+        let graph = pitstop_map::graph::RoadGraph::default();
+        let driven = Driven::new(&graph);
+        let roads = MapGround::new(std::sync::Arc::new(graph));
+        build(raw, &area::whole(bbox), &roads, &driven, &trees, &poles).0
     }
 
     /// Sources around the origin, and a bbox 50 m around it that touches four tiles.

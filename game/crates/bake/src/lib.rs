@@ -261,7 +261,8 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
     let (placed, moved) = roadway.move_off(&points);
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
-    let (mut tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
+    let driven = roads::Driven::new(&graph);
+    let (mut tiles, kinds) = tiles::build(raw, tiles, &roads, &driven, trees, poles);
     // No trunk stands where cars drive: the city's are left out, and others
     // are not to be there.
     let ways = Ways::new(&graph);
