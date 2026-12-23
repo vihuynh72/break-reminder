@@ -62,7 +62,7 @@ pub fn build(
     walks(geometry, graph, segments, nodes);
 }
 
-fn freeway(class: RoadClass) -> bool {
+pub(super) fn freeway(class: RoadClass) -> bool {
     matches!(class, RoadClass::Motorway | RoadClass::Ramp)
 }
 
