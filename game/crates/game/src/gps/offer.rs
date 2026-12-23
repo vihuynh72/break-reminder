@@ -16,6 +16,7 @@ use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
 use crate::Args;
 use bevy::{math::DVec2, prelude::*};
+use std::thread::JoinHandle;
 
 /// Offered places take this long to drive to, s, and lie at least this
 /// far off, m, however long the way round.
@@ -40,6 +41,8 @@ pub struct Offer {
     shown: f64,
     /// Taken without being asked.
     accepted: bool,
+    /// The offer being weighed, on a thread of its own.
+    weighing: Option<JoinHandle<Option<(usize, f64)>>>,
 }
 
 impl Offer {
@@ -157,12 +160,19 @@ pub(super) fn make(
     let Some(places) = &nav.places else {
         return;
     };
+    if let Some(weighed) = offer.weighing.take_if(|w| w.is_finished()) {
+        let place = weighed.join().expect("the offer is weighed");
+        if let Some((k, seconds)) = place.filter(|_| !nav.bound()) {
+            info!("offering {}, {seconds:.0} s away", places.list[k].name);
+            offer.place = Some((k, seconds));
+        }
+    }
     // Not from a place the car is leaving.
     if offer.made || !coach.under_way() || rescue.busy() {
         return;
     }
     offer.made = true;
-    if nav.trip.is_some() || args.goto.is_some() {
+    if nav.bound() || args.goto.is_some() {
         return;
     }
     let from = DVec2::new(player.now.pos.x, player.now.pos.z);
@@ -174,26 +184,23 @@ pub(super) fn make(
     }
     weighed.retain(|&k| places.list[k].nearest(from).1 >= NEAREST);
     weighed.truncate(WEIGHED);
-    let at = (player.now.pos, player.yaw());
-    let away: Vec<(usize, f64, u8)> = weighed
-        .into_iter()
-        .filter_map(|k| {
+    let start = lanes.0.nearest(player.now.pos, player.yaw());
+    let (places, graph, ways) = (places.clone(), roads.0.clone(), ways.0.clone());
+    offer.weighing = Some(std::thread::spawn(move || {
+        let away = weighed.into_iter().filter_map(|k| {
             let place = &places.list[k];
-            let mut trip = Trip::new(&roads.0, &ways.0, &place.name, &place.target, 0.0);
-            trip.replan(&roads.0, &ways.0, &lanes.0, at, 0.0);
+            let mut trip = Trip::new(&graph, &ways, &place.name, &place.target, 0.0);
+            trip.plan_from(&graph, &ways, start, 0.0);
             // Landmarks, and sights by their names, first.
             let rank = u8::from(place.kind == Kind::Landmark) + u8::from(place.appeal() > 0.0);
             Some((k, trip.plan?.route.time, rank))
-        })
-        .collect();
-    // Where the last drive ended differs each time, and so does the clock.
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos() as usize);
-    if let Some((k, seconds)) = pick(&away, seed) {
-        info!("offering {}, {seconds:.0} s away", places.list[k].name);
-        offer.place = Some((k, seconds));
-    }
+        });
+        // Where the last drive ended differs each time, and so does the clock.
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize);
+        pick(&away.collect::<Vec<_>>(), seed)
+    }));
 }
 
 /// Of places, each with the seconds a drive there takes and how high it
@@ -231,7 +238,7 @@ pub(super) fn take(
     let down = keys.pressed(KeyCode::Enter);
     let tapped = down && !*held;
     *held = down;
-    if nav.trip.is_some() || offer.shown > OFFER_FOR || !driving(session.phase) {
+    if nav.bound() || offer.shown > OFFER_FOR || !driving(session.phase) {
         offer.place = None;
     }
     let wants = offer.place.is_some() && !coach.leads();
