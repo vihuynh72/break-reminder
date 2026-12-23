@@ -166,6 +166,7 @@ mod first_street_675;
 mod first_unitarian;
 mod five_wounds_church;
 mod football_stadium;
+mod fretwell_building;
 mod garden_theater;
 mod gillis_hall;
 mod grant_road_hospital;
@@ -396,6 +397,9 @@ const LANDMARKS: &[Landmark] = &[
     rankin_block::STORES_EAST,
     rankin_block::OFFICES,
     rankin_block::OLD_FRONTS,
+    fretwell_building::FRETWELL,
+    fretwell_building::CREAM_STORE,
+    fretwell_building::MONTEZUMA,
     santa_cruz_avenue::EAST_SIDE,
     santa_cruz_avenue::ARCADE,
     santa_cruz_avenue::NORTH_OF_ELM,
