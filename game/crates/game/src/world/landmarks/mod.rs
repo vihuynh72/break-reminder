@@ -125,6 +125,7 @@ mod engineering;
 mod event_center;
 mod faculty_offices;
 mod family_justice_center;
+mod federal_building;
 mod first_church;
 mod first_street;
 mod first_unitarian;
@@ -333,6 +334,11 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::WEST_SIDE,
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
+    california_theatre::CALIFORNIA_THEATRE,
+    sainte_claire::SAINTE_CLAIRE,
+    sainte_claire_building::SAINTE_CLAIRE_BUILDING,
+    federal_building::FEDERAL_BUILDING,
+    residences_360::RESIDENCES_360,
 ];
 
 pub struct Landmark {
