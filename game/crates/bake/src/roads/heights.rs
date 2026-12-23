@@ -5,7 +5,7 @@
 //! Bare-earth elevation keeps the embankments, so where a bridge meets other
 //! roads or ends, the ground is already at deck level.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{Control, RoadClass, RoadGraph, SegId, Segment};
@@ -29,6 +29,9 @@ const LEVEL: f64 = 2.0;
 /// that is seen to, m.
 const SLACK: f64 = 0.03;
 const BESIDE: f64 = 4.0;
+/// They need not be within this of where one passes over the other, m along
+/// both.
+const PARTS: f64 = 150.0;
 /// How hard that holds them: harder than a road is to bend, but it gives way to
 /// the rules for grades, bends and headroom.
 const YIELD: f64 = 10.0;
@@ -460,18 +463,43 @@ impl Net {
         crossings: &[Crossing],
         limits: &mut Vec<Limit>,
     ) {
-        // Roads that cross, or whose next pieces do, part to do so.
-        let near = |s: usize| {
+        // Roads that cross, or whose next pieces do, part near there to do so.
+        // The piece that crosses at `u` and those next to it: where on each the
+        // crossing is nearest, and how far it still is from there.
+        let near = |s: usize, u: f64| {
             let segment = &graph.segments[s];
-            [segment.from, segment.to]
-                .into_iter()
-                .flat_map(|n| &graph.nodes[n as usize].segments)
-                .map(|&s| s as usize)
+            let mut found = vec![(s, u, 0.0)];
+            for (n, way) in [
+                (segment.from, u),
+                (segment.to, geom::length(&plan.lines[s]) - u),
+            ] {
+                for (o, to) in ends_at(&graph.segments, n, &graph.nodes[n as usize].segments) {
+                    let end = if to {
+                        geom::length(&plan.lines[o as usize])
+                    } else {
+                        0.0
+                    };
+                    found.push((o as usize, end, way));
+                }
+            }
+            found
         };
-        let crossed: HashSet<[usize; 2]> = (crossings.iter())
-            .flat_map(|c| near(c.over).flat_map(|a| near(c.under).map(move |b| [a, b])))
-            .flat_map(|[a, b]| [[a, b], [b, a]])
-            .collect();
+        let mut crossed: HashMap<[usize; 2], Vec<[(f64, f64); 2]>> = HashMap::new();
+        for c in crossings {
+            let (u, v) = c.spots[0];
+            for (a, u, to_a) in near(c.over, u) {
+                for (b, v, to_b) in near(c.under, v) {
+                    let (a_at, b_at) = ((u, to_a), (v, to_b));
+                    crossed.entry([a, b]).or_default().push([a_at, b_at]);
+                    crossed.entry([b, a]).or_default().push([b_at, a_at]);
+                }
+            }
+        }
+        // Whether `s` at `u` and `o` at `v` are both that near a crossing by road.
+        let parts = |s: usize, u: f64, o: usize, v: f64| {
+            let near = |x: f64, (at, way): (f64, f64)| way + (x - at).abs() < PARTS;
+            (crossed.get(&[s, o]).into_iter().flatten()).any(|c| near(u, c[0]) && near(v, c[1]))
+        };
 
         let segments = &graph.segments;
         let half = |s: usize| f64::from(segments[s].width) / 2.0;
@@ -507,7 +535,6 @@ impl Net {
             let others: Vec<usize> = (0..segments.len())
                 .filter(|&o| o != s && overlap(boxes[s], boxes[o]))
                 .filter(|&o| laid(&segments[s]) || !laid(&segments[o]))
-                .filter(|&o| !crossed.contains(&[s, o]))
                 .collect();
             let (from, to) = paved(s);
             let steps = ((to - from) / BESIDE).ceil().max(1.0);
@@ -522,6 +549,7 @@ impl Net {
                         && v > from
                         && v < to
                         && geom::at(line, v).1.dot(d).abs() > 0.5
+                        && !parts(s, u, o, v)
                     {
                         let mut parts = self.beside(s, u).to_vec();
                         parts.extend(self.beside(o, v).map(|(w, part)| (w, -part)));

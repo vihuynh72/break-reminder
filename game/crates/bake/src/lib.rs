@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
+use area::TileSet;
 use fetch::Fetcher;
 use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
@@ -31,7 +32,7 @@ use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
 use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree, Wanted};
 
-pub const USAGE: &str = "usage: pitstop-bake --area downtown --out <dir> \
+pub const USAGE: &str = "usage: pitstop-bake --area downtown|ring --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
 
 /// Latitude and longitude bounds in degrees.
@@ -48,6 +49,14 @@ pub const DOWNTOWN: Bbox = Bbox {
     w: -121.945,
     n: 37.375,
     e: -121.845,
+};
+
+/// Around the freeways of the South Bay, whose land [`area::ring`] picks.
+pub const RING: Bbox = Bbox {
+    s: 37.206,
+    w: -122.1044,
+    n: 37.4732,
+    e: -121.7393,
 };
 
 impl std::str::FromStr for Bbox {
@@ -101,14 +110,16 @@ impl Args {
             }
         }
         let area = area.ok_or_else(|| format!("--area is required\n{USAGE}"))?;
-        if area != "downtown" {
-            return Err(format!("unknown area {area}; the only area is downtown"));
-        }
+        let whole = match area.as_str() {
+            "downtown" => DOWNTOWN,
+            "ring" => RING,
+            _ => return Err(format!("unknown area {area}; there are downtown and ring")),
+        };
         let out = out.ok_or_else(|| format!("--out is required\n{USAGE}"))?;
         Ok(Args {
             area,
             out,
-            bbox: bbox.unwrap_or(DOWNTOWN),
+            bbox: bbox.unwrap_or(whole),
             cache,
             offline,
         })
@@ -178,6 +189,25 @@ fn fetch_all(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Raw, String> {
     })
 }
 
+/// Every source of the area `args` names, and the tiles it covers: a whole
+/// box, or the ring of freeways with downtown in full.
+pub fn load_area(args: &Args) -> Result<(Raw, TileSet), String> {
+    if args.area != "ring" {
+        return Ok((load(args)?, area::whole(&args.bbox)));
+    }
+    let f = Fetcher::new(args.cache.join("ring"), args.offline);
+    let b = area::aligned(&args.bbox, &DOWNTOWN);
+    let freeways = sources::freeways(&f, &b)?;
+    let tiles = &area::ring(&freeways, &b) | &area::whole(&DOWNTOWN);
+    let mut rest = fetch_all(&f, &b, &|b| area::touches(&tiles, b))?;
+    let f = Fetcher::new(args.cache.join(DOWNTOWN.to_string()), args.offline);
+    let full = fetch_all(&f, &DOWNTOWN, &|_| true)?;
+    rest.dem.lay(&full.dem);
+    let mut raw = area::join(full, rest, &DOWNTOWN);
+    area::thin(&mut raw, &tiles, &freeways, &DOWNTOWN);
+    Ok((raw, tiles))
+}
+
 /// The most the pavement may step up or down under a wheel on a freeway or a
 /// ramp, m, and the ways that may break that, with why.
 pub const BUMP: f64 = 0.1;
@@ -198,16 +228,25 @@ pub struct Baked {
     pub in_road: usize,
     /// Where the pavement steps along the lanes.
     pub steps: Vec<Fault>,
+    /// What is wrong with the heights of freeways and ramps.
+    pub breaches: Vec<String>,
 }
 
 /// Writes the pack for `raw` to `args.out`. A failure leaves `args.out` as it was.
 pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
+    write_area(raw, args, &area::whole(&args.bbox))
+}
+
+/// The same for an area of `tiles`. The ring is written with the faults its
+/// roads still have, told in what this gives; a box is refused for them.
+pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, String> {
+    let strict = args.area != "ring";
     if raw.dem.cols < 2 || raw.dem.rows < 2 {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
     let (graph, bridges) = roads::build(raw);
     let breaches = roads::breaches(&graph);
-    if !breaches.is_empty() {
+    if strict && !breaches.is_empty() {
         return Err(format!("road heights: {}", breaches.join("; ")));
     }
     let shared = Arc::new(graph.clone());
@@ -219,12 +258,12 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     let (placed, moved) = roadway.move_off(&points);
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
-    let (tiles, kinds) = tiles::build(raw, &area::whole(&args.bbox), &roads, trees, poles);
+    let (tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
     let over = terrain::over_pavement(&graph, &tiles);
     for (at, by) in &over {
         println!("the land lies {by:.2} m over a road at {at:.0}");
     }
-    if !over.is_empty() {
+    if strict && !over.is_empty() {
         return Err(format!("the land lies over roads at {} points", over.len()));
     }
     let mut ground = MapGround::paved(shared);
@@ -235,7 +274,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         ways.any(|s| roads::freeway(s.class)) && BUMPY.iter().all(|b| b.0 != way)
     };
     let bump = |f: &&Fault| f.kind == Kind::Felt && f.by.abs() > BUMP && fast(f.way);
-    if let Some(Fault { at, by, way, .. }) = steps.iter().find(bump) {
+    if let Some(Fault { at, by, way, .. }) = steps.iter().filter(|_| strict).find(bump) {
         return Err(format!(
             "the pavement of way {way} steps {by:.2} m at {at:.0}"
         ));
@@ -260,6 +299,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         moved,
         in_road,
         steps,
+        breaches,
     })
 }
 

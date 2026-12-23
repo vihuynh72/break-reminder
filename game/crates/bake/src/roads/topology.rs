@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use glam::DVec2;
 
+use super::geom;
+use super::shoulders::freeway;
 use super::ways::{same_road, Way};
 use crate::sources::Osm;
 
@@ -29,6 +31,10 @@ impl Edge {
         self.osm[self.osm.len() - 1]
     }
 }
+
+/// A piece of a freeway shorter than this goes to the one it runs on into: with
+/// each piece laid in line by itself, one this short comes to lie across it, m.
+const SLIVER: f64 = 5.0;
 
 /// Ids of points where the map edge cuts a road are at or below this.
 pub const CLIP: i64 = -1;
@@ -114,7 +120,8 @@ fn edge_point(a: DVec2, b: DVec2, lo: DVec2, hi: DVec2) -> DVec2 {
     a + d * t.clamp(0.0, 1.0)
 }
 
-/// Joins edges at nodes where exactly two edges of matching ways meet head to tail.
+/// Joins edges at nodes where exactly two edges of matching ways meet head to
+/// tail, or one is a sliver of a freeway.
 fn join(edges: Vec<Edge>, ways: &[Way]) -> Vec<Edge> {
     let mut edges: Vec<Option<Edge>> = edges.into_iter().map(Some).collect();
     let mut at: HashMap<i64, Vec<usize>> = HashMap::new();
@@ -123,7 +130,8 @@ fn join(edges: Vec<Edge>, ways: &[Way]) -> Vec<Edge> {
         at.entry(e.from()).or_default().push(i);
         at.entry(e.to()).or_default().push(i);
     }
-    let nodes: Vec<i64> = at.keys().copied().filter(|&n| !is_clip(n)).collect();
+    let mut nodes: Vec<i64> = at.keys().copied().filter(|&n| !is_clip(n)).collect();
+    nodes.sort_unstable();
     for node in nodes {
         let ends = &at[&node];
         if ends.len() != 2 || ends[0] == ends[1] {
@@ -138,15 +146,21 @@ fn join(edges: Vec<Edge>, ways: &[Way]) -> Vec<Edge> {
         } else {
             continue;
         };
-        let (wa, wb) = (
-            &ways[edges[a].as_ref().unwrap().way],
-            &ways[edges[b].as_ref().unwrap().way],
-        );
-        if wa.oneway != wb.oneway || wa.level != wb.level || !same_road(wa.tags(), wb.tags()) {
+        let [ea, eb] = [a, b].map(|e| edges[e].as_ref().unwrap());
+        let (wa, wb) = (&ways[ea.way], &ways[eb.way]);
+        let short =
+            |e: &Edge| geom::length(&e.points) < SLIVER && !is_clip(e.from()) && !is_clip(e.to());
+        let sliver = freeway(wa.class) && freeway(wb.class) && (short(ea) || short(eb));
+        let same = wa.level == wb.level && same_road(wa.tags(), wb.tags());
+        if wa.oneway != wb.oneway || !same && !sliver {
             continue;
         }
+        let gone = !same && short(ea);
         let tail = edges[b].take().unwrap();
         let head = edges[a].as_mut().unwrap();
+        if gone {
+            head.way = tail.way;
+        }
         head.points.extend_from_slice(&tail.points[1..]);
         head.osm.extend_from_slice(&tail.osm[1..]);
         head.end_ways[1] = tail.end_ways[1];
@@ -162,6 +176,7 @@ fn join(edges: Vec<Edge>, ways: &[Way]) -> Vec<Edge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::{OsmNode, OsmWay, Tags};
 
     #[test]
     fn edge_point_lands_on_the_border() {
@@ -172,5 +187,51 @@ mod tests {
             DVec2::splat(10.0),
         );
         assert!(p.abs_diff_eq(DVec2::new(10.0, 7.5), 1e-9));
+    }
+
+    #[test]
+    fn a_sliver_of_a_freeway_goes_to_the_piece_after_it() {
+        // Three lanes and a ramp meet 2 m before a bridge with four.
+        let node = |x: f64, z: f64| OsmNode {
+            pos: DVec2::new(x, z),
+            tags: Tags::new(),
+        };
+        let way = |id, nodes: &[i64], tags: &[(&str, &str)]| OsmWay {
+            id,
+            nodes: nodes.to_vec(),
+            tags: (tags.iter())
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let osm = Osm {
+            nodes: [
+                (1, node(0.0, 0.0)),
+                (2, node(100.0, 0.0)),
+                (3, node(102.0, 0.0)),
+                (4, node(200.0, 0.0)),
+                (5, node(0.0, 30.0)),
+            ]
+            .into(),
+            ways: vec![
+                way(1, &[1, 2], &[("highway", "motorway"), ("lanes", "3")]),
+                way(2, &[2, 3], &[("highway", "motorway"), ("lanes", "4")]),
+                way(
+                    3,
+                    &[3, 4],
+                    &[("highway", "motorway"), ("lanes", "4"), ("bridge", "yes")],
+                ),
+                way(4, &[5, 2], &[("highway", "motorway_link")]),
+            ],
+            restrictions: Vec::new(),
+        };
+        let ways = crate::roads::ways::select(&osm);
+        let all = edges(&osm, &ways, DVec2::splat(-500.0), DVec2::splat(500.0));
+        let found: Vec<_> = (all.iter())
+            .map(|e| (ways[e.way].osm.id, e.osm.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [(1, vec![1, 2]), (3, vec![2, 3, 4]), (4, vec![5, 2])]
+        );
     }
 }

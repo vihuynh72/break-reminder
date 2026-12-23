@@ -1451,6 +1451,48 @@ fn streets_whose_pavement_touches_lie_level() {
     assert!((a - b).abs() > 1.2, "{a} and {b}");
 }
 
+/// A ramp that passes under a freeway, loops round and comes to run beside it,
+/// on ground that falls away 8% across them, lies level with it there.
+#[test]
+fn a_ramp_lies_level_with_the_freeway_it_went_under() {
+    let freeway = [("highway", "motorway"), ("lanes", "3")];
+    let bridge = [freeway[0], freeway[1], ("bridge", "yes")];
+    let ramp = [("highway", "motorway_link"), ("lanes", "1")];
+    let mut raw = map(
+        &[
+            (&freeway, &[(1, -300.0, 0.0), (2, -170.0, 0.0)]),
+            (&bridge, &[(2, -170.0, 0.0), (3, -130.0, 0.0)]),
+            (&freeway, &[(3, -130.0, 0.0), (4, 300.0, 0.0)]),
+            (
+                &ramp,
+                &[(5, -150.0, -200.0), (6, -150.0, 120.0), (7, -90.0, 160.0)],
+            ),
+            (
+                &[ramp[0], ramp[1], ("maxspeed", "25 mph")],
+                &[
+                    (7, -90.0, 160.0),
+                    (8, -40.0, 100.0),
+                    (9, 0.0, 6.0),
+                    (10, 300.0, 6.0),
+                ],
+            ),
+        ],
+        &[],
+    );
+    let dem = &mut raw.dem;
+    for (k, h) in dem.heights.iter_mut().enumerate() {
+        *h = (20.0 - 0.08 * (dem.origin.y + (k / dem.cols) as f64 * dem.spacing)) as f32;
+    }
+    let g = build_graph(&raw);
+    let height = |way: i64| {
+        let of_way = g.segments.iter().filter(|s| s.way_id == way);
+        let mut points = of_way.flat_map(|s| &s.centerline);
+        points.find(|p| p.x > 150.0).unwrap().y
+    };
+    let (a, b) = (height(1002), height(1004));
+    assert!((a - b).abs() < 0.06, "{a} and {b}");
+}
+
 /// Where a ramp leaves or joins, each lane has a lane straight ahead of it,
 /// the ramp's lies against the freeway's outer one, and the lane the ramp
 /// adds begins and ends well away from the ramp.

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use pitstop_bake::kinds::Source;
-use pitstop_bake::{cover, load, write_pack, Args, BUMP};
+use pitstop_bake::{cover, load_area, write_area, Args, BUMP};
 use pitstop_map::pack::SKYLINE;
 use pitstop_map::steps::{places, Kind};
 use pitstop_map::tile::{RailKind, TreeKind};
@@ -16,7 +16,7 @@ fn main() {
 /// Loads every source first, so nothing is written to `--out` unless they all load.
 fn run() -> Result<(), String> {
     let args = Args::parse(std::env::args().skip(1))?;
-    let raw = load(&args)?;
+    let (raw, area) = load_area(&args)?;
     let osm = &raw.osm;
     println!("osm ways: {}", osm.ways.len());
     println!("osm signals: {}", osm.count_nodes("traffic_signals"));
@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
         raw.dem.cols, raw.dem.rows, raw.dem.spacing
     );
 
-    let baked = write_pack(&raw, &args)?;
+    let baked = write_area(&raw, &args, &area)?;
     let (graph, tiles, bridges) = (&baked.graph, &baked.tiles, baked.bridges);
     let count =
         |items: fn(&pitstop_map::tile::Tile) -> usize| tiles.iter().map(items).sum::<usize>();
@@ -85,6 +85,9 @@ fn run() -> Result<(), String> {
         "pack trees and light poles moved behind the curb: {}, left in lanes or intersections: {}",
         baked.moved, baked.in_road
     );
+    for breach in &baked.breaches {
+        println!("pack road heights: {breach}");
+    }
     // What a wheel feels, then where the eye sees something else than it feels.
     for felt in [true, false] {
         let steps = baked
