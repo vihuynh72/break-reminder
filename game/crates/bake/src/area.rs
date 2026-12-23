@@ -199,8 +199,9 @@ pub fn thin(raw: &mut Raw, tiles: &TileSet, freeways: &[Vec<DVec2>], full: &Bbox
     let mut near = Near::new(STREETS);
     freeways.iter().for_each(|line| near.add(line));
     raw.osm.ways.retain(|w| w.tags["highway"] != "service");
-    streets(&mut raw.osm, |p| contains(full, p) || near.has(p));
+    let gone = streets(&mut raw.osm, |p| contains(full, p) || near.has(p));
     close(&mut raw.osm, tiles);
+    stubs(&mut raw.osm, &gone, full);
     connected(&mut raw.osm, full);
 
     let mut beside = Near::new(BESIDE);
@@ -260,8 +261,8 @@ impl Groups {
 }
 
 /// Drops the small streets that no freeway or full box is `near`, nor any
-/// street they reach without crossing a bigger road.
-fn streets(osm: &mut Osm, near: impl Fn(DVec2) -> bool) {
+/// street they reach without crossing a bigger road; gives the points they had.
+fn streets(osm: &mut Osm, near: impl Fn(DVec2) -> bool) -> HashSet<i64> {
     let big: HashSet<i64> = (osm.ways.iter())
         .filter(|w| !small(&w.tags))
         .flat_map(|w| w.nodes.iter().copied())
@@ -283,6 +284,7 @@ fn streets(osm: &mut Osm, near: impl Fn(DVec2) -> bool) {
             stay.insert(groups.of(*n));
         }
     }
+    let mut gone = HashSet::new();
     osm.ways.retain_mut(|way| {
         if !small(&way.tags) {
             return true;
@@ -294,11 +296,14 @@ fn streets(osm: &mut Osm, near: impl Fn(DVec2) -> bool) {
         let kept: Vec<bool> = way.nodes.windows(2).map(stays).collect();
         let first = kept.iter().position(|&k| k);
         let last = kept.iter().rposition(|&k| k);
+        let dropped = way.nodes.windows(2).zip(&kept).filter(|(_, &k)| !k);
+        gone.extend(dropped.flat_map(|(w, _)| w));
         if let (Some(first), Some(last)) = (first, last) {
             way.nodes = way.nodes[first..=last + 1].to_vec();
         }
         first.is_some()
     });
+    gone
 }
 
 /// Ends every road where it leaves `tiles`, at a point whose id closes it.
@@ -354,6 +359,42 @@ fn close(osm: &mut Osm, tiles: &TileSet) {
         }
     }
     osm.ways = ways;
+}
+
+/// Drops the slip roads outside `full` that led to or came from nothing but a
+/// street that is `gone`, or a driveway, which no map has: there they end, or
+/// one turns back into the next.
+fn stubs(osm: &mut Osm, gone: &HashSet<i64>, full: &Bbox) {
+    let slip = |w: &OsmWay| w.tags["highway"].ends_with("_link");
+    loop {
+        let nodes = &osm.nodes;
+        let on_road: HashSet<i64> = (osm.ways.iter().filter(|w| !slip(w)))
+            .flat_map(|w| w.nodes.iter().copied())
+            .collect();
+        // The ways slip roads leave each of their points, and come to it.
+        let mut at: HashMap<i64, [Vec<DVec2>; 2]> = HashMap::new();
+        let slips = osm.ways.iter().filter(|w| slip(w));
+        for w in slips.flat_map(|w| w.nodes.windows(2)) {
+            let way = nodes[&w[1]].pos - nodes[&w[0]].pos;
+            at.entry(w[0]).or_default()[0].push(way);
+            at.entry(w[1]).or_default()[1].push(way);
+        }
+        let leads = |n: i64| {
+            let [out, into] = &at[&n];
+            let on = |a: &DVec2| out.iter().any(|b| a.dot(*b) > 0.0);
+            n <= CLOSED
+                || contains(full, nodes[&n].pos)
+                || on_road.contains(&n)
+                || !gone.contains(&n) && into.iter().any(on)
+        };
+        let count = osm.ways.len();
+        let kept = |w: &OsmWay| !slip(w) || leads(w.nodes[0]) && leads(w.nodes[w.nodes.len() - 1]);
+        let ways = std::mem::take(&mut osm.ways);
+        osm.ways = ways.into_iter().filter(kept).collect();
+        if osm.ways.len() == count {
+            break;
+        }
+    }
 }
 
 /// Drops the roads no car gets to: all but the largest network and what is in
@@ -489,7 +530,8 @@ mod tests {
             ],
         );
         // Only the west end of way 2 is near.
-        streets(&mut osm, |p| p.x < -150.0);
+        let gone = streets(&mut osm, |p| p.x < -150.0);
+        assert_eq!(gone, HashSet::from([11, 22, 23, 41]));
         let whole = [
             (1, vec![10, 11, 12]),
             (2, vec![20, 21, 11]),
@@ -537,6 +579,43 @@ mod tests {
         connected(&mut osm, &bbox(DVec2::splat(-20.0), DVec2::splat(-10.0)));
         assert!(kept(&osm).iter().all(|w| w.0 == 1));
         assert!(!osm.nodes.contains_key(&2) && !osm.nodes.contains_key(&5));
+    }
+
+    #[test]
+    fn slip_roads_to_nowhere_go() {
+        // Way 2 leaves way 1 and way 3 joins it again, as does way 10 from the
+        // middle of way 2. Way 4 led to a street
+        // that is gone, and way 5 came from there; way 6 led to way 5. Way 7
+        // turns back into way 8 at a driveway.
+        let mut osm = osm(
+            &[
+                (1, "primary", &[1, 2, 3]),
+                (2, "primary_link", &[2, 8, 4]),
+                (3, "primary_link", &[4, 3]),
+                (4, "primary_link", &[2, 5]),
+                (5, "primary_link", &[5, 3]),
+                (6, "primary_link", &[2, 6, 5]),
+                (7, "primary_link", &[2, 7]),
+                (8, "primary_link", &[7, 1]),
+                (9, "motorway_link", &[3, CLOSED - 1]),
+                (10, "primary_link", &[8, 3]),
+            ],
+            &[
+                (1, 0.0, 0.0),
+                (2, 100.0, 0.0),
+                (3, 200.0, 0.0),
+                (4, 150.0, 20.0),
+                (5, 150.0, -20.0),
+                (6, 120.0, -20.0),
+                (7, 110.0, 50.0),
+                (8, 120.0, 15.0),
+                (CLOSED - 1, 300.0, 50.0),
+            ],
+        );
+        let full = bbox(DVec2::splat(-20.0), DVec2::splat(-10.0));
+        stubs(&mut osm, &HashSet::from([5]), &full);
+        let ways: Vec<i64> = osm.ways.iter().map(|w| w.id).collect();
+        assert_eq!(ways, [1, 2, 3, 9, 10]);
     }
 
     /// Every freeway of the pack in `PITSTOP_PACK` is one road each way that
