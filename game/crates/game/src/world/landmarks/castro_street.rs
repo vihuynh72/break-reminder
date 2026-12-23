@@ -281,6 +281,10 @@ pub(super) fn flank(kit: &mut Kit, side: Side, front: &Front, north: bool, glaze
     let y = side.ground(south);
     let near = side.end(south, [b0, b0 + glazed], north);
     shop(kit, near, y, front.trim, front.awning);
+    // A post fills the corner between the two shop fronts' piers.
+    let post = rect(side.at(south, b0), [0.56, 0.56], SOUTH);
+    kit.fine
+        .extrude(&post, UNDER, y + BAND[1], front.trim, front.trim);
     let whole = side.end(south, [b0, b1], north);
     for &(sill, _, size) in front.windows {
         let count = ((b1 - b0) / 3.6).round() as usize;
