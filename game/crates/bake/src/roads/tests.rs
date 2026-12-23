@@ -1386,6 +1386,98 @@ fn lanes_that_open_on_a_freeway_are_reached() {
     }
 }
 
+/// Where a divided street loses a lane and closes to one road, each side keeps
+/// to its own half of it up to there.
+#[test]
+fn the_halves_of_a_street_lie_side_by_side() {
+    let half = |lanes| {
+        [
+            ("highway", "secondary"),
+            ("oneway", "yes"),
+            ("lanes", lanes),
+            ("name", "Snell"),
+        ]
+    };
+    let whole = [("highway", "secondary"), ("lanes", "2"), ("name", "Snell")];
+    let g = build_graph(&map(
+        &[
+            (
+                &half("1"),
+                &[(2, -100.0, 5.0), (7, -15.0, 5.0), (3, 0.0, 0.0)],
+            ),
+            (
+                &half("1"),
+                &[(3, 0.0, 0.0), (8, -15.0, -5.0), (4, -100.0, -5.0)],
+            ),
+            (&half("2"), &[(1, -300.0, 5.0), (2, -100.0, 5.0)]),
+            (&half("2"), &[(4, -100.0, -5.0), (5, -300.0, -5.0)]),
+            (&whole, &[(3, 0.0, 0.0), (6, 300.0, 0.0)]),
+        ],
+        &[],
+    ));
+    let gap = between(&g, 1000, 1001, -300.0);
+    assert!(gap > 3.2, "lanes of the two sides lie {gap} m apart");
+    // East is on the south side.
+    let end = |way: i64, last: bool| {
+        let s = g.segments.iter().find(|s| s.way_id == way).unwrap();
+        let path = &g.lanes[s.lanes_fwd[0] as usize].path;
+        path[if last { path.len() - 1 } else { 0 }].z
+    };
+    let ends = [end(1000, true), end(1001, false)];
+    assert!(ends[0] > 1.4 && ends[1] < -1.4, "they end at {ends:?}");
+}
+
+/// The least distance between the middles of the lanes of ways `a` and `b`,
+/// those of `a` from `x` on east.
+fn between(g: &RoadGraph, a: i64, b: i64, x: f64) -> f64 {
+    let lanes = |way: i64| {
+        let own = move |s: &&Segment| s.way_id == way;
+        let ids = g.segments.iter().filter(own).flat_map(|s| &s.lanes_fwd);
+        ids.map(|&l| {
+            g.lanes[l as usize]
+                .path
+                .iter()
+                .map(|p| DVec2::new(p.x, p.z))
+        })
+    };
+    let lines: Vec<Vec<DVec2>> = lanes(b).map(|l| l.collect()).collect();
+    let points = lanes(a).flatten().filter(|p| p.x > x);
+    let gaps = points.flat_map(|p| lines.iter().map(move |l| super::geom::project(l, p).1));
+    gaps.fold(f64::MAX, f64::min)
+}
+
+/// The map draws ramps on a freeway's outer lanes, one that only runs beside
+/// it and one that has left it: both lie next to the lanes.
+#[test]
+fn a_ramp_lies_beside_the_lanes_of_a_freeway() {
+    let freeway = [("highway", "motorway"), ("lanes", "4")];
+    let ramp = [("highway", "motorway_link"), ("lanes", "1")];
+    let g = build_graph(&map(
+        &[
+            (
+                &freeway,
+                &[(1, -300.0, 0.0), (2, -200.0, 0.0), (3, 300.0, 0.0)],
+            ),
+            (&ramp, &[(4, -300.0, 7.0), (5, 0.0, 7.0), (6, 300.0, 7.0)]),
+            (
+                &ramp,
+                &[
+                    (2, -200.0, 0.0),
+                    (7, -150.0, -4.0),
+                    (8, 100.0, -4.0),
+                    (9, 300.0, -60.0),
+                ],
+            ),
+        ],
+        &[],
+    ));
+    for way in [1001, 1002] {
+        // The ramp starts where the lane it goes on from ends.
+        let gap = between(&g, way, 1000, -190.0);
+        assert!(gap > 3.2, "ramp {way} lies {gap} m from a lane");
+    }
+}
+
 /// Straight off a ramp whose left lanes turn, the right lane keeps right.
 #[test]
 fn a_slip_road_that_only_leads_back_is_left_out() {

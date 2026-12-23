@@ -25,11 +25,21 @@ const STACKED: f64 = -1.0;
 /// their lanes overlap by up to `PINCHED` meters, and those move apart.
 const MEDIAN: f64 = BARRIER + 2.0;
 const PINCHED: f64 = 4.0;
+/// The same between a freeway and a ramp.
+const BUFFER: f64 = 1.0;
 /// Roads joined within this many meters run together before they part.
 const JOINED: f64 = 200.0;
 
 pub fn freeway(class: RoadClass) -> bool {
     matches!(class, RoadClass::Motorway | RoadClass::Ramp)
+}
+
+/// The room left between the lanes of a ramp and of a freeway beside it, where
+/// the map draws them only `gap` meters apart: it is shoulder all across.
+pub fn squeezed(a: &Way, b: &Way, gap: f64) -> Option<f64> {
+    let one = |c: RoadClass| a.class == c || b.class == c;
+    let pair = one(RoadClass::Motorway) && one(RoadClass::Ramp) && a.level == b.level;
+    (pair && gap > -PINCHED && gap < BUFFER).then_some(BUFFER)
 }
 
 /// The left and right shoulder a road should have, looking along `nodes`:
@@ -165,12 +175,16 @@ pub fn add(
                             *least = least.min(gap);
                             continue;
                         }
+                        let near = squeezed(way, &ways[other.way], gap);
+                        let near = near.filter(|_| along > Some(0.0));
+                        gap = near.unwrap_or(gap);
                         // Two carriageways share the room by what each wants.
                         let theirs = wanted(&ways[other.way]);
                         let i = usize::from(side > 0.0);
                         let facing = theirs[if along > Some(0.0) { 1 - i } else { i }];
                         gap = if facing > 0.0 && gap > 0.0 {
-                            (gap - BARRIER) * want[i] / (want[i] + facing)
+                            let barrier = near.map_or(BARRIER, |_| 0.0);
+                            (gap - barrier) * want[i] / (want[i] + facing)
                         } else {
                             gap - MARGIN * f64::from(gap > 0.0)
                         };

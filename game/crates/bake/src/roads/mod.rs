@@ -4,6 +4,7 @@
 //! only from git, cannot use the city's curb widths, and its intersection
 //! shapes overlapped at downtown's complex junctions.
 
+mod apart;
 mod bridges;
 mod clear;
 mod clusters;
@@ -304,6 +305,42 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
             *line = geom::offset(line, shift);
         }
     }
+    let levels: Vec<i32> = (graph.segments.iter())
+        .map(|s| ctx.ways[&s.way_id].level)
+        .collect();
+    // The halves of a divided street lie side by side: each gives way by half
+    // where the left edges of their lanes would cross.
+    let half = |s: usize| oneway[s] && !freeway(graph.segments[s].class);
+    let edges: Vec<Vec<DVec2>> = (lines.iter().enumerate())
+        .map(|(s, line)| match half(s) {
+            true => geom::offset(line, layouts[s].anchor(true)),
+            false => Vec::new(),
+        })
+        .collect();
+    let on: Vec<(usize, usize)> = (0..next.len())
+        .flat_map(|a| next[a].iter().map(move |&(b, _)| (a, b)))
+        .filter(|&(a, b)| half(a) && graph.segments[a].to == graph.segments[b].from)
+        .collect();
+    let moves = apart::moves(&edges, &on, |a, b, along, x| {
+        let wide = layouts[a].drive_width() + layouts[b].drive_width();
+        let name = &graph.segments[a].name;
+        // The two sides of one road may close at an angle and lie wholly across
+        // each other; another road that far over lies on the right of this one.
+        let one = !name.is_empty() && *name == graph.segments[b].name;
+        let (least, most) = if one {
+            (0.7, wide + 0.5)
+        } else {
+            (0.9, wide / 2.0)
+        };
+        if along < -least && levels[a] == levels[b] && x > 0.0 && x < most {
+            x / 2.0
+        } else {
+            0.0
+        }
+    });
+    for (line, by) in lines.iter_mut().zip(&moves) {
+        line.iter_mut().zip(by).for_each(|(p, by)| *p += *by);
+    }
     // Lanes also taper where trees moved one piece of a road from the next.
     let anchor = |s: usize| layouts[s].anchor(oneway[s]) + moved[s].unwrap_or(0.0) + shifts[s];
     for (n, a, b, same) in pairs {
@@ -313,9 +350,6 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         }
     }
 
-    let levels: Vec<i32> = (graph.segments.iter())
-        .map(|s| ctx.ways[&s.way_id].level)
-        .collect();
     // Cut each road end back to its intersection, and again once the parking
     // that has no room between them is gone.
     let mut trims = vec![[0.0f64; 2]; graph.segments.len()];
