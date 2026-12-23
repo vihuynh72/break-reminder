@@ -111,6 +111,7 @@ mod athletics_center;
 mod bank_of_italy;
 mod business_tower;
 mod california_theatre;
+mod campbell_water_tower;
 mod campus_village_2;
 mod campus_village_a;
 mod campus_village_b;
@@ -368,6 +369,7 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
     california_theatre::CALIFORNIA_THEATRE,
+    campbell_water_tower::CAMPBELL_WATER_TOWER,
     sainte_claire::SAINTE_CLAIRE,
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
