@@ -183,6 +183,7 @@ mod lens_office;
 mod lick_1375;
 mod lincoln_avenue;
 mod little_saigon;
+mod little_saigon_corner;
 mod little_saigon_shops;
 mod loop_offices;
 mod los_gatos_high;
@@ -543,6 +544,7 @@ const LANDMARKS: &[Landmark] = &[
     lincoln_avenue::WEST_SIDE,
     history_park::HISTORY_PARK,
     history_park::LIGHT_TOWER,
+    little_saigon_corner::CORNER,
 ];
 
 pub struct Landmark {
