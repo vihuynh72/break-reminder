@@ -630,3 +630,108 @@ fn to_piece(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let d = b - a;
     ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0)
 }
+
+impl Map {
+    /// Has a driver try for a minute to get the car away from where it
+    /// stands, on or back until it hardly moves for two seconds, then the
+    /// other way with the wheel turned otherwise. Returns whether the car
+    /// does, is given up or the driver only told of the key, and when; a car
+    /// given up is then put back on the road and drives on, or that is wrong.
+    fn escape(&self, player: &mut Player) -> (&'static str, f64, Option<String>) {
+        let from = player.now.pos;
+        let (mut hold, mut braking) = (super::prompt::Hold::default(), None);
+        player.assists.auto_shift = true;
+        let (mut turns, mut still, mut told) = (0, 0.0, false);
+        for t in (0..3_600).map(|k| f64::from(k) * DT) {
+            let ahead = player.now.vel.dot(player.now.rot * DVec3::NEG_Z);
+            still = if player.now.speed < 0.5 {
+                still + DT
+            } else {
+                0.0
+            };
+            if still > 2.0 {
+                (turns, still) = (turns + 1, 0.0);
+            }
+            let on = turns % 2 == 0;
+            let keys = Controls {
+                throttle: f64::from(u8::from(on)),
+                brake: f64::from(u8::from(!on)),
+                steer: [0.0, 0.0, 1.0, -1.0, -1.0, 1.0][turns % 6],
+                ..default()
+            };
+            let c = crate::input::automatic(keys, &mut braking, player.now.gear, ahead, DT);
+            let c = crate::input::hold(c, player.now.speed, false);
+            player.step(DT, c, &self.world, &self.lanes, &self.graph);
+            let at = player.now.pos;
+            let off = super::prompt::off_road(&self.world, at);
+            hold.tick(DT, false, at, off, player.controls.throttle > 0.5);
+            told |= hold.stuck();
+            let pushed = super::prompt::pushes(player);
+            let how = if player.stray {
+                "thrown"
+            } else if hold.gives_up(DT, at, pushed) {
+                "given up"
+            } else if at.distance(from) > AWAY {
+                return ("away", t, None);
+            } else {
+                continue;
+            };
+            self.carry(player, Rescue::back_on_road);
+            return (how, t, self.fault(player));
+        }
+        (if told { "told" } else { "nowhere" }, 60.0, None)
+    }
+}
+
+#[test]
+#[ignore]
+fn a_car_that_cannot_get_out_beside_a_freeway_is_put_back() {
+    let map = map();
+    // Off the right of every freeway and ramp at 65 mph, every so often.
+    let mut starts = Vec::new();
+    for segment in map.graph.segments.iter().filter(|s| !s.bridge) {
+        let fast = matches!(segment.class, RoadClass::Motorway | RoadClass::Ramp);
+        let Some(&id) = segment.lanes_fwd.last().filter(|_| fast) else {
+            continue;
+        };
+        let lane = &map.graph.lanes[id as usize];
+        if lane.kind == LaneKind::Drive && !map.dead_ends[id as usize] {
+            let along = (0..(lane.length / 120.0) as usize).map(|k| 60.0 + k as f64 * 120.0);
+            starts
+                .extend(along.flat_map(|s| [8.0_f64, 25.0, 60.0].map(|degrees| (id, s, degrees))));
+        }
+    }
+    let ends = each(starts.len(), |i| {
+        let (id, s, degrees) = starts[i];
+        let (pos, dir) = crate::route::at(&map.graph.lanes[id as usize].path, s);
+        let ahead = dir.with_y(0.0).normalize();
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let way = ahead * cos + DVec3::new(-ahead.z, 0.0, ahead.x) * sin;
+        let mut player = Player::new(map.world.settle(pos), crate::route::yaw_of(way));
+        player.arrived = true;
+        let none = Controls::default();
+        player.step(DT, none, &map.world, &map.lanes, &map.graph);
+        let cg = player.now.pos + DVec3::Y * player.spec.cg_height;
+        player.car.apply_impulse(way * 29.0 * player.spec.mass, cg);
+        for _ in 0..360 {
+            player.step(DT, none, &map.world, &map.lanes, &map.graph);
+        }
+        let end = player.now.pos;
+        let (how, t, fault) = map.escape(&mut player);
+        Some((end, how, t, fault))
+    });
+    for kind in ["away", "thrown", "given up", "told", "nowhere"] {
+        let of_it = ends.iter().filter(|e| e.1 == kind);
+        let last = of_it.clone().map(|e| e.2).fold(0.0, f64::max);
+        println!(
+            "{} of {}: {kind}, the last after {last:.0} s",
+            of_it.count(),
+            ends.len()
+        );
+    }
+    let bad = ends.iter().filter(|e| e.1 == "nowhere" || e.3.is_some());
+    let bad: Vec<String> = bad
+        .map(|e| format!("at {:.0}: {} {:?}", e.0, e.1, e.3))
+        .collect();
+    assert!(bad.is_empty(), "{} left\n{}", bad.len(), bad.join("\n"));
+}
