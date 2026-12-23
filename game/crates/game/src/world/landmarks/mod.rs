@@ -149,6 +149,7 @@ mod plaza_hotel;
 mod rec_center;
 mod san_pedro_parts;
 mod san_pedro_square;
+mod san_pedro_towers;
 mod science_building;
 mod scottish_rite;
 mod second_street;
@@ -299,6 +300,8 @@ const LANDMARKS: &[Landmark] = &[
     japantown_temple::BETSUIN,
     japantown_temple_halls::HALLS,
     san_pedro_square::SAN_PEDRO_SQUARE,
+    san_pedro_towers::NORTH_ALMADEN,
+    san_pedro_towers::WEST_SAINT_JAMES,
 ];
 
 pub struct Landmark {
