@@ -2,6 +2,7 @@
 //! points on them, speed limits, and where a car's box sits.
 
 use crate::freeway::{bend, is_freeway, Freeway};
+use crate::rush::Rush;
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{
@@ -58,6 +59,7 @@ pub(crate) struct Net {
     /// Connections cars must take turns on: something crosses them or has
     /// priority over them.
     pub busy: Vec<bool>,
+    pub rush: Rush,
     /// Lanes that stay empty (see `close`).
     pub closed: Vec<bool>,
     /// Lanes whose only ways on are U-turns, such as one side of a dead-end
@@ -81,6 +83,7 @@ impl Net {
             .collect();
         let mut freeway = Freeway::new(&g);
         let closed = close(&g, &mut freeway.barred);
+        let rush = Rush::new(&g, &freeway.barred, &freeway.ends);
         let v_turn = g
             .connections
             .iter()
@@ -148,6 +151,7 @@ impl Net {
             back,
             freeway,
             busy,
+            rush,
             closed,
             pocket,
         }

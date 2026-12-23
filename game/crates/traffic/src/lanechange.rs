@@ -6,7 +6,7 @@ use crate::idm::S0;
 use crate::net::{apart, pick_next};
 use crate::react::covers;
 use crate::sim::TrafficSim;
-use crate::vehicle::Edge;
+use crate::vehicle::{Edge, Vehicle};
 use crate::PlayerObs;
 use glam::DVec3;
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
@@ -17,6 +17,8 @@ use std::iter::empty;
 pub(crate) const B_SAFE: f64 = 3.0;
 /// Braking harder than this for the player's car is being held up by it, m/s².
 const HELD_UP: f64 = 0.5;
+/// How far past the ends of a lane a driver looks for other cars, m.
+const NEXT: f64 = 100.0;
 /// How much more acceleration the next lane must offer, m/s².
 const GAIN: f64 = 0.3;
 /// Drivers lean toward the right lane by this much, m/s².
@@ -48,6 +50,59 @@ impl TrafficSim {
             drive(k.checked_sub(1).and_then(|k| lanes.get(k))),
             drive(lanes.get(k + 1)),
         ]
+    }
+
+    /// The first car on the road after `lane`, by any way on, and how far past
+    /// the lane's end its rear is.
+    fn beyond(&self, lane: LaneId) -> Option<(f64, &Vehicle)> {
+        let mut found: Option<(f64, &Vehicle)> = None;
+        let mut todo = vec![(lane, 0.0)];
+        while let Some((lane, far)) = todo.pop() {
+            let ways = self.net.g.lanes[lane as usize].outgoing.iter();
+            for &c in ways.filter(|&&c| !self.net.freeway.barred[c as usize]) {
+                let mut far = far;
+                for edge in [Edge::Conn(c), Edge::Lane(self.net.to(c))] {
+                    if let Some(car) = self.range(edge).last().map(|e| self.car(e)) {
+                        let rear = far + car.d.s - f64::from(car.length);
+                        if found.is_none_or(|f| rear < f.0) {
+                            found = Some((rear, car));
+                        }
+                    }
+                    far += self.net.len(edge);
+                }
+                if far < NEXT {
+                    todo.push((self.net.to(c), far));
+                }
+            }
+        }
+        found
+    }
+
+    /// The first car on its way to `lane` from the road before it, and how far
+    /// from the lane's start it is.
+    fn coming(&self, lane: LaneId) -> Option<(f64, &Vehicle)> {
+        let mut found: Option<(f64, &Vehicle)> = None;
+        let mut todo = vec![(lane, 0.0)];
+        while let Some((lane, far)) = todo.pop() {
+            for &c in &self.net.into[lane as usize] {
+                let from = self.net.g.connections[c as usize].from;
+                let mut far = far;
+                for edge in [Edge::Conn(c), Edge::Lane(from)] {
+                    far += self.net.len(edge);
+                    let mut cars = self.range(edge).iter().map(|e| self.car(e));
+                    let here = |v: &&Vehicle| v.d.edge == Edge::Conn(c) || v.d.route.contains(&c);
+                    if let Some(car) = cars.find(here) {
+                        if found.is_none_or(|f| far - car.d.s < f.0) {
+                            found = Some((far - car.d.s, car));
+                        }
+                    }
+                }
+                if far < NEXT {
+                    todo.push((from, far));
+                }
+            }
+        }
+        found
     }
 
     /// Moves car `i` to the next lane over when that pays, given its
@@ -106,11 +161,14 @@ impl TrafficSim {
             if let Some(e) = n.checked_sub(1).map(|n| &cars[n]) {
                 gap = e.s - f64::from(self.car(e).length) - s_t;
                 v_lead = self.car(e).speed;
+            } else if let Some((room, car)) = self.beyond(target) {
+                gap = self.net.len(Edge::Lane(target)) - s_t + room;
+                v_lead = car.speed;
             }
             let mut braked = 0.0;
-            if let Some(e) = cars.get(n) {
-                let f = self.car(e);
-                let back = s_t - len - e.s;
+            let next = cars.get(n).map(|e| (-e.s, self.car(e)));
+            if let Some((off, f)) = next.or_else(|| self.coming(target)) {
+                let back = s_t - len + off;
                 braked = follow(f.speed, self.desired(f), f.d.me.time_gap, back, speed);
                 if back < S0 + 1.0 {
                     continue;

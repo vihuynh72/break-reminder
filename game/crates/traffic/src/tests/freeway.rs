@@ -214,6 +214,51 @@ fn a_ramp_merges_without_stopping_anyone() {
     assert!(slowest > 12.0, "a car slowed to {slowest:.1} m/s");
 }
 
+/// The cars that brake hard in ten seconds on a freeway of four lanes in pieces
+/// of 200 m, and the lanes the first one drives in. Each starts in a lane, so
+/// far along the freeway, at a speed; one below 15 m/s goes no faster.
+fn braking(cars: &[(LaneId, f64, f64)]) -> (Vec<u32>, HashSet<LaneId>) {
+    let mut sim = manual(Arc::unwrap_or_clone(in_pieces(8, 200.0, false)));
+    for &(k, x, v) in cars {
+        let (piece, s) = ((x / 200.0) as LaneId, x % 200.0);
+        let speed = if v < 15.0 { v / 29.0 } else { 1.0 };
+        let me = Personality { speed, ..calm() };
+        place(&mut sim, 4 * piece + k, s, v, me, None);
+    }
+    let (mut hard, mut lanes) = (Vec::new(), HashSet::new());
+    for k in 0..600 {
+        for e in sim.step(DT, f64::from(k) * DT, 14.0, &player_far()) {
+            if let Event::HardBrake(id) = e {
+                hard.push(*id);
+            }
+        }
+        if let Edge::Lane(l) = car(&sim, 0).d.edge {
+            lanes.insert(l % 4);
+        }
+    }
+    (hard, lanes)
+}
+
+/// A car ten meters behind another as fast as it drops back without a jolt,
+/// but one that comes up on a slow car brakes for it.
+#[test]
+fn a_short_gap_is_opened_gently() {
+    let (hard, _) = braking(&[(3, 300.0, 27.0), (3, 285.0, 27.0)]);
+    assert!(hard.is_empty(), "{hard:?}");
+    assert!(braking(&[(3, 300.0, 10.0), (3, 260.0, 29.0)])
+        .0
+        .contains(&1));
+}
+
+/// A driver behind a slow car sees who comes up in the next lane, on the piece
+/// of the road before this one too, and lets it by first.
+#[test]
+fn a_lane_change_waits_for_a_car_before_the_joint() {
+    let (hard, lanes) = braking(&[(3, 417.0, 16.0), (3, 440.0, 12.0), (2, 370.0, 28.0)]);
+    assert!(hard.is_empty(), "{hard:?}");
+    assert!(lanes.contains(&2), "it stayed in {lanes:?}");
+}
+
 /// The right two lanes of a freeway close in on one another and become one,
 /// some with a slow car ahead: the cars take turns, and none touches another.
 #[test]
@@ -260,7 +305,7 @@ fn four_lanes() -> Arc<RoadGraph> {
 
 /// A freeway east, four lanes wide, in `count` pieces `long` meters each,
 /// joined lane to lane or, if `across`, every lane to every lane.
-fn in_pieces(count: u32, long: f64, across: bool) -> Arc<RoadGraph> {
+pub(super) fn in_pieces(count: u32, long: f64, across: bool) -> Arc<RoadGraph> {
     let mut g = nodes(count + 1);
     let mut before: Vec<LaneId> = Vec::new();
     for n in 0..count {

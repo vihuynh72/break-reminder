@@ -3,6 +3,7 @@
 //!
 //! `PITSTOP_ROADS=<osm/roads.bin> PITSTOP_ROUTE="I 280" cargo test --release -p pitstop-traffic freeways_end_to_end -- --ignored --nocapture`
 
+use super::freeway::in_pieces;
 use super::real::downtown;
 use super::*;
 use crate::freeway::is_freeway;
@@ -14,6 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const ROUTES: [&str; 8] = [
     "US 101", "I 280", "I 880", "I 680", "CA 85", "CA 87", "CA 17", "CA 237",
 ];
+
+/// How far along a drive, how fast the traffic goes there, m/s, and where.
+type Pace = (f64, f64, DVec3);
 
 /// The pieces of the motorway `route` in the order they are driven: the
 /// longest run of them and the longest one that shares none with it, which is
@@ -62,8 +66,9 @@ fn runs(g: &RoadGraph, route: &str) -> Vec<Vec<SegId>> {
 }
 
 /// Drives `run` in its second lane at the pace of the cars around, and prints
-/// how well the traffic flows and the places where it stands.
-fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
+/// how well the traffic flows and the places where it stands. Returns that
+/// pace every half second, with how far along it was, and how many cars touched.
+fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) -> (Vec<Pace>, usize) {
     let line: Vec<DVec3> = run
         .iter()
         .flat_map(|&s| {
@@ -81,7 +86,7 @@ fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
     let mut sim = TrafficSim::new(g.clone(), cfg);
     let (mut i, mut into, mut speed, mut gone) = (0, 0.0, 0.0f64, 0.0);
     let (mut hard, mut there, mut met) = (0, vec![], HashSet::new());
-    let mut flow: Vec<(f64, f64, DVec3)> = Vec::new();
+    let mut flow: Vec<Pace> = Vec::new();
     let mut stood: HashMap<u32, f64> = HashMap::new();
     let mut waits: BTreeMap<String, HashSet<u32>> = BTreeMap::new();
     let (mut brakes, mut meets) = (BTreeMap::new(), BTreeMap::new());
@@ -90,6 +95,7 @@ fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
         format!("({:.0}, {:.0})", near(p.x), near(p.z))
     };
     let mut t = 0.0;
+    let mut dead = 0;
     while i + 2 < line.len() {
         while i + 2 < line.len() && into > line[i].distance(line[i + 1]) {
             into -= line[i].distance(line[i + 1]);
@@ -103,7 +109,13 @@ fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
             half_extents: DVec3::new(0.9, 0.7, 2.3),
             ..PlayerObs::default()
         };
+        let before: HashMap<u32, f64> = sim.vehicles().iter().map(|v| (v.id, v.speed)).collect();
         let events = sim.step(DT, t, hour, &player).to_vec();
+        for v in sim.vehicles() {
+            // Harder than any car brakes: held at the bumper ahead.
+            let was = before.get(&v.id).copied().unwrap_or(0.0);
+            dead += usize::from(t > 15.0 && was - v.speed > 10.0 * DT);
+        }
         let k = (t * 60.0).round() as u32;
         t += DT;
         let ahead = |v: &&Vehicle| DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()).dot(dir) > 0.9;
@@ -194,23 +206,13 @@ fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
         far.map(|w| w[1].0 - w[0].0).sum::<f64>() / 1000.0
     };
     println!(
-        "{label} at {hour:.1}: {:.1} km, mean {time:.1} m/s, {:.1} km under 15 m/s, {:.1} km under 5, share {share:.2}, {hard} brake hard, {} touch, {} places stand",
+        "{label} at {hour:.1}: {:.1} km, mean {time:.1} m/s, {:.1} km under 15 m/s, {:.1} km under 5, share {share:.2}, {hard} brake hard, {dead} stop dead, {} touch, {} places stand",
         gone / 1000.0, slow(15.0), slow(5.0), met.len(), waits.len()
     );
-    // Each stretch at a walking pace.
-    let mut jam: Option<(f64, DVec3)> = None;
-    for w in flow.windows(2) {
-        match (jam, w[1].1 < 5.0) {
-            (None, true) => jam = Some((w[1].0, w[1].2)),
-            (Some((from, a)), false) => {
-                if w[1].0 - from > 50.0 {
-                    let b = w[1].2;
-                    println!("    walking pace for {:.0} m from ({:.0}, {:.0}) to ({:.0}, {:.0}), km {:.1}", w[1].0 - from, a.x, a.z, b.x, b.z, from / 1000.0);
-                }
-                jam = None;
-            }
-            _ => {}
-        }
+    for [from, to, secs, least] in slow_stretches(&flow) {
+        let at = |far: f64| flow[flow.partition_point(|f| f.0 < far)].2;
+        let (a, b, long) = (at(from), at(to), to - from);
+        println!("    slow for {long:.0} m and {secs:.0} s, {:.0} m/s and {least:.0} at least, from ({:.0}, {:.0}) to ({:.0}, {:.0}), km {:.1}", long / secs, a.x, a.z, b.x, b.z, from / 1000.0);
     }
     let mut waits: Vec<_> = waits.into_iter().collect();
     waits.sort_by_key(|w| std::cmp::Reverse(w.1.len()));
@@ -224,6 +226,50 @@ fn drive(g: &Arc<RoadGraph>, label: &str, run: &[SegId], hour: f32) {
             println!("    {n} {what} at {at}");
         }
     }
+    (flow, met.len())
+}
+
+/// Where a drive goes slower than 20 m/s for 300 m or more, faster for no
+/// longer than a wave: from and to so far along it, for how many seconds, and
+/// the least speed.
+fn slow_stretches(flow: &[Pace]) -> Vec<[f64; 4]> {
+    let mut found: Vec<[f64; 4]> = Vec::new();
+    for w in flow.windows(2).filter(|w| w[1].1 < 20.0) {
+        let (from, to, v) = (w[0].0, w[1].0, w[1].1);
+        match found.last_mut().filter(|f| from - f[1] < 300.0) {
+            Some(f) => *f = [f[0], to, 0.0, f[3].min(v)],
+            None => found.push([from, to, 0.0, v]),
+        }
+    }
+    found.retain(|f| f[1] - f[0] >= 300.0);
+    for f in &mut found {
+        f[2] = flow.iter().filter(|x| x.0 > f[0] && x.0 <= f[1]).count() as f64 / 2.0;
+    }
+    found
+}
+
+/// On the way home, south and east, the traffic is slow in places at half past
+/// five, for little over a minute each, and flows freely between them; earlier
+/// it does all the way.
+#[test]
+fn the_evening_rush_comes_in_stretches() {
+    let mut g = Arc::unwrap_or_clone(in_pieces(70, 200.0, false));
+    for s in &mut g.segments {
+        s.route = "I 280".into();
+    }
+    let (g, run) = (Arc::new(g), (0..70).collect::<Vec<SegId>>());
+    let (evening, touch) = drive(&g, "evening", &run, 17.5);
+    assert_eq!(touch, 0);
+    let slow = slow_stretches(&evening);
+    assert!(slow.len() == 2, "{slow:?}");
+    for [from, to, secs, least] in slow {
+        assert!((700.0..1400.0).contains(&(to - from)), "{:.0} m", to - from);
+        assert!(secs < 100.0 && least > 2.0, "{secs:.0} s, {least:.1} m/s");
+    }
+    let free = evening.iter().filter(|f| f.1 > 24.0).count();
+    assert!(free * 2 > evening.len(), "{free} of {}", evening.len());
+    let noon = slow_stretches(&drive(&g, "noon", &run, 14.0).0);
+    assert!(noon.is_empty(), "{noon:?}");
 }
 
 #[test]
@@ -252,7 +298,7 @@ fn freeways_end_to_end() {
             );
             for hour in [8.0, 14.0, 17.5] {
                 if var("PITSTOP_HOUR").is_none_or(|h| h.parse() == Ok(hour)) {
-                    drive(&g, &label, &run, hour);
+                    let _ = drive(&g, &label, &run, hour);
                 }
             }
         }
