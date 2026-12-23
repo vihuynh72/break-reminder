@@ -6,7 +6,8 @@ use pitstop_map::graph::{
     ConnId, Connection, Control, Lane, LaneId, LaneKind, RoadGraph, SegId, Turn,
 };
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::Arc;
 
 /// Parking keeps this far from either end of a lane, m.
 const CLEAR: f64 = 10.0;
@@ -55,6 +56,19 @@ pub fn next(graph: &RoadGraph, lane: LaneId, pick: usize) -> Option<&Connection>
     }
 }
 
+/// The connections into `lane`.
+pub fn into(graph: &RoadGraph, lane: LaneId) -> impl Iterator<Item = ConnId> + '_ {
+    let l = &graph.lanes[lane as usize];
+    let segment = &graph.segments[l.segment as usize];
+    let node = if l.forward { segment.from } else { segment.to };
+    let meet = graph.nodes[node as usize].segments.iter();
+    meet.map(|&s| &graph.segments[s as usize])
+        .flat_map(|s| s.lanes_fwd.iter().chain(&s.lanes_back))
+        .flat_map(|&k| &graph.lanes[k as usize].outgoing)
+        .copied()
+        .filter(move |&c| graph.connections[c as usize].to == lane)
+}
+
 /// A place to park about `ahead` meters down the road from `along` on `lane`,
 /// going straight on at junctions: the ground point and yaw for a car
 /// `half_width` wide at the right-hand curb, clear of the intersections,
@@ -83,12 +97,10 @@ pub fn curb_spot(
     // preferring straight on.
     let way = |lane: LaneId, back: bool| match back {
         false => next(graph, lane, 0).map(|c| c.to),
-        true => graph
-            .connections
-            .iter()
-            .filter(|c| c.to == lane)
-            .min_by_key(|c| c.turn != Turn::Straight)
-            .map(|c| c.from),
+        true => into(graph, lane)
+            .map(|c| (graph.connections[c as usize].turn != Turn::Straight, c))
+            .min()
+            .map(|(_, c)| graph.connections[c as usize].from),
     };
     let mut kept = None;
     for back in [false, true] {
@@ -180,12 +192,17 @@ pub struct Way {
 
 /// The ways of a road graph and the turns between them. Only connections
 /// join ways, so a route never runs against a one-way street nor makes a
-/// turn the map does not allow.
+/// turn the map does not allow. A clone shares the lists, for a thread that
+/// plans.
+#[derive(Clone)]
 pub struct Ways {
-    pub list: Vec<Way>,
-    pub of_lane: Vec<Option<WayId>>,
+    pub list: Arc<Vec<Way>>,
+    pub of_lane: Arc<Vec<Option<WayId>>>,
     /// From each way: each way it leads to, and a connection into it.
-    pub out: Vec<Vec<(WayId, ConnId)>>,
+    pub out: Arc<Vec<Vec<(WayId, ConnId)>>>,
+    /// No drive gets ahead faster than this, m/s: the highest speed of any,
+    /// and a little for the lanes changed at no cost where two ways meet.
+    fastest: f64,
 }
 
 impl Ways {
@@ -229,7 +246,12 @@ impl Ways {
                 next
             })
             .collect();
-        Ways { list, of_lane, out }
+        Ways {
+            fastest: 1.05 * list.iter().map(|w| w.speed).fold(TURN_SPEED, f64::max),
+            list: Arc::new(list),
+            of_lane: Arc::new(of_lane),
+            out: Arc::new(out),
+        }
     }
 }
 
@@ -282,8 +304,21 @@ pub struct Route {
 pub fn plan(
     graph: &RoadGraph,
     ways: &Ways,
+    start: (LaneId, f64),
+    goals: &[(WayId, f64)],
+) -> Option<Route> {
+    search(graph, ways, start, goals, ways.fastest)
+}
+
+/// Looks first where a drive on at `fastest` m/s straight to the goals would
+/// get there soonest, so a route across a whole map does not look at all of
+/// it.
+fn search(
+    graph: &RoadGraph,
+    ways: &Ways,
     (lane, along): (LaneId, f64),
     goals: &[(WayId, f64)],
+    fastest: f64,
 ) -> Option<Route> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum State {
@@ -293,12 +328,25 @@ pub fn plan(
         Arrive(WayId),
     }
     let first = ways.of_lane[lane as usize]?;
+    let mut on: HashMap<WayId, Vec<f64>> = HashMap::new();
+    let (mut lo, mut hi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+    let path = |w: WayId| &graph.lanes[ways.list[w as usize].lanes[0] as usize].path;
+    if goals.is_empty() {
+        return None;
+    }
+    for &(w, a) in goals {
+        on.entry(w).or_default().push(a);
+        let (p, _) = at(path(w), a);
+        (lo, hi) = (lo.min(p), hi.max(p));
+    }
     let goal = |w: WayId, from: f64| {
-        goals
-            .iter()
-            .filter(|g| g.0 == w && g.1 >= from)
-            .map(|g| g.1)
-            .reduce(f64::min)
+        let ahead = on.get(&w)?.iter().copied().filter(|&a| a >= from);
+        ahead.reduce(f64::min)
+    };
+    // No drive from the start of a way to a goal takes less.
+    let least = |w: WayId| {
+        let p = path(w)[0];
+        p.distance(p.clamp(lo, hi)) / fastest
     };
     let n = ways.list.len();
     // Seconds to enter each way, and the way and connection it came from;
@@ -312,18 +360,20 @@ pub fn plan(
     if let Some(a) = goal(first, along) {
         push(&mut heap, (a - along) / way.speed, State::Ahead);
     }
-    let mut leave = |heap: &mut BinaryHeap<_>, from: Option<WayId>, w: WayId, t: f64| {
-        for &(next, c) in &ways.out[w as usize] {
-            let t = t + turn_cost(graph, c);
-            if t < best[next as usize] {
-                best[next as usize] = t;
-                came[next as usize] = Some((from, c));
-                push(heap, t, State::Enter(next));
+    let mut leave =
+        |heap: &mut BinaryHeap<_>, best: &mut Vec<f64>, from: Option<WayId>, w: WayId, t: f64| {
+            for &(next, c) in &ways.out[w as usize] {
+                let t = t + turn_cost(graph, c);
+                if t < best[next as usize] {
+                    best[next as usize] = t;
+                    came[next as usize] = Some((from, c));
+                    push(heap, t + least(next), State::Enter(next));
+                }
             }
-        }
-    };
+        };
     leave(
         &mut heap,
+        &mut best,
         None,
         first,
         (way.length - along).max(0.0) / way.speed,
@@ -334,11 +384,17 @@ pub fn plan(
             State::Ahead => first,
             State::Arrive(w) => w,
             State::Enter(w) => {
+                let entered = best[w as usize];
+                // Entered sooner another way since.
+                if t > entered + least(w) {
+                    continue;
+                }
                 let way = &ways.list[w as usize];
                 if let Some(a) = goal(w, 0.0) {
-                    push(&mut heap, t + a / way.speed, State::Arrive(w));
+                    push(&mut heap, entered + a / way.speed, State::Arrive(w));
                 }
-                leave(&mut heap, Some(w), w, t + way.length / way.speed);
+                let end = entered + way.length / way.speed;
+                leave(&mut heap, &mut best, Some(w), w, end);
                 continue;
             }
         };
@@ -478,6 +534,27 @@ mod tests {
     use super::*;
     use pitstop_map::fixtures::grid_city;
     use std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn looking_toward_the_goal_first_finds_as_quick_a_route() {
+        let mut graph = grid_city(9);
+        // Some streets quick and some slow, so the shortest is not always it.
+        for (id, s) in graph.segments.iter_mut().enumerate() {
+            s.speed_limit = [29.0, 11.0, 6.0, 16.0, 11.0][id % 5];
+        }
+        let ways = Ways::new(&graph);
+        let last = ways.list.len() as WayId - 1;
+        for (from, to) in (0..=last).step_by(7).zip((0..=last).rev().step_by(5)) {
+            let start = (ways.list[from as usize].lanes[0], 20.0);
+            let goals = [(to, 30.0), (to / 2, 50.0)];
+            let time = |fastest| search(&graph, &ways, start, &goals, fastest).map(|r| r.time);
+            let (quick, all) = (time(ways.fastest), time(f64::INFINITY));
+            assert!(
+                (quick.unwrap() - all.unwrap()).abs() < 1e-6,
+                "{quick:?} {all:?}"
+            );
+        }
+    }
 
     #[test]
     fn walks_paths_and_finds_curbs() {

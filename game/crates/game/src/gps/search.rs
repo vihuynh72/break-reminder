@@ -135,10 +135,7 @@ pub(super) fn pick(
             &player,
             time.elapsed_secs_f64(),
         ),
-        Some(Choice::End) if nav.trip.is_some() => {
-            nav.trip = None;
-            nav.version += 1;
-        }
+        Some(Choice::End) if nav.bound() => nav.end(),
         _ => {}
     }
 }

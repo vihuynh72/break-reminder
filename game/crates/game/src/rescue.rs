@@ -187,6 +187,9 @@ impl Rescue {
     /// of its street, empty where it has none, and the point on it nearest.
     /// None where no road is near.
     pub fn road_near(&self, graph: &RoadGraph, at: DVec2) -> Option<(String, DVec2)> {
+        if graph.lanes_near(at - NEAR, at + NEAR).is_empty() {
+            return None;
+        }
         let places = spot::places(graph, &self.dead_ends, &want(graph, at));
         let first = places.first()?;
         let on = flat(first.spot.pos);

@@ -33,10 +33,15 @@ use bevy::{
     prelude::*,
 };
 use guide::Maneuver;
-use pitstop_map::{graph::RoadGraph, index::LaneIndex, tile::tile_of};
+use pitstop_map::{
+    graph::{LaneId, RoadGraph},
+    index::LaneIndex,
+    tile::tile_of,
+};
 use places::{Places, Target};
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 
 pub use map::FullMap;
 pub use offer::Offer;
@@ -175,6 +180,22 @@ pub struct Nav {
     pub arrived: Option<(String, &'static str, f64)>,
     /// Counts new routes, for what draws them.
     pub version: u32,
+    /// A trip being planned on a thread of its own: a route across the whole
+    /// map takes longer than a frame.
+    finding: Option<JoinHandle<Trip>>,
+}
+
+impl Nav {
+    /// Whether there is somewhere to go, or about to be.
+    pub fn bound(&self) -> bool {
+        self.trip.is_some() || self.finding.is_some()
+    }
+
+    /// Forgets where the car was going.
+    fn end(&mut self) {
+        (self.trip, self.finding) = (None, None);
+        self.version += 1;
+    }
 }
 
 pub struct Trip {
@@ -240,6 +261,16 @@ impl Trip {
         }
     }
 
+    /// The same trip with no route yet.
+    fn unplanned(&self) -> Self {
+        Trip {
+            name: self.name.clone(),
+            goals: self.goals.clone(),
+            plan: None,
+            ..*self
+        }
+    }
+
     /// Follows the car at `pos` moving at `vel`, on `way` when it is on a
     /// lane: how far along the route it has come, or whether it left it or
     /// arrived. Near the route, or on a road it takes a few lanes over, is
@@ -279,6 +310,7 @@ impl Trip {
     }
 
     /// Plans from `pos` facing `yaw`.
+    #[cfg(test)]
     pub fn replan(
         &mut self,
         graph: &RoadGraph,
@@ -287,9 +319,19 @@ impl Trip {
         (pos, yaw): (DVec3, f64),
         now: f64,
     ) {
+        self.plan_from(graph, ways, lanes.nearest(pos, yaw), now);
+    }
+
+    /// Plans from `start`, a lane and meters along it, if the car is by one.
+    fn plan_from(
+        &mut self,
+        graph: &RoadGraph,
+        ways: &Ways,
+        start: Option<(LaneId, f32)>,
+        now: f64,
+    ) {
         self.planned = now;
         self.off = None;
-        let start = lanes.nearest(pos, yaw);
         let route = start.and_then(|(lane, along)| {
             route::plan(graph, ways, (lane, f64::from(along)), &self.goals)
         });
@@ -311,7 +353,7 @@ impl Trip {
 pub fn choose(
     nav: &mut Nav,
     k: usize,
-    graph: &RoadGraph,
+    graph: &Arc<RoadGraph>,
     ways: &Ways,
     lanes: &LaneIndex,
     player: &Player,
@@ -328,31 +370,39 @@ pub fn choose(
     nav.recent.truncate(RECENT);
 }
 
-/// Sets out for a target by its name.
+/// Starts planning the way from the car to a target, named; `navigate` sets
+/// out once it is found.
 fn set_out(
     nav: &mut Nav,
     (name, target): (&str, &Target),
-    graph: &RoadGraph,
+    graph: &Arc<RoadGraph>,
     ways: &Ways,
     lanes: &LaneIndex,
     player: &Player,
     now: f64,
 ) {
-    let mut trip = Trip::new(graph, ways, name, target, now);
-    trip.replan(graph, ways, lanes, (player.now.pos, player.yaw()), now);
-    match &trip.plan {
-        Some(plan) => info!(
-            "route to {}: {:.0} m, {:.0} s, {} turns",
-            trip.name,
-            plan.line.length(),
-            plan.route.time,
-            plan.steps.len() - 1
-        ),
-        None => warn!("no route to {}", trip.name),
-    }
-    nav.trip = Some(trip);
-    nav.arrived = None;
-    nav.version += 1;
+    let (name, target) = (name.to_string(), target.clone());
+    let start = lanes.nearest(player.now.pos, player.yaw());
+    nav.finding = Some(planning(graph, ways, start, now, move |graph, ways| {
+        Trip::new(graph, ways, &name, &target, now)
+    }));
+    (nav.trip, nav.arrived) = (None, None);
+}
+
+/// Plans the way from `start` for what `trip` gives, on a thread of its own.
+fn planning(
+    graph: &Arc<RoadGraph>,
+    ways: &Ways,
+    start: Option<(LaneId, f32)>,
+    now: f64,
+    trip: impl FnOnce(&RoadGraph, &Ways) -> Trip + Send + 'static,
+) -> JoinHandle<Trip> {
+    let (graph, ways) = (graph.clone(), ways.clone());
+    std::thread::spawn(move || {
+        let mut trip = trip(&graph, &ways);
+        trip.plan_from(&graph, &ways, start, now);
+        trip
+    })
 }
 
 /// Where routes to a target may end, as ways and meters along them, and the
@@ -479,20 +529,33 @@ fn navigate(
     let now = time.elapsed_secs_f64();
     let nav = &mut *nav;
     let moved = std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves();
+    if let Some(found) = nav.finding.take_if(|f| f.is_finished()) {
+        let trip = found.join().expect("the route planner ends");
+        match &trip.plan {
+            Some(plan) => info!(
+                "route to {}: {:.0} m, {:.0} s, {} turns",
+                trip.name,
+                plan.line.length(),
+                plan.route.time,
+                plan.steps.len() - 1
+            ),
+            None => warn!("no route to {}", trip.name),
+        }
+        nav.trip = Some(trip);
+        nav.version += 1;
+    }
     let Some(trip) = &mut nav.trip else {
         return;
     };
-    let way = lanes
-        .0
-        .nearest(player.now.pos, player.yaw())
-        .and_then(|(lane, _)| ways.0.of_lane[lane as usize]);
+    let on = lanes.0.nearest(player.now.pos, player.yaw());
+    let way = on.and_then(|(lane, _)| ways.0.of_lane[lane as usize]);
     match trip.follow(player.now.pos, player.now.vel, way, now) {
         Follow::On if !moved => {}
+        Follow::On | Follow::Lost if nav.finding.is_some() => {}
         Follow::On | Follow::Lost => {
-            let at = (player.now.pos, player.yaw());
-            trip.replan(&roads.0, &ways.0, &lanes.0, at, now);
-            info!("off the route: planned again to {}", trip.name);
-            nav.version += 1;
+            info!("off the route: planning again to {}", trip.name);
+            let again = trip.unplanned();
+            nav.finding = Some(planning(&roads.0, &ways.0, on, now, |_, _| again));
         }
         Follow::Arrived => {
             let side = trip
@@ -501,8 +564,7 @@ fn navigate(
                 .and_then(|p| p.steps.last())
                 .map_or("", |m| m.side);
             nav.arrived = Some((trip.name.clone(), side, now));
-            nav.trip = None;
-            nav.version += 1;
+            nav.end();
         }
     }
 }
