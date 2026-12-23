@@ -36,15 +36,14 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// each shader.
 const SHADERS: &str = "bevy_shader::shader_cache";
 /// Shaders processed on the way to `ready` at each level, as counted from
-/// the seat downtown and at the 4th Street gate in December 2026 (Low 89
-/// and 94, Medium 138 and 151, High 141 and 154). Runs drawn off screen warn
-/// when the count strays by more than a tenth, so the loading picture's
-/// progress is kept true.
+/// the seat downtown and at the 4th Street gate in December 2026, the same at
+/// both. Runs drawn off screen warn when the count strays by more than a
+/// tenth, so the loading picture's progress is kept true.
 fn expected_shaders(q: Quality) -> u32 {
     match q {
-        Quality::Low => 92,
-        Quality::Medium => 145,
-        Quality::High => 148,
+        Quality::Low => 143,
+        Quality::Medium => 177,
+        Quality::High => 180,
     }
 }
 
