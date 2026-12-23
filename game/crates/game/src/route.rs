@@ -255,6 +255,20 @@ impl Ways {
     }
 }
 
+impl Ways {
+    /// The same without turning back where a road ends, for which a car that
+    /// drives itself has no room.
+    pub fn onward(&self, graph: &RoadGraph) -> Self {
+        let on = |o: &&(WayId, ConnId)| graph.connections[o.1 as usize].turn != Turn::UTurn;
+        let out = self.out.iter();
+        let out = out.map(|ways| ways.iter().filter(on).copied().collect());
+        Ways {
+            out: Arc::new(out.collect()),
+            ..self.clone()
+        }
+    }
+}
+
 /// Routes count no road slower than this, m/s.
 const SLOWEST: f64 = 5.0;
 /// Speed through intersections, m/s.
