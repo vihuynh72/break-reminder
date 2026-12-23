@@ -200,6 +200,7 @@ mod tower_hall;
 mod trim;
 mod trinity_cathedral;
 mod uchida_hall;
+mod wall;
 mod washburn_hall;
 mod washington_square_hall;
 mod wellness_center;

@@ -18,7 +18,8 @@
 //! shape and color only; the sign on the front is left out. The east side,
 //! which no picture shows, repeats the north.
 
-use super::kit::{bearing, dir, inset, Finish, Kit, Room, Shapes};
+use super::kit::{dir, inset, Finish, Kit, Room};
+use super::wall::{Axes, Wall};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -76,6 +77,7 @@ const fn mirror(tint: u32) -> Finish {
 /// The bearing u runs along, away from the boulevard; v runs along it,
 /// south-south-east.
 const GRID: f64 = 59.4;
+const AXES: Axes = Axes(GRID);
 /// The foot of the tower over the entrance and the height of a floor.
 const BASE: f64 = 11.0;
 const FLOOR: f64 = 4.2;
@@ -95,14 +97,6 @@ const SLOTS: [[f64; 2]; 2] = [[-3.5, -2.3], [22.4, 23.6]];
 const NORTH: [[f64; 2]; 2] = [[-15.7, -26.2], [14.8, -19.0]];
 const SOUTH: [[f64; 2]; 2] = [[14.8, 38.7], [-15.4, 46.1]];
 
-fn g([u, v]: [f64; 2]) -> [f64; 2] {
-    (dir(GRID) * u + dir(GRID + 90.0) * v).to_array()
-}
-
-fn plan(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    points.iter().copied().map(g).collect()
-}
-
 /// The bowed front at `v`.
 fn bow(v: f64) -> [f64; 2] {
     [-24.5 + 2.95 * ((v - 10.0) / 34.0).powi(2), v]
@@ -115,38 +109,6 @@ fn front([from, to]: [f64; 2], set: f64) -> Vec<[f64; 2]> {
         .map(|k| bow(from + (to - from) * k as f64 / steps))
         .map(|[u, v]| [u + set, v])
         .collect()
-}
-
-/// A wall with its outside on the left going from its first end to its
-/// second: the point `along` m from the first, `out` m proud of it, and
-/// the bearing it faces.
-fn on([a, b]: [[f64; 2]; 2], along: f64, out: f64) -> ([f64; 2], f64) {
-    let (p, q) = (DVec2::from(g(a)), DVec2::from(g(b)));
-    let facing = bearing(g(a), g(b)) - 90.0;
-    let at = p + (q - p).normalize() * along + dir(facing) * out;
-    (at.to_array(), facing)
-}
-
-fn length([a, b]: [[f64; 2]; 2]) -> f64 {
-    DVec2::from(a).distance(DVec2::from(b))
-}
-
-/// A pane `size` across and up on a wall, its foot `y` m up.
-fn pane(s: &mut Shapes, wall: [[f64; 2]; 2], along: f64, y: f64, size: [f64; 2], finish: Finish) {
-    let ([x, z], facing) = on(wall, along, 0.05);
-    let (w, h) = (size[0] / 2.0, size[1]);
-    let outline = [[-w, 0.0], [w, 0.0], [w, h], [-w, h]];
-    s.pane(&outline, [x, y, z], facing, finish);
-}
-
-/// Level strokes the length of a wall at each height: a stroke runs half
-/// its width past its ends.
-fn lines(s: &mut Shapes, wall: [[f64; 2]; 2], ys: &[f64], width: f64, ink: Finish) {
-    let half = length(wall) / 2.0;
-    let ([x, z], facing) = on(wall, half, 0.06);
-    let end = half - width / 2.0;
-    let strokes: Vec<_> = ys.iter().map(|&y| [[-end, y], [end, y]]).collect();
-    s.strokes([x, 0.0, z], facing, &strokes, width, ink);
 }
 
 fn build(kit: &mut Kit) {
@@ -168,7 +130,7 @@ fn glass(kit: &mut Kit) {
         p.push([bow(south[1])[0] + set, south[1]]);
         p.extend(front([south[1], 44.0], 0.0));
         p.extend(ends);
-        plan(&p)
+        AXES.plan(&p)
     };
     // Below the loggia the bay comes forward between the slots.
     let mut bay = vec![[bow(north[1])[0] + 1.2, north[1]]];
@@ -186,20 +148,21 @@ fn glass(kit: &mut Kit) {
         ROOF,
     );
     let floors: Vec<f64> = (0..=16).map(|k| BASE + FLOOR * k as f64).collect();
-    let mut walls: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut walls: Vec<Wall> = Vec::new();
     for side in [[north[0], -24.1], [44.0, south[1]]] {
-        walls.extend(front(side, 0.0).windows(2).map(|w| [w[0], w[1]]));
+        walls.extend(front(side, 0.0).windows(2).map(|w| AXES.wall(w[0], w[1])));
     }
     // The ends, seen past the frames and at the back of their slots.
-    walls.push([bow(-24.1), ends[1]]);
-    walls.push([ends[0], bow(44.0)]);
-    walls.push([[11.2, 2.0], [11.2, 17.2]]);
+    walls.push(AXES.wall(bow(-24.1), ends[1]));
+    walls.push(AXES.wall(ends[0], bow(44.0)));
+    walls.push(AXES.wall([11.2, 2.0], [11.2, 17.2]));
     for wall in walls {
-        lines(&mut kit.signature, wall, &floors, 0.3, LINE);
+        wall.lines(&mut kit.signature, &floors, 0.3, LINE);
     }
     for [from, to] in SLOTS {
-        let wall = [to, from].map(|v| [bow(v)[0] + 1.2, v]);
-        pane(&mut kit.signature, wall, 0.6, BASE, [1.2, 58.0], DARK);
+        let [a, b] = [to, from].map(|v| [bow(v)[0] + 1.2, v]);
+        AXES.wall(a, b)
+            .pane(&mut kit.signature, 0.6, BASE, [1.2, 58.0], DARK);
     }
 }
 
@@ -212,7 +175,7 @@ fn bay(kit: &mut Kit) {
         let span = [span[0] - over, span[1] + over];
         let mut p = front(span, out);
         p.extend(front([span[1], span[0]], back));
-        plan(&p)
+        AXES.plan(&p)
     };
     let band = strip([-0.2, 0.6], 0.0);
     let b = &mut kit.body;
@@ -227,24 +190,25 @@ fn bay(kit: &mut Kit) {
     let back = [[1.4, 19.0], [1.4, 1.0]];
     let mut core = front([span[0] + 0.4, span[1] - 0.4], 2.9);
     core.extend(back);
-    b.extrude(&plan(&core), foot, fascia, TEAL, ROOF);
+    b.extrude(&AXES.plan(&core), foot, fascia, TEAL, ROOF);
     let mut crown = front([span[0] - 0.2, span[1] + 0.2], -1.0);
     crown.extend(back);
-    b.extrude(&plan(&crown), fascia, top, METAL, ROOF);
+    b.extrude(&AXES.plan(&crown), fascia, top, METAL, ROOF);
     for [from, to] in [[span[0], span[0] + 1.3], [span[1] - 1.3, span[1]]] {
         let mut p = front([from, to], -0.1);
         p.extend(front([to, from], 3.0));
-        b.extrude(&plan(&p), foot, fascia, BAND, BAND);
+        b.extrude(&AXES.plan(&p), foot, fascia, BAND, BAND);
     }
     let columns: Vec<_> = [1.9, 7.3, 12.8, 18.2]
         .map(|v| [bow(v)[0] + 0.8, v])
         .into_iter()
         .collect();
-    b.columns(&plan(&columns), 1.2, foot + 0.8, fascia, COLUMN);
+    b.columns(&AXES.plan(&columns), 1.2, foot + 0.8, fascia, COLUMN);
 }
 
 /// The granite frames round the back of the tower and their windows.
 fn frames(kit: &mut Kit) {
+    let [north, south] = [NORTH, SOUTH].map(|[a, b]| AXES.wall(a, b));
     // A slot from `a` to `b` m along a wall, `deep` m into it.
     let cut = |wall: [[f64; 2]; 2], a: f64, b: f64, deep: f64| {
         let [p, q] = wall.map(DVec2::from);
@@ -266,11 +230,11 @@ fn frames(kit: &mut Kit) {
         p.extend([NORTH[1], [14.8, 2.0], [10.8, 2.0], [10.8, 17.2]]);
         p.extend([[14.8, 17.2], SOUTH[0]]);
         if slots {
-            let whole = length(SOUTH);
+            let whole = south.length();
             p.extend(cut(SOUTH, whole - SLOT[1], whole - SLOT[0], 4.2));
         }
         p.extend([SOUTH[1], [-15.4, 40.0], [-15.7, -20.0]]);
-        plan(&p)
+        AXES.plan(&p)
     };
     let b = &mut kit.body;
     b.extrude(&outline(true), 0.0, SLOT_TOP, GRANITE, ROOF);
@@ -279,14 +243,14 @@ fn frames(kit: &mut Kit) {
     // Ten bays of windows on the north and south walls, with the slot
     // through the middle four below the top row; the first three clear the
     // podium, the rest the garage.
-    let mut punch = |wall: [[f64; 2]; 2], along: f64, rows: std::ops::Range<usize>| {
+    let mut punch = |wall: Wall, along: f64, rows: std::ops::Range<usize>| {
         for k in rows {
             let y = BASE + FLOOR * k as f64 + 1.1;
-            pane(&mut kit.signature, wall, along, y, [1.6, 2.2], GLASS);
-            let ([x, z], facing) = on(wall, along, 0.06);
+            wall.pane(&mut kit.signature, along, y, [1.6, 2.2], GLASS);
+            let [x, z] = wall.at(along, 0.06);
             kit.fine.strokes(
                 [x, y, z],
-                facing,
+                wall.facing(),
                 &[[[-0.8, -0.12], [0.8, -0.12]], [[-0.8, 2.3], [0.8, 2.3]]],
                 0.24,
                 SILL,
@@ -301,17 +265,18 @@ fn frames(kit: &mut Kit) {
             (_, true) => 1,
             _ => 3,
         };
-        punch(NORTH, along, first..15);
-        punch(SOUTH, length(SOUTH) - along, first.max(1)..15);
+        punch(north, along, first..15);
+        punch(south, south.length() - along, first.max(1)..15);
     }
-    for wall in [[NORTH[1], [14.8, 2.0]], [[14.8, 17.2], SOUTH[0]]] {
+    for [a, b] in [[NORTH[1], [14.8, 2.0]], [[14.8, 17.2], SOUTH[0]]] {
+        let wall = AXES.wall(a, b);
         for k in 0..7 {
-            let along = length(wall) / 2.0 + 2.9 * (k as f64 - 3.0);
+            let along = wall.length() / 2.0 + 2.9 * (k as f64 - 3.0);
             punch(wall, along, 3..15);
         }
     }
-    punch([[-15.7, -22.6], NORTH[0]], 1.8, 1..15);
-    punch([SOUTH[1], [-15.4, 42.4]], 1.8, 1..15);
+    punch(AXES.wall([-15.7, -22.6], NORTH[0]), 1.8, 1..15);
+    punch(AXES.wall(SOUTH[1], [-15.4, 42.4]), 1.8, 1..15);
 }
 
 /// The slot in the north wall, from and to along it from its front end.
@@ -336,12 +301,12 @@ fn podium(kit: &mut Kit) {
     ];
     let b = &mut kit.body;
     for wing in [&north, &south] {
-        b.extrude(&plan(wing), 0.0, PODIUM, GRANITE, ROOF);
+        b.extrude(&AXES.plan(wing), 0.0, PODIUM, GRANITE, ROOF);
     }
     let corner = [[-25.6, -44.4], [-5.0, -44.4], [-5.0, -24.0], [-25.6, -28.0]];
-    b.extrude(&plan(&corner), 0.0, 12.2, GRANITE, ROOF);
+    b.extrude(&AXES.plan(&corner), 0.0, 12.2, GRANITE, ROOF);
     let lobby = [[-19.6, -6.0], [-10.0, -6.0], [-10.0, 26.0], [-19.6, 26.0]];
-    b.extrude(&plan(&lobby), 0.0, BASE, SHOP, ROOF);
+    b.extrude(&AXES.plan(&lobby), 0.0, BASE, SHOP, ROOF);
     let garage = [
         [-6.0, -44.5],
         [32.9, -44.5],
@@ -351,7 +316,7 @@ fn podium(kit: &mut Kit) {
         [-6.0, -24.2],
     ];
     kit.body.sloped(
-        &plan(&garage),
+        &AXES.plan(&garage),
         0.0,
         [19.4, 22.0],
         GRID - 90.0,
@@ -360,19 +325,14 @@ fn podium(kit: &mut Kit) {
     );
     let decks: Vec<f64> = (0..5).map(|k| 4.6 + 3.1 * k as f64).collect();
     for k in 0..3 {
-        let wall = [garage[k], garage[k + 1]];
-        lines(&mut kit.signature, wall, &decks, 1.1, DARK);
+        let wall = AXES.wall(garage[k], garage[k + 1]);
+        wall.lines(&mut kit.signature, &decks, 1.1, DARK);
     }
     for part in [&north[..], &south, &corner, &lobby, &garage] {
-        kit.solid(&plan(part));
+        kit.solid(&AXES.plan(part));
     }
     // The tower's back, down to the ground behind the entrance.
-    kit.solid(&plan(&[
-        [-15.7, -26.2],
-        [14.8, -19.0],
-        [14.8, 38.7],
-        [-15.4, 46.1],
-    ]));
+    kit.solid(&AXES.plan(&[[-15.7, -26.2], [14.8, -19.0], [14.8, 38.7], [-15.4, 46.1]]));
 
     // Tall shop windows along the wings, a cross of mullions in each, and
     // the dark stripe over them.
@@ -387,25 +347,28 @@ fn podium(kit: &mut Kit) {
         ([south[0], south[1]], 2),
         ([south[2], south[3]], 2),
     ];
-    for (wall, count) in fronts {
-        let bay = length(wall) / count as f64;
+    for ([a, b], count) in fronts {
+        let wall = AXES.wall(a, b);
+        let bay = wall.length() / count as f64;
         let wide = bay - 1.6;
         for k in 0..count {
             let along = bay * (k as f64 + 0.5);
-            pane(&mut kit.signature, wall, along, 0.6, [wide, 6.4], SHOP);
-            let ([x, z], facing) = on(wall, along, 0.07);
+            wall.pane(&mut kit.signature, along, 0.6, [wide, 6.4], SHOP);
+            let [x, z] = wall.at(along, 0.07);
             let half = wide / 2.0;
             let mut bars = vec![[[-half, 4.6], [half, 4.6]], [[-half, 6.4], [half, 6.4]]];
             bars.extend([-half, -half / 3.0, half / 3.0, half].map(|u| [[u, 0.0], [u, 6.4]]));
-            kit.fine.strokes([x, 0.6, z], facing, &bars, 0.12, FRAME);
+            kit.fine
+                .strokes([x, 0.6, z], wall.facing(), &bars, 0.12, FRAME);
         }
-        lines(&mut kit.signature, wall, &[9.9], 0.9, STRIPE);
+        wall.lines(&mut kit.signature, &[9.9], 0.9, STRIPE);
     }
     // Round columns carry the tower's front over the entrance.
     let columns = [-1.5, 6.5, 14.0, 22.0].map(|v| [bow(v)[0] + 1.0, v]);
-    kit.body.columns(&plan(&columns), 1.1, 0.0, BASE, METAL);
-    kit.posts(&plan(&columns), 0.6);
-    let [x, z] = g([-19.66, 10.2]);
+    kit.body
+        .columns(&AXES.plan(&columns), 1.1, 0.0, BASE, METAL);
+    kit.posts(&AXES.plan(&columns), 0.6);
+    let [x, z] = AXES.at([-19.66, 10.2]);
     for along in [-3.0, 3.0] {
         let d = dir(GRID + 90.0) * along;
         kit.fine.doors(
