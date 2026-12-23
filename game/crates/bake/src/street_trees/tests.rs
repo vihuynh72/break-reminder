@@ -1,11 +1,18 @@
 //! A small bare town, planted.
 
+use std::sync::Arc;
+
 use glam::{DVec2, DVec3};
+use pitstop_core::geo::to_latlon;
+use pitstop_core::ground::{Ground, Surface};
 use pitstop_map::fixtures::shaped_city;
 use pitstop_map::graph::Control;
-use pitstop_map::tile::{Area, AreaKind, Building, BuildingKind, HeightGrid};
+use pitstop_map::ground::MapGround;
+use pitstop_map::tile::{inside, Area, AreaKind, Building, BuildingKind, HeightGrid};
 
-use super::site::WELL;
+use super::cover::parse_classes;
+use super::rule::{NOSES, ROWS};
+use super::site::{SIGNAL_CLEAR, SPACE, WELL};
 use super::*;
 
 fn square(x: f64, z: f64, side: f64) -> Vec<DVec2> {
@@ -100,12 +107,107 @@ fn city() -> RoadGraph {
 
 const LISTED: DVec2 = DVec2::new(-300.0, -300.0);
 
-/// Land nothing is known of, but for what `mapped` has.
+/// Land of houses all over, but for what `mapped` has.
 fn wild(mapped: Vec<(Vec<DVec2>, Tags)>) -> Wild {
+    let (north, west) = to_latlon(DVec2::splat(-600.0));
+    let (cols, classes) = (60, vec![22; 60 * 60]);
+    let cover = Cover {
+        north,
+        west,
+        cols,
+        classes,
+    };
     Wild {
         mapped,
         survey: Survey::default(),
+        cover,
         missing: std::env::temp_dir().join("pitstop-tree-squares.txt"),
+    }
+}
+
+#[test]
+fn a_bare_town_is_planted_clear_of_all_there_is() {
+    let graph = city();
+    let roads = Roadway::new(&graph);
+    let bare = town();
+    let tiles = plant(&bare, &graph, &roads, &wild(Vec::new())).unwrap();
+    let again = plant(&bare, &graph, &roads, &wild(Vec::new())).unwrap();
+    assert_eq!(tiles, again, "the same place gets the same trees");
+    let within = |(at, trees): (&(i32, i32), &Vec<Tree>)| {
+        let mut places = trees.iter().map(|t| tile_of(t.pos.x, t.pos.z));
+        places.all(|t| t == *at)
+    };
+    assert!(tiles.len() == 4 && tiles.iter().all(within));
+
+    let mut ground = MapGround::new(Arc::new(graph.clone()));
+    bare.iter().for_each(|t| ground.add_tile(t));
+    let trees: Vec<&Tree> = tiles.values().flatten().collect();
+    let new: Vec<DVec2> = trees.iter().map(|t| flat(t.pos)).collect();
+    let areas: Vec<&Area> = bare.iter().flat_map(|t| &t.areas).collect();
+    for (k, &p) in new.iter().enumerate() {
+        let on = ground.contact(p.x, p.y, 7.0).unwrap().surface;
+        assert_eq!(on, Surface::Grass, "{p}");
+        for b in bare.iter().flat_map(|t| &t.buildings) {
+            assert!(!inside(std::slice::from_ref(&b.footprint), p), "{p}");
+        }
+        assert!(new[..k].iter().all(|q| q.distance(p) >= SPACE), "{p}");
+        assert!(
+            p.distance(LISTED) > REACH,
+            "{p} where the city lists its own"
+        );
+        let field = |a: &&&Area| a.kind == AreaKind::Pitch;
+        let field = areas.iter().find(field).unwrap();
+        assert!(!inside(std::slice::from_ref(&field.outline), p), "{p}");
+    }
+    assert!(trees.iter().all(|t| (t.pos.y - 7.0).abs() < 1e-6));
+
+    // As thick by the streets as San José's 5 in 100 m, less the sides
+    // it leaves bare.
+    let by = |p: &&DVec2| {
+        let near = |x: f64| (x - (x / 120.0).round() * 120.0).abs();
+        near(p.x).min(near(p.y)) < 8.0
+    };
+    let sides = graph.segments.len() as f64 * 2.0 * 104.0;
+    let thick = new.iter().filter(by).count() as f64 / sides * 100.0;
+    assert!(
+        (2.8..6.0).contains(&thick),
+        "{thick} trees in 100 m of curb"
+    );
+    let lot = square(20.0, 20.0, 80.0);
+    let lot: Vec<_> = (new.iter())
+        .filter(|p| inside(std::slice::from_ref(&lot), **p))
+        .collect();
+    assert!(lot.len() > 6, "{} in the car park", lot.len());
+    for p in lot {
+        // Between cars nose to nose, whichever side its rows go by.
+        let noses = |x: f64| ((x - 20.0 - NOSES) / ROWS).fract().abs() % 1.0;
+        let off = [p.x, p.y, 120.0 - p.x, 120.0 - p.y].map(noses);
+        assert!(off.iter().any(|&f| !(1e-6..1.0 - 1e-6).contains(&f)), "{p}");
+    }
+}
+
+#[test]
+fn a_driver_sees_the_signal_past_the_trees() {
+    let graph = city();
+    let roads = Roadway::new(&graph);
+    let trees = all(&town(), &graph, &roads, &wild(Vec::new())).0;
+    for lane in &graph.lanes {
+        let segment = &graph.segments[lane.segment as usize];
+        let to = if lane.forward {
+            segment.to
+        } else {
+            segment.from
+        };
+        if !matches!(graph.nodes[to as usize].control, Control::Signal(_)) {
+            continue;
+        }
+        let (a, b) = (flat(lane.path[0]), flat(lane.path[1]));
+        let d = (b - a).normalize();
+        for p in trees.iter().map(|t| flat(t.pos)) {
+            let (left, off) = ((b - p).dot(d), (p - b).dot(d.perp()));
+            let hides = (0.0..SIGNAL_CLEAR - 0.1).contains(&left) && (0.0..5.0).contains(&off);
+            assert!(!hides, "{p} stands {left:.0} m before a signal");
+        }
     }
 }
 
@@ -206,8 +308,38 @@ fn mapped_trees_come_first_and_keep_their_kind() {
     assert_eq!((flat(trees[0].pos), trees[0].kind), (there.0, Palm));
     let row = &trees[1..=there.1];
     assert!(row.iter().all(|t| t.kind == Conifer), "{row:?}");
-    assert!(there.1 >= 4 && trees.len() == there.1 + 1);
+    assert!(there.1 >= 4 && trees.len() > 100);
 
     let remark = br#"{"elements": [], "remark": "runtime error: Query timed out"}"#;
     assert!(parse_trees(remark).unwrap_err().contains("timed out"));
+}
+
+#[test]
+fn reads_the_classes_of_a_picture_with_a_color_table() {
+    let classes = [11, 21, 22, 42, 52, 95];
+    // As the server sends it: big-endian, its numbers meant as colors.
+    let start = 8 + 2 + 9 * 12 + 4;
+    let tags: [(u16, u16); 9] = [
+        (256, 3),
+        (257, 2),
+        (258, 8),
+        (259, 1),
+        (262, 3),
+        (273, start),
+        (277, 1),
+        (278, 2),
+        (279, 6),
+    ];
+    let mut bytes = b"MM\0\x2a\0\0\0\x08\0\x09".to_vec();
+    for (tag, value) in tags {
+        bytes.extend(tag.to_be_bytes());
+        bytes.extend([0, 3, 0, 0, 0, 1]);
+        bytes.extend(value.to_be_bytes());
+        bytes.extend([0, 0]);
+    }
+    bytes.extend([0; 4]);
+    bytes.extend(classes);
+    assert_eq!(parse_classes(&bytes, 3, 2).unwrap(), classes);
+    let turned = parse_classes(&bytes, 2, 3).unwrap_err();
+    assert!(turned.contains("expected"), "{turned}");
 }

@@ -1,9 +1,14 @@
 //! Trees where the city lists none. Only San José publishes its street
 //! trees; in the towns round it stand those OpenStreetMap maps and those the
 //! USGS's lidar shows, as tall and as wide as they are (`lidar_trees.py` reads
-//! them).
+//! them). Ground it has not read is planted by rule: along the streets as San
+//! José plants its own, in parks and gardens as thick as the national land
+//! cover (USGS) has them, round playing fields and in car parks. Each of those
+//! rolls its dice by where it stands, so the same place always gets the same.
 
+mod cover;
 mod palms;
+mod rule;
 mod site;
 mod sorts;
 mod survey;
@@ -28,6 +33,7 @@ use crate::kinds::tree_kind;
 use crate::roads::Roadway;
 use crate::sources::Tags;
 use crate::Args;
+use cover::Cover;
 use palms::PALMS;
 use site::{cell, every, flat, Filed, Site, ASIDE, REACH};
 use sorts::{any, key, roll, OAK};
@@ -43,6 +49,7 @@ pub struct Wild {
     /// The trees OpenStreetMap maps, one point each, and its rows of trees.
     mapped: Vec<(Vec<DVec2>, Tags)>,
     survey: Survey,
+    cover: Cover,
     /// Where the squares of `REACH` m are written that the survey has yet to read.
     missing: PathBuf,
 }
@@ -59,6 +66,7 @@ impl Wild {
         let source = "osm trees (Overpass)";
         let query = [("data", query)];
         let mapped = f.get(source, "osm/trees.json", OVERPASS, &query, parse_trees)?;
+        let cover = cover::read(&f, b)?;
         let read = dir.join("usgs/trees.json");
         let survey = match fs::read(&read) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -70,6 +78,7 @@ impl Wild {
         Ok(Wild {
             mapped,
             survey,
+            cover,
             missing,
         })
     }
@@ -164,7 +173,7 @@ fn all(
             .map(|w| (CORNER, w))
     });
     let walks: Vec<(SegId, Walk)> = along.chain(corners).collect();
-    let mut site = Site::new(tiles, graph, &walks, roads);
+    let mut site = Site::new(tiles, graph, &walks, roads, &wild.cover);
     let mut told = Vec::new();
     let mut before = 0;
     let mut tell = |site: &Site, what: &str| {
@@ -184,6 +193,14 @@ fn all(
     tell(&site, "surveyed");
     let mut missing: Vec<_> = site.seen.difference(&site.listed).copied().collect();
     missing.sort_unstable();
+    rule::streets(&mut site, graph, &walks);
+    tell(&site, "by streets");
+    tiles.iter().for_each(|t| rule::car_parks(&mut site, t));
+    tell(&site, "in car parks");
+    tiles.iter().for_each(|t| rule::parks(&mut site, t));
+    tell(&site, "in parks and round fields");
+    tiles.iter().for_each(|t| rule::gardens(&mut site, t));
+    tell(&site, "in gardens");
     println!("trees where the city lists none: {}", told.join(", "));
     (site.out, missing)
 }

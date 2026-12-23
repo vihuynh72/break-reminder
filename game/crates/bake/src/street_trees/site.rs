@@ -9,6 +9,7 @@ use pitstop_map::graph::{Control, NodeId, RoadGraph, SegId, Segment};
 use pitstop_map::street::{self, Walk};
 use pitstop_map::tile::{inside, Area, AreaKind, Building, Tile, Tree, TreeKind};
 
+use super::cover::Cover;
 use super::sorts::Sort;
 use crate::roads::{freeway, Roadway};
 
@@ -65,8 +66,9 @@ impl<T: Copy> Filed<T> {
 /// Of the wide map's street sides 49% have one within 40 m and 56% within
 /// 120 m; for all but 2% of the rest it is hundreds of meters off.
 pub(super) const REACH: f64 = 40.0;
-/// Trunks keep at least this far off a road's edge, a walk and a freeway's
-/// edge, m.
+/// Trunks keep at least this far from each other and from light poles, m.
+pub(super) const SPACE: f64 = 5.0;
+/// And this far off a road's edge, a walk and a freeway's edge.
 const OFF: f64 = 0.35;
 const OFF_FREEWAY: f64 = 9.0;
 /// Half a railway's bed and the room its trains need.
@@ -84,8 +86,8 @@ pub(super) const APART: f64 = 14.0;
 
 /// Trees stand in the middle of a planting strip this wide or more, or this
 /// far behind the walk, m.
-const STRIP: f64 = 1.0;
-const BEHIND: f64 = 0.9;
+pub(super) const STRIP: f64 = 1.0;
+pub(super) const BEHIND: f64 = 0.9;
 /// How far in from the curb a tree's well is, as the city's own trees are put
 /// where they would stand in the road, m.
 pub(super) const WELL: f64 = 0.8;
@@ -95,7 +97,7 @@ pub(super) const WELL: f64 = 0.8;
 /// from further.
 const CORNER_CLEAR: f64 = 12.0;
 const STOP_CLEAR: f64 = 20.0;
-const SIGNAL_CLEAR: f64 = 30.0;
+pub(super) const SIGNAL_CLEAR: f64 = 30.0;
 
 /// How much of a side is kept clear at its end at `node`, m.
 fn kept_clear(graph: &RoadGraph, node: NodeId, arriving: bool) -> f64 {
@@ -110,7 +112,7 @@ fn kept_clear(graph: &RoadGraph, node: NodeId, arriving: bool) -> f64 {
 }
 
 /// From where to where along a street's walk trees may hide the road ahead, m.
-fn stretch(graph: &RoadGraph, segment: &Segment, walk: &Walk) -> (f64, f64) {
+pub(super) fn stretch(graph: &RoadGraph, segment: &Segment, walk: &Walk) -> (f64, f64) {
     let lines = walk.stations.windows(2);
     let total: f64 = lines.map(|w| flat(w[1].0 - w[0].0).length()).sum();
     let right = walk.side > 0.0;
@@ -137,9 +139,10 @@ fn round(p: DVec2, n: i32) -> impl Iterator<Item = (i32, i32)> {
     (x - n..=x + n).flat_map(move |x| (y - n..=y + n).map(move |y| (x, y)))
 }
 
-/// The ground as it is, and what has been planted.
+/// The ground as it is before anything is planted by rule, and what has been.
 pub(super) struct Site<'a> {
     pub(super) roads: &'a Roadway,
+    pub(super) cover: &'a Cover,
     /// Roads, walks and rails as lines with half their widths.
     pub(super) strips: Filed<(DVec2, DVec2, f64)>,
     pub(super) buildings: Filed<&'a Building>,
@@ -162,9 +165,11 @@ impl<'a> Site<'a> {
         graph: &RoadGraph,
         walks: &[(SegId, Walk)],
         roads: &'a Roadway,
+        cover: &'a Cover,
     ) -> Self {
         let mut site = Site {
             roads,
+            cover,
             strips: Filed(HashMap::new()),
             buildings: Filed(HashMap::new()),
             areas: Filed(HashMap::new()),
@@ -230,7 +235,7 @@ impl<'a> Site<'a> {
                 r.path.windows(2).for_each(|w| site.strip(w[0], w[1], RAIL));
             }
             for b in &tile.buildings {
-                site.buildings.add(&b.footprint, WALL, b);
+                site.buildings.add(&b.footprint, SPACE, b);
             }
             for a in &tile.areas {
                 site.areas.add(&a.outline, 0.0, a);
@@ -255,6 +260,13 @@ impl<'a> Site<'a> {
         let here = self.areas.near(p);
         let here = here.filter(|a| inside(std::slice::from_ref(&a.outline), p));
         here.map(|a| a.kind).max()
+    }
+
+    /// Whether a tree may be put at `p` by rule, `room` m from any wall: in
+    /// sight of a road, where neither the city nor the survey tells of any.
+    pub(super) fn free(&self, p: DVec2, room: f64) -> bool {
+        let at = cell(p, REACH);
+        self.seen.contains(&at) && !self.listed.contains(&at) && self.clear(p, room, SPACE)
     }
 
     /// Whether `p` is clear of roads, walks and rails, `room` m from any wall
