@@ -809,3 +809,32 @@ fn freeway_ramps() {
         }
     }
 }
+
+#[test]
+fn a_lane_much_longer_than_cars_are_kept_for_is_filled_near_the_player() {
+    let mut graph = two_lane_road();
+    let far = |p: &mut DVec3| p.x = (p.x - 300.0) * 10.0;
+    graph.nodes.iter_mut().for_each(|n| far(&mut n.pos));
+    let segment = &mut graph.segments[0];
+    (segment.class, segment.speed_limit) = (RoadClass::Motorway, 29.0);
+    segment.centerline.iter_mut().for_each(far);
+    for lane in &mut graph.lanes {
+        lane.path.iter_mut().for_each(far);
+        lane.length = path_length(&lane.path);
+    }
+    let mut sim = TrafficSim::new(Arc::new(graph), config(TrafficLevel::Real));
+    // The lanes' middles are at 0.
+    let me = player_at(-1_800.0, 0.0);
+    let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
+    run(&mut sim, 0.0, 10.0, &me, |sim, _| {
+        for v in sim.vehicles() {
+            *seen.entry(v.id).or_default() += 1;
+        }
+    });
+    let near = |v: &&Vehicle| v.pos.distance(me.pos) < 500.0;
+    assert!(sim.vehicles().iter().filter(near).count() > 10);
+    // None comes only to go again.
+    let there = |id: &u32| sim.vehicles().iter().any(|v| v.id == *id);
+    let mut gone = seen.iter().filter(|(id, _)| !there(id));
+    assert!(gone.all(|(_, &steps)| steps > 60), "{seen:?}");
+}
