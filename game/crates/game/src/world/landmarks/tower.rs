@@ -4,6 +4,7 @@
 //! from it; each adds its own foot and crown.
 
 use super::kit::{bearing, dir, Finish, Kit, Room, Shapes};
+use crate::world::buildings::Kind;
 use bevy::math::DVec2;
 
 /// A stack of terraces cut into a tower's side, or of balconies standing
@@ -294,6 +295,16 @@ pub(super) const fn mirror(tint: u32, floor: f64, from: f64) -> Finish {
     Finish::Glass {
         room: Room::Service,
         tint,
+        floor: floor as f32,
+        ground: from as f32,
+    }
+}
+
+/// Pale precast or stone with punched windows.
+pub(super) const fn precast(floor: f64, from: f64) -> Finish {
+    Finish::Windows {
+        kind: Kind::Office,
+        look: 67,
         floor: floor as f32,
         ground: from as f32,
     }
