@@ -6,7 +6,7 @@ use pitstop_vehicle::Controls;
 
 /// Every key and what it does, as the menu shows them. Keep it in step with
 /// the keys.
-pub const KEYS: [(&str, &str); 19] = [
+pub const KEYS: [(&str, &str); 20] = [
     ("W", "Accelerate"),
     ("S", "Brake, and reverse once stopped"),
     ("A  D", "Steer"),
@@ -22,7 +22,8 @@ pub const KEYS: [(&str, &str); 19] = [
     ("Shift", "Clutch (manual clutch)"),
     ("J  K  L", "Look left, back, right"),
     ("Z  C  X", "Signal left, right, hazards"),
-    ("F  T  H", "Headlights, wipers, horn"),
+    ("F  B", "Headlights, high beams"),
+    ("T  H", "Wipers, horn"),
     ("M  /", "Map, or find a place"),
     ("P", "Let the car drive itself"),
     ("Cmd Q", "End the drive at once"),
@@ -35,6 +36,7 @@ pub struct Switches {
     pub signal_right: bool,
     pub hazards: bool,
     pub headlights: bool,
+    pub high_beams: bool,
     pub wipers: bool,
     pub horn: bool,
 }
@@ -162,6 +164,7 @@ pub fn flip(keys: &ButtonInput<KeyCode>, s: &mut Switches) {
     }
     s.hazards ^= tap(KeyCode::KeyX);
     s.headlights ^= tap(KeyCode::KeyF);
+    s.high_beams ^= tap(KeyCode::KeyB);
     s.wipers ^= tap(KeyCode::KeyT);
     s.horn = keys.pressed(KeyCode::KeyH);
 }
