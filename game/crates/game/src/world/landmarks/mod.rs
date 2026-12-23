@@ -145,6 +145,7 @@ mod new_century_block;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
+mod park_200;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
@@ -214,6 +215,7 @@ const LANDMARKS: &[Landmark] = &[
     arena::ARENA,
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
+    park_200::PARK_200,
     riverpark_towers::RIVERPARK_TOWERS,
     riverpark_towers::NORTH_TOWER,
     santa_clara_333::SANTA_CLARA_333,
