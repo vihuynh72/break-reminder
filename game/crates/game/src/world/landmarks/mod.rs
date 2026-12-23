@@ -94,6 +94,9 @@
 //! - The kit's point is `kit.origin()`; never read it back from the meshes.
 
 mod administration;
+mod almaden_111;
+mod almaden_150;
+mod almaden_boulevard;
 mod arena;
 mod art_building;
 mod athletics_center;
@@ -145,6 +148,7 @@ mod new_century_block;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
+mod park_200;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
@@ -214,6 +218,12 @@ const LANDMARKS: &[Landmark] = &[
     arena::ARENA,
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
+    almaden_111::ALMADEN_111,
+    almaden_150::ALMADEN_150,
+    almaden_boulevard::ALMADEN_1,
+    almaden_boulevard::ALMADEN_55,
+    almaden_boulevard::ALMADEN_99,
+    park_200::PARK_200,
     riverpark_towers::RIVERPARK_TOWERS,
     riverpark_towers::NORTH_TOWER,
     santa_clara_333::SANTA_CLARA_333,
