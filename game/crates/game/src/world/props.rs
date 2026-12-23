@@ -313,7 +313,7 @@ fn shown(end: f32, fade: f32) -> VisibilityRange {
 /// A light pole's arm reaches toward lanes within this distance.
 const ARM_REACH: f64 = 30.0;
 /// Poles shorter than this light the walk, with a lantern on top.
-const WALK_LIGHT: f32 = 6.5;
+pub const WALK_LIGHT: f32 = 6.5;
 
 /// Trees and poles as (base, height), relative to the tile corner; parked
 /// cars and street furniture in world meters.
