@@ -102,6 +102,7 @@ mod art_building;
 mod athletics_center;
 mod bank_of_italy;
 mod business_tower;
+mod california_theatre;
 mod campus_village_2;
 mod campus_village_a;
 mod campus_village_b;
