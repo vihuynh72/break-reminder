@@ -152,6 +152,7 @@ mod san_pedro_parts;
 mod san_pedro_sides;
 mod san_pedro_square;
 mod san_pedro_towers;
+mod riverpark_towers;
 mod science_building;
 mod scottish_rite;
 mod second_street;
@@ -210,6 +211,8 @@ const LANDMARKS: &[Landmark] = &[
     arena::ARENA,
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
+    riverpark_towers::RIVERPARK_TOWERS,
+    riverpark_towers::NORTH_TOWER,
     bank_of_italy::BANK_OF_ITALY,
     performing_arts::PERFORMING_ARTS,
     museum_of_art::MUSEUM_OF_ART,
