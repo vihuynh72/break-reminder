@@ -110,6 +110,7 @@ mod arena;
 mod art_building;
 mod athletics_center;
 mod bank_of_italy;
+mod bellew_hotel;
 mod bicycle_bridge;
 mod business_tower;
 mod california_theatre;
@@ -143,6 +144,7 @@ mod duncan_hall;
 mod dwight_bentel;
 mod east_buildings;
 mod engineering;
+mod enterprise_way;
 mod event_center;
 mod faculty_offices;
 mod family_justice_center;
@@ -171,6 +173,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
 mod la_canada;
+mod lens_office;
 mod lick_1375;
 mod little_saigon;
 mod little_saigon_shops;
@@ -260,6 +263,7 @@ mod the_grad;
 mod theme_park;
 mod tower;
 mod tower_hall;
+mod triangle_building;
 mod trim;
 mod trinity_cathedral;
 mod uchida_hall;
@@ -299,6 +303,7 @@ const LANDMARKS: &[Landmark] = &[
     city_hall::CITY_HALL,
     civic_auditorium::CIVIC_AUDITORIUM,
     tower_hall::TOWER_HALL,
+    triangle_building::TRIANGLE_BUILDING,
     arena::ARENA,
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
@@ -313,6 +318,7 @@ const LANDMARKS: &[Landmark] = &[
     riverpark_towers::NORTH_TOWER,
     santa_clara_333::SANTA_CLARA_333,
     bank_of_italy::BANK_OF_ITALY,
+    bellew_hotel::BELLEW_HOTEL,
     bicycle_bridge::BICYCLE_BRIDGE,
     performing_arts::PERFORMING_ARTS,
     museum_of_art::MUSEUM_OF_ART,
@@ -320,6 +326,7 @@ const LANDMARKS: &[Landmark] = &[
     plaza_hotel::PLAZA_HOTEL,
     pruneyard_towers::PRUNEYARD_TOWERS,
     king_library::KING_LIBRARY,
+    lens_office::LENS_OFFICE,
     loop_offices::FIRST,
     loop_offices::SECOND,
     loop_offices::THIRD,
@@ -389,6 +396,7 @@ const LANDMARKS: &[Landmark] = &[
     old_science_building::OLD_SCIENCE_BUILDING,
     event_center::EVENT_CENTER,
     engineering::ENGINEERING,
+    enterprise_way::ENTERPRISE_WAY,
     industrial_studies::INDUSTRIAL_STUDIES,
     music::MUSIC,
     art_building::ART_BUILDING,
