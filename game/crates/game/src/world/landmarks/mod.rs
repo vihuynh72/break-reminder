@@ -32,9 +32,10 @@
 //! `Replace::Named` takes the building's name in the pack, which comes from
 //! OpenStreetMap; `Replace::Containing` takes a point inside it, for
 //! buildings without a name. Every map building matched is skipped, both
-//! copies where the county lists an outline twice. A landmark draws only
-//! when its tile holds a building it replaces, so it never doubles up with
-//! the map or stands where the map has nothing.
+//! copies where the county lists an outline twice. A landmark that names
+//! buildings draws only when its tile holds one of them, so it never doubles
+//! up with the map. One the map has nothing for, newer than its data, names
+//! none (`replaces: &[]`) and stands on the empty ground.
 //!
 //! The pack merges a building's parts into one outline, but OpenStreetMap
 //! often has the parts with their heights (`building:part`): fetch
@@ -321,7 +322,7 @@ pub struct Landmark {
     pub name: &'static str,
     /// The latitude and longitude its parts are measured from.
     pub at: (f64, f64),
-    /// The map buildings it stands in for.
+    /// The map buildings it stands in for; none where the map has nothing.
     pub replaces: &'static [Replace],
     /// The box its parts stay in, as its lowest and highest corners in
     /// meters from `at`: [x, y, z], x east, y up, z south.
@@ -410,10 +411,11 @@ pub fn build(tile: &Tile, middle: DVec3, add: &mut impl FnMut(Part, Geometry)) {
 }
 
 /// Whether a landmark draws in `tile`: its point is there, and so is a map
-/// building it stands in for.
+/// building it stands in for, if it names any.
 fn stands_in(landmark: &Landmark, tile: &Tile) -> bool {
     let p = landmark.point();
-    tile_of(p.x, p.y) == (tile.tx, tile.tz) && tile.buildings.iter().any(|b| landmark.replaces(b))
+    tile_of(p.x, p.y) == (tile.tx, tile.tz)
+        && (landmark.replaces.is_empty() || tile.buildings.iter().any(|b| landmark.replaces(b)))
 }
 
 /// What each landmark declares it stands on, worked out once.
@@ -627,6 +629,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_landmark_that_replaces_nothing_stands_on_empty_ground() {
+        let mut tile = flat(Vec::new());
+        assert!(!stands_in(HALL, &tile));
+        let new = Landmark {
+            replaces: &[],
+            ..city_hall::CITY_HALL
+        };
+        assert!(stands_in(&new, &tile));
+        tile.tx += 1;
+        assert!(!stands_in(&new, &tile));
+    }
+
+    #[test]
     fn the_car_stops_at_a_landmarks_own_ground_floor() {
         let tile = flat(street());
         let (outlines, posts) = solids(&tile);
@@ -723,14 +738,15 @@ mod tests {
         }
     }
 
-    /// On the map pack at `PITSTOP_PACK`, every landmark that replaces a
-    /// map building stands in the tile the map reads that building in: one
-    /// whose point lies across a tile edge from it takes the building away
-    /// and draws nothing in its place. `PITSTOP_PACK=<pack> cargo test -p
-    /// pitstop-game every_landmark_that_replaces -- --ignored`.
+    /// On the map pack at `PITSTOP_PACK`, every landmark stands in its
+    /// tile: one whose point lies across a tile edge from the building it
+    /// replaces takes it away and draws nothing in its place, and one whose
+    /// `replaces` matches no building by mistake is never drawn.
+    /// `PITSTOP_PACK=<pack> cargo test -p pitstop-game
+    /// every_landmark_stands -- --ignored`.
     #[test]
     #[ignore = "needs the downtown pack"]
-    fn every_landmark_that_replaces_a_building_stands_in_its_tile() {
+    fn every_landmark_stands_in_its_tile() {
         use crate::world::WorldSource;
         use std::collections::BTreeMap;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
@@ -749,16 +765,14 @@ mod tests {
                 tiles.entry((x, z)).or_insert_with(|| grounds.tile(x, z));
             }
             let near: Vec<&Tile> = near.iter().filter_map(|k| tiles[k].as_ref()).collect();
-            let replaces = near
-                .iter()
-                .any(|t| t.buildings.iter().any(|b| landmark.replaces(b)));
-            if replaces && !near.iter().any(|t| stands_in(landmark, t)) {
+            // Outside the pack there is nothing to stand on.
+            if !near.is_empty() && !near.iter().any(|t| stands_in(landmark, t)) {
                 stranded.push(landmark.name);
             }
         }
         assert!(
             stranded.is_empty(),
-            "replace a building but draw nowhere: {stranded:?}"
+            "replace no building in their own tile, so draw nowhere: {stranded:?}"
         );
     }
 }
