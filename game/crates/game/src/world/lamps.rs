@@ -97,7 +97,8 @@ pub fn hang(world: &mut World, root: Entity, lamps: Vec<Lamp>) {
 
 /// The painted light: in red the lamps over the roads, in green the lanterns
 /// on the walks, in blue the height of the ground they stand on, m. The first
-/// pixel's alpha says which of the map's tiles is drawn at zero.
+/// pixel's alpha says which of the map's tiles is drawn at zero and, in
+/// sixteens, how far the lamps are up.
 // shortcut: heights to 255 m, enough for the valley floor; wrap them once
 // the map climbs the hills round it.
 #[derive(Resource)]
@@ -218,7 +219,8 @@ fn mark(origin: Res<RenderOrigin>, mut map: ResMut<LampMap>, mut images: ResMut<
     if let Some(data) = image.as_mut().and_then(|image| image.data.as_mut()) {
         let tiles = (SIDE as f64 * f64::from(PIXEL) / TILE_SIZE) as i32;
         let (x, z) = tile_of(origin.0.x + 1.0, origin.0.z + 1.0);
-        data[3] = (x.rem_euclid(tiles) + tiles * z.rem_euclid(tiles)) as u8;
+        let up = map.holds.1.min(15);
+        data[3] = (x.rem_euclid(tiles) + tiles * z.rem_euclid(tiles)) as u8 + 16 * up;
         map.marked = true;
     }
 }

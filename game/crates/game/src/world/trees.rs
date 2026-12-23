@@ -375,15 +375,46 @@ impl Plant {
             _ => self.trunk(),
         };
         let turn = lean * spin;
+        let crown = self.base
+            + lean * Vec3::Y * (self.height - crown_h)
+            + Vec3::new(self.shift.x, 0.0, self.shift.y);
+        // A crown grown away from a wall is carried there: the trunk leans out
+        // from the ground in a curve, upright again where the lowest limbs
+        // leave the crown's middle, and goes on up into it.
+        let mut trunk = Transform::from_translation(self.base)
+            .with_rotation(turn)
+            .with_scale(Vec3::new(2.0 * r, trunk_h, 2.0 * r));
+        let mut boughs = Vec::new();
+        if self.shift != Vec2::ZERO {
+            let limbs = crown + turn * Vec3::Y * (LIMBS - 0.02) * crown_h;
+            let bend = |t: f32| {
+                let out = t * t * (3.0 - 2.0 * t);
+                self.base + (limbs - self.base) * Vec3::new(out, t, out)
+            };
+            let mut stems: Vec<Transform> = (BENDS.windows(2).map(|t| (bend(t[0]), bend(t[1]))))
+                .chain([(limbs, crown + turn * Vec3::Y * 0.5 * crown_h)])
+                .enumerate()
+                .map(|(k, (from, to))| {
+                    let along = (to - from).normalize_or(Vec3::Y);
+                    let wide = (2.0 - 0.13 * k as f32) * r;
+                    // Each reaches into the next, so no gap opens at a bend.
+                    let long = from.distance(to) + 0.3 * wide;
+                    Transform::from_translation(from)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Y, along))
+                        .with_scale(Vec3::new(wide, long, wide))
+                })
+                .collect();
+            trunk = stems.remove(0);
+            boughs = stems;
+        }
         let head = |scale: f32| {
             Transform::from_translation(self.base + lean * Vec3::Y * self.height)
                 .with_rotation(turn)
                 .with_scale(Vec3::splat(scale))
         };
         Pose {
-            trunk: Transform::from_translation(self.base)
-                .with_rotation(turn)
-                .with_scale(Vec3::new(2.0 * r, trunk_h, 2.0 * r)),
+            trunk,
+            boughs,
             top: match self.shape {
                 Shape::FanPalm => head((self.crown / 4.0).clamp(0.75, 1.35)),
                 Shape::FeatherPalm => head((self.crown / 9.0).clamp(0.6, 1.3)),
@@ -399,13 +430,9 @@ impl Plant {
                 shape if shape.is_shrub() => Transform::from_translation(self.base)
                     .with_rotation(spin)
                     .with_scale(Vec3::new(self.crown, self.height, self.crown)),
-                _ => Transform::from_translation(
-                    self.base
-                        + lean * Vec3::Y * (self.height - crown_h)
-                        + Vec3::new(self.shift.x, 0.0, self.shift.y),
-                )
-                .with_rotation(turn)
-                .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
+                _ => Transform::from_translation(crown)
+                    .with_rotation(turn)
+                    .with_scale(Vec3::new(self.crown, crown_h, self.crown)),
             },
             // A weeping pepper's fine leaves are a light yellow green.
             tint: match self.shape {
@@ -456,7 +483,13 @@ impl Plant {
         match self.shape {
             Shape::Blooming => vec![crown, (kit.blooms.clone(), kit.petals.clone(), pose.top)],
             shape if shape.is_shrub() => vec![crown],
-            _ => vec![(trunk.clone(), bark.clone(), pose.trunk), crown],
+            _ => {
+                let boughs = pose.boughs.iter();
+                let boughs = boughs.map(|&b| (kit.bough.clone(), bark.clone(), b));
+                let mut parts = vec![(trunk.clone(), bark.clone(), pose.trunk), crown];
+                parts.extend(boughs);
+                parts
+            }
         }
     }
 
@@ -474,7 +507,9 @@ impl Plant {
             _ => ((1.0, 1.0, 1.0), &forms.crown, linear(TINTS[pose.tint])),
         };
         if !self.shape.is_shrub() {
-            b.add(&forms.stem, pose.trunk, linear(stem));
+            for &part in [pose.trunk].iter().chain(&pose.boughs) {
+                b.add(&forms.stem, part, linear(stem));
+            }
         }
         b.add(top, pose.top, tint);
     }
@@ -484,6 +519,8 @@ impl Plant {
 struct Pose {
     /// Scales a trunk one meter wide and tall.
     trunk: Transform,
+    /// The same for what carries a crown that stands off its trunk.
+    boughs: Vec<Transform>,
     /// Scales a crown's unit box, or places a palm's head.
     top: Transform,
     /// Which of the greens its leaves are.
@@ -672,6 +709,8 @@ pub fn follow_camera(
 pub struct TreeKit {
     /// Broadleaf trunks, by [`TRUNK_HEIGHTS`].
     trunks: [Handle<Mesh>; 3],
+    /// A stretch of a trunk that leans.
+    bough: Handle<Mesh>,
     /// A conifer's trunk, tapering to its tip.
     spire: Handle<Mesh>,
     fan_trunk: Handle<Mesh>,
@@ -737,6 +776,7 @@ impl TreeKit {
             [FULL, LIGHT].map(|cards| CLIPS.map(|clip| meshes.add(card_crown(s, cards, clip))))
         });
         let trunks = TRUNK_HEIGHTS.map(|tall| meshes.add(bole(tall)));
+        let bough = meshes.add(trunk(&[(0.0, 1.0), (1.0, 0.94)], [3.0, 1.5], 0.0));
         // Made for a leader 15 m tall, flared in its lowest half meter.
         let spire = meshes.add(trunk(
             &[
@@ -806,6 +846,7 @@ impl TreeKit {
         };
         let kit = TreeKit {
             trunks,
+            bough,
             spire,
             fan_trunk,
             feather_trunk,
@@ -841,6 +882,11 @@ struct Cards {
     core: u64,
     crossed: u64,
 }
+
+/// Where in its box a crown's lowest limb leaves the middle.
+const LIMBS: f32 = 0.08;
+/// Where a trunk that leans is bent, as shares of its height to there.
+const BENDS: [f32; 6] = [0.0, 0.3, 0.48, 0.66, 0.84, 1.0];
 
 const FULL: Cards = Cards {
     outer: 28,
@@ -973,7 +1019,7 @@ fn bole(tall: f32) -> Mesh {
 
 /// A trunk through `rings`, (height, width) in a box one meter tall and
 /// wide, its picture tiled `repeat` times round and up, with buttresses up
-/// to the height `flare`.
+/// to the height `flare`, if to any.
 fn trunk(rings: &[(f32, f32)], repeat: [f32; 2], flare: f32) -> Mesh {
     const SIDES: u32 = 10;
     let mut b = Build::default();
@@ -981,7 +1027,8 @@ fn trunk(rings: &[(f32, f32)], repeat: [f32; 2], flare: f32) -> Mesh {
         for k in 0..=SIDES {
             let a = (k % SIDES) as f32 / SIDES as f32 * TAU;
             // Buttresses at the foot: some sides flare further than others.
-            let foot = 1.0 + (1.0 - y / flare).max(0.0) * 0.2 * (3.0 * a).cos();
+            let foot = if y < flare { 1.0 - y / flare } else { 0.0 };
+            let foot = 1.0 + foot * 0.2 * (3.0 * a).cos();
             let out = Vec3::new(a.cos(), 0.0, a.sin());
             let p = out * 0.5 * w * foot + Vec3::Y * y;
             let shade = 0.8 + 0.2 * y.min(1.0);
@@ -1090,7 +1137,7 @@ fn card_crown(shape: Shape, cards: Cards, clip: f32) -> Mesh {
         cards.outer as usize / 5
     };
     for (k, &end) in clusters.iter().take(limbs).enumerate() {
-        let start = Vec3::new(0.0, 0.08 + 0.05 * k as f32, 0.0);
+        let start = Vec3::new(0.0, LIMBS + 0.05 * k as f32, 0.0);
         let mid = start.lerp(end, 0.55) + Vec3::Y * 0.06;
         b.tube(&[(start, 0.013), (mid, 0.008), (end * 0.9, 0.004)], 7, 0.7);
     }

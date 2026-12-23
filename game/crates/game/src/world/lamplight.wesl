@@ -28,9 +28,14 @@ fn shed(here: vec4<f32>, y: f32, reach: f32, drawn: vec3<f32>) -> vec3<f32> {
     return (here.r * ROAD_LAMP + here.g * LANTERN) * BRIGHTEST * near * level;
 }
 
+// How far the lamps are up, 0 to 1, by the map's first pixel.
+fn evening(first: vec4<f32>) -> f32 {
+    return f32(u32(round(first.a * 255.0)) / 16u) / 15.0;
+}
+
 // Where on the map to look for what is drawn at `drawn`, by the map's first
 // pixel, which says which of its four tiles a side is drawn at zero.
 fn place(first: vec4<f32>, drawn: vec3<f32>) -> vec2<f32> {
-    let tile = u32(round(first.a * 255.0));
+    let tile = u32(round(first.a * 255.0)) % 16u;
     return drawn.xz / SPAN + vec2(f32(tile % 4u), f32(tile / 4u)) / 4.0;
 }

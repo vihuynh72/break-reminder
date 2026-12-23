@@ -10,7 +10,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 @if(!PREPASS_PIPELINE)
-import pitstop_game::world::lamplight::{place, shed};
+import pitstop_game::world::lamplight::{evening, place, shed};
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
@@ -88,10 +88,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.alpha_cutoff,
         pbr.material.base_color,
     );
+    let first = textureLoad(lamp_map, vec2(0), 0);
+    // By lamps and headlights the eye sees little color, and leaves by day
+    // are drawn as light as the sun through them has them.
+    let dark = evening(first);
+    let gray = dot(pbr.material.base_color.rgb, vec3(0.3, 0.6, 0.1)) * vec3(1.05, 1.0, 0.8);
+    // Bark lets no light through, and is by day as light as its walls.
+    let left = select(0.13, 0.4, pbr.material.diffuse_transmission > 0.0);
+    let leaf = mix(pbr.material.base_color.rgb, left * mix(pbr.material.base_color.rgb, gray, 0.6), dark);
+    pbr.material.base_color = vec4(leaf, pbr.material.base_color.a);
     // Leaves let through some of what falls on them, whichever way they face.
     let drawn = in.world_position.xyz;
-    let at = place(textureLoad(lamp_map, vec2(0), 0), drawn);
-    let light = 0.25 * shed(textureSampleLevel(lamp_map, lamp_sampler, at, 0.0), drawn.y, 15.0, drawn);
+    let at = place(first, drawn);
+    let light = 0.6 * shed(textureSampleLevel(lamp_map, lamp_sampler, at, 0.0), drawn.y, 15.0, drawn);
     pbr.material.emissive += vec4(pbr.material.base_color.rgb * light, 0.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
