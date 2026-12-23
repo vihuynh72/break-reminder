@@ -14,7 +14,7 @@
 mod airframe;
 
 use super::roads::hash;
-use crate::clock::WorldClock;
+use crate::clock::{Daytime, WorldClock};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::{OriginFocus, WorldPos};
 use airframe::{airframe, lamps, Glow, Lamp, AIRFRAMES};
@@ -281,10 +281,11 @@ fn unseen(away: DVec3, look: &Transform) -> bool {
     far > 5_000.0 || (far > 400.0 && ahead < 0.3 * far)
 }
 
-/// Sizes each lamp so that it never drops under a dot on the screen, and
-/// flashes the strobes and the beacons.
+/// Sizes each lamp so that by night it never drops under a dot on the screen,
+/// and flashes the strobes and the beacons. By day far lamps are lost in the
+/// light of the sky, but for a spark of the landing lamp.
 fn shine(
-    (clock, hangar): (Res<WorldClock>, Res<Hangar>),
+    (clock, daytime, hangar): (Res<WorldClock>, Res<Daytime>, Res<Hangar>),
     eye: Query<&WorldPos, (With<OriginFocus>, Without<Plane>)>,
     planes: Query<(&WorldPos, &Mesh3d, &Children), With<Plane>>,
     mut lights: Query<(&Light, &mut Transform)>,
@@ -313,6 +314,8 @@ fn shine(
                 Glow::Beacon => (0.5..0.62).contains(&beat),
                 _ => true,
             };
+            let by_day = f32::from(matches!(lamp.kind, Glow::Landing)) * 0.3;
+            let seen = seen * daytime.lamps().max(by_day);
             let size = if lit {
                 (seen * 1e-3 * far).max(real)
             } else {
