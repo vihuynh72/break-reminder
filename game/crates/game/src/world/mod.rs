@@ -44,8 +44,9 @@ use bevy::{
 use freeway::lamps::Masts;
 use freeway::signs::{self, letters::LETTERS};
 use pitstop_map::{
-    graph::{NodeId, RoadGraph, SegId},
+    graph::{NodeId, RoadGraph, SegId, Segment},
     pack::Pack,
+    street::middle,
     tile::{tile_of, Neighborhood, Tile, TILE_SIZE},
 };
 use std::collections::HashMap;
@@ -368,8 +369,8 @@ pub struct BuiltTile {
     campus: Vec<campus::Placed>,
 }
 
-/// The segments and nodes each tile draws, those that start in it, and the
-/// freeway signs and lamps that stand in it.
+/// The segments and nodes each tile draws, those whose middle is in it, and
+/// the freeway signs and lamps that stand in it.
 #[derive(Default)]
 pub struct TileIndex(
     HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>,
@@ -377,16 +378,22 @@ pub struct TileIndex(
     Masts,
 );
 
+/// The tile that draws `segment`. By its middle, as a freeway can run on for
+/// over 2 km: from its start it would be gone before a car is at its end.
+pub(crate) fn home(segment: &Segment) -> TileId {
+    let p = middle(&segment.centerline);
+    tile_of(p.x, p.z)
+}
+
 impl TileIndex {
     pub fn new(graph: &RoadGraph) -> Self {
         let signs = signs::signs(graph);
         let masts = Masts::new(graph, &signs);
         let mut index = Self(HashMap::new(), signs, masts);
         for (id, segment) in graph.segments.iter().enumerate() {
-            let p = segment.centerline[0];
             index
                 .0
-                .entry(tile_of(p.x, p.z))
+                .entry(home(segment))
                 .or_default()
                 .0
                 .push(id as SegId);
@@ -683,6 +690,31 @@ mod tests {
         let wrong = first_pack(&dirs[..1]).err().unwrap();
         assert!(wrong.contains("version"), "{wrong}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_road_is_drawn_as_long_as_the_car_is_on_it() {
+        // The longest piece of freeway on the map is a little shorter.
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        let line: Vec<DVec3> = (0..=24)
+            .map(|k| DVec3::X * (100.0 * f64::from(k) + 10.0))
+            .collect();
+        graph.segments[0].centerline = line.clone();
+        let index = TileIndex::new(&graph);
+        let of = |id: &&TileId| index.0[*id].0.contains(&0);
+        let tile = *index.0.keys().find(of).unwrap();
+        let mut ring = streaming::Ring::default();
+        for p in line {
+            ring.update(p.x, p.z);
+            let left = (1_000.0..1_400.0).contains(&p.x);
+            assert!(!left || ring.wanted.contains(&tile), "not there at {p}");
+        }
+        for p in [10.0, 2_410.0] {
+            let mut ring = streaming::Ring::default();
+            ring.update(1_200.0, 0.0);
+            ring.update(p, 0.0);
+            assert!(ring.wanted.contains(&tile), "gone at {p} m");
+        }
     }
 
     #[test]
