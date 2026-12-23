@@ -154,6 +154,7 @@ mod king_library;
 pub(super) mod kit;
 mod macquarrie_hall;
 mod market_60;
+mod market_square;
 mod miro_towers;
 mod moorhead_hall;
 mod museum_of_art;
@@ -172,6 +173,7 @@ mod residences_360;
 mod riverpark_towers;
 mod sainte_claire;
 mod sainte_claire_building;
+mod san_fernando_50;
 mod san_pedro_market;
 mod san_pedro_parts;
 mod san_pedro_sides;
@@ -380,6 +382,8 @@ const LANDMARKS: &[Landmark] = &[
     south_market_125::SOUTH_MARKET_125,
     first_street_675::FIRST_STREET_675,
     city_heights::CITY_HEIGHTS,
+    market_square::MARKET_SQUARE,
+    san_fernando_50::SAN_FERNANDO_50,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
