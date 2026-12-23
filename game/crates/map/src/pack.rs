@@ -6,6 +6,7 @@
 //! osm/areas_<tx>_<tz>.bin
 //! usgs/terrain_<tx>_<tz>.bin
 //! county/buildings_<tx>_<tz>.bin
+//! county/skyline.bin
 //! city/props_<tx>_<tz>.bin
 //! city/neighborhoods.bin
 //! ```
@@ -19,6 +20,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// From this height, m, a building is part of the skyline.
+pub const SKYLINE: f32 = 18.0;
 
 /// Goes up when the files change, and when the game drives on the same roads
 /// in a way older ones were not laid for.
@@ -66,6 +70,12 @@ impl Pack {
         self.neighborhoods.clone()
     }
 
+    /// Every building of the map [`SKYLINE`] or higher, by the `(tx, tz)` of its
+    /// tile. None in a pack without the file.
+    pub fn skyline(&self) -> Vec<((i32, i32), Vec<Building>)> {
+        read(&self.dir.join(SKYLINE_FILE)).unwrap_or_default()
+    }
+
     /// `None` when the pack has no such tile or one of its files is missing or damaged.
     pub fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
         let [terrain, buildings, props, areas] = tile_paths(&self.dir, tx, tz);
@@ -104,6 +114,17 @@ pub fn write_neighborhoods(dir: &Path, neighborhoods: &[Neighborhood]) -> io::Re
 }
 
 const NEIGHBORHOODS: &str = "city/neighborhoods.bin";
+
+/// Copies the high buildings out of the tiles, so they can be read without them.
+pub fn write_skyline(dir: &Path, tiles: &[Tile]) -> io::Result<()> {
+    let high = tiles.iter().filter_map(|t| {
+        let high: Vec<_> = t.buildings.iter().filter(|b| b.height >= SKYLINE).collect();
+        (!high.is_empty()).then_some(((t.tx, t.tz), high))
+    });
+    write_bin(&dir.join(SKYLINE_FILE), &high.collect::<Vec<_>>())
+}
+
+const SKYLINE_FILE: &str = "county/skyline.bin";
 
 /// Splits the tile into its terrain, buildings, props and areas files.
 pub fn write_tile(dir: &Path, tile: &Tile) -> io::Result<()> {
@@ -154,7 +175,7 @@ mod tests {
     fn pack_round_trip() {
         let dir = std::env::temp_dir().join(format!("pitstop-pack-{}", std::process::id()));
         let graph = grid_city(3);
-        let tile = Tile {
+        let mut tile = Tile {
             tx: -1,
             tz: 0,
             terrain: HeightGrid {
@@ -212,8 +233,18 @@ mod tests {
         let pack = Pack::open(&dir).unwrap();
         assert_eq!(*pack.graph(), graph);
         assert_eq!(*pack.neighborhoods(), neighborhoods);
-        assert_eq!(pack.tile(-1, 0), Some(tile));
+        assert_eq!(pack.tile(-1, 0).as_ref(), Some(&tile));
         assert_eq!(pack.tile(0, 0), None);
+
+        // A pack without a skyline opens too; with one, it is the high buildings only.
+        assert_eq!(pack.skyline(), []);
+        let hall = tile.buildings[0].clone();
+        tile.buildings[0].height = SKYLINE - 0.1;
+        let low = tile.clone();
+        tile.tx = 3;
+        tile.buildings.push(hall.clone());
+        write_skyline(&dir, &[low, tile]).unwrap();
+        assert_eq!(pack.skyline(), [((3, 0), vec![hall])]);
 
         // One made for another version of the game is not opened.
         let area = "test".into();
