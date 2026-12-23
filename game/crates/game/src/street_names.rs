@@ -9,7 +9,6 @@ use crate::car::{Lanes, Player};
 use crate::gps::NextTurn;
 use crate::hud::{tabular, BOLD};
 use crate::minimap::{Above, Frame, BOTTOM_STRIP, TOP_STRIP};
-use crate::origin::{OriginFocus, WorldPos};
 use crate::route;
 use crate::world::{Neighborhoods, Roads, TileId};
 use bevy::{
@@ -25,16 +24,14 @@ use pitstop_map::{
     index::LaneIndex,
     tile::{tile_of, Neighborhood, TILE_SIZE},
 };
-use std::collections::HashMap;
 
 pub struct StreetNamesPlugin;
 
 impl Plugin for StreetNamesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Whereabouts>()
-            .add_systems(Startup, (strips.after(crate::minimap::spawn), signs::setup))
-            .add_systems(Update, (locate, show, banner).chain())
-            .add_systems(Update, signs::stream);
+            .add_systems(Startup, strips.after(crate::minimap::spawn))
+            .add_systems(Update, (locate, show, banner).chain());
     }
 }
 
@@ -470,7 +467,6 @@ pub(crate) mod signs {
     use super::*;
     use crate::ground::SIGN_POST;
     use crate::world::decks::Decks;
-    use crate::world::glow::Reflective;
     use crate::world::signals::{mast, Mast};
 
     /// Cap height of the lettering on mast arms and on blades, m.
@@ -483,10 +479,6 @@ pub(crate) mod signs {
     const UPPER_BLADE: f32 = 3.05;
     /// Walk from the curb to the post, m.
     const SIDEWALK: f64 = 1.6;
-    /// Tiles whose nearest point is this close to the camera show their
-    /// signs; beyond the second distance they go, m.
-    const SHOW: f64 = 450.0;
-    const HIDE: f64 = 650.0;
 
     /// One sign: lettering centered at `center`, reading along `right` for
     /// someone facing it; its front faces `right` turned a quarter clockwise
@@ -505,88 +497,15 @@ pub(crate) mod signs {
     /// A post from the ground up, `POST` meters tall.
     pub struct Post(pub Vec3);
 
-    #[derive(Resource)]
-    pub struct Signs {
-        /// None for a tile with no signs.
-        spawned: HashMap<TileId, Option<Entity>>,
-        material: Handle<StandardMaterial>,
-    }
-
-    pub fn setup(
-        mut commands: Commands,
-        mut images: ResMut<Assets<Image>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut reflective: ResMut<Reflective>,
-    ) {
+    /// The signs' lettering, which also shines back at a driver's lamps.
+    pub fn material(images: &mut Assets<Image>) -> StandardMaterial {
         let atlas = images.add(atlas());
-        let material = materials.add(StandardMaterial {
+        StandardMaterial {
             base_color_texture: Some(atlas.clone()),
             emissive_texture: Some(atlas),
             perceptual_roughness: 0.5,
             ..default()
-        });
-        reflective.0.push(material.clone());
-        commands.insert_resource(Signs {
-            spawned: HashMap::new(),
-            material,
-        });
-    }
-
-    /// Spawns the signs of tiles coming near the camera, one tile a frame,
-    /// and drops those of tiles left behind.
-    pub fn stream(
-        mut commands: Commands,
-        focus: Single<&WorldPos, With<OriginFocus>>,
-        roads: Res<Roads>,
-        mut signs: ResMut<Signs>,
-        mut meshes: ResMut<Assets<Mesh>>,
-    ) {
-        let (x, z) = (focus.0.x, focus.0.z);
-        let Signs { spawned, material } = &mut *signs;
-        spawned.retain(|&id, entity| {
-            let keep = gap(id, x, z) <= HIDE;
-            if let Some(entity) = entity.take_if(|_| !keep) {
-                commands.entity(entity).despawn();
-            }
-            keep
-        });
-        let (cx, cz) = tile_of(x, z);
-        let reach = (SHOW / TILE_SIZE).ceil() as i32;
-        let mut built = false;
-        for tx in cx - reach..=cx + reach {
-            for tz in cz - reach..=cz + reach {
-                let id = (tx, tz);
-                if built || spawned.contains_key(&id) || gap(id, x, z) > SHOW {
-                    continue;
-                }
-                let (list, posts) = of_tile(&roads.0, id);
-                if list.is_empty() && posts.is_empty() {
-                    spawned.insert(id, None);
-                    continue;
-                }
-                built = true;
-                let mesh = meshes.add(build(&list, &posts));
-                let corner = DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE;
-                let entity = commands
-                    .spawn((
-                        WorldPos(corner),
-                        Transform::default(),
-                        Mesh3d(mesh),
-                        MeshMaterial3d(material.clone()),
-                    ))
-                    .id();
-                spawned.insert(id, Some(entity));
-            }
         }
-    }
-
-    /// Meters from `(x, z)` to the nearest point of a tile.
-    fn gap((tx, tz): TileId, x: f64, z: f64) -> f64 {
-        let gap = |p: f64, t: i32| {
-            let start = f64::from(t) * TILE_SIZE;
-            (start - p).max(p - start - TILE_SIZE).max(0.0)
-        };
-        gap(x, tx).hypot(gap(z, tz))
     }
 
     /// The junctions in a tile.
@@ -624,7 +543,7 @@ pub(crate) mod signs {
 
     /// Every sign and post of the map, by tile.
     #[cfg(test)]
-    pub fn place(graph: &RoadGraph) -> HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
+    pub fn place(graph: &RoadGraph) -> std::collections::HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
         let tiles = graph.nodes.iter().map(|n| tile_of(n.pos.x, n.pos.z));
         let tiles: std::collections::HashSet<TileId> = tiles.collect();
         tiles.into_iter().map(|t| (t, of_tile(graph, t))).collect()
@@ -774,8 +693,11 @@ pub(crate) mod signs {
         }
     }
 
-    /// One mesh of a tile's signs and posts.
-    fn build(signs: &[Sign], posts: &[Post]) -> Mesh {
+    /// One mesh of a tile's signs and posts, if it has any.
+    pub fn build(signs: &[Sign], posts: &[Post]) -> Option<Mesh> {
+        if signs.is_empty() && posts.is_empty() {
+            return None;
+        }
         let mut shapes = Shapes::default();
         for sign in signs {
             face(&mut shapes, sign, false);
@@ -801,14 +723,15 @@ pub(crate) mod signs {
                 shapes.quad(foot + out - along / 2.0, along, Vec3::Y * POST, slot(METAL));
             }
         }
-        Mesh::new(
+        let mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, shapes.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, shapes.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, shapes.uvs)
-        .with_inserted_indices(Indices::U32(shapes.indices))
+        .with_inserted_indices(Indices::U32(shapes.indices));
+        Some(mesh)
     }
 
     /// How much the letters of a sign squeeze to fit, and its outer width
