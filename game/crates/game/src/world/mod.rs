@@ -11,6 +11,7 @@ pub(crate) mod foliage;
 pub mod freeway;
 mod fronts;
 mod furniture;
+pub mod glow;
 mod ground;
 mod horizon;
 mod landcover;
@@ -129,6 +130,7 @@ impl Plugin for WorldPlugin {
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
                 aircraft::AircraftPlugin,
+                glow::GlowPlugin,
                 facade::FacadePlugin,
                 ground::GroundPlugin,
                 trees::TreePlugin,
