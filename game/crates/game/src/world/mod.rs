@@ -1,6 +1,7 @@
 //! The drawn world. Tiles stream in around the camera from a [`WorldSource`];
 //! a worker thread builds their meshes.
 
+pub mod aircraft;
 mod buildings;
 pub mod campus;
 pub(crate) mod decks;
@@ -127,6 +128,7 @@ impl Plugin for WorldPlugin {
             .init_resource::<props::Unplaced>()
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
+                aircraft::AircraftPlugin,
                 facade::FacadePlugin,
                 ground::GroundPlugin,
                 trees::TreePlugin,
