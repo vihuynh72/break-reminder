@@ -148,8 +148,10 @@ pub(super) struct Site<'a> {
     /// walk from its road, the row of wells by its curb.
     pub(super) rows: Filed<(DVec2, DVec2)>,
     pub(super) wells: Filed<(DVec2, DVec2)>,
-    /// Squares of `REACH` m the city's list reaches.
+    /// Squares of `REACH` m the city's list reaches, and those in sight of a
+    /// road.
     pub(super) listed: HashSet<(i32, i32)>,
+    pub(super) seen: HashSet<(i32, i32)>,
     pub(super) stems: Filed<DVec2>,
     pub(super) out: Vec<Tree>,
 }
@@ -169,6 +171,7 @@ impl<'a> Site<'a> {
             rows: Filed(HashMap::new()),
             wells: Filed(HashMap::new()),
             listed: HashSet::new(),
+            seen: HashSet::new(),
             stems: Filed(HashMap::new()),
             out: Vec::new(),
         };
@@ -179,6 +182,7 @@ impl<'a> Site<'a> {
                 .iter()
                 .flat_map(|s| s.windows(2))
             {
+                site.seen.extend(round(flat(w[0].0), 1));
                 site.strip(flat(w[0].0), flat(w[1].0), half);
             }
         }
