@@ -6,7 +6,7 @@ use pitstop_vehicle::Controls;
 
 /// Every key and what it does, as the menu shows them. Keep it in step with
 /// the keys.
-pub const KEYS: [(&str, &str); 19] = [
+pub const KEYS: [(&str, &str); 20] = [
     ("W", "Accelerate"),
     ("S", "Brake, and reverse once stopped"),
     ("A  D", "Steer"),
