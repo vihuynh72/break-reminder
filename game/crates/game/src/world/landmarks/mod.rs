@@ -169,6 +169,7 @@ mod san_pedro_parts;
 mod san_pedro_sides;
 mod san_pedro_square;
 mod san_pedro_towers;
+mod santa_clara_160;
 mod santa_clara_333;
 mod science_building;
 mod scottish_rite;
@@ -178,6 +179,7 @@ mod south_campus;
 mod south_campus_garage;
 mod south_garage;
 mod south_hall;
+mod south_market_55;
 mod south_sheds;
 mod spartan_complex;
 mod spartan_memorial;
@@ -200,6 +202,7 @@ mod tower_hall;
 mod trim;
 mod trinity_cathedral;
 mod uchida_hall;
+mod wall;
 mod washburn_hall;
 mod washington_square_hall;
 mod wellness_center;
@@ -355,6 +358,8 @@ const LANDMARKS: &[Landmark] = &[
     market_60::MARKET_60,
     county_center::COUNTY_CENTER,
     almaden_488::ALMADEN_488,
+    south_market_55::SOUTH_MARKET_55,
+    santa_clara_160::SANTA_CLARA_160,
 ];
 
 pub struct Landmark {
