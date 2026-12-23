@@ -91,6 +91,7 @@ fn offline_uses_cache() {
         "city land-use areas: 1",
         "city neighborhoods: 1",
         "left in lanes or intersections: 0",
+        "in the way of a turn: 0 of the city's, left out, and 0 others",
     ] {
         assert!(stdout.contains(line), "missing {line:?} in\n{stdout}");
     }
