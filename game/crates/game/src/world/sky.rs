@@ -187,9 +187,10 @@ impl Light {
 }
 
 /// The plain ground beyond the tiles: meters across, and its height, below
-/// any ground the downtown map holds.
+/// any ground a map holds: it hides whatever lies under it from above, and
+/// the land by the bay goes down to 11 m below the sea.
 const FAR_GROUND: f32 = 60_000.0;
-const FAR_GROUND_HEIGHT: f64 = 8.0;
+const FAR_GROUND_HEIGHT: f64 = -20.0;
 
 /// The quality the picture is drawn at: from `--quality` until the app's
 /// settings say otherwise. What each level draws, Low being the one that
@@ -670,6 +671,28 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `PITSTOP_PACK=<pack> cargo test -p pitstop-game no_land_lies_under
+    /// -- --ignored`.
+    #[test]
+    #[ignore = "needs a map pack"]
+    fn no_land_lies_under_the_far_ground() {
+        use pitstop_map::tile::tile_of;
+        use std::collections::BTreeSet;
+        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
+        let graph = pack.graph();
+        let road = || graph.segments.iter().flat_map(|s| &s.centerline);
+        let tiles: BTreeSet<_> = road().map(|p| tile_of(p.x, p.z)).collect();
+        let land = tiles
+            .iter()
+            .filter_map(|&(x, z)| pack.tile(x, z))
+            .flat_map(|t| t.terrain.heights)
+            .map(f64::from)
+            .fold(f64::INFINITY, f64::min);
+        let lowest = road().map(|p| p.y).fold(land, f64::min);
+        println!("{} tiles, lowest at {lowest:.1} m", tiles.len());
+        assert!(lowest > FAR_GROUND_HEIGHT + 1.0, "{lowest} m");
+    }
 
     #[test]
     fn the_light_falls_evenly_from_the_afternoon_into_the_night() {
