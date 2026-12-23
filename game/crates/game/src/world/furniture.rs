@@ -8,11 +8,11 @@
 //! the sturdy pieces are solid to the car.
 
 use super::decks::Decks;
-use super::lamps::Takes;
 use super::parked::{self, bays, Bay};
 use super::props::{Band, Part};
 use super::roads::{freeway, hash};
 use super::signals;
+use super::thin::{self, Thins};
 use super::trees::paint_mesh;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
@@ -603,7 +603,8 @@ impl FurnitureKit {
                 reflectance: 0.35,
                 ..default()
             });
-        world.get_resource_or_init::<Takes>().add([&painted]);
+        let mut thins = world.get_resource_or_init::<Thins>();
+        thins.add([&painted], thin::POST);
         let kit = FurnitureKit { meshes, painted };
         world.insert_resource(kit.clone());
         kit

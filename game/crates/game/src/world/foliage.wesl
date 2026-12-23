@@ -1,8 +1,9 @@
-// The trees' shader: the standard material, but from behind the car a tree
-// that hangs before the camera or stands between it and the car thins out,
-// through a screen of dots, so that both the car and the road stay in sight.
-// Shadows, mirrors and every other view have the tree whole. After dark the
-// crowns take the light of the streetlights that stand among them.
+// The shader of the trees and of what stands by the road (see thin.rs): the
+// standard material, but from behind the car what hangs before the camera
+// or stands between it and the car thins out, through a screen of dots, so
+// that both the car and the road stay in sight. Shadows, mirrors and every
+// other view have it whole. After dark it takes the light of the streetlights
+// that stand near it.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -33,8 +34,8 @@ struct Thin {
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var lamp_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var lamp_sampler: sampler;
 
-// Whether the tree is left out at the fragment at `at` (camera/proof.rs
-// works out the same).
+// Whether it is left out at the fragment at `at` (camera/proof.rs works out
+// the same).
 fn thinned(at: vec4<f32>) -> bool {
     let lens = view.clip_from_view;
     let off = lens[3][2] / at.z;
@@ -89,18 +90,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.base_color,
     );
     let first = textureLoad(lamp_map, vec2(0), 0);
-    // By lamps and headlights the eye sees little color, and leaves by day
-    // are drawn as light as the sun through them has them.
-    let dark = evening(first);
-    let gray = dot(pbr.material.base_color.rgb, vec3(0.3, 0.6, 0.1)) * vec3(1.05, 1.0, 0.8);
-    // Bark lets no light through, and is by day as light as its walls.
-    let left = select(0.13, 0.4, pbr.material.diffuse_transmission > 0.0);
-    let leaf = mix(pbr.material.base_color.rgb, left * mix(pbr.material.base_color.rgb, gray, 0.6), dark);
-    pbr.material.base_color = vec4(leaf, pbr.material.base_color.a);
-    // Leaves let through some of what falls on them, whichever way they face.
+    // How much of the lamps' light it takes: a pole or a sign as cars do
+    // (see lamplit.wesl).
+    var takes = mix(0.12, 1.0, smoothstep(-0.6, 1.0, pbr.N.y));
+    var reach = 8.0;
+    if thin.car.w == 0.0 {
+        // By lamps and headlights the eye sees little color, and leaves by day
+        // are drawn as light as the sun through them has them.
+        let dark = evening(first);
+        let gray = dot(pbr.material.base_color.rgb, vec3(0.3, 0.6, 0.1)) * vec3(1.05, 1.0, 0.8);
+        // Bark lets no light through, and is by day as light as its walls.
+        let left = select(0.13, 0.4, pbr.material.diffuse_transmission > 0.0);
+        let leaf = mix(pbr.material.base_color.rgb, left * mix(pbr.material.base_color.rgb, gray, 0.6), dark);
+        pbr.material.base_color = vec4(leaf, pbr.material.base_color.a);
+        // Leaves let through some of what falls on them, whichever way they face.
+        takes = 0.6;
+        reach = 15.0;
+    }
     let drawn = in.world_position.xyz;
     let at = place(first, drawn);
-    let light = 0.6 * shed(textureSampleLevel(lamp_map, lamp_sampler, at, 0.0), drawn.y, 15.0, drawn);
+    let light = takes * shed(textureSampleLevel(lamp_map, lamp_sampler, at, 0.0), drawn.y, reach, drawn);
     pbr.material.emissive += vec4(pbr.material.base_color.rgb * light, 0.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));

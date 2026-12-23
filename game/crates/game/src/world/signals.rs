@@ -11,6 +11,7 @@ use super::decks::Decks;
 use super::furniture::{block, join};
 use super::props::Band;
 use super::sky::Graphics;
+use super::thin::{self, Thins};
 use super::trees::paint_mesh;
 use super::{Palette, Roads};
 use crate::ground::SIGNAL_POLE;
@@ -300,6 +301,8 @@ impl SignalKit {
                 reflectance: 0.35,
                 ..default()
             });
+        let mut thins = world.get_resource_or_init::<Thins>();
+        thins.add([&painted], thin::POST);
         let kit = SignalKit {
             mast,
             arm,

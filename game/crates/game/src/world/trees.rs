@@ -54,7 +54,7 @@ pub struct Thin {
     #[uniform(100)]
     pub off: Vec4,
     /// Where the car is in that view and how far round it is kept clear, as
-    /// slopes from straight ahead.
+    /// slopes from straight ahead; and 1 on what is no plant.
     #[uniform(100)]
     pub car: Vec4,
     /// The streetlights' light (see `lamps`).
@@ -271,6 +271,8 @@ pub struct Plant {
     pub crown: f32,
     pub shape: Shape,
     pub seed: u64,
+    /// The tallest its crown may be, m: over a lane it is cut (see `prune`).
+    pub tallest: f32,
     /// How far its crown stands off its trunk, away from a wall, `[x, z]`.
     pub shift: Vec2,
     /// For a conifer by a wall: which of [`CLIPS`] its crown is cut to on
@@ -310,6 +312,7 @@ impl Plant {
             crown,
             shape: shape(tree, seed),
             seed,
+            tallest: f32::INFINITY,
             shift: Vec2::ZERO,
             clip: None,
         }
@@ -360,7 +363,8 @@ impl Plant {
             Shape::Conifer => self.height * 0.8,
             _ => (self.crown * self.shape.depth())
                 .max((self.height - clear) * 0.8)
-                .min(self.height * 0.8),
+                .min(self.height * 0.8)
+                .min(self.tallest),
         };
         let trunk_h = match self.shape {
             Shape::FanPalm | Shape::FeatherPalm => self.height,
