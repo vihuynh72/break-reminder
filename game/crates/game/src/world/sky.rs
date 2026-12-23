@@ -63,7 +63,7 @@ struct Light {
 
 /// From the afternoon down to the night. Higher suns light the city as the
 /// first does, and deeper nights as the last.
-const HOURS: [Light; 8] = [
+const HOURS: [Light; 9] = [
     Light {
         height: 22.0,
         sun: 1.0,
@@ -121,18 +121,27 @@ const HOURS: [Light; 8] = [
     Light {
         height: MOONRISE,
         sun: 45.0,
-        bounce: Color::srgb(0.95, 0.88, 0.82),
-        brightness: 2_000.0,
-        haze: Color::srgb(0.11, 0.11, 0.15),
+        bounce: Color::srgb(0.82, 0.86, 1.0),
+        brightness: 2_100.0,
+        haze: Color::srgb(0.105, 0.11, 0.15),
         glow: 0.0,
         sky: 0.006,
     },
     Light {
         height: -13.0,
         sun: 45.0,
-        bounce: Color::srgb(1.0, 0.87, 0.72),
-        brightness: 1_900.0,
-        haze: Color::srgb(0.11, 0.10, 0.11),
+        bounce: Color::srgb(0.82, 0.88, 1.0),
+        brightness: 2_000.0,
+        haze: Color::srgb(0.095, 0.10, 0.135),
+        glow: 0.0,
+        sky: 0.005,
+    },
+    Light {
+        height: -19.0,
+        sun: 45.0,
+        bounce: Color::srgb(0.90, 0.92, 1.0),
+        brightness: 1_700.0,
+        haze: Color::srgb(0.10, 0.10, 0.12),
         glow: 0.0,
         sky: 0.005,
     },
@@ -142,7 +151,7 @@ const HOURS: [Light; 8] = [
 /// dusk gone, and the full moon's strength beside the sun's: far more than
 /// it has, as an eye used to the dark sees it.
 const MOONRISE: f32 = -9.5;
-const MOON: f32 = 0.004;
+const MOON: f32 = 0.0015;
 
 impl Light {
     /// The light with the sun `height` degrees up. What spans many times
@@ -290,6 +299,7 @@ pub fn follow(
     kept: Option<Res<KeptSky>>,
     mut light: ResMut<SkyLight>,
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
+    mut behind: ResMut<ClearColor>,
     mut suns: Query<&mut DirectionalLight>,
     mut sun: Single<(Entity, &mut Transform), With<Sun>>,
     mut cameras: Query<
@@ -327,6 +337,10 @@ pub fn follow(
         // Unfiltered: the atmosphere dims and warms it.
         sun.illuminance = lux::RAW_SUNLIGHT * strength;
     }
+    // The engine draws the sky over its own dark gray, which shows as brown
+    // once there is no light in the air: the night is drawn over black.
+    let night = ((-daytime.height - 7.0) / 4.0).clamp(0.0, 1.0);
+    behind.0 = ClearColor::default().0.mix(&Color::BLACK, night);
     // The sky the light was worked out from brightens and darkens.
     if kept.is_none() {
         *formed = now.sky;
