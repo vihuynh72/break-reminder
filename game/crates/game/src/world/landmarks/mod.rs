@@ -133,6 +133,7 @@ mod casino_tower;
 mod castro_100;
 mod castro_200_east;
 mod castro_200_west;
+mod castro_300;
 mod castro_street;
 mod cathedral_basilica;
 mod central_classroom;
@@ -382,6 +383,8 @@ const LANDMARKS: &[Landmark] = &[
     castro_100::WEST_SIDE,
     castro_200_east::EAST_SIDE,
     castro_200_west::WEST_SIDE,
+    castro_300::EAST_SIDE,
+    castro_300::WEST_SIDE,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
