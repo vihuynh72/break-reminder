@@ -125,10 +125,10 @@ mod engineering;
 mod event_center;
 mod faculty_offices;
 mod family_justice_center;
+mod federal_building;
 mod first_church;
 mod first_street;
 mod first_unitarian;
-mod federal_building;
 mod gillis_hall;
 mod hammer_theatre;
 mod hotel_de_anza;
@@ -338,6 +338,7 @@ const LANDMARKS: &[Landmark] = &[
     sainte_claire::SAINTE_CLAIRE,
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
+    residences_360::RESIDENCES_360,
 ];
 
 pub struct Landmark {
