@@ -992,6 +992,9 @@ mod tests {
         for segment in &mut graph.segments {
             segment.class = RoadClass::Residential;
         }
+        for node in &mut graph.nodes {
+            node.control = Control::None;
+        }
         assert!(placed(&graph).1 > 0);
         for node in &mut graph.nodes {
             node.control = Control::Signal(0);
