@@ -5,6 +5,7 @@
 
 mod cockpit;
 mod glass;
+mod headlights;
 pub mod lights;
 pub mod mirrors;
 mod model;
@@ -107,6 +108,8 @@ impl Plugin for CarPlugin {
                     cockpit::animate,
                     lights::glow,
                     lights::raise,
+                    headlights::mount,
+                    (headlights::dusk, headlights::shine).chain(),
                 ),
             )
             .add_systems(Last, save::on_exit.before(ipc::exit_on_request));
