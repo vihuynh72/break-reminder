@@ -64,12 +64,20 @@ fn onward<'a>(graph: &'a RoadGraph, lane: &'a Lane) -> impl Iterator<Item = &'a 
         .map(|&c| &graph.lanes[graph.connections[c as usize].to as usize])
 }
 
-/// The lane straight ahead of `lane` past the joint at its end.
+/// The lane that carries `lane` on past the joint at its end.
 fn ahead<'a>(graph: &'a RoadGraph, lane: &'a Lane) -> Option<&'a Lane> {
     if !joins(graph, graph.segments[lane.segment as usize].to) {
         return None;
     }
-    let off = |next: &Lane| side(&lane.path[lane.path.len() - 2..], next.path[0]).abs();
+    let way = |a: DVec3, b: DVec3| (b - a).with_y(0.0).normalize_or_zero();
+    let [.., before, end] = lane.path[..] else {
+        return None;
+    };
+    // Round a bend it starts halfway between the ways the two lanes head.
+    let off = |next: &Lane| {
+        let there = way(before, end) + way(next.path[0], next.path[1]);
+        side(&[end, end + there], next.path[0]).abs()
+    };
     onward(graph, lane)
         .min_by(|a, b| off(a).total_cmp(&off(b)))
         .filter(|next| off(next) < ALIGNED)
@@ -399,6 +407,7 @@ fn curve(a: &Lane, b: &Lane, side: f64, height: impl Fn(DVec2) -> f64) -> Vec<DV
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use bevy::math::DQuat;
     use pitstop_map::graph::{Connection, LaneId, LaneKind, Node, Turn};
 
     /// Two lanes running 500 m north that part past a 10 m joint: the left
@@ -538,6 +547,46 @@ pub mod tests {
             &gore(&graph, edges(&graph, 2).unwrap()[0], false).1,
         );
         assert!(merged.positions.is_empty());
+    }
+
+    /// The lanes of [`exit`], but through a joint 60 m long that bends right
+    /// with a radius of 200 m. Both run on round it, or the left one goes
+    /// straight on where they part.
+    fn bend(part: bool) -> RoadGraph {
+        let mut graph = exit();
+        for (k, x) in [(2, -1.8), (3, 1.8)] {
+            let straight = part && k == 2;
+            let turn = DQuat::from_rotation_y(if straight { 0.0 } else { -0.3 });
+            let start = DVec3::X * 200.0 + turn * DVec3::X * (x - 200.0);
+            let start = start - DVec3::Z * if straight { 560.0 } else { 500.0 };
+            graph.lanes[k].path = vec![start, start + turn * DVec3::NEG_Z * 200.0];
+        }
+        if !part {
+            graph.lanes[3].segment = 1;
+            graph.segments[1].lanes_fwd = vec![2, 3];
+            graph.segments[2].lanes_fwd.clear();
+            graph.nodes[1].segments = vec![0, 1];
+        }
+        graph
+    }
+
+    #[test]
+    fn lines_run_on_round_a_bend_and_none_into_a_lane() {
+        for part in [false, true] {
+            let graph = bend(part);
+            let mut g = Geometry::new(DVec3::ZERO);
+            through(&mut g, &graph, 1, |_| 0.0);
+            let paint = || g.positions.iter().map(|p| Vec3::from_array(*p).as_dvec3());
+            for (a, b) in [(0, 2), (1, 3)] {
+                let way = curve(&graph.lanes[a], &graph.lanes[b], 0.0, |_| 0.0);
+                let near = paint().map(|p| nearest(&way, p).distance(p));
+                let near = near.fold(f64::INFINITY, f64::min);
+                assert!((1.5..2.1).contains(&near), "{near} m from lane {b}");
+            }
+            let round = |p: DVec3| p.distance(DVec3::new(200.0, 0.0, -500.0)) - 200.0;
+            let between = paint().any(|p| p.z < -520.0 && round(p).abs() < 0.2);
+            assert!(between || part, "no line between the lanes");
+        }
     }
 
     #[test]

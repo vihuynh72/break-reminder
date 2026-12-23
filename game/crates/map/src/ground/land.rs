@@ -15,7 +15,8 @@ const VERGE: f64 = 4.7;
 /// and most of a cell of the terrain, so it does not slope up over the walk.
 const FOOT: f64 = 7.5;
 /// Meters over which the land runs from a road's height out to the elevation,
-/// and beside a freeway or ramp the steepest it does.
+/// and beside a freeway or ramp the steepest it does, unless the ground there
+/// is so far up or down that it would not get there by `LAND`.
 const BLEND: f64 = 8.0;
 const CUT: f64 = 0.5;
 /// Ground this far over the edge of a street, and this much more for each meter
@@ -80,7 +81,8 @@ impl MapGround {
             (sum, all) = (sum + weight * road.height, all + weight);
             let level = fast || bank(over, road.outside);
             let past = if level { edge - VERGE } else { edge };
-            free *= (past / (over.abs() / CUT).max(BLEND)).clamp(0.0, 1.0);
+            let run = (over.abs() / CUT).clamp(BLEND, LAND - SHOULDER - VERGE);
+            free *= (past / run).clamp(0.0, 1.0);
         }
         let roads = sum / all;
         roads + (ground - roads) * free
@@ -182,6 +184,19 @@ mod tests {
             let z = 6.0 + f64::from(k) * 0.1;
             let drop = land(z) - land(z + 0.1);
             assert!((-1e-9..0.07).contains(&drop), "{drop} m down at {z}");
+        }
+    }
+
+    #[test]
+    fn a_high_bank_meets_the_hill_without_a_step() {
+        // The hill beside a freeway climbs one in one to 25 m over it.
+        let ground = roads(&[(RoadClass::Motorway, 20.0, 0.0, [-100.0, 100.0])]);
+        let land = |z: f64| ground.land(0.0, z, 20.0 + (z - 6.0).min(25.0)).0;
+        assert_eq!(land(35.0), 45.0);
+        for k in 0..300 {
+            let z = 6.0 + f64::from(k) * 0.1;
+            let up = land(z + 0.1) - land(z);
+            assert!((-1e-9..0.25).contains(&up), "{up} m up at {z}");
         }
     }
 
