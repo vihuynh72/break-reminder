@@ -9,6 +9,7 @@ pub(crate) mod body;
 use crate::autodrive::Autodrive;
 use crate::car::{Player, PlayerState};
 use crate::clock::{Daytime, WorldClock};
+use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
@@ -427,7 +428,7 @@ fn step(
     mut drawn: ResMut<Drawn>,
     mut cars: Query<&mut Car>,
     mut cues: MessageWriter<SoundCue>,
-    (mut auto, roads): (ResMut<Autodrive>, Res<Roads>),
+    (mut auto, roads, world): (ResMut<Autodrive>, Res<Roads>, Res<WorldGround>),
     rescue: Res<Rescue>,
 ) {
     // Traffic fills in around the car once the ground there has loaded.
@@ -471,7 +472,7 @@ fn step(
     let start = std::time::Instant::now();
     let events = traffic.sim.step(dt, t, daytime.hour, &me).to_vec();
     traffic.took += start.elapsed();
-    auto.see(&player, traffic.sim.vehicles(), &roads.0, t);
+    auto.see(&player, traffic.sim.vehicles(), &world, &roads.0, t);
     drawn.stamp += 1;
     let stamp = drawn.stamp;
     if stamp % 600 == 0 {

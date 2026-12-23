@@ -741,7 +741,7 @@ impl City {
                 break;
             }
             sim.step(DT, t, 14.0, &player.observe(&switches));
-            auto.see(&player, sim.vehicles(), &self.graph, t);
+            auto.see(&player, sim.vehicles(), &self.world, &self.graph, t);
             let m = Motion::of(&player, 1.0, DT);
             let shot = self.chase(&mut rig, &m, sim.vehicles());
             // The game pushes cars that touch apart; here they drive on through
