@@ -21,6 +21,8 @@ use super::ways::Way;
 const STEP: f64 = 10.0;
 /// How long the lanes a ramp adds run beside a freeway, and beside a ramp.
 const BESIDE: [f64; 2] = [150.0, 80.0];
+/// How far apart the lanes of a freeway that narrows end, and of a ramp.
+const DROP: [f64; 2] = [200.0, 100.0];
 /// What splitting off such a stretch leaves of a road at least, and the
 /// shortest road that is split at its middle instead.
 const REST: f64 = 60.0;
@@ -404,39 +406,47 @@ pub fn lay(
 }
 
 /// Gives the narrower side of every joint of three roads or more the lanes
-/// it lacks, on a stretch of its own where the road is long enough. A road
-/// that gets them whole may leave its next joint uneven, so it goes round
-/// until none is.
+/// it lacks, on a stretch of its own where the road is long enough, and takes
+/// on past a joint of two all but one of the lanes that would end there. A
+/// road that gets them whole may leave its next joint uneven, so it goes
+/// round until none is.
 fn even_out(
     road: &mut Road,
     at: &mut BTreeMap<i64, Arms>,
     added: &mut BTreeMap<i64, bool>,
     ways: &[Way],
 ) {
-    let nodes: Vec<i64> = at.keys().copied().collect();
     let mut key = i64::MAX;
     for _ in 0..20 {
         let mut even = true;
+        let nodes: Vec<i64> = at.keys().copied().collect();
         for n in &nodes {
             let arms = at[n].clone();
-            if arms.ins.len() + arms.outs.len() < 3 {
-                continue;
-            }
+            let meet = arms.ins.len() + arms.outs.len() > 2;
             let count = |side: &[usize]| side.iter().map(|&e| road.lanes(e)).sum::<usize>();
             let (ins, outs) = (count(&arms.ins), count(&arms.outs));
-            if ins == outs {
+            let by = if meet {
+                ins.abs_diff(outs)
+            } else {
+                ins.saturating_sub(outs + 1)
+            };
+            if by == 0 {
                 continue;
             }
             even = false;
             let into = ins < outs;
-            let (e, by) = (arms.main[usize::from(!into)], ins.abs_diff(outs));
+            let e = arms.main[usize::from(!into)];
             let len = geom::length(&road.edges[e].points);
-            let ramp = ways[road.edges[e].way].class == RoadClass::Ramp;
-            let mut beside = BESIDE[usize::from(ramp)];
+            let ramp = usize::from(ways[road.edges[e].way].class == RoadClass::Ramp);
+            let mut beside = if meet { BESIDE[ramp] } else { DROP[ramp] };
             if len < beside + REST {
-                beside = len / 2.0;
+                beside = if meet { len / 2.0 } else { 0.0 };
             }
-            let on_left = arms.on_left();
+            let on_left = if meet {
+                arms.on_left()
+            } else {
+                added.get(n).copied().unwrap_or(false)
+            };
             if beside < REST {
                 road.widen(e, by, on_left);
                 continue;

@@ -1299,6 +1299,29 @@ fn a_deck_clears_the_junction_below_it() {
     assert!(over.y - node.pos.y > 6.0, "{} over {}", over.y, node.pos.y);
 }
 
+/// A freeway going from five lanes to three loses them one at a time.
+#[test]
+fn a_freeway_narrows_by_one_lane_at_a_time() {
+    let freeway = |lanes| [("highway", "motorway"), ("lanes", lanes)];
+    let g = build_graph(&map(
+        &[
+            (&freeway("5"), &[(1, -300.0, 0.0), (2, -150.0, 0.0)]),
+            (&freeway("3"), &[(2, -150.0, 0.0), (3, 300.0, 0.0)]),
+        ],
+        &[],
+    ));
+    let mut pieces: Vec<&Segment> = g.segments.iter().collect();
+    pieces.sort_by(|a, b| a.centerline[0].x.total_cmp(&b.centerline[0].x));
+    let lanes: Vec<usize> = pieces.iter().map(|s| s.lanes_fwd.len()).collect();
+    assert_eq!(lanes, [5, 4, 3]);
+    let long = g.lanes[pieces[1].lanes_fwd[0] as usize].length;
+    assert!(long > 130.0, "four lanes run on for {long} m");
+    for l in 0..g.lanes.len() as u32 {
+        let into = g.connections.iter().filter(|c| c.to == l).count();
+        assert!(into <= 2, "{into} lanes run into lane {l}");
+    }
+}
+
 /// Every lane a freeway or ramp opens is reached from the lane beside it.
 #[test]
 fn lanes_that_open_on_a_freeway_are_reached() {

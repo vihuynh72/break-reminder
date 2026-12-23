@@ -13,6 +13,8 @@ use crate::sources::Street;
 pub const LANE: f32 = 3.3;
 pub const MOTORWAY_LANE: f32 = 3.6;
 pub const PARKING: f32 = 2.4;
+/// A road tagged with more lanes than this has a slip of the key.
+const MOST: usize = 12;
 
 /// One strip across the road.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -140,9 +142,18 @@ fn lane_width(class: RoadClass) -> f32 {
     }
 }
 
+fn count(way: &Way, key: &str) -> Option<usize> {
+    way.tag(key)?.trim().parse().ok()
+}
+
+/// The lanes a road is tagged with where no road has so many.
+pub fn refused(way: &Way) -> Option<usize> {
+    count(way, "lanes").filter(|&n| n > MOST)
+}
+
 /// Drive lanes forward and back from the tags, if they say.
 pub fn tagged(way: &Way) -> Option<(usize, usize, usize)> {
-    let num = |k: &str| way.tag(k).and_then(|v| v.trim().parse::<usize>().ok());
+    let num = |k: &str| count(way, k).filter(|&n| n <= MOST);
     let both = num("lanes:both_ways").unwrap_or(0);
     let (f, b) = (num("lanes:forward"), num("lanes:backward"));
     let (f, b) = if way.reversed { (b, f) } else { (f, b) };
@@ -757,6 +768,13 @@ mod tests {
             nodes: osm.nodes.clone(),
             level: 0,
         }
+    }
+
+    #[test]
+    fn a_lane_count_no_road_has_is_not_taken() {
+        let counts = ["3", "30"].map(|n| tagged(&way(&osm(&[("oneway", "yes"), ("lanes", n)]))));
+        assert_eq!(counts, [Some((3, 0, 0)), None]);
+        assert_eq!(refused(&way(&osm(&[("lanes", "30")]))), Some(30));
     }
 
     /// Each slot left to right: D drive, P parking, _ unused.
