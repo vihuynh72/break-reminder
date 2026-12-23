@@ -109,6 +109,7 @@ mod arena;
 mod art_building;
 mod athletics_center;
 mod bank_of_italy;
+mod bicycle_bridge;
 mod business_tower;
 mod california_theatre;
 mod campbell_avenue_north;
@@ -148,6 +149,7 @@ mod football_stadium;
 mod gillis_hall;
 mod hammer_theatre;
 mod hangar_one;
+mod hangar_two;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_corner;
@@ -275,6 +277,7 @@ const LANDMARKS: &[Landmark] = &[
     riverpark_towers::NORTH_TOWER,
     santa_clara_333::SANTA_CLARA_333,
     bank_of_italy::BANK_OF_ITALY,
+    bicycle_bridge::BICYCLE_BRIDGE,
     performing_arts::PERFORMING_ARTS,
     museum_of_art::MUSEUM_OF_ART,
     diridon_station::DIRIDON_STATION,
@@ -361,6 +364,7 @@ const LANDMARKS: &[Landmark] = &[
     football_stadium::WEST_TOWER,
     hammer_theatre::HAMMER_THEATRE,
     hangar_one::HANGAR_ONE,
+    hangar_two::HANGAR_TWO,
     new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
