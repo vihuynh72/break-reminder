@@ -4,7 +4,7 @@
 //! so the main thread only files them.
 
 use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
-use crate::ground::{TileGround, WorldGround};
+use crate::ground::{street_posts, TileGround, WorldGround};
 use crate::ipc::{READY, WORLD_LOADED};
 use crate::origin::{OriginFocus, WorldPos};
 use crate::rescue::Rescue;
@@ -13,7 +13,7 @@ use pitstop_map::ground::TilePlanner;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 pub const LOAD: f64 = 1_000.0;
 pub const UNLOAD: f64 = 1_400.0;
@@ -88,22 +88,28 @@ impl Streaming {
         let jobs = Arc::new(Mutex::new(jobs));
         let (done, results) = mpsc::channel();
         let graph = source.graph();
-        let index = Arc::new(super::TileIndex::new(&graph));
+        // What all tiles are built from, made by the first worker to need it,
+        // off the main thread.
+        let shared = Arc::new(OnceLock::new());
         for n in 0..WORKERS {
-            let (source, graph, index) = (source.clone(), graph.clone(), index.clone());
+            let (source, graph, shared) = (source.clone(), graph.clone(), shared.clone());
             let (jobs, done) = (jobs.clone(), done.clone());
             std::thread::Builder::new()
                 .name(format!("tile loader {n}"))
                 .spawn(move || {
-                    let planner = TilePlanner::new(graph.clone());
+                    let (index, planner) = shared.get_or_init(|| {
+                        let index = super::TileIndex::new(&graph);
+                        (index, TilePlanner::new(graph.clone()))
+                    });
                     loop {
                         let Ok(id) = jobs.lock().unwrap().recv() else {
                             break;
                         };
                         let loaded = source.tile(id.0, id.1).map(|tile| {
-                            let built = super::build(&tile, &graph, &index, id);
+                            let built = super::build(&tile, &graph, index, id);
                             let mut posts = built.props.posts();
                             posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
+                            posts.extend(street_posts(&graph, id));
                             let ground =
                                 TileGround::build(planner.part(&tile), &graph, &tile, posts);
                             (built, ground, Arc::new(tile))

@@ -17,7 +17,7 @@ use bevy::{
 };
 use pitstop_core::ground::Ground;
 use pitstop_map::{
-    graph::{NodeId, RoadGraph},
+    graph::RoadGraph,
     ground::{inside, MapGround, Patch, TilePart},
     street::LIFT,
     tile::{self, tile_of, Area, AreaKind, Building, Tile, TILE_SIZE},
@@ -64,8 +64,6 @@ impl Plugin for GroundPlugin {
 pub struct WorldGround {
     pub ground: MapGround,
     tiles: HashMap<TileId, Solids>,
-    /// Signal poles and sign posts, which come with the road graph.
-    streets: Solids,
 }
 
 /// One tile's ground: its share of the paved ground and its walls and
@@ -79,7 +77,7 @@ pub struct TileGround {
 
 impl TileGround {
     /// `tile`'s ground, from its part of the paved ground and the posts of
-    /// its parked cars and street furniture.
+    /// its parked cars, street furniture, signals and signs.
     pub fn build(map: TilePart, graph: &RoadGraph, tile: &Tile, posts: Vec<Post>) -> Self {
         // Buildings' outlines, but landmarks' own where they declare them.
         let (mut outlines, mut columns) = landmarks::solids(tile);
@@ -110,6 +108,17 @@ impl TileGround {
             solids,
         }
     }
+}
+
+/// The signal poles and the posts of the street signs of `tile`'s junctions.
+pub fn street_posts(graph: &RoadGraph, tile: TileId) -> impl Iterator<Item = Post> {
+    let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
+    let heads = signals::heads(graph, &signs::junctions(graph, tile), corner);
+    let poles = heads.into_iter().map(|head| (head.base, SIGNAL_POLE));
+    let posts = signs::of_tile(graph, tile).1.into_iter();
+    let posts = posts.map(|signs::Post(foot)| (foot, SIGN_POST));
+    let all = poles.chain(posts);
+    all.map(move |(foot, (r, high))| Post::standing(corner + foot.as_dvec3(), r, high))
 }
 
 /// The walls along the closed `outline` of something standing in `tile`.
@@ -216,26 +225,9 @@ fn keys(lo: DVec2, hi: DVec2) -> impl Iterator<Item = (i32, i32)> {
 
 impl WorldGround {
     pub fn new(graph: Arc<RoadGraph>) -> Self {
-        let nodes: Vec<NodeId> = (0..graph.nodes.len() as NodeId).collect();
-        let poles = signals::heads(&graph, &nodes, DVec3::ZERO)
-            .into_iter()
-            .map(|head| (head.base.as_dvec3(), SIGNAL_POLE));
-        let corner = |(tx, tz): TileId| DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE;
-        let posts = signs::place(&graph)
-            .into_iter()
-            .flat_map(|(tile, (_, posts))| {
-                posts
-                    .into_iter()
-                    .map(move |signs::Post(foot)| (corner(tile) + foot.as_dvec3(), SIGN_POST))
-            });
-        let streets = poles
-            .chain(posts)
-            .map(|(foot, (radius, height))| Post::standing(foot, radius, height))
-            .collect();
         Self {
             ground: MapGround::paved(graph),
             tiles: HashMap::new(),
-            streets: Solids::new(Vec::new(), streets),
         }
     }
 
@@ -247,7 +239,7 @@ impl WorldGround {
             self.ground.tile_part(tile),
             self.ground.graph(),
             tile,
-            Vec::new(),
+            street_posts(self.ground.graph(), (tile.tx, tile.tz)).collect(),
         );
         self.file(part);
     }
@@ -282,7 +274,6 @@ impl WorldGround {
         let (cx, cz) = tile_of(x, z);
         let near = (cx - 1..=cx + 1).flat_map(move |tx| (cz - 1..=cz + 1).map(move |tz| (tx, tz)));
         near.filter_map(|id| self.tiles.get(&id))
-            .chain([&self.streets])
     }
 
     /// The walls within `reach` meters of `(x, z)`.

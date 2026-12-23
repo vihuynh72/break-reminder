@@ -463,8 +463,8 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
 }
 
-/// The parked cars, street furniture and freeway signs and lamps of `tile` as
-/// the car meets them.
+/// The parked cars, street furniture, signals, signs and freeway lamps of
+/// `tile` as the car meets them.
 #[cfg(test)]
 pub fn posts(
     tile: &Tile,
@@ -476,6 +476,7 @@ pub fn posts(
     let mut posts = props::Props::new(tile, graph, segments, nodes, corner(id)).posts();
     posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
     posts.extend(index.2.beside(id).iter().filter_map(|m| m.post()));
+    posts.extend(crate::ground::street_posts(graph, id));
     posts
 }
 
