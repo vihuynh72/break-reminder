@@ -125,7 +125,7 @@ fn bank(kit: &mut Kit) {
     b.extrude(&plan(DOWN, &block(WIDE, DEEP)), 0.0, 8.0, ORANGE, ROOF);
     let behind = block([WIDE[0], WIDE[1] - 0.6], [-42.8, DEEP[0]]);
     b.extrude(&plan(DOWN, &behind), 0.0, 7.6, ORANGE, ROOF);
-    tiled_eaves(b, DOWN, [WIDE, DEEP], [7.85, 9.2], CLAY);
+    tiled_eaves(b, DOWN, [WIDE, DEEP], [7.85, 9.2], 1.7, CLAY);
 
     let front = street((WIDE[0] + WIDE[1]) / 2.0);
     let side = Front {
@@ -261,7 +261,7 @@ fn corner_shops(kit: &mut Kit) {
         kit.body.extrude(&outline, 0.0, top, walls, ROOF);
     }
     let b = &mut kit.body;
-    tiled_eaves(b, DOWN, [LOW, DEEP], [3.7, 6.5], SHAKES);
+    tiled_eaves(b, DOWN, [LOW, DEEP], [3.7, 6.5], 1.7, SHAKES);
     b.gabled(
         spot(DOWN, HOUSE),
         SIZE,

@@ -62,7 +62,8 @@ fn build(kit: &mut Kit) {
         kit.solid(outline);
         kit.body.extrude(outline, 0.0, top, CONCRETE, ROOF);
     }
-    tiled_eaves(&mut kit.body, ALONG, [WIDE, DEEP], [EAVE - 0.15, 9.2], TILE);
+    let slope = [EAVE - 0.15, 9.2];
+    tiled_eaves(&mut kit.body, ALONG, [WIDE, DEEP], slope, 1.7, TILE);
     // Tile along the avenue only, over the shops.
     let pent = [
         [WIDE[0] - 0.5, SHOPS],
@@ -89,15 +90,16 @@ fn build(kit: &mut Kit) {
     kit.signature.cylinder([x, z], 0.14, 13.9, 14.1, POLE, POLE);
 }
 
-/// Slopes of tile round the four sides of a flat roof over the block
+/// Slopes round the four sides of a flat roof over the block
 /// between spans `[u, v]` along `along` and to its right: from eaves half a
-/// meter out from the walls up to a rim 1.7 m in from them.
+/// meter out from the walls up to a rim `rim` m in from them.
 pub(super) fn tiled_eaves(
     s: &mut Shapes,
     along: f64,
     [[u0, u1], [v0, v1]]: [[f64; 2]; 2],
     slope: [f64; 2],
-    tile: Finish,
+    rim: f64,
+    finish: Finish,
 ) {
     let ring = |by: f64| {
         [
@@ -107,12 +109,12 @@ pub(super) fn tiled_eaves(
             [u0 + by, v1 - by],
         ]
     };
-    let (out, inner) = (ring(-0.5), ring(1.7));
+    let (out, inner) = (ring(-0.5), ring(rim));
     // Which way each side rises: away from its wall, over the roof.
     for (k, inward) in [90.0, 180.0, 270.0, 0.0].into_iter().enumerate() {
         let n = (k + 1) % 4;
         let side = plan(along, &[out[k], out[n], inner[n], inner[k]]);
-        s.slab(&side, slope, along + inward, 0.18, tile);
+        s.slab(&side, slope, along + inward, 0.18, finish);
     }
 }
 
