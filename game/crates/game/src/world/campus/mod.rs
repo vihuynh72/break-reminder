@@ -74,6 +74,7 @@ mod objects;
 // Generated: one feature a line.
 #[rustfmt::skip]
 mod osm;
+mod park;
 mod paseo;
 pub mod people;
 mod plan;
@@ -183,6 +184,7 @@ const PRECINCTS: &[Precinct] = &[
             plants::build_south,
         ],
     },
+    park::PRECINCT,
 ];
 
 /// A map with the campus on it: its tiles with the campus's trees and
