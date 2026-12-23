@@ -286,6 +286,8 @@ mod washburn_hall;
 mod washington_square_hall;
 mod wellness_center;
 mod west_garage;
+mod winchester_house;
+mod winchester_parts;
 mod wind_tunnels;
 
 use super::{corner, Geometry, Part};
@@ -380,6 +382,7 @@ const LANDMARKS: &[Landmark] = &[
     sweeney_hall::SWEENEY_HALL,
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
+    winchester_house::FRONT,
     south_garage::SOUTH_GARAGE,
     south_hall::SOUTH_HALL,
     business_tower::BUSINESS_TOWER,
