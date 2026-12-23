@@ -7,6 +7,7 @@
 //! heights or the kind of surface (see [`Surface`]).
 
 use super::{sky::Graphics, Palette};
+use crate::clock::Daytime;
 use crate::origin::RenderOrigin;
 use bevy::{
     asset::embedded_asset,
@@ -29,6 +30,42 @@ pub struct Facade {
     /// the average light of its rooms, which costs no more than paint.
     #[uniform(100)]
     settings: Vec4,
+    /// What [`lit`] says of the hour.
+    #[uniform(101)]
+    lit: Vec4,
+    /// The streetlights' light (see `lamps`).
+    #[texture(102)]
+    #[sampler(103)]
+    lamps: Handle<Image>,
+}
+
+/// The share of homes, of offices and of shops with their lights on, by the
+/// hour, straight between.
+const IN_USE: [(f32, [f32; 3]); 9] = [
+    (0.0, [0.15, 0.08, 0.30]),
+    (5.0, [0.06, 0.08, 0.30]),
+    (7.0, [0.40, 0.35, 0.60]),
+    (9.0, [0.25, 0.90, 1.00]),
+    (16.0, [0.25, 0.90, 1.00]),
+    (18.5, [0.60, 0.45, 1.00]),
+    (20.0, [0.65, 0.22, 0.95]),
+    (22.0, [0.50, 0.12, 0.55]),
+    (24.0, [0.15, 0.08, 0.30]),
+];
+
+/// The share of homes, offices and shops lit, and how dark it is outside, 0
+/// by day, when no lamp shows from the street, to 1. In steps, as each
+/// change has every building on screen looked over again.
+fn lit(daytime: &Daytime) -> Vec4 {
+    let dark = daytime.lamps();
+    if dark == 0.0 {
+        return Vec4::ZERO;
+    }
+    let next = IN_USE.partition_point(|&(hour, _)| hour <= daytime.hour);
+    let next = next.min(IN_USE.len() - 1);
+    let ((from, a), (to, b)) = (IN_USE[next - 1], IN_USE[next]);
+    let share = Vec3::from(a).lerp(Vec3::from(b), (daytime.hour - from) / (to - from));
+    (share.extend(dark) * 64.0).round() / 64.0
 }
 
 impl MaterialExtension for Facade {
@@ -57,10 +94,17 @@ impl Plugin for FacadePlugin {
 #[derive(Resource)]
 struct Facades(Handle<FacadeMaterial>);
 
-fn setup(mut commands: Commands, mut materials: ResMut<Assets<FacadeMaterial>>) {
+fn setup(
+    mut commands: Commands,
+    lamps: Res<super::lamps::LampMap>,
+    mut materials: ResMut<Assets<FacadeMaterial>>,
+) {
     commands.insert_resource(Facades(materials.add(ExtendedMaterial {
         base: StandardMaterial::default(),
-        extension: Facade::default(),
+        extension: Facade {
+            lamps: lamps.image.clone(),
+            ..default()
+        },
     })));
 }
 
@@ -75,23 +119,28 @@ fn reach(quality: Quality) -> f32 {
 }
 
 /// Keeps the shader's rooms fixed to the world as the render origin moves,
-/// and their reach to the quality level.
+/// their reach to the quality level, and their lamps to the hour.
 fn follow(
     origin: Res<RenderOrigin>,
     graphics: Res<Graphics>,
+    daytime: Res<Daytime>,
+    mut shown: Local<Vec4>,
     facades: Option<Res<Facades>>,
     mut materials: ResMut<Assets<FacadeMaterial>>,
 ) {
     let Some(facades) = facades else {
         return;
     };
-    if !origin.is_changed() && !graphics.is_changed() && !facades.is_added() {
+    let lit = lit(&daytime);
+    if !origin.is_changed() && !graphics.is_changed() && !facades.is_added() && *shown == lit {
         return;
     }
+    *shown = lit;
     if let Some(mut material) = materials.get_mut(&facades.0) {
         // Tile corners: whole meters, kept exactly by 32 bits.
         let o = origin.0.as_vec3();
         material.extension.settings = Vec4::new(o.x, reach(graphics.0), o.z, 0.0);
+        material.extension.lit = lit;
     }
 }
 
@@ -256,6 +305,8 @@ pub enum Pattern {
     /// Ink of thin strokes that fades into the surface under it; see
     /// [`Surface::Ink`].
     Ink = 15,
+    /// Flat by day, and a shop's sign, lit from within, after dark.
+    Sign = 16,
 }
 
 /// The vertex color that tells the shader about a surface of a building of
@@ -343,6 +394,27 @@ pub fn with_bay(color: Color, bay: f64) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_light_up_after_sunset_by_use_and_hour() {
+        let at = |hour, height| {
+            lit(&Daytime {
+                hour,
+                sun: Vec3::Y,
+                height,
+            })
+        };
+        assert_eq!(at(14.0, 23.0), Vec4::ZERO);
+        // Shops are all up in the evening while offices empty, and by the
+        // end of the day most of every kind is dark.
+        let (evening, late) = (at(18.5, -19.0), at(23.9, -70.0));
+        assert!(evening.z > evening.x && evening.x > evening.y, "{evening}");
+        assert!(late.xyz().cmplt(evening.xyz()).all(), "{late}");
+        for tenth in 0..240 {
+            let share = at(tenth as f32 / 10.0, -10.0);
+            assert!(share.min_element() > 0.0 && share.max_element() <= 1.0);
+        }
+    }
 
     #[test]
     fn tags_survive_the_mesh() {
