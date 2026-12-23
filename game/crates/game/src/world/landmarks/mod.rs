@@ -168,6 +168,7 @@ mod five_wounds_church;
 mod football_stadium;
 mod garden_theater;
 mod gillis_hall;
+mod grant_road_hospital;
 mod great_mall;
 mod hammer_theatre;
 mod hangar_one;
@@ -492,6 +493,9 @@ const LANDMARKS: &[Landmark] = &[
     first_street::HOTEL_MONTGOMERY,
     football_stadium::FOOTBALL_STADIUM,
     football_stadium::WEST_TOWER,
+    grant_road_hospital::MAIN,
+    grant_road_hospital::TOWER,
+    grant_road_hospital::WOMENS_WING,
     hammer_theatre::HAMMER_THEATRE,
     hangar_one::HANGAR_ONE,
     hangar_two::HANGAR_TWO,
