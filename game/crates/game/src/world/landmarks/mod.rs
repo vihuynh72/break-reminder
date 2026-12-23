@@ -123,6 +123,7 @@ mod campus_village_b;
 mod campus_village_c;
 mod casino_tower;
 mod castro_200_east;
+mod castro_200_west;
 mod castro_street;
 mod cathedral_basilica;
 mod central_classroom;
@@ -131,6 +132,7 @@ mod city_hall;
 mod city_heights;
 mod civic_auditorium;
 mod clark_hall;
+mod computer_museum;
 mod convention_center;
 mod convention_hotels;
 mod convention_wing;
@@ -331,6 +333,7 @@ const LANDMARKS: &[Landmark] = &[
     opera_house::CORNER_SHOPS,
     park_vista::PARK_VISTA,
     castro_200_east::EAST_SIDE,
+    castro_200_west::WEST_SIDE,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
@@ -343,6 +346,7 @@ const LANDMARKS: &[Landmark] = &[
     relay_tower::RELAY_TOWER,
     spartan_complex::SPARTAN_COMPLEX,
     clark_hall::CLARK_HALL,
+    computer_museum::COMPUTER_MUSEUM,
     convention_center::CONVENTION_CENTER,
     convention_hotels::EAST_HOTEL,
     convention_hotels::WEST_HOTEL,
