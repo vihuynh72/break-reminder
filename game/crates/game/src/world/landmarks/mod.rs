@@ -96,6 +96,7 @@
 mod administration;
 mod almaden_111;
 mod almaden_150;
+mod almaden_488;
 mod almaden_boulevard;
 mod arena;
 mod art_building;
@@ -116,6 +117,7 @@ mod clark_hall;
 mod convention_center;
 mod convention_hotels;
 mod convention_wing;
+mod county_center;
 mod dining_commons;
 mod diridon_station;
 mod duncan_hall;
@@ -351,6 +353,8 @@ const LANDMARKS: &[Landmark] = &[
     one_south_market::ONE_SOUTH_MARKET,
     the_grad::THE_GRAD,
     market_60::MARKET_60,
+    county_center::COUNTY_CENTER,
+    almaden_488::ALMADEN_488,
 ];
 
 pub struct Landmark {
