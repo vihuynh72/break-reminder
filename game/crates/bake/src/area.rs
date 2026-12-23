@@ -201,6 +201,7 @@ pub fn thin(raw: &mut Raw, tiles: &TileSet, freeways: &[Vec<DVec2>], full: &Bbox
     raw.osm.ways.retain(|w| w.tags["highway"] != "service");
     streets(&mut raw.osm, |p| contains(full, p) || near.has(p));
     close(&mut raw.osm, tiles);
+    stubs(&mut raw.osm, full);
     connected(&mut raw.osm, full);
 
     let mut beside = Near::new(BESIDE);
@@ -354,6 +355,25 @@ fn close(osm: &mut Osm, tiles: &TileSet) {
         }
     }
     osm.ways = ways;
+}
+
+/// Drops the slip roads outside `full` that lost what they led to or came from.
+fn stubs(osm: &mut Osm, full: &Bbox) {
+    loop {
+        let mut ways_at: HashMap<i64, usize> = HashMap::new();
+        for n in osm.ways.iter().flat_map(|w| &w.nodes) {
+            *ways_at.entry(*n).or_default() += 1;
+        }
+        let (count, nodes) = (osm.ways.len(), &osm.nodes);
+        osm.ways.retain(|w| {
+            let mut ends = [w.nodes[0], w.nodes[w.nodes.len() - 1]].into_iter();
+            let kept = |n: i64| n <= CLOSED || ways_at[&n] > 1 || contains(full, nodes[&n].pos);
+            !w.tags["highway"].ends_with("_link") || ends.all(kept)
+        });
+        if osm.ways.len() == count {
+            break;
+        }
+    }
 }
 
 /// Drops the roads no car gets to: all but the largest network and what is in
@@ -537,6 +557,33 @@ mod tests {
         connected(&mut osm, &bbox(DVec2::splat(-20.0), DVec2::splat(-10.0)));
         assert!(kept(&osm).iter().all(|w| w.0 == 1));
         assert!(!osm.nodes.contains_key(&2) && !osm.nodes.contains_key(&5));
+    }
+
+    #[test]
+    fn slip_roads_to_nowhere_go() {
+        // Way 2 leaves way 1 for way 3 and on, way 4 for a street that is gone.
+        let mut osm = osm(
+            &[
+                (1, "primary", &[1, 2, 3]),
+                (2, "primary_link", &[2, 4]),
+                (3, "primary_link", &[4, 3]),
+                (4, "primary_link", &[2, 5]),
+                (5, "primary_link", &[5, 6]),
+                (6, "motorway_link", &[3, CLOSED - 1]),
+            ],
+            &[
+                (1, 0.0, 0.0),
+                (2, 100.0, 0.0),
+                (3, 200.0, 0.0),
+                (4, 150.0, 20.0),
+                (5, 150.0, -20.0),
+                (6, 200.0, -50.0),
+                (CLOSED - 1, 300.0, 50.0),
+            ],
+        );
+        stubs(&mut osm, &bbox(DVec2::splat(-20.0), DVec2::splat(-10.0)));
+        let ways: Vec<i64> = osm.ways.iter().map(|w| w.id).collect();
+        assert_eq!(ways, [1, 2, 3, 6]);
     }
 
     /// Every freeway of the pack in `PITSTOP_PACK` is one road each way that
