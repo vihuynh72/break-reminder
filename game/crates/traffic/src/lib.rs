@@ -11,6 +11,7 @@ mod rush;
 mod signals;
 mod sim;
 mod spawn;
+mod tracks;
 mod vehicle;
 mod yield_;
 

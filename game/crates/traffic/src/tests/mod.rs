@@ -6,6 +6,7 @@ mod freeway;
 mod merges;
 mod real;
 mod sim;
+mod tracks;
 
 use crate::personality::Personality;
 use crate::{Kind, PlayerObs, TrafficConfig, TrafficSim, Vehicle};

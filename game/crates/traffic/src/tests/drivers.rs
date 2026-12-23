@@ -216,6 +216,26 @@ fn bumped_car_recovers() {
     );
 }
 
+/// A player who runs into a car and stays on the throttle behind it keeps it
+/// from nothing: it waits its time and drives off.
+#[test]
+fn a_car_the_player_leans_on_drives_off() {
+    let mut sim = manual(two_lane_road());
+    let id = place(&mut sim, 1, 60.0, 0.0, calm(), None);
+    run(&mut sim, 0.0, DT, &player_far(), |_, _| {});
+    sim.bump(id, DVec3::new(3000.0, 0.0, 0.0));
+    let from = car(&sim, id).pos.x;
+    // About 4,000 N, passed on when it comes to a tenth of a meter a second.
+    for k in 0..600 {
+        if k % 3 == 0 {
+            sim.bump(id, DVec3::new(200.0, 0.0, 0.0));
+        }
+        run(&mut sim, f64::from(k) * DT, DT, &player_far(), |_, _| {});
+    }
+    let gone = car(&sim, id).pos.x - from;
+    assert!(gone > 15.0, "{gone:.1} m on after 10 s");
+}
+
 #[test]
 fn two_way_stop_lets_the_major_road_flow() {
     // The middle of the grid becomes a two-way stop: east-west runs on and

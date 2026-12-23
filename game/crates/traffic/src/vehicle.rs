@@ -99,7 +99,7 @@ pub(crate) enum Cause {
     Car(u32),
     /// The stop line before this connection.
     Line(ConnId),
-    /// The end of a lane that leads nowhere.
+    /// The end of a lane that leads nowhere, or a track that is not clear.
     End,
     /// The player's car.
     Player,

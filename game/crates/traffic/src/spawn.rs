@@ -322,6 +322,9 @@ impl TrafficSim {
         let me = if truck { me.in_truck() } else { me };
         // On a freeway, look further along the lane for a gap.
         while s <= end {
+            if self.tracks.under(lane, s, length, S0) {
+                return;
+            }
             let p = self.net.at(Edge::Lane(lane), s).0;
             let dist = flat_dist(p, player.pos);
             let hidden = if fill {

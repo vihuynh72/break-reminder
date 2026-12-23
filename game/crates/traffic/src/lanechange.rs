@@ -4,7 +4,7 @@
 
 use crate::idm::S0;
 use crate::net::{apart, pick_next};
-use crate::react::covers;
+use crate::react::{covers, ROOM};
 use crate::sim::TrafficSim;
 use crate::vehicle::{Edge, Vehicle};
 use crate::PlayerObs;
@@ -155,6 +155,10 @@ impl TrafficSim {
                 continue;
             }
             let s_t = s * self.net.len(Edge::Lane(target)) / lane_len;
+            // Not where it could end up standing on a track.
+            if self.tracks.under(target, s_t, len, ROOM) {
+                continue;
+            }
             let cars = self.range(Edge::Lane(target));
             let n = cars.partition_point(|e| e.s > s_t);
             let (mut gap, mut v_lead) = (f64::INFINITY, 0.0);
