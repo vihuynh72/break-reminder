@@ -338,7 +338,8 @@ mod tests {
             DVec2::new(-80.0, 90.0),
         ] {
             let y = ground.contact(p.x, p.y, 0.0).unwrap().height;
-            assert!((y - truth(p)).abs() < 1e-3, "{y} at {p}");
+            // The pack keeps the land to 4 mm.
+            assert!((y - truth(p)).abs() < 5e-3, "{y} at {p}");
         }
         assert_eq!(pack.tile(0, 0).unwrap().buildings.len(), 1);
         for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {

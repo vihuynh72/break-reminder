@@ -20,6 +20,7 @@ pub fn tile_of(x: f64, z: f64) -> (i32, i32) {
 pub struct HeightGrid {
     pub n: u16,
     pub cell: f32,
+    #[serde(with = "crate::short::land")]
     pub heights: Vec<f32>,
 }
 
@@ -66,6 +67,7 @@ pub enum BuildingKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Building {
     /// The outline on the ground plane, as `(x, z)` points in world meters.
+    #[serde(with = "crate::short::line")]
     pub footprint: Vec<DVec2>,
     pub base_y: f32,
     pub height: f32,
@@ -100,6 +102,7 @@ pub enum TreeKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tree {
+    #[serde(with = "crate::short::point")]
     pub pos: DVec3,
     pub height: f32,
     /// Crown diameter.
@@ -130,6 +133,7 @@ pub struct Area {
     pub kind: AreaKind,
     /// A simple polygon of `(x, z)` points in world meters, without holes and
     /// without repeating the first point.
+    #[serde(with = "crate::short::line")]
     pub outline: Vec<DVec2>,
     /// From OpenStreetMap; every piece of an area cut by tile edges has it.
     pub name: Option<String>,
@@ -149,6 +153,7 @@ pub enum RailKind {
 pub struct Rail {
     pub kind: RailKind,
     /// `(x, z)` points in world meters.
+    #[serde(with = "crate::short::line")]
     pub path: Vec<DVec2>,
 }
 
@@ -183,6 +188,7 @@ pub fn inside(rings: &[Vec<DVec2>], p: DVec2) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LightPole {
+    #[serde(with = "crate::short::point")]
     pub pos: DVec3,
     pub height: f32,
 }
