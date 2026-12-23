@@ -136,6 +136,7 @@ mod family_justice_center;
 mod federal_building;
 mod first_church;
 mod first_street;
+mod first_street_675;
 mod first_unitarian;
 mod gillis_hall;
 mod hammer_theatre;
@@ -376,6 +377,7 @@ const LANDMARKS: &[Landmark] = &[
     second_street_towers::SOUTH_TOWER,
     second_street_towers::NORTH_TOWER,
     south_market_125::SOUTH_MARKET_125,
+    first_street_675::FIRST_STREET_675,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
