@@ -14,6 +14,7 @@ mod furniture;
 pub mod glow;
 mod ground;
 mod horizon;
+mod lamps;
 mod landcover;
 pub mod landmarks;
 mod markings;
@@ -130,7 +131,7 @@ impl Plugin for WorldPlugin {
             .insert_resource(sky::Graphics(quality))
             .add_plugins((
                 aircraft::AircraftPlugin,
-                glow::GlowPlugin,
+                (glow::GlowPlugin, lamps::LampsPlugin),
                 facade::FacadePlugin,
                 ground::GroundPlugin,
                 trees::TreePlugin,

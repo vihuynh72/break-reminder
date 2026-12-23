@@ -43,6 +43,10 @@ pub struct Ground {
     color: Handle<Image>,
     #[texture(103, dimension = "2d_array")]
     surface: Handle<Image>,
+    /// The streetlights' light (see `lamps`).
+    #[texture(104)]
+    #[sampler(105)]
+    lamps: Handle<Image>,
 }
 
 impl MaterialExtension for Ground {
@@ -194,6 +198,7 @@ struct Grounds([Handle<GroundMaterial>; 4]);
 fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
+    lamps: Res<super::lamps::LampMap>,
     mut materials: ResMut<Assets<GroundMaterial>>,
 ) {
     let color = assets.load("textures/ground.color.jpg");
@@ -208,6 +213,7 @@ fn setup(
                 settings: Vec4::new(0.0, part, 0.0, 1.0),
                 color: color.clone(),
                 surface: surface.clone(),
+                lamps: lamps.image.clone(),
             },
         })
     };
