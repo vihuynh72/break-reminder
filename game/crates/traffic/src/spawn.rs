@@ -49,6 +49,9 @@ const TRUCKS: f64 = 0.07;
 /// There may be this many times as many cars there.
 const FREEWAY_MORE: f64 = 1.5;
 
+/// A long lane is filled by stretches about this long, m, as only a part of it
+/// may be near the player.
+const STRETCH: f64 = 200.0;
 /// Where one does not fit, a spot this much further along is tried, m.
 const FURTHER: f64 = 15.0;
 
@@ -73,11 +76,12 @@ pub(crate) fn visible(player: &PlayerObs, p: DVec3, freeway: bool) -> bool {
     dist < near || (dist < far && ahead > 0.3 * dist)
 }
 
-/// Lanes near the player, with running totals of the cars they should hold,
-/// how many that makes in all, and how many are there.
+/// Stretches of the lanes near the player, from and to so far along them, with
+/// running totals of the cars they should hold, how many that makes in all, and
+/// how many are there.
 #[derive(Default)]
 pub(crate) struct Pool {
-    lanes: Vec<(LaneId, f64)>,
+    lanes: Vec<(LaneId, [f64; 2], f64)>,
     pub target: f64,
     pub cars: usize,
 }
@@ -152,18 +156,23 @@ impl TrafficSim {
             if lane.kind != LaneKind::Drive || lane.path.len() < 2 || avoided {
                 continue;
             }
-            let mid = (lane.path[0] + lane.path[lane.path.len() - 1]) / 2.0;
             let class = g.segments[lane.segment as usize].class;
-            if !self.within(player, mid, class, 0.0) {
-                continue;
-            }
             let pool = &mut pools[usize::from(class != RoadClass::Motorway)];
             let freeway = &self.net.freeway;
             let leaving = freeway.leaving(id as LaneId) || freeway.ending(id as LaneId);
             let share = if leaving { EXITS } else { 1.0 };
             let full = density(class, hour, self.cfg.level) * share;
-            pool.target += full * f64::from(lane.length) / 1000.0;
-            pool.lanes.push((id as LaneId, pool.target));
+            let edge = Edge::Lane(id as LaneId);
+            let n = (self.net.len(edge) / STRETCH).ceil().max(1.0);
+            let long = self.net.len(edge) / n;
+            for from in (0..n as u32).map(|k| f64::from(k) * long) {
+                let middle = self.net.at(edge, from + long / 2.0).0;
+                if self.within(player, middle, class, 0.0) {
+                    pool.target += full * long / 1000.0;
+                    let stretch = [from, from + long];
+                    pool.lanes.push((id as LaneId, stretch, pool.target));
+                }
+            }
         }
         let more = if self.spawn.freeway {
             FREEWAY_MORE
@@ -263,12 +272,12 @@ impl TrafficSim {
     /// should hold.
     fn try_spawn(&mut self, player: &PlayerObs, pool: usize, fill: bool) {
         let lanes = &self.spawn.pools[pool].lanes;
-        let Some(&(_, total)) = lanes.last() else {
+        let Some(&(.., total)) = lanes.last() else {
             return;
         };
         let r = self.rng.f64() * total;
-        let k = lanes.partition_point(|&(_, c)| c < r);
-        let lane = lanes[k.min(lanes.len() - 1)].0;
+        let k = lanes.partition_point(|&(.., c)| c < r);
+        let (lane, [from, to], _) = lanes[k.min(lanes.len() - 1)];
         let freeway = pool == 0;
         let (k, n) = self.net.across(lane);
         // By how many there are, since a truck finds room less often than a
@@ -290,8 +299,8 @@ impl TrafficSim {
         // Clear of the junctions on a street, and never inside the stretch
         // where the lane merges with another.
         let (clear, before) = if freeway { (0.0, 0.0) } else { (15.0, 10.0) };
-        let start = length + clear;
-        let end = lane_len - self.net.back[lane as usize].max(before);
+        let start = from.max(length + clear);
+        let end = to.min(lane_len - self.net.back[lane as usize].max(before));
         if start > end {
             return;
         }
@@ -313,7 +322,8 @@ impl TrafficSim {
             } else {
                 !visible(player, p, self.spawn.freeway)
             };
-            if hidden {
+            // Where it would not be kept it would go again at once.
+            if hidden && self.within(player, p, self.net.class(lane), 0.0) {
                 if let Some(speed) = self.fits(lane, s, length, &me) {
                     self.add(lane, s, speed, kind, me);
                     self.spawn.pools[pool].cars += 1;
