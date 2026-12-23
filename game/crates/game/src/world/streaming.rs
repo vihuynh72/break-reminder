@@ -234,4 +234,183 @@ mod tests {
         // Tile (1, 0) ends 1,076 m away: outside the load radius, kept by the gap.
         assert!(ring.wanted.contains(&(1, 0)) && !load.contains(&(1, 0)));
     }
+
+    /// Bytes in use on the heap.
+    fn heap() -> f64 {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Stats {
+            blocks: u32,
+            used: usize,
+            most: usize,
+            held: usize,
+        }
+        extern "C" {
+            fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Stats);
+        }
+        let mut stats = Stats::default();
+        // SAFETY: the struct is laid out as the system's, and no zone means all.
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+        stats.used as f64
+    }
+
+    /// Runs `f` and prints how long it took and what it left on the heap.
+    fn cost<T>(name: &str, f: impl FnOnce() -> T) -> T {
+        let (was, start) = (heap(), std::time::Instant::now());
+        let made = f();
+        let took = start.elapsed().as_secs_f64() * 1e3;
+        eprintln!("{name:<42} {took:>9.1} ms {:>8.1} MB", (heap() - was) / 1e6);
+        made
+    }
+
+    /// Prints what the map pack at `PITSTOP_PACK` costs in time and memory:
+    /// at launch, for the tiles around the car, and as one drives. Run with
+    /// `PITSTOP_PACK=<pack> cargo test -p pitstop-game what_a_map_costs --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints what a whole map pack costs"]
+    fn what_a_map_costs() {
+        use crate::gps::{places::Target, Trip};
+        use bevy::math::{DVec2, DVec3};
+        use pitstop_map::index::LaneIndex;
+        use pitstop_traffic::{PlayerObs, TrafficConfig, TrafficSim};
+
+        let dir = std::env::var("PITSTOP_PACK").unwrap();
+        let (at, yaw) = (DVec3::new(583.96, 27.63, 322.91), -2.7188);
+        let from = DVec2::new(at.x, at.z);
+
+        let source = cost("the pack opened", || {
+            crate::world::source(Some(std::path::Path::new(&dir))).unwrap()
+        });
+        let graph = source.graph();
+        eprintln!(
+            "  {} segments, {} lanes, {} connections, {} nodes",
+            graph.segments.len(),
+            graph.lanes.len(),
+            graph.connections.len(),
+            graph.nodes.len()
+        );
+        let index = cost("the tile index", || super::super::TileIndex::new(&graph));
+        let planner = cost("one loader's planner", || TilePlanner::new(graph.clone()));
+        let mut ground = cost("the paved ground", || WorldGround::new(graph.clone()));
+        let lanes = cost("the lane index", || LaneIndex::new(&graph));
+        let ways = cost("the ways for routes", || crate::route::Ways::new(&graph));
+        let rescue = cost("the rescue's dead ends", || Rescue::new(&graph));
+        let places = cost("the places list", || crate::gps::load(&*source));
+        let mut traffic = cost("the traffic's network", || {
+            TrafficSim::new(graph.clone(), TrafficConfig::default())
+        });
+        let mut player = PlayerObs {
+            pos: at,
+            yaw,
+            ..Default::default()
+        };
+        cost("the first step of the traffic", || {
+            traffic.step(1.0 / 60.0, 0.0, 12.0, &player).len()
+        });
+        cost("600 steps of the traffic", || {
+            (0..600)
+                .map(|k| {
+                    traffic
+                        .step(1.0 / 60.0, f64::from(k) / 60.0, 12.0, &player)
+                        .len()
+                })
+                .sum::<usize>()
+        });
+        player.pos.x += 60.0;
+        cost("a step of it 60 m on", || {
+            traffic.step(1.0 / 60.0, 10.0, 12.0, &player).len()
+        });
+        drop(traffic);
+        use crate::minimap::roads::Filed;
+        let filed = cost("the roads filed for the maps", || Filed::new(graph.clone()));
+        for span in [2_000.0, 6_000.0, 12_000.0, 24_000.0, 48_000.0] {
+            let name = format!("  a map {:.0} km high", span / 1e3);
+            let (n, made) = cost(&name, || {
+                filed.drawn(Vec2::new(at.x as f32, -at.z as f32), span)
+            });
+            eprintln!("    {n} squares, {made} corners");
+        }
+
+        let ids = Ring::default().update(at.x, at.z).0;
+        eprintln!("around the car, {} tiles:", ids.len());
+        let tiles: Vec<Tile> = cost("reading them", || {
+            ids.iter().filter_map(|t| source.tile(t.0, t.1)).collect()
+        });
+        let all = |f: &dyn Fn(TileId) -> usize| ids.iter().map(|&id| f(id)).sum::<usize>();
+        cost("  deck edges", || {
+            all(&|id| crate::ground::deck_edges(&graph, id).len())
+        });
+        cost("  rails", || {
+            all(&|id| super::super::freeway::rail::rails(&graph, id).len())
+        });
+        cost("  freeway barriers", || {
+            all(&|id| super::super::freeway::median::barriers(&graph, id).len())
+        });
+        // One at a time: drawn, they are the most of the game's memory.
+        cost("drawing them, and their ground", || {
+            for tile in &tiles {
+                let id = (tile.tx, tile.tz);
+                let built = super::super::build(tile, &graph, &index, id);
+                let posts = built.props.posts();
+                ground.file(TileGround::build(planner.part(tile), &graph, tile, posts));
+            }
+        });
+
+        eprintln!("as one drives:");
+        let near: Vec<DVec3> = graph.lanes.iter().map(|l| l.path[0]).collect();
+        let near: Vec<DVec3> = near
+            .into_iter()
+            .filter(|p| p.distance(at) < 900.0)
+            .collect();
+        let many = near.iter().cycle().take(10_000);
+        cost("10,000 looks at the ground", || {
+            many.clone().map(|&p| ground.settle(p).y).sum::<f64>()
+        });
+        cost("10,000 looks for a lane", || {
+            many.filter(|&&p| lanes.nearest(p, yaw).is_some()).count()
+        });
+        cost("1,000 looks for a neighborhood", || {
+            let list = source.neighborhoods();
+            let named = |_: &i32| crate::street_names::neighborhood(&list, from).is_some();
+            (0..1_000).filter(named).count()
+        });
+        let route = |name: &str, target: &Target| {
+            let mut trip = Trip::new(&graph, &ways, name, target, 0.0);
+            trip.replan(&graph, &ways, &lanes, (at, yaw), 0.0);
+            trip.plan.map(|p| p.line.length())
+        };
+        let streets = places
+            .list
+            .iter()
+            .filter(|p| matches!(p.target, Target::Street(_)));
+        let mut far: Vec<_> = streets.map(|p| (p.nearest(from).1, p)).collect();
+        far.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, p) in &far[..3] {
+            let long = cost("a route to a street at the far end", || {
+                route(&p.name, &p.target)
+            });
+            eprintln!("  {:.1} km", long.unwrap_or(0.0) / 1e3);
+        }
+        let famous = cost("the famous places", || places.famous(from, 16));
+        cost("16 routes to weigh an offer", || {
+            let to = |k: &usize| route(&places.list[*k].name, &places.list[*k].target);
+            famous.iter().filter_map(to).count()
+        });
+        cost("the nearby places", || places.nearby(from, 16).len());
+        for query in ["city hall", "1st and julian", "santa clara", "san fer"] {
+            cost(&format!("a search for {query}"), || {
+                places.search(query, from, 8).len()
+            });
+        }
+        cost("a road near a click on a street", || {
+            rescue.road_near(&graph, from).is_some()
+        });
+        let out = graph.nodes.iter().map(|n| n.pos).fold(at, DVec3::min);
+        cost("a road near a click off the map", || {
+            rescue
+                .road_near(&graph, DVec2::new(out.x - 900.0, out.z))
+                .is_some()
+        });
+    }
 }
