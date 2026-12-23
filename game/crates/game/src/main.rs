@@ -15,6 +15,7 @@
 //! display's. Off screen, the scale is the pixels per point of the screen it
 //! stands for, by default this Mac's. `--bench <seconds>` drives itself
 //! off screen and logs how long frames take (see `bench`).
+//! `--time HH:MM` starts at that time of today in San José instead of now.
 //! `--goto <query>` and `--search <query>`: see `gps`. `--shots <folder>
 //! --every <seconds>`: see `film`. `--warm` loads as a break at the main
 //! display's size would, off screen and silent, and exits at `ready`
@@ -88,6 +89,8 @@ pub struct Args {
     pub search: Option<String>,
     pub shots: Option<String>,
     pub every: Option<f64>,
+    /// `--time HH:MM`, in hours.
+    pub time: Option<f64>,
     /// `--car <id>`: drive that car from the catalogue.
     pub car: Option<String>,
     pub warm: bool,
@@ -180,6 +183,16 @@ impl Args {
                             .filter(|&s| s > 0.0)
                             .ok_or("--every needs seconds")?,
                     );
+                }
+                "--time" => {
+                    let time = args.next().unwrap_or_default();
+                    let numbers = time
+                        .split_once(':')
+                        .and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m.parse::<u32>().ok()?)));
+                    let (hour, minute) = numbers
+                        .filter(|&(h, m)| h < 24 && m < 60)
+                        .ok_or("--time needs HH:MM")?;
+                    parsed.time = Some(f64::from(hour) + f64::from(minute) / 60.0);
                 }
                 "--car" => parsed.car = Some(args.next().ok_or("--car needs a car's id")?),
                 "--pack" => {
@@ -431,5 +444,7 @@ mod tests {
         assert_eq!(parsed.search.as_deref(), Some("park"));
         assert_eq!(parsed.size, [3024, 1964]);
         assert!(args("--goto").is_err() && args("--search").is_err());
+        assert_eq!(args("--time 06:45").unwrap().time, Some(6.75));
+        assert!(args("--time 24:00").is_err() && args("--time 7").is_err());
     }
 }
