@@ -4,7 +4,7 @@
 //! they stand, for drawing them and for the car to meet.
 
 use super::median::Sides;
-use crate::ground::{DeckEdge, PAST_EDGE};
+use crate::ground::{raised, DeckEdge, PAST_EDGE};
 use crate::world::shape::right_of;
 use crate::world::{ground, roads, Geometry, TileId};
 use bevy::math::{DVec2, DVec3, Vec2};
@@ -134,6 +134,8 @@ pub struct Joint {
     hi: DVec2,
     outline: Vec<DVec2>,
     patch: Patch,
+    /// Whether it has walls of its own, as a deck does.
+    raised: bool,
     /// Whether streets meet there.
     street: bool,
 }
@@ -168,11 +170,13 @@ pub fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
         .map(|(n, node)| {
             let outline = roads::outline(graph, n);
             let at = flat(node.pos);
+            let patch = Patch::new(graph, n);
             Joint {
                 lo: outline.iter().fold(at, |lo, &p| lo.min(p)),
                 hi: outline.iter().fold(at, |hi, &p| hi.max(p)),
                 outline,
-                patch: Patch::new(graph, n),
+                raised: raised(graph, n, &patch),
+                patch,
                 street: node.segments.len() > 2 && !node.segments.iter().all(fast),
             }
         })
@@ -238,7 +242,7 @@ impl<'a> Around<'a> {
         let between = self.joints.iter().filter_map(|j| {
             inside(&j.outline, p).then(|| Under {
                 y: j.patch.height(p) + LIFT,
-                raised: j.patch.elevated,
+                raised: j.raised,
                 street: j.street,
             })
         });
@@ -622,7 +626,7 @@ pub mod tests {
         let before = flat(c.at) + c.back * 0.5 - c.out * 0.5;
         let ground = |j: &&Joint| {
             let level = (j.patch.height(before) + LIFT - c.at.y).abs() < LEVEL;
-            level && !j.patch.elevated && inside(&j.outline, before)
+            level && !j.raised && inside(&j.outline, before)
         };
         c.facing && around.walled(c) && around.joints.iter().any(|j| ground(j))
     }

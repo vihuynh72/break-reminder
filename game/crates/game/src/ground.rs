@@ -17,7 +17,7 @@ use bevy::{
 };
 use pitstop_core::ground::Ground;
 use pitstop_map::{
-    graph::RoadGraph,
+    graph::{NodeId, RoadGraph, SegId},
     ground::{inside, MapGround, Patch, TilePart},
     street::LIFT,
     tile::{self, tile_of, Area, AreaKind, Building, Tile, TILE_SIZE},
@@ -49,6 +49,8 @@ const EDGE_STEP: f64 = 2.0;
 /// deck on, as where a ramp joins it, m.
 const SAME_DECK: f64 = 1.5;
 pub const PAST_EDGE: f64 = 0.6;
+/// A road this far below a joint passes under it, m.
+const UNDER: f64 = 3.0;
 
 /// Add after the world plugin, which brings the road graph.
 pub struct GroundPlugin;
@@ -346,8 +348,40 @@ impl DeckEdge {
     }
 }
 
+/// Whether the joint of node `id` is part of a deck: one between bridges, or
+/// one at the end of a bridge that reaches back over a road below.
+pub fn raised(graph: &RoadGraph, id: NodeId, patch: &Patch) -> bool {
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    let node = &graph.nodes[id as usize];
+    let bridge = |&s: &SegId| graph.segments[s as usize].bridge;
+    if patch.elevated || !node.segments.iter().any(bridge) {
+        return patch.elevated;
+    }
+    let o = &node.outline;
+    let sides = (0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()]));
+    let edge: Vec<DVec2> = sides
+        .flat_map(|(a, b)| {
+            let steps = (a.distance(b) / EDGE_STEP).ceil().max(1.0);
+            (0..steps as u32).map(move |k| a.lerp(b, f64::from(k) / steps))
+        })
+        .collect();
+    let lo = edge.iter().fold(DVec2::INFINITY, |lo, &p| lo.min(p));
+    let hi = edge.iter().fold(DVec2::NEG_INFINITY, |hi, &p| hi.max(p));
+    let roads = graph.segments_near(lo, hi).into_iter();
+    roads.map(|s| &graph.segments[s as usize]).any(|s| {
+        let half = f64::from(s.width) / 2.0;
+        s.centerline.windows(2).any(|w| {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            let near = a.min(b).cmplt(hi + half).all() && a.max(b).cmpgt(lo - half).all();
+            let t = |p: DVec2| ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0.0, 1.0);
+            near && w[0].y.max(w[1].y) < node.pos.y - UNDER
+                && edge.iter().any(|&p| p.distance(a.lerp(b, t(p))) < half)
+        })
+    })
+}
+
 /// The open edges of the bridge decks in tile `tile`, that is of the bridge
-/// pieces and the joints between them whose edges' middles lie in it,
+/// pieces and the raised joints between them whose edges' middles lie in it,
 /// wherever no other road at the deck's height lies just past them. The car
 /// meets a barrier along each (see `DeckEdge::wall`), and the same edges are
 /// for drawing it.
@@ -366,10 +400,10 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
         })
         .filter(|(a, b, _)| near(flat(*a), flat(*b)))
         .collect();
-    let joints: Vec<(Patch, &[DVec2])> = (graph.nodes_near(lo, hi).into_iter())
+    let joints: Vec<(NodeId, Patch, &[DVec2])> = (graph.nodes_near(lo, hi).into_iter())
         .map(|n| (n, &graph.nodes[n as usize]))
         .filter(|(_, n)| near(flat(n.pos), flat(n.pos)))
-        .map(|(id, n)| (Patch::new(graph, id), &n.outline[..]))
+        .map(|(id, n)| (id, Patch::new(graph, id), &n.outline[..]))
         .collect();
     let paved = |p: DVec2, y: f64| {
         let level = |height: f64| (height + LIFT - y).abs() < SAME_DECK;
@@ -377,7 +411,7 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
             let (a2, d) = (flat(a), flat(b - a));
             let t = ((p - a2).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
             p.distance(a2 + d * t) < half && level(a.y + (b.y - a.y) * t)
-        }) || (joints.iter()).any(|(patch, o)| inside(o, p) && level(patch.height(p)))
+        }) || (joints.iter()).any(|(_, patch, o)| inside(o, p) && level(patch.height(p)))
     };
 
     let mut edges = Vec::new();
@@ -434,7 +468,10 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
             }
         }
     }
-    for (patch, outline) in joints.iter().filter(|(patch, _)| patch.elevated) {
+    let decks = joints
+        .iter()
+        .filter(|(id, patch, _)| raised(graph, *id, patch));
+    for (_, patch, outline) in decks {
         let next = |k: usize| outline[(k + 1) % outline.len()];
         let area: f64 = (0..outline.len())
             .map(|k| outline[k].perp_dot(next(k)))
@@ -708,6 +745,42 @@ mod tests {
         // Both sides, the whole way along.
         let along: f64 = edges.iter().map(|e| e.a.distance(e.b)).sum();
         assert!((along - 2.0 * 104.0).abs() < 1.0, "{along} m");
+    }
+
+    #[test]
+    fn a_joint_at_the_end_of_a_bridge_has_walls_where_it_reaches_over_a_road() {
+        // One street a bridge, 7 m up as the joint at its end is; the street
+        // that crosses there goes on, up there or on the ground below.
+        let mut graph = grid_city(3);
+        let up = |graph: &mut RoadGraph, s: usize| {
+            graph.segments[s]
+                .centerline
+                .iter_mut()
+                .for_each(|p| p.y = 7.0);
+        };
+        let n = graph.segments[0].to as usize;
+        let arms: Vec<usize> = graph.nodes[n]
+            .segments
+            .iter()
+            .map(|&s| s as usize)
+            .collect();
+        arms.iter().for_each(|&s| up(&mut graph, s));
+        (graph.segments[0].bridge, graph.nodes[n].pos.y) = (true, 7.0);
+        let at = graph.nodes[n].pos;
+        let walls = |graph: &RoadGraph| {
+            let edges = deck_edges(graph, tile_of(at.x, at.z));
+            let on = |p: DVec3| (p - at).with_y(0.0).abs().max_element() < 8.01;
+            edges.iter().filter(|e| on(e.a) && on(e.b)).count()
+        };
+        assert_eq!(walls(&graph), 0);
+        let mut below = graph.segments[0].clone();
+        below.bridge = false;
+        below.centerline = [-50.0, 50.0]
+            .map(|x| at + DVec3::new(x, -7.0, 4.0))
+            .to_vec();
+        graph.segments.push(below);
+        assert!(walls(&graph) > 0);
+        assert_eq!(barred(&graph, tile_of(at.x, at.z)), []);
     }
 
     #[test]
