@@ -1,6 +1,6 @@
-//! The lamps: head and tail lamps on the headlight switch, brake lamps on
-//! the brake pedal, reverse lamps in reverse, and turn signals and hazards
-//! flashing 85 times a minute.
+//! The lamps: head and tail lamps and the dials' own light on the headlight
+//! switch, brake lamps on the brake pedal, reverse lamps in reverse, and
+//! turn signals and hazards flashing 85 times a minute.
 
 use super::Player;
 use crate::input::Switches;
@@ -18,6 +18,8 @@ pub enum Lamp {
     Reverse,
     Left,
     Right,
+    /// The markings and needles of the dials.
+    Dial,
 }
 
 /// Flashes a minute; the law allows 60 to 120.
@@ -48,6 +50,7 @@ pub fn tag(
             ("lamp_reverse", _) => Lamp::Reverse,
             ("lamp_turn", Ok("lights_turn_left")) => Lamp::Left,
             ("lamp_turn", _) => Lamp::Right,
+            ("dial_marking" | "dial_redline" | "needle" | "lcd_bar", _) => Lamp::Dial,
             _ => continue,
         };
         let own = materials.get(handle).cloned().unwrap_or_default();
@@ -122,7 +125,7 @@ pub fn raise(
 pub fn lit(lamp: Lamp, s: &Switches, braking: bool, reversing: bool, flashing: f32) -> bool {
     let flash = (flashing * FLASHES / 60.0).fract() < 0.5;
     match lamp {
-        Lamp::Head | Lamp::Tail => s.headlights,
+        Lamp::Head | Lamp::Tail | Lamp::Dial => s.headlights,
         Lamp::Brake => braking,
         Lamp::Reverse => reversing,
         Lamp::Left => (s.signal_left || s.hazards) && flash,
@@ -156,6 +159,10 @@ pub fn glow(
             Lamp::Brake => LinearRgba::rgb(3.0, 0.05, 0.02),
             Lamp::Reverse => LinearRgba::rgb(1.5, 1.5, 1.5),
             Lamp::Left | Lamp::Right => LinearRgba::rgb(3.0, 1.0, 0.0),
+            // Its own color, dimly.
+            Lamp::Dial => materials
+                .get(handle)
+                .map_or(LinearRgba::BLACK, |m| m.base_color.to_linear() * 0.35),
         };
         let on = lit(lamp, &s, braking, player.now.gear == -1, now - start);
         let emissive = if on { color } else { LinearRgba::BLACK };
