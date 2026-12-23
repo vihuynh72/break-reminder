@@ -21,10 +21,12 @@ struct Glow {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> glow: Glow;
 
-// The least and the greatest radius of a lamp's halo, as shares of its
-// distance: right before the eye it would hide the car it is on.
+// The least radius of a lamp's halo, as a share of its distance.
 const LEAST: f32 = 0.006;
-const MOST: f32 = 0.06;
+// Between these, m, a car's lamp loses its bright core as it comes near and
+// its lens shows instead, and any lamp its halo right before the eye: it
+// would hide the car it is on.
+const CLOSE: vec2<f32> = vec2(12.0, 35.0);
 // A lamp stands this much in front of its lens, out of its housing, m.
 const PROUD: f32 = 0.45;
 // How fast haze takes a lamp's light, by distance squared, as sky.rs has it.
@@ -42,7 +44,7 @@ const STAR: f32 = 0.0014;
 struct Lit {
     @builtin(position) position: vec4<f32>,
     // Across the quad, -1 to 1; z: 1 for a patch of road, 2 for the sky, 3
-    // for a star.
+    // for a star, and up to 0.4 as a lamp shows its bright core.
     @location(0) uv: vec3<f32>,
     // For the sky, the way it is seen.
     @location(1) light: vec3<f32>,
@@ -59,7 +61,7 @@ fn vertex(v: Vertex) -> Lit {
     // Alpha is a lamp's radius, m, -1 for a patch of road, -2 for the sky and
     // -3 for a star.
     let radius = v.color.a;
-    out.uv = vec3(v.uv, max(-radius, 0.0));
+    out.uv = vec3(v.uv, select(0.4, -radius, radius < 0.0));
     if radius < -1.5 {
         // Round the eye, and as far off as can be: behind all but the sky.
         out.light = v.position;
@@ -77,13 +79,14 @@ fn vertex(v: Vertex) -> Lit {
         let facing = (model * vec4(v.normal, 0.0)).xyz;
         if dot(facing, facing) > 0.1 {
             out.light *= smoothstep(0.0, 0.45, dot(normalize(facing), to_eye) / far);
+            out.uv.z *= smoothstep(CLOSE.x, CLOSE.y, far);
         }
         // Brake lamps outshine the tail lamps they share a lens with.
         if mesh_functions::get_tag(v.instance_index) == 1u && v.color.r > 8.0 * v.color.g {
             out.light *= 3.0;
         }
-        let size = clamp(radius, far * LEAST, far * MOST);
-        out.light *= min(radius / size, 1.0);
+        let size = max(radius, far * LEAST);
+        out.light *= radius / size * smoothstep(0.0, 12.0, far);
         p += to_eye / far * min(PROUD, 0.5 * far);
         p += (view.world_from_view[0].xyz * v.uv.x + view.world_from_view[1].xyz * v.uv.y) * size;
     } else {
@@ -117,7 +120,7 @@ fn fragment(in: Lit) -> @location(0) vec4<f32> {
         shape = smoothstep(0.0, 0.25, along) * pow(1.0 - along, 1.5) * exp(-3.0 * across * across);
     } else {
         let halo = max(1.0 - r, 0.0);
-        shape = 1.0 - smoothstep(0.10, 0.20, r) + 0.12 * halo * halo * halo;
+        shape = in.uv.z / 0.4 * (1.0 - smoothstep(0.10, 0.20, r)) + 0.12 * halo * halo * halo;
     }
     return vec4(in.light * shape, 0.0);
 }
