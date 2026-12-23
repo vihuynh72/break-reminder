@@ -1,15 +1,17 @@
-//! The west side of the closed block of North San Pedro Street: low
-//! restaurant fronts and a white and rust apartment house, with strings of
-//! bulbs over the street.
+//! The two sides of the closed block of North San Pedro Street: low
+//! restaurant fronts and a white and rust apartment house on the west, a
+//! garage with a round ramp and small stucco fronts on the east, with strings
+//! of bulbs between them.
 //!
 //! Sources: the outlines are OpenStreetMap's (ways 158248756, 158248760,
-//! 157805308 and 694301933; © OpenStreetMap contributors, ODbL), given here
-//! as spans along and across the streets to half a meter. Heights and the
-//! rest are by eye from photographs on Wikimedia Commons (category "San Pedro
-//! Square"), for shape and color only.
+//! 157805308 and 694301933 on the west side; relation 14155999 and ways
+//! 496342668, 45727893 and 1061223377 on the east; © OpenStreetMap
+//! contributors, ODbL), given here as spans along and across the streets to
+//! half a meter. Heights and the rest are by eye from photographs on
+//! Wikimedia Commons (category "San Pedro Square"), for shape and color only.
 
-use super::kit::{Finish, Kit, Render, Room};
-use super::san_pedro_parts::{at, block, bulbs, glazed, plan, table, up, EAST, SOUTH};
+use super::kit::{circle, Finish, Kit, Render, Room};
+use super::san_pedro_parts::{at, block, bulbs, glazed, plan, table, up, EAST, SOUTH, WEST};
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
 
@@ -22,6 +24,16 @@ pub const WEST_SIDE: Landmark = Landmark {
     ],
     bounds: [[-50.0, -1.5, -46.0], [76.0, 30.5, 114.0]],
     build: west_side,
+};
+
+pub const EAST_SIDE: Landmark = Landmark {
+    name: "San Pedro Square, east side",
+    // The corner of San Pedro and Santa Clara Streets, across from the
+    // Farmers Union Building.
+    at: (37.335207, -121.892975),
+    replaces: &[Replace::Containing(37.336233, -121.893234)],
+    bounds: [[-98.0, -1.5, -212.0], [64.0, 24.0, 4.0]],
+    build: east_side,
 };
 
 const ROOF: Finish = Finish::Deck(0);
@@ -39,6 +51,7 @@ const RUST: Finish = Finish::Paint(0x8E3B2C, 0.8, 0.0);
 const TAN: Finish = Finish::Stucco(0xCDB184);
 const CHARCOAL: Finish = Finish::Stucco(0x34373A);
 const STRAW: Finish = Finish::Stucco(0xD8C48E);
+const OCHRE: Finish = Finish::Stucco(0xB8965C);
 const MAROON: Finish = Finish::Paint(0x55292A, 0.8, 0.0);
 const BLACK: Finish = Finish::Paint(0x26282A, 0.6, 0.2);
 const RAIL: Finish = Finish::Paint(0x3A3F43, 0.4, 0.2);
@@ -54,6 +67,19 @@ const ROOMS: Finish = Finish::Glass {
     tint: 0x3A4C55,
     floor: 3.1,
     ground: 8.0,
+};
+/// The garage's open floors and its ramp's banded drum.
+const DECKS: Finish = Finish::Windows {
+    kind: Kind::Garage,
+    look: 10,
+    floor: 3.05,
+    ground: 3.8,
+};
+const DRUM: Finish = Finish::Panels {
+    rgb: 0x8C9395,
+    size: [2.9, 0.55],
+    joint: 0.05,
+    tone: 0.3,
 };
 const CONCRETE: Finish = Finish::Paint(0xB9B7B0, 0.85, 0.0);
 
@@ -244,5 +270,68 @@ fn apartments(kit: &mut Kit) {
                 [DINING, BLACK],
             );
         }
+    }
+}
+
+/// The east side of the closed street: the ochre offices under a deep black
+/// roof on the corner across from the Farmers Union Building, low stucco
+/// shops, and the public garage with its ramp in a round drum at the corner
+/// of Saint John Street.
+fn east_side(kit: &mut Kit) {
+    let offices = block([9.2, 35.9], [-14.4, 0.6]);
+    let wing = block([9.2, 35.9], [-21.6, -14.4]);
+    let garage = plan(&[[9.0, -68.4], [67.8, -68.9], [66.9, -195.0], [8.0, -194.4]]);
+    let inner = block([35.9, 68.4], [-68.8, 0.2]);
+    let ramp = at(27.7, -204.6);
+    let b = &mut kit.body;
+    b.extrude(&offices, 0.0, 12.4, OCHRE, ROOF);
+    b.extrude(&wing, 0.0, 8.6, OCHRE, ROOF);
+    b.extrude(&block([7.9, 37.0], [-15.6, 1.9]), 12.4, 13.1, BLACK, BLACK);
+    b.extrude(&block([8.2, 36.6], [-22.4, -14.4]), 8.6, 9.1, BLACK, BLACK);
+    b.extrude(&block([8.8, 36.0], [-14.4, 1.0]), 3.6, 4.3, BLACK, BLACK);
+    for (vs, height, finish) in [
+        ([-36.0, -21.6], 6.0, STRAW),
+        ([-45.6, -36.0], 8.6, WHITE),
+        ([-55.8, -45.6], 6.4, TAN),
+        ([-68.4, -55.8], 6.8, CHARCOAL),
+    ] {
+        let shop = block([9.1, 35.9], vs);
+        b.extrude(&shop, 0.0, height, finish, ROOF);
+    }
+    // The garage's part behind the shops, as tall as the rest.
+    b.extrude(&inner, 0.0, 16.0, DECKS, ROOF);
+    b.extrude(&garage, 0.0, 16.0, DECKS, ROOF);
+    b.cylinder(ramp, 11.3, 0.0, 17.4, DRUM, CONCRETE);
+    b.cylinder(ramp, 11.45, 12.6, 13.1, CONCRETE, CONCRETE);
+    b.cylinder(ramp, 11.45, 16.4, 17.5, CONCRETE, CONCRETE);
+    for (us, vs, top) in [
+        ([8.8, 12.6], [-74.4, -68.2], 18.1),
+        ([7.8, 11.7], [-194.6, -188.0], 18.9),
+        ([60.2, 63.4], [-195.2, -191.0], 21.4),
+    ] {
+        b.extrude(&block(us, vs), 0.0, top, CONCRETE, ROOF);
+    }
+    // The shops stand wall to wall.
+    let shops = block([9.1, 35.9], [-68.4, -21.6]);
+    for outline in [&offices, &wing, &shops, &garage, &inner] {
+        kit.solid(outline);
+    }
+    kit.solid(&circle(ramp, 11.3, 24));
+
+    let dark = [DINING, BLACK];
+    for v in [-18.0, -11.6, -7.4, -3.2] {
+        glazed(kit, up(9.2, 0.4, v), WEST, [3.0, 2.8], [2, 2], dark);
+        glazed(kit, up(9.2, 5.4, v), WEST, [1.1, 2.2], [1, 2], dark);
+    }
+    for u in [12.0, 17.0, 22.0, 27.0, 32.0] {
+        glazed(kit, up(u, 0.4, 0.6), SOUTH, [3.4, 2.8], [3, 2], dark);
+        glazed(kit, up(u, 5.4, 0.6), SOUTH, [2.2, 2.0], [2, 1], dark);
+        glazed(kit, up(u, 9.0, 0.6), SOUTH, [2.2, 2.0], [2, 1], dark);
+    }
+    for v in [-11.6, -7.4, -3.2] {
+        glazed(kit, up(9.2, 9.0, v), WEST, [1.1, 2.2], [1, 2], dark);
+    }
+    for v in [-25.2, -32.0, -40.8, -48.2, -53.0, -59.0, -65.0] {
+        glazed(kit, up(9.1, 0.3, v), WEST, [3.8, 3.0], [4, 2], dark);
     }
 }
