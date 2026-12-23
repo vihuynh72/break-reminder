@@ -374,3 +374,48 @@ mod tests {
         assert!(balcony.iter().all(|p| p[1] >= 10.0 - 1e-9), "{balcony:?}");
     }
 }
+
+/// White or tan precast standing a third of a meter out of a tower's glass,
+/// so its windows lie deep.
+pub(super) struct Precast {
+    pub finish: Finish,
+    /// Its foot and its top, and how high each floor is.
+    pub from: f64,
+    pub top: f64,
+    pub floor: f64,
+    /// Each floor's window sill and head, m over that floor.
+    pub window: [f64; 2],
+}
+
+impl Precast {
+    /// Stands it on the wall from `a` to `b`: whole piers between the
+    /// `columns` of windows, given in meters along the wall in their order,
+    /// and a band under each floor's.
+    pub(super) fn on(&self, kit: &mut Kit, wall: [[f64; 2]; 2], columns: &[[f64; 2]]) {
+        let length = DVec2::from(wall[0]).distance(DVec2::from(wall[1]));
+        let ends = columns.iter().map(|c| c[1]);
+        let starts = columns.iter().map(|c| c[0]);
+        for (from, to) in [-0.34]
+            .into_iter()
+            .chain(ends)
+            .zip(starts.chain([length + 0.34]))
+        {
+            let pier = strip(wall, [from, to], -0.35);
+            kit.body
+                .extrude(&pier, self.from, self.top, self.finish, self.finish);
+        }
+        for [from, to] in columns {
+            let mid = (from + to) / 2.0 / length;
+            let across = [mid - 0.05 / length, mid + 0.05 / length];
+            wall_pane(&mut kit.fine, wall, across, [self.from, self.top], DARK);
+        }
+        let [sill, head] = self.window;
+        let band = strip(wall, [-0.36, length + 0.36], -0.37);
+        for k in 0..=((self.top - self.from) / self.floor) as usize {
+            let y = self.from + k as f64 * self.floor;
+            let (low, high) = (y + head - self.floor, y + sill);
+            let (low, high) = (low.max(self.from), high.min(self.top));
+            kit.body.extrude(&band, low, high, self.finish, self.finish);
+        }
+    }
+}

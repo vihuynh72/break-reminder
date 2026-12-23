@@ -187,6 +187,7 @@ mod sweeney_hall;
 mod tech_museum;
 mod technology_services;
 mod ten_almaden;
+mod the_88;
 mod the_axis;
 mod the_fay;
 mod tower;
@@ -343,6 +344,7 @@ const LANDMARKS: &[Landmark] = &[
     residences_360::RESIDENCES_360,
     the_axis::THE_AXIS,
     the_fay::THE_FAY,
+    the_88::THE_88,
 ];
 
 pub struct Landmark {
