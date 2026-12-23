@@ -301,6 +301,7 @@ const LANDMARKS: &[Landmark] = &[
     japantown_temple_halls::HALLS,
     san_pedro_square::SAN_PEDRO_SQUARE,
     san_pedro_towers::NORTH_ALMADEN,
+    san_pedro_towers::WEST_SAINT_JAMES,
 ];
 
 pub struct Landmark {

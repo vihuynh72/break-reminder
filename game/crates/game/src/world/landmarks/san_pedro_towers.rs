@@ -1,13 +1,16 @@
 //! The apartment towers that mark San Pedro Square from the freeway: the
-//! brick and cream one at 77 North Almaden Avenue.
+//! brick and cream one at 77 North Almaden Avenue and the two of blue glass
+//! at 188 West Saint James Street.
 //!
-//! Sources: the outlines are OpenStreetMap's (way 353773314; © OpenStreetMap
-//! contributors, ODbL), given here as spans along and across the streets to
-//! half a meter, as are the 66 m and the floors. The podium's height, where
-//! the tower stands on it and the rest are by eye from photographs of the
-//! towers on Wikimedia Commons, for shape and color only.
+//! Sources: the outlines are OpenStreetMap's (ways 353773314 at 77 North
+//! Almaden; 495569630, 495569631, 1095063166 and 1095063167 at 188 West Saint
+//! James; © OpenStreetMap contributors, ODbL), given here as spans along and
+//! across the streets to half a meter, as are the 66 m, the 69 m and the
+//! floors. The podium's height, where the tower stands on it and the rest are
+//! by eye from photographs of the towers on Wikimedia Commons, for shape and
+//! color only.
 
-use super::kit::{Finish, Kit, Room};
+use super::kit::{rect, Finish, Kit, Room};
 use super::san_pedro_parts::{at, block, glazed, plan, up, DINING, EAST, NORTH, WEST};
 use super::trim::bands;
 use super::{Landmark, Replace};
@@ -19,6 +22,14 @@ pub const NORTH_ALMADEN: Landmark = Landmark {
     replaces: &[Replace::Containing(37.335905, -121.895317)],
     bounds: [[-74.0, -1.5, -67.0], [28.0, 68.0, 46.0]],
     build: north_almaden,
+};
+
+pub const WEST_SAINT_JAMES: Landmark = Landmark {
+    name: "188 West Saint James",
+    at: (37.337248, -121.895316),
+    replaces: &[Replace::Named("188 West Saint James")],
+    bounds: [[-62.0, -1.5, -72.0], [58.0, 74.0, 40.0]],
+    build: west_saint_james,
 };
 
 const ROOF: Finish = Finish::Deck(0);
@@ -39,6 +50,16 @@ const ROOMS: Finish = Finish::Glass {
     ground: 14.6,
 };
 const GRILLE: Finish = Finish::Slats(0x8F9492, 0.5, 0.4);
+/// The glass towers' curtain walls, and the red that lines them.
+const BLUE_GLASS: Finish = Finish::Windows {
+    kind: Kind::Tower,
+    look: 5,
+    floor: 2.85,
+    ground: 6.6,
+};
+const RED_LINE: Finish = Finish::Paint(0xC8432B, 0.5, 0.1);
+/// Balconies' glass rails.
+const RAIL: Finish = Finish::Paint(0x8797A2, 0.25, 0.3);
 /// Balconies' floors and roofs' edges.
 const SLAB: Finish = Finish::Paint(0xC9CDCF, 0.6, 0.1);
 const BLACK: Finish = Finish::Paint(0x26282A, 0.6, 0.2);
@@ -209,5 +230,87 @@ fn north_almaden(kit: &mut Kit) {
     bay(up(-41.65, 0.0, -64.0), WEST, 7.0);
     for k in 0..11 {
         bay(up(-41.45, 0.0, -54.8 + 7.2 * f64::from(k)), WEST, 5.2);
+    }
+}
+
+/// The two glass towers at 188 West Saint James Street, 24 storeys each on
+/// folded outlines, lined with red, a stack of balconies up each side, on
+/// either side of a two-storey podium with a round pavilion. The west one
+/// steps down to 17 storeys at its corner toward the square.
+fn west_saint_james(kit: &mut Kit) {
+    let west = plan(&[
+        [-32.4, -48.1],
+        [-36.7, -30.6],
+        [-36.0, -18.7],
+        [-34.8, 4.0],
+        [-19.0, 4.0],
+        [-19.0, 19.3],
+        [-9.8, 20.5],
+        [-8.7, -26.0],
+        [-12.3, -49.5],
+    ]);
+    let step = plan(&[[-34.8, 4.0], [-34.0, 17.3], [-19.0, 19.3], [-19.0, 4.0]]);
+    let east = plan(&[
+        [22.7, -48.3],
+        [21.8, -7.9],
+        [26.0, 21.4],
+        [45.6, 19.8],
+        [51.0, -0.2],
+        [48.1, -46.0],
+    ]);
+    let podium = plan(&[
+        [-13.0, -49.0],
+        [-9.5, -26.0],
+        [-10.6, 20.0],
+        [1.6, 21.4],
+        [15.5, 20.1],
+        [26.0, 19.7],
+        [22.6, -7.9],
+        [23.5, -49.0],
+    ]);
+    let b = &mut kit.body;
+    for (tower, top) in [(&west, 69.2), (&step, 55.2), (&east, 69.2)] {
+        b.extrude(tower, 0.0, top, BLUE_GLASS, ROOF);
+        bands(b, tower, [6.3, 6.8], 0.5, -0.1, SLAB);
+    }
+    b.extrude(&podium, 0.0, 8.2, BLUE_GLASS, ROOF);
+    bands(b, &podium, [7.7, 8.3], 0.5, 0.3, SLAB);
+    b.cylinder(at(6.4, -20.0), 6.0, 8.2, 12.0, BLUE_GLASS, SLAB);
+    // Plant rooms set back on the roofs.
+    b.extrude(
+        &block([-28.0, -16.0], [-34.0, -2.0]),
+        69.2,
+        73.0,
+        SLAB,
+        ROOF,
+    );
+    b.extrude(&block([29.0, 42.0], [-32.0, 4.0]), 69.2, 73.0, SLAB, ROOF);
+    // Red lines up the walls, from the podium to the roof.
+    for (u, v, top) in [
+        (-33.2, -45.0, 69.6),
+        (-35.1, -2.0, 69.6),
+        (-28.6, 18.05, 55.6),
+        (-23.4, 18.75, 55.6),
+        (-9.0, -10.0, 69.6),
+        (22.4, -36.0, 69.6),
+        (36.0, 20.6, 69.6),
+        (50.6, -6.0, 69.6),
+        (48.9, -34.0, 69.6),
+        (35.0, -47.2, 69.6),
+    ] {
+        b.extrude(&rect(at(u, v), [0.55, 0.7], EAST), 6.8, top, RED_LINE, SLAB);
+    }
+    for outline in [&west, &step, &east, &podium] {
+        kit.solid(outline);
+    }
+    for (stack, floors) in [
+        ([[-38.0, -35.0], [-29.0, -23.0]], 21.0),
+        ([[-32.8, -29.2], [16.0, 19.0]], 16.0),
+        ([[-17.0, -13.0], [18.5, 21.4]], 21.0),
+        ([[47.0, 51.4], [-30.0, -24.0]], 21.0),
+        ([[27.0, 33.0], [19.0, 22.4]], 21.0),
+        ([[26.0, 32.0], [-49.6, -46.0]], 21.0),
+    ] {
+        balconies(kit, stack, [9.5, 1.15], [2.85, floors], RAIL);
     }
 }
