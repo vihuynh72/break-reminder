@@ -1320,6 +1320,32 @@ fn lanes_that_open_on_a_freeway_are_reached() {
 
 /// Straight off a ramp whose left lanes turn, the right lane keeps right.
 #[test]
+fn a_slip_road_that_only_leads_back_is_left_out() {
+    // Between the halves of an avenue, across from a driveway, then a street.
+    let avenue = [("highway", "primary"), ("oneway", "yes")];
+    let slip = [("highway", "primary_link"), ("oneway", "yes")];
+    let halves: [Line; 3] = [
+        (
+            &avenue,
+            &[(1, 300.0, -10.0), (2, 40.0, -10.0), (3, -300.0, -10.0)],
+        ),
+        (
+            &avenue,
+            &[(4, -300.0, 10.0), (5, 0.0, 10.0), (6, 300.0, 10.0)],
+        ),
+        (&slip, &[(2, 40.0, -10.0), (7, 10.0, 0.0), (5, 0.0, 10.0)]),
+    ];
+    let slips = |kind: &str| {
+        let on = [("highway", kind)];
+        let ways = [&halves[..], &[(&on, &[(5, 0.0, 10.0), (8, -20.0, 200.0)])]].concat();
+        let raw = map(&ways, &[]);
+        let ways = ways::select(&raw.osm);
+        ways.iter().filter(|w| w.class == RoadClass::Ramp).count()
+    };
+    assert_eq!((slips("service"), slips("residential")), (0, 1));
+}
+
+#[test]
 fn a_slip_road_does_not_lead_back_into_the_street_it_leaves() {
     // A one-way street off an avenue that runs north, and a slip road from it
     // back to the avenue just past their corner, all one junction there.

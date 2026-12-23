@@ -83,9 +83,12 @@ fn bend(from: DVec2, to: DVec2) -> f64 {
     from.perp_dot(to).atan2(from.dot(to))
 }
 
+/// A turn sharper than this goes back, rad.
+pub const BACK: f64 = 2.6;
+
 fn turn_of(angle: f64) -> Turn {
     match angle {
-        a if a.abs() > 2.6 => Turn::UTurn,
+        a if a.abs() > BACK => Turn::UTurn,
         a if a.abs() < 0.6 => Turn::Straight,
         a if a > 0.0 => Turn::Right,
         _ => Turn::Left,

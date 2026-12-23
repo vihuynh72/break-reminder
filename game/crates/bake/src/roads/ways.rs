@@ -2,8 +2,10 @@
 
 use glam::DVec2;
 use pitstop_map::graph::RoadClass;
+use std::collections::HashMap;
 
 use super::bridges::intersect;
+use super::connections::BACK;
 use crate::sources::{Osm, OsmWay, Tags};
 
 const MPH: f64 = 0.44704;
@@ -74,7 +76,39 @@ pub fn class(highway: &str) -> Option<RoadClass> {
     })
 }
 
-/// The ways cars may drive on; service roads, paths and closed roads are left out.
+/// Whether each of `ways` is a slip road off a street that only leads back the
+/// way it came, as one into a driveway does without the driveway. The loop of a
+/// freeway's ramp does too, but goes somewhere.
+fn back(ways: &[Way], osm: &Osm) -> Vec<bool> {
+    // The ways on from each point.
+    let mut on: HashMap<i64, Vec<DVec2>> = HashMap::new();
+    let along = |a: &i64, b: &i64| Some(osm.nodes.get(b)?.pos - osm.nodes.get(a)?.pos);
+    for w in ways {
+        for n in w.nodes.windows(2) {
+            let Some(d) = along(&n[0], &n[1]) else {
+                continue;
+            };
+            on.entry(n[0]).or_default().push(d);
+            if !w.oneway {
+                on.entry(n[1]).or_default().push(-d);
+            }
+        }
+    }
+    let back = |w: &Way| {
+        let slip = w.class == RoadClass::Ramp && w.tag("highway") != Some("motorway_link");
+        let [a, .., b] = &w.nodes[..] else {
+            return false;
+        };
+        let (Some(d), Some(on)) = (along(a, b), on.get(b)) else {
+            return false;
+        };
+        slip && w.oneway && on.iter().all(|o| d.angle_to(*o).abs() > BACK)
+    };
+    ways.iter().map(back).collect()
+}
+
+/// The ways cars may drive on; service roads, paths, closed roads and slip
+/// roads that lead nowhere are left out.
 pub fn select(osm: &Osm) -> Vec<Way<'_>> {
     let mut ways: Vec<Way> = (osm.ways)
         .iter()
@@ -111,6 +145,8 @@ pub fn select(osm: &Osm) -> Vec<Way<'_>> {
             })
         })
         .collect();
+    let mut back = back(&ways, osm).into_iter();
+    ways.retain(|_| back.next() == Some(false));
     let line = |w: &Way| -> Vec<DVec2> {
         let at = w.nodes.iter().filter_map(|n| osm.nodes.get(n));
         at.map(|n| n.pos).collect()
