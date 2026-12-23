@@ -55,6 +55,8 @@ use std::sync::Arc;
 /// Where the drawn world comes from: a map pack, or the demo city.
 pub trait WorldSource: Send + Sync + 'static {
     fn graph(&self) -> Arc<RoadGraph>;
+    /// Takes `graph` in place of its own, so that only one is kept.
+    fn keep(&mut self, _graph: Arc<RoadGraph>) {}
     /// `None` outside the mapped area.
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
     /// None unless the source has them, as the demo city does not.
@@ -66,6 +68,10 @@ pub trait WorldSource: Send + Sync + 'static {
 impl WorldSource for Pack {
     fn graph(&self) -> Arc<RoadGraph> {
         Pack::graph(self)
+    }
+
+    fn keep(&mut self, graph: Arc<RoadGraph>) {
+        self.graph = graph;
     }
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
@@ -463,8 +469,8 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     }
 }
 
-/// The parked cars, street furniture and freeway signs and lamps of `tile` as
-/// the car meets them.
+/// The parked cars, street furniture, signals, signs and freeway lamps of
+/// `tile` as the car meets them.
 #[cfg(test)]
 pub fn posts(
     tile: &Tile,
@@ -476,6 +482,7 @@ pub fn posts(
     let mut posts = props::Props::new(tile, graph, segments, nodes, corner(id)).posts();
     posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
     posts.extend(index.2.beside(id).iter().filter_map(|m| m.post()));
+    posts.extend(crate::ground::street_posts(graph, id));
     posts
 }
 

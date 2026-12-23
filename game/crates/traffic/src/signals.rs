@@ -163,6 +163,9 @@ pub(crate) fn conflicts(
             .enumerate()
             .map(|(c, s)| (s.as_slice(), WIDTHS + sag[c])),
     );
+    let none = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    let around = |s: &Vec<DVec2>| s.iter().fold(none, |(lo, hi), &p| (lo.min(p), hi.max(p)));
+    let boxes: Vec<(DVec2, DVec2)> = shapes.iter().map(around).collect();
     // A turn so tight that a car's box cuts well inside it, such as a U-turn
     // at a dead end, holds one car at a time.
     let mut conflicts: Vec<Vec<ConnId>> = (0..n)
@@ -180,7 +183,12 @@ pub(crate) fn conflicts(
                 continue;
             }
             let clear = WIDTHS + sag[a] + sag[b];
-            if !in_line(g, a, b) && poly_dist(&shapes[a], &shapes[b]) < clear {
+            // Boxes further apart than that hold no two points nearer.
+            let gap = (boxes[a].0 - boxes[b].1).max(boxes[b].0 - boxes[a].1);
+            if gap.max_element() >= clear {
+                continue;
+            }
+            if touch(&shapes[a], &shapes[b], clear) && !in_line(g, a, b) {
                 conflicts[a].push(b as ConnId);
                 conflicts[b].push(a as ConnId);
             }
@@ -379,10 +387,15 @@ fn seg_dist(a0: DVec2, a1: DVec2, b0: DVec2, b1: DVec2) -> f64 {
         .min(pt_seg(b1, a0, a1))
 }
 
-fn poly_dist(a: &[DVec2], b: &[DVec2]) -> f64 {
-    a.windows(2)
-        .flat_map(|x| b.windows(2).map(move |y| seg_dist(x[0], x[1], y[0], y[1])))
-        .fold(f64::INFINITY, f64::min)
+/// Whether two lines come within `clear` of each other.
+fn touch(a: &[DVec2], b: &[DVec2], clear: f64) -> bool {
+    let mut pairs = a.windows(2).flat_map(|x| b.windows(2).map(move |y| (x, y)));
+    pairs.any(|(x, y)| {
+        // Pieces whose middles are too far apart need no closer look.
+        let long = x[0].distance(x[1]) + y[0].distance(y[1]);
+        (x[0] + x[1]).distance(y[0] + y[1]) < long + 2.0 * clear
+            && seg_dist(x[0], x[1], y[0], y[1]) < clear
+    })
 }
 
 impl TrafficSim {

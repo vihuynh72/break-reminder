@@ -36,7 +36,8 @@ pub struct Manifest {
 
 pub struct Pack {
     dir: PathBuf,
-    graph: Arc<RoadGraph>,
+    /// The file's, or the one put here in its place.
+    pub graph: Arc<RoadGraph>,
     neighborhoods: Arc<Vec<Neighborhood>>,
 }
 

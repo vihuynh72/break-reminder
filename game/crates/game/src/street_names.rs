@@ -507,14 +507,13 @@ pub(crate) mod signs {
 
     #[derive(Resource)]
     pub struct Signs {
-        tiles: HashMap<TileId, (Vec<Sign>, Vec<Post>)>,
-        spawned: HashMap<TileId, Entity>,
+        /// None for a tile with no signs.
+        spawned: HashMap<TileId, Option<Entity>>,
         material: Handle<StandardMaterial>,
     }
 
     pub fn setup(
         mut commands: Commands,
-        roads: Res<Roads>,
         mut images: ResMut<Assets<Image>>,
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut reflective: ResMut<Reflective>,
@@ -528,47 +527,45 @@ pub(crate) mod signs {
         });
         reflective.0.push(material.clone());
         commands.insert_resource(Signs {
-            tiles: place(&roads.0),
             spawned: HashMap::new(),
             material,
         });
     }
 
-    /// Spawns the signs of tiles coming near the camera, a few per frame,
+    /// Spawns the signs of tiles coming near the camera, one tile a frame,
     /// and drops those of tiles left behind.
     pub fn stream(
         mut commands: Commands,
         focus: Single<&WorldPos, With<OriginFocus>>,
+        roads: Res<Roads>,
         mut signs: ResMut<Signs>,
         mut meshes: ResMut<Assets<Mesh>>,
     ) {
         let (x, z) = (focus.0.x, focus.0.z);
-        let Signs {
-            tiles,
-            spawned,
-            material,
-        } = &mut *signs;
+        let Signs { spawned, material } = &mut *signs;
         spawned.retain(|&id, entity| {
             let keep = gap(id, x, z) <= HIDE;
-            if !keep {
-                commands.entity(*entity).despawn();
+            if let Some(entity) = entity.take_if(|_| !keep) {
+                commands.entity(entity).despawn();
             }
             keep
         });
         let (cx, cz) = tile_of(x, z);
         let reach = (SHOW / TILE_SIZE).ceil() as i32;
-        let mut built = 0;
+        let mut built = false;
         for tx in cx - reach..=cx + reach {
             for tz in cz - reach..=cz + reach {
                 let id = (tx, tz);
-                if built >= 4 || spawned.contains_key(&id) || gap(id, x, z) > SHOW {
+                if built || spawned.contains_key(&id) || gap(id, x, z) > SHOW {
                     continue;
                 }
-                let Some((list, posts)) = tiles.get(&id) else {
+                let (list, posts) = of_tile(&roads.0, id);
+                if list.is_empty() && posts.is_empty() {
+                    spawned.insert(id, None);
                     continue;
-                };
-                built += 1;
-                let mesh = meshes.add(build(list, posts));
+                }
+                built = true;
+                let mesh = meshes.add(build(&list, &posts));
                 let corner = DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE;
                 let entity = commands
                     .spawn((
@@ -578,7 +575,7 @@ pub(crate) mod signs {
                         MeshMaterial3d(material.clone()),
                     ))
                     .id();
-                spawned.insert(id, entity);
+                spawned.insert(id, Some(entity));
             }
         }
     }
@@ -592,32 +589,45 @@ pub(crate) mod signs {
         gap(x, tx).hypot(gap(z, tz))
     }
 
-    /// Every sign and post of the map, by tile, relative to the tile's corner.
-    pub fn place(graph: &RoadGraph) -> HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
-        let mut tiles: HashMap<TileId, (Vec<Sign>, Vec<Post>)> = HashMap::new();
-        let decks = Decks::between(graph, DVec2::NEG_INFINITY, DVec2::INFINITY);
-        for (id, node) in graph.nodes.iter().enumerate() {
-            let id = id as NodeId;
-            let tile = tile_of(node.pos.x, node.pos.z);
-            let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
-            let entry = tiles.entry(tile).or_default();
-            match node.control {
-                Control::Signal(_) => entry.0.extend(mast_signs(graph, id, corner, &decks)),
+    /// The junctions in a tile.
+    pub fn junctions(graph: &RoadGraph, tile: TileId) -> Vec<NodeId> {
+        let lo = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE;
+        let mut nodes = graph.nodes_near(lo, lo + TILE_SIZE);
+        let at = |n: &NodeId| graph.nodes[*n as usize].pos;
+        nodes.retain(|n| tile_of(at(n).x, at(n).z) == tile);
+        nodes
+    }
+
+    /// The signs and posts of a tile, relative to its corner.
+    pub fn of_tile(graph: &RoadGraph, tile: TileId) -> (Vec<Sign>, Vec<Post>) {
+        let (mut signs, mut posts) = (Vec::new(), Vec::new());
+        let decks = Decks::over(graph, tile);
+        let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
+        for id in junctions(graph, tile) {
+            match graph.nodes[id as usize].control {
+                Control::Signal(_) => signs.extend(mast_signs(graph, id, corner, &decks)),
                 Control::Closure => {}
                 _ => {
-                    for (post, signs) in blades(graph, id, corner) {
+                    for (post, blades) in blades(graph, id, corner) {
                         let foot = corner + post.0.as_dvec3();
                         if decks.block(foot, SIGN_POST.0, SIGN_POST.1) {
                             continue;
                         }
-                        entry.1.push(post);
-                        entry.0.extend(signs);
+                        posts.push(post);
+                        signs.extend(blades);
                     }
                 }
             }
         }
-        tiles.retain(|_, (signs, posts)| !signs.is_empty() || !posts.is_empty());
-        tiles
+        (signs, posts)
+    }
+
+    /// Every sign and post of the map, by tile.
+    #[cfg(test)]
+    pub fn place(graph: &RoadGraph) -> HashMap<TileId, (Vec<Sign>, Vec<Post>)> {
+        let tiles = graph.nodes.iter().map(|n| tile_of(n.pos.x, n.pos.z));
+        let tiles: std::collections::HashSet<TileId> = tiles.collect();
+        tiles.into_iter().map(|t| (t, of_tile(graph, t))).collect()
     }
 
     /// One sign per signalized approach, on the mast arm between the pole

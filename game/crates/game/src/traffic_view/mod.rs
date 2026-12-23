@@ -29,7 +29,7 @@ use pitstop_vehicle::collide::{self, OtherBox};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Seconds of traffic run before the first frame, so queues have formed.
 const WARM_UP: f64 = 15.0;
@@ -57,7 +57,8 @@ impl Plugin for TrafficViewPlugin {
 
 #[derive(Resource)]
 pub struct Traffic {
-    pub sim: TrafficSim,
+    /// Worked out on a thread of its own, which the first look waits for.
+    pub sim: LazyLock<TrafficSim, Box<dyn FnOnce() -> TrafficSim + Send>>,
     warm: bool,
     /// Time spent stepping since the last report.
     took: std::time::Duration,
@@ -74,8 +75,10 @@ impl Traffic {
             max_vehicles: 250,
             ..TrafficConfig::default()
         };
+        let sim = std::thread::spawn(move || TrafficSim::new(graph, cfg));
+        let ready = move || sim.join().expect("the traffic is worked out");
         Self {
-            sim: TrafficSim::new(graph, cfg),
+            sim: LazyLock::new(Box::new(ready)),
             warm: false,
             took: Default::default(),
         }
