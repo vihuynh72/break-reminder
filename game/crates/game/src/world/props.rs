@@ -339,7 +339,7 @@ impl Props {
         nodes: &[NodeId],
         corner: DVec3,
     ) -> Self {
-        let decks = Decks::over(graph, (tile.tx, tile.tz));
+        let decks = Decks::along(graph, (tile.tx, tile.tz), segments);
         let mut cars = parked::cars(tile, graph, segments);
         cars.retain(|c| {
             !c.posts()

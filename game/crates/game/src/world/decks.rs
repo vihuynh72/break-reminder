@@ -5,7 +5,7 @@
 use super::TileId;
 use bevy::math::{DVec2, DVec3};
 use bevy::platform::collections::HashMap;
-use pitstop_map::graph::{LaneKind, NodeId, RoadGraph};
+use pitstop_map::graph::{LaneKind, NodeId, RoadGraph, SegId};
 use pitstop_map::ground::{inside, Patch};
 use pitstop_map::street::DECK;
 use pitstop_map::tile::TILE_SIZE;
@@ -31,6 +31,15 @@ impl<'a> Decks<'a> {
     pub fn over(graph: &'a RoadGraph, tile: TileId) -> Self {
         let lo = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE;
         Self::between(graph, lo, lo + TILE_SIZE)
+    }
+
+    /// Those over `tile` and all along `segments`, which may run on far past it.
+    pub fn along(graph: &'a RoadGraph, tile: TileId, segments: &[SegId]) -> Self {
+        let lo = DVec2::new(f64::from(tile.0), f64::from(tile.1)) * TILE_SIZE;
+        let points = segments.iter().map(|&s| &graph.segments[s as usize]);
+        let points = points.flat_map(|s| &s.centerline).map(|&p| flat(p));
+        let (lo, hi) = points.fold((lo, lo + TILE_SIZE), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        Self::between(graph, lo, hi)
     }
 
     /// Those over `nodes`.
@@ -222,6 +231,25 @@ mod tests {
     }
 
     #[test]
+    fn a_street_that_runs_on_past_its_tile_has_no_pole_through_a_deck_there() {
+        let mut graph = grid_city(1);
+        let street = [-60.0, 700.0].map(|x| DVec3::new(x, 0.0, -60.0));
+        graph.segments[0].centerline = street.to_vec();
+        graph.segments.push(Segment {
+            bridge: true,
+            width: 40.0,
+            centerline: [600.0, 690.0].map(|x| DVec3::new(x, 8.0, -60.0)).to_vec(),
+            ..graph.segments[0].clone()
+        });
+        let tile = Lit(Arc::default()).tile(-1, -1).unwrap();
+        let under = |x: f64| (600.0..690.0).contains(&x);
+        let mut placed = furniture::place(&tile, &graph, &[0], &[]).into_iter();
+        assert!(placed.any(|p| p.item == Item::UtilityPole && under(p.at.x)));
+        let props = props::Props::new(&tile, &graph, &[0], &[], corner((-1, -1)));
+        assert!(props.posts().iter().all(|p| !under(p.at.x) || p.top < 8.0));
+    }
+
+    #[test]
     fn signals_and_signs_are_left_out_under_a_low_deck() {
         let mut graph = shaped_city(2);
         let nodes: Vec<NodeId> = (0..graph.nodes.len() as NodeId).collect();
@@ -316,16 +344,22 @@ mod tests {
             let Some((raw, tile)) = pack.tile(id.0, id.1).zip(grounds.tile(id.0, id.1)) else {
                 continue;
             };
+            // The decks where a thing stands: a street starts in the tile, but
+            // may run on far past it.
             let decks = Decks::over(&graph, id);
+            let pierced = |foot: DVec3, height: f64| match tile_of(foot.x, foot.z) {
+                there if there == id => decks.pierced(foot, height),
+                there => Decks::over(&graph, there).pierced(foot, height),
+            };
             // A post is met from 1 m below its foot.
             let posts = props::posts(&tile);
             for p in (posts.into_iter()).chain(crate::world::posts(&tile, &graph, &index)) {
                 let foot = DVec3::new(p.at.x, p.base + 1.0, p.at.y);
-                assert!(!decks.pierced(foot, p.top - foot.y), "{p:?}");
+                assert!(!pierced(foot, p.top - foot.y), "{p:?}");
             }
 
             let mut count = |k: usize, what: &str, foot: DVec3, height: f64| {
-                if decks.pierced(foot, height) {
+                if pierced(foot, height) {
                     out[k] += 1;
                     println!("{what} {:.1} {:.1} {:.1}", foot.x, foot.y, foot.z);
                 }
@@ -340,7 +374,7 @@ mod tests {
             for p in furniture::place(&tile, &graph, &segments, &nodes) {
                 let k = if p.item == Item::UtilityPole { 2 } else { 3 };
                 let mut feet = p.feet();
-                let foot = feet.find(|&f| decks.pierced(f, p.item.height()));
+                let foot = feet.find(|&f| pierced(f, p.item.height()));
                 count(
                     k,
                     &format!("{:?}", p.item),
@@ -350,7 +384,7 @@ mod tests {
             }
             for c in parked::cars(&tile, &graph, &segments) {
                 let mut ends = (c.posts().into_iter()).map(|(p, _)| DVec3::new(p.x, c.pos.y, p.y));
-                let end = ends.find(|&p| decks.pierced(p, props::PARKED));
+                let end = ends.find(|&p| pierced(p, props::PARKED));
                 count(4, "parked car", end.unwrap_or(c.pos), props::PARKED);
             }
         }

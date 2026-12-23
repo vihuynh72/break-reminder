@@ -38,6 +38,7 @@ SWIFT_BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/PitS
 rm -rf "$APP"
 # The game is an agent app of its own inside the bundle, so macOS gives it no
 # Dock icon or menu bar while it loads out of sight, yet lets it be active.
+# App Nap would slow a load out of sight that takes longer than 30 s.
 GAME="$APP/Contents/Helpers/pitstop-game.app"
 mkdir -p "$APP/Contents/MacOS" "$GAME/Contents/MacOS" "$GAME/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/PitStop"
@@ -79,6 +80,8 @@ cat > "$GAME/Contents/Info.plist" <<'PLIST'
 	<string>0.1.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppSleepDisabled</key>
+	<true/>
 	<key>LSUIElement</key>
 	<true/>
 </dict>
