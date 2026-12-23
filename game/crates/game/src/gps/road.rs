@@ -5,8 +5,11 @@
 
 use super::guide::Move;
 use super::panel::arrow;
-use super::{Nav, Shaft, ROUTE};
+use super::{Nav, RoadWays, Shaft, ROUTE};
+use crate::car::{Lanes, Player};
 use crate::origin::{OriginFocus, WorldPos};
+use crate::route::{Course, Leg};
+use crate::world::Roads;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::RenderLayers,
@@ -34,6 +37,9 @@ const LIFT: f64 = 0.1;
 const CHEVRON: f64 = 4.5;
 /// The band is drawn again after the car has come this far along it, m.
 const REDRAW: f64 = 3.0;
+/// A turn this far past the band's end still sets the lanes it leads to, m:
+/// a freeway's width of changes at speed.
+const LOOK: f64 = 900.0;
 /// The turn sign shows within this many meters of the turn; it is never
 /// smaller than `SIGN.0` m, takes up `SIGN.1` radians of the view at least,
 /// and its lower edge stays `SIGN.2` m over the road, above the traffic.
@@ -145,12 +151,20 @@ pub(super) fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
     true
 }
 
-/// Draws the band along the route ahead again as the car comes along it.
+/// What the band was last drawn from: the route's version, meters along it,
+/// and the lanes it keeps to.
+type Drawn = (u32, f64, Course);
+
+/// Draws the band along the route ahead again as the car comes along it or
+/// changes lanes: on in the lane the car is in, then over to one that goes
+/// the route's way.
 pub(super) fn band(
     nav: Res<Nav>,
+    player: Res<Player>,
+    (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     band: Single<(&Mesh3d, &mut WorldPos, &mut Visibility), With<Band>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut drawn: Local<Option<(u32, f64)>>,
+    mut drawn: Local<Option<Drawn>>,
 ) {
     let (mesh, mut pos, mut shown) = band.into_inner();
     let Some(plan) = nav.trip.as_ref().and_then(|t| t.plan.as_ref()) else {
@@ -159,21 +173,38 @@ pub(super) fn band(
         return;
     };
     shown.set_if_neq(Visibility::Inherited);
-    if drawn.is_some_and(|(v, done)| v == nav.version && (plan.done - done).abs() < REDRAW) {
-        return;
-    }
-    *drawn = Some((nav.version, plan.done));
     let (from, to) = (plan.done, (plan.done + AHEAD).min(plan.line.length()));
+    let leg = plan.line.legs.iter().position(|l| l.1 >= from);
+    let leg = leg.unwrap_or(plan.line.legs.len() - 1);
+    let Leg { way, lane, .. } = plan.route.legs[leg];
+    let on = lanes.0.nearest(player.now.pos, player.yaw()).map(|n| n.0);
+    // Between two roads it is in no lane of the route's: on as it was.
+    let there = from >= plan.line.legs[leg].0;
+    let on = on.filter(|&l| there && ways.0.of_lane[l as usize] == Some(way));
+    let whole = (&plan.route, &plan.line);
+    let course = match (on, drawn.take().filter(|(v, ..)| *v == nav.version)) {
+        (on, Some((v, done, course)))
+            if on.is_none_or(|l| l == course.lane()) && (from - done).abs() < REDRAW =>
+        {
+            *drawn = Some((v, done, course));
+            return;
+        }
+        (None, Some((.., course))) => course,
+        (on, _) => {
+            let start = (leg, on.unwrap_or(lane));
+            Course::new(&roads.0, &ways.0, whole, start, (from, to + LOOK))
+        }
+    };
+    let at = |s: f64| course.at(&roads.0, whole, s.clamp(from, to));
     let n = ((to - from) / STEP).ceil().max(1.0) as usize;
     let points: Vec<(f64, DVec3)> = (0..=n)
         .map(|k| {
             let s = from + (to - from) * k as f64 / n as f64;
-            (s, plan.line.at(s))
+            (s, at(s))
         })
         .collect();
     let anchor = points[0].1 + DVec3::Y * LIFT;
     pos.set_if_neq(WorldPos(anchor));
-    let at = |s: f64| plan.line.at(s);
     let ribbon: Vec<(f64, DVec3, DVec3, f32)> = points
         .iter()
         .map(|&(s, p)| {
@@ -196,6 +227,7 @@ pub(super) fn band(
     if let Some(mut m) = meshes.get_mut(&mesh.0) {
         *m = strip(&ribbon, HALF, CHEVRON);
     }
+    *drawn = Some((nav.version, from, course));
 }
 
 /// A flat band `half` meters each side of points, each with meters along
