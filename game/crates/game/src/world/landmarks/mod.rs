@@ -167,6 +167,7 @@ mod king_library;
 pub(super) mod kit;
 mod la_canada;
 mod lick_1375;
+mod little_saigon;
 mod loop_offices;
 mod los_gatos_high;
 mod los_gatos_theatre;
@@ -470,6 +471,8 @@ const LANDMARKS: &[Landmark] = &[
     st_james_monuments::NAGLEE,
     five_wounds_church::FIVE_WOUNDS_CHURCH,
     heritage_plaza::HERITAGE_PLAZA,
+    little_saigon::LITTLE_SAIGON,
+    little_saigon::ARCADED_BUILDING,
 ];
 
 pub struct Landmark {
