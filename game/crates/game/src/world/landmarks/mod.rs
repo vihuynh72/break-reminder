@@ -196,6 +196,7 @@ mod scottish_rite;
 mod second_street;
 mod second_street_towers;
 mod security_building;
+mod soccer_stadium;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
@@ -363,6 +364,8 @@ const LANDMARKS: &[Landmark] = &[
     new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
+    soccer_stadium::SOCCER_STADIUM,
+    soccer_stadium::SOCCER_FIELD,
     japantown_corner::CORNER,
     japantown_issei::ISSEI,
     japantown_museum::MUSEUM,
