@@ -1,19 +1,20 @@
 //! San Pedro Square Market on West Saint John Street, the corrugated hall
 //! with its name and a clock on the roof, and beside it the Peralta Adobe of
-//! 1797, the city's oldest house.
+//! 1797, the city's oldest house, and the Fallon House of 1855.
 //!
 //! Sources: the outlines are OpenStreetMap's (ways 1061223387, 39018505,
-//! 39018501 and 183386613 for the market and the adobe; © OpenStreetMap
-//! contributors, ODbL), given here as spans along and across the streets to a
-//! tenth of a meter. Heights are its `height` or its roof elevation `ele`
-//! less the ground's, where it has them. The rest is by eye from photographs
-//! on Wikimedia Commons (categories "San Pedro Square" and "Peralta Adobe"),
-//! for shape and color only.
+//! 39018501 and 183386613 for the market and the adobe; 347004805 for the
+//! Fallon House; © OpenStreetMap contributors, ODbL), given here as spans
+//! along and across the streets to a tenth of a meter. Heights are its
+//! `height` or its roof elevation `ele` less the ground's, where it has them.
+//! The rest is by eye from photographs on Wikimedia Commons (categories "San
+//! Pedro Square", "Peralta Adobe" and "Thomas Fallon House"), for shape and
+//! color only.
 
 use super::kit::{dir, rect, Dome, Finish, Kit};
 use super::san_pedro_parts::{
-    at, block, bulbs, glazed, lettering, plan, spread, table, up, DARK, DINING, EAST, FLAT_ROOF,
-    NORTH, ROOMS, TERRACOTTA, WEST, WHITE_FRAME,
+    at, block, bulbs, glazed, lettering, plan, spread, table, up, BRICK, DARK, DINING, EAST,
+    FLAT_ROOF, NORTH, ROOMS, SOUTH, TERRACOTTA, WEST, WHITE_FRAME,
 };
 use super::trim::bands;
 use super::{Landmark, Replace};
@@ -39,6 +40,14 @@ pub const PERALTA_ADOBE: Landmark = Landmark {
     build: adobe,
 };
 
+pub const FALLON_HOUSE: Landmark = Landmark {
+    name: "Fallon House",
+    at: (37.336898, -121.894909),
+    replaces: &[Replace::Named("Carmel and Thomas Fallon House")],
+    bounds: [[-16.0, -1.5, -17.0], [18.0, 13.0, 18.0]],
+    build: fallon_house,
+};
+
 /// The market's corrugated metal, its red steel and its red letters.
 const CORRUGATED: Finish = Finish::Panels {
     rgb: 0xAEB3B7,
@@ -55,7 +64,16 @@ const HALL_GRAY: Finish = Finish::Stucco(0x6C716C);
 /// The adobe's whitewash and shakes.
 const WHITEWASH: Finish = Finish::Stucco(0xF1EEE6);
 const SHAKES: Finish = Finish::Paint(0x6A5B4C, 0.95, 0.0);
+/// The Fallon House's clapboards, trim, base and red roof edge.
+const CLAPBOARD: Finish = Finish::Panels {
+    rgb: 0xEFE9D8,
+    size: [60.0, 0.24],
+    joint: 0.03,
+    tone: 0.35,
+};
+const CREAM: Finish = Finish::Paint(0xEFE9D8, 0.8, 0.0);
 const UMBER: Finish = Finish::Paint(0x3E2F2A, 0.8, 0.0);
+const ROOF_EDGE: Finish = Finish::Paint(0x7A2F2C, 0.7, 0.0);
 
 /// The market: the corrugated front hall with its name on the roof, the
 /// yard of tables beside it, and the two plain halls round the yard.
@@ -332,4 +350,158 @@ fn adobe(kit: &mut Kit) {
         WHITEWASH,
     );
     kit.posts(&[oven], 1.0);
+}
+
+/// The Fallon House: a box of cream clapboards two tall storeys high on a
+/// brick base, under a bracketed cornice with a red edge and two chimneys;
+/// hooded windows and a bay in dark umber; a one-storey wing to the west
+/// behind a porch; and a cream picket fence along Saint John Street.
+fn fallon_house(kit: &mut Kit) {
+    const W: f64 = -2.6;
+    const E: f64 = 11.3;
+    const N: f64 = -7.1;
+    const S: f64 = 8.0;
+    const FLOOR: f64 = 0.9;
+    let house = block([W, E], [N, S]);
+    let wing = block([-9.3, W], [-6.4, 0.1]);
+    let porch = block([-8.7, W], [0.1, 3.5]);
+    let b = &mut kit.body;
+    b.extrude(
+        &block([W - 0.06, E + 0.06], [N - 0.06, S + 0.06]),
+        0.0,
+        FLOOR,
+        BRICK,
+        UMBER,
+    );
+    b.extrude(&house, FLOOR, 9.7, CLAPBOARD, FLAT_ROOF);
+    b.extrude(&wing, 0.0, 4.9, CLAPBOARD, FLAT_ROOF);
+    b.extrude(&porch, 0.0, FLOOR, UMBER, UMBER);
+    // Each roof: a deep dark cornice under a thin red edge.
+    for ([u0, u1], [v0, v1], y, out) in [
+        ([W, E], [N, S], 9.7, 0.9),
+        ([-9.3, W], [-6.4, 0.1], 4.7, 0.5),
+        ([-8.7, W], [0.1, 3.5], 4.0, 0.4),
+    ] {
+        let eaves = |by: f64| block([u0 - by, u1 + by], [v0 - by, v1 + by]);
+        b.extrude(&eaves(out - 0.15), y, y + 0.45, UMBER, UMBER);
+        b.extrude(&eaves(out), y + 0.45, y + 0.6, ROOF_EDGE, ROOF_EDGE);
+    }
+    bands(b, &house, [9.0, 9.2], 0.12, 0.1, UMBER);
+    for (u, v) in [(1.6, 2.6), (8.6, -2.6)] {
+        b.extrude(&rect(at(u, v), [0.9, 0.7], EAST), 10.2, 12.2, CREAM, CREAM);
+    }
+    // The bay on the street, under the wide window.
+    b.extrude(
+        &block([-0.6, 1.9], [S - 0.1, S + 0.7]),
+        0.6,
+        5.0,
+        UMBER,
+        UMBER,
+    );
+    let hood = block([-0.85, 2.15], [S - 0.1, S + 0.95]);
+    b.extrude(&hood, 5.0, 5.2, UMBER, ROOF_EDGE);
+    for outline in [&house, &wing, &porch] {
+        kit.solid(outline);
+    }
+
+    let glass = [ROOMS, UMBER];
+    glazed(
+        kit,
+        up(0.65, 1.7, S + 0.7),
+        SOUTH,
+        [2.0, 2.6],
+        [2, 2],
+        glass,
+    );
+    let mut hooded = |p: [f64; 3], facing: f64, width: f64, height: f64| {
+        let columns = if width > 1.4 { 2 } else { 1 };
+        glazed(kit, p, facing, [width, height], [columns, 2], glass);
+        let out = dir(facing) * 0.12;
+        kit.fine.extrude(
+            &rect([p[0] + out.x, p[2] + out.y], [0.24, width + 0.5], facing),
+            p[1] + height,
+            p[1] + height + 0.25,
+            UMBER,
+            UMBER,
+        );
+    };
+    for (u, width) in [(0.65, 1.7), (4.6, 1.0), (9.0, 1.0)] {
+        hooded(up(u, 5.9, S), SOUTH, width, 2.3);
+        hooded(up(u, 5.9, N), NORTH, width, 2.3);
+    }
+    for v in [5.6, 1.6] {
+        hooded(up(W, 5.9, v), WEST, 1.0, 2.3);
+    }
+    for v in [-3.6, 0.5, 4.6] {
+        hooded(up(E, 5.9, v), EAST, 1.0, 2.3);
+        hooded(up(E, 1.7, v), EAST, 1.0, 2.5);
+    }
+    for v in [-4.6, -1.6] {
+        hooded(up(-9.3, 1.5, v), WEST, 1.0, 2.4);
+    }
+    for u in [-7.4, -5.4, -3.6] {
+        hooded(up(u, FLOOR, 0.1), SOUTH, 1.0, 2.5);
+    }
+
+    let f = &mut kit.fine;
+    // Brackets under the cornice toward the street and the wing.
+    for k in 0..14 {
+        let u = W + 0.5 + f64::from(k);
+        f.extrude(
+            &block([u - 0.08, u + 0.08], [S, S + 0.55]),
+            9.35,
+            9.7,
+            UMBER,
+            UMBER,
+        );
+    }
+    for k in 0..15 {
+        let v = N + 0.5 + f64::from(k);
+        f.extrude(
+            &block([W - 0.55, W], [v - 0.08, v + 0.08]),
+            9.35,
+            9.7,
+            UMBER,
+            UMBER,
+        );
+    }
+    let posts = [-8.5, -6.6, -4.7, -2.8].map(|u| at(u, 3.35));
+    f.columns(&posts, 0.18, FLOOR, 4.0, UMBER);
+    for y in [FLOOR + 0.15, FLOOR + 0.85] {
+        f.bar(up(-6.6, y, 3.35), up(-2.7, y, 3.35), 0.09, UMBER);
+    }
+    let balusters: Vec<[[f64; 2]; 2]> = (0..19)
+        .map(|k| -1.95 + 0.215 * f64::from(k))
+        .map(|u| [[u, 0.15], [u, 0.85]])
+        .collect();
+    f.strokes(up(-4.65, FLOOR, 3.36), SOUTH, &balusters, 0.08, CREAM);
+    for k in 0..4 {
+        let y = FLOOR * f64::from(4 - k) / 5.0;
+        let v = 3.5 + 0.3 * f64::from(k);
+        f.extrude(&block([-8.4, -6.8], [v, v + 0.3]), 0.0, y, UMBER, UMBER);
+    }
+
+    // The fence on the pavement's edge.
+    const FENCE: f64 = 9.3;
+    let run = [-12.0, 12.6];
+    for y in [0.35, 0.95] {
+        f.bar(up(run[0], y, FENCE), up(run[1], y, FENCE), 0.07, CREAM);
+    }
+    for k in 0..=10 {
+        let u = run[0] + 2.46 * f64::from(k);
+        f.extrude(
+            &rect(at(u, FENCE), [0.16, 0.16], EAST),
+            0.0,
+            1.45,
+            CREAM,
+            CREAM,
+        );
+        f.cone(at(u, FENCE), 0.12, 1.45, 0.25, 4, CREAM);
+    }
+    let pickets: Vec<[[f64; 2]; 2]> = (0..123)
+        .map(|k| run[0] + 0.1 + 0.2 * f64::from(k))
+        .map(|u| [[u, 0.15], [u, 1.15]])
+        .collect();
+    f.strokes(up(0.0, 0.0, FENCE + 0.05), SOUTH, &pickets, 0.08, CREAM);
+    kit.solid(&block(run, [FENCE - 0.1, FENCE + 0.1]));
 }

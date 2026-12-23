@@ -305,6 +305,7 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_towers::WEST_SAINT_JAMES,
     san_pedro_market::MARKET,
     san_pedro_market::PERALTA_ADOBE,
+    san_pedro_market::FALLON_HOUSE,
 ];
 
 pub struct Landmark {
