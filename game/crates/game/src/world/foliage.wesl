@@ -1,12 +1,16 @@
 // The trees' shader: the standard material, but from behind the car a tree
 // that hangs before the camera or stands between it and the car thins out,
 // through a screen of dots, so that both the car and the road stay in sight.
-// Shadows, mirrors and every other view have the tree whole.
+// Shadows, mirrors and every other view have the tree whole. After dark the
+// crowns take the light of the streetlights that stand among them.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
+
+@if(!PREPASS_PIPELINE)
+import pitstop_game::world::lamplight::{place, shed};
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
@@ -26,6 +30,8 @@ struct Thin {
     car: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> thin: Thin;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var lamp_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var lamp_sampler: sampler;
 
 // Whether the tree is left out at the fragment at `at` (camera/proof.rs
 // works out the same).
@@ -82,6 +88,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.alpha_cutoff,
         pbr.material.base_color,
     );
+    // Leaves let through some of what falls on them, whichever way they face.
+    let drawn = in.world_position.xyz;
+    let at = place(textureLoad(lamp_map, vec2(0), 0), drawn);
+    let light = 0.25 * shed(textureSampleLevel(lamp_map, lamp_sampler, at, 0.0), drawn.y, 15.0, drawn);
+    pbr.material.emissive += vec4(pbr.material.base_color.rgb * light, 0.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
     return out;

@@ -16,10 +16,21 @@ const LANTERN: vec3<f32> = vec3(1.0, 0.72, 0.42);
 // the ground, so a bridge's lamps leave the street below it dark, and about
 // as high as the lamp on walls.
 fn lamplight(map: texture_2d<f32>, tiled: sampler, p: vec3<f32>, reach: f32, drawn: vec3<f32>) -> vec3<f32> {
+    return shed(textureSampleLevel(map, tiled, p.xz / SPAN, 0.0), p.y, reach, drawn);
+}
+
+// The same from what the map holds there, at the height y.
+fn shed(here: vec4<f32>, y: f32, reach: f32, drawn: vec3<f32>) -> vec3<f32> {
     // It is painted for a tile, 512 m, every way from the camera's.
     let near = 1.0 - smoothstep(400.0, 500.0, distance(drawn, view.world_position));
-    let here = textureSampleLevel(map, tiled, p.xz / SPAN, 0.0);
-    let up = p.y - here.b * 255.0;
+    let up = y - here.b * 255.0;
     let level = smoothstep(-6.0, -3.0, up) * (1.0 - smoothstep(0.5 * reach, reach, up));
     return (here.r * ROAD_LAMP + here.g * LANTERN) * BRIGHTEST * near * level;
+}
+
+// Where on the map to look for what is drawn at `drawn`, by the map's first
+// pixel, which says which of its four tiles a side is drawn at zero.
+fn place(first: vec4<f32>, drawn: vec3<f32>) -> vec2<f32> {
+    let tile = u32(round(first.a * 255.0));
+    return drawn.xz / SPAN + vec2(f32(tile % 4u), f32(tile / 4u)) / 4.0;
 }

@@ -14,7 +14,7 @@ use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
 use crate::rescue::Rescue;
 use crate::sound::{CueKind, SoundCue};
-use crate::world::{glow::CarLamps, parked::CarKit, Roads};
+use crate::world::{glow::CarLamps, lamps::Takes, parked::CarKit, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
@@ -183,10 +183,14 @@ impl Looks {
         mut commands: Commands,
         mut meshes: ResMut<Assets<Mesh>>,
         mut materials: ResMut<Assets<StandardMaterial>>,
+        mut takes: ResMut<Takes>,
     ) {
-        let paints = (0..body::PAINTS.len())
+        let paints: Vec<_> = (0..body::PAINTS.len())
             .map(|k| materials.add(body::paint_material(k)))
             .collect();
+        let gloss = materials.add(body::gloss_material());
+        // Not the trim, whose material the unlit lenses share.
+        takes.add(paints.iter().chain([&gloss]));
         // An unlit lens takes its color from the mesh, matte, so the sky's
         // reflection does not pale it.
         let matte = materials.add(body::matte_material());
@@ -231,7 +235,7 @@ impl Looks {
                 .collect(),
             lamps,
             paints,
-            gloss: materials.add(body::gloss_material()),
+            gloss,
             matte,
             head,
             tail,

@@ -14,6 +14,7 @@
 //! trees near the car cost two each.
 
 use super::foliage::{self, Region, CLUSTERS, DEAD, FAN, FROND, LIMB};
+use super::lamps::LampMap;
 use super::roads::hash;
 use super::sky::Graphics;
 use crate::camera::CHASE_NEAR;
@@ -56,11 +57,16 @@ pub struct Thin {
     /// slopes from straight ahead.
     #[uniform(100)]
     pub car: Vec4,
+    /// The streetlights' light (see `lamps`).
+    #[texture(101)]
+    #[sampler(102)]
+    pub lamps: Option<Handle<Image>>,
 }
 
 pub const THIN: Thin = Thin {
     off: Vec4::new(CHASE_NEAR, 2.0, 5.0, 7.0),
     car: Vec4::new(0.0, -0.2, 0.36, 0.0),
+    lamps: None,
 };
 
 impl MaterialExtension for Thin {
@@ -764,11 +770,13 @@ impl TreeKit {
         let feather = meshes.add(feather_palm());
         let clump = meshes.add(clump_palm());
         let blooms = meshes.add(blooms());
+        let lamps = world.resource::<LampMap>().image.clone();
         let mut materials = world.resource_mut::<Assets<TreeMaterial>>();
         let mut add = |base| {
+            let lamps = Some(lamps.clone());
             materials.add(TreeMaterial {
                 base,
-                extension: THIN,
+                extension: Thin { lamps, ..THIN },
             })
         };
         let mut leaves = |tint: (f32, f32, f32)| {

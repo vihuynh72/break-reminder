@@ -8,6 +8,7 @@
 //! the sturdy pieces are solid to the car.
 
 use super::decks::Decks;
+use super::lamps::Takes;
 use super::parked::{self, bays, Bay};
 use super::props::{Band, Part};
 use super::roads::{freeway, hash};
@@ -598,6 +599,7 @@ impl FurnitureKit {
                 reflectance: 0.35,
                 ..default()
             });
+        world.get_resource_or_init::<Takes>().add([&painted]);
         let kit = FurnitureKit { meshes, painted };
         world.insert_resource(kit.clone());
         kit
