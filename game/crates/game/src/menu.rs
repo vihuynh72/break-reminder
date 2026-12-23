@@ -8,7 +8,7 @@
 
 use crate::car::Player;
 use crate::coach::start::{self, PLACES};
-use crate::gps::{FullMap, Offer};
+use crate::gps::{FullMap, Offer, SearchBox};
 use crate::hud::BOLD;
 use crate::input::KEYS;
 use crate::ipc::READY;
@@ -240,11 +240,11 @@ fn open(keys: Res<ButtonInput<KeyCode>>, session: Res<Session>, mut menu: ResMut
 }
 
 /// Stops the drive's clock, which the car, traffic and the world's time run
-/// on, while the player is out of it, the full map covers it or it fades out.
+/// on, while the player is out of it, looks at the map, searches or it fades out.
 /// The warm-up before a drive opens the map, too, and stops nothing.
 fn pause(
     mut focus: MessageReader<WindowFocused>,
-    (session, map): (Res<Session>, Res<FullMap>),
+    (session, map, search): (Res<Session>, Res<FullMap>, Res<SearchBox>),
     mut menu: ResMut<Menu>,
     mut time: ResMut<Time<Virtual>>,
 ) {
@@ -252,7 +252,7 @@ fn pause(
         menu.had_focus |= f.focused;
         menu.away = menu.had_focus && !f.focused;
     }
-    let covered = map.open && READY.load(Relaxed);
+    let covered = (map.open || search.open) && READY.load(Relaxed);
     let pause = menu.paused() || covered || session.ending();
     if pause != time.is_paused() {
         info!("drive {}", if pause { "paused" } else { "resumed" });
@@ -521,6 +521,7 @@ mod tests {
             .init_resource::<Session>()
             .init_resource::<Menu>()
             .init_resource::<FullMap>()
+            .init_resource::<SearchBox>()
             .init_resource::<Rescue>()
             .init_resource::<Offer>()
             .init_resource::<Time<Virtual>>()
@@ -743,6 +744,17 @@ mod tests {
         for open in [true, false] {
             app.world_mut().resource_mut::<FullMap>().open = open;
             app.update();
+            app.update();
+            assert_eq!(paused(&app), open);
+        }
+    }
+
+    #[test]
+    fn the_open_search_box_pauses_the_drive() {
+        let mut app = app();
+        READY.store(true, Relaxed);
+        for open in [true, false] {
+            app.world_mut().resource_mut::<SearchBox>().open = open;
             app.update();
             assert_eq!(paused(&app), open);
         }

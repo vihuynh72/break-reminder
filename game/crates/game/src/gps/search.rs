@@ -2,7 +2,8 @@
 //! match, with what each is and how far; the up and down keys and Return
 //! pick one; Escape closes it. Before anything is typed it suggests recent,
 //! nearby and well-known places, so a destination is two keys away. While it
-//! is open the keys type instead of driving, and the car rolls on.
+//! is open the keys type instead of driving, and the drive waits, as nobody
+//! steers (see `menu::pause`).
 
 use super::map::FullMap;
 use super::places::{Kind, Places};
