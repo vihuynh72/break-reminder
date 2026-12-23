@@ -180,11 +180,13 @@ mod santa_clara_333;
 mod science_building;
 mod scottish_rite;
 mod second_street;
+mod second_street_towers;
 mod security_building;
 mod south_campus;
 mod south_campus_garage;
 mod south_garage;
 mod south_hall;
+mod south_market_125;
 mod south_market_55;
 mod south_sheds;
 mod spartan_complex;
@@ -371,6 +373,9 @@ const LANDMARKS: &[Landmark] = &[
     almaden_488::ALMADEN_488,
     south_market_55::SOUTH_MARKET_55,
     santa_clara_160::SANTA_CLARA_160,
+    second_street_towers::SOUTH_TOWER,
+    second_street_towers::NORTH_TOWER,
+    south_market_125::SOUTH_MARKET_125,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
