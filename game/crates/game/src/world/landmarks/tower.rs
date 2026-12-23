@@ -62,10 +62,8 @@ impl Tower<'_> {
     /// The outline over [from, to] m along a side, from the wall to `depth`
     /// m behind it, or before it when negative.
     pub(super) fn block(&self, k: usize, [from, to]: [f64; 2], depth: f64) -> [[f64; 2]; 4] {
-        let (a, along, _, facing) = self.side(k);
-        let inward = dir(facing) * -depth;
-        let (p, q) = (a + along * from, a + along * to);
-        [p, q, q + inward, p + inward].map(|p| p.to_array())
+        let wall = [self.plan[k], self.plan[(k + 1) % self.plan.len()]];
+        strip(wall, [from, to], depth)
     }
 
     /// The plan with its terraces cut out.
@@ -156,6 +154,75 @@ impl Tower<'_> {
     }
 }
 
+/// A grid of stone or concrete standing out of a tower's glass, half a meter
+/// deep: bands at the floors, piers between the windows.
+pub(super) struct Grid {
+    /// On every floor (1) or every other (2).
+    pub every: usize,
+    /// The bands and the piers at the ends.
+    pub band: Finish,
+    pub pier: Finish,
+    /// Panels lying on the glass: over each band, or at the floors that
+    /// have none.
+    pub sill: Finish,
+}
+
+impl Grid {
+    /// Stands it on the wall from `a` to `b`, from `from` to `top` m up,
+    /// with floors `floor` m apart and windows about `pitch` m apart.
+    pub(super) fn on(
+        &self,
+        kit: &mut Kit,
+        wall: [[f64; 2]; 2],
+        [from, top]: [f64; 2],
+        [floor, pitch]: [f64; 2],
+    ) {
+        let length = DVec2::from(wall[0]).distance(DVec2::from(wall[1]));
+        let n = (length / pitch).round().max(1.0);
+        let half = 0.14 * length / n;
+        for k in 0..=n as usize {
+            let u = length * k as f64 / n;
+            let end = k == 0 || k == n as usize;
+            let (finish, out) = if end {
+                (self.band, 0.42)
+            } else {
+                (self.pier, 0.3)
+            };
+            let across = [(u - half).max(0.0), (u + half).min(length)];
+            kit.body
+                .extrude(&strip(wall, across, -out), from, top, finish, finish);
+        }
+        let floors = ((top - from) / floor).round() as usize;
+        for k in 0..=floors {
+            let y = from + k as f64 * floor;
+            let banded = k % self.every == 0 || k == floors;
+            if banded {
+                let band = strip(wall, [0.0, length], -0.45);
+                let (low, high) = ((y - 0.25).max(from), (y + 0.5).min(top));
+                kit.body.extrude(&band, low, high, self.band, self.band);
+            }
+            if k < floors && (!banded || self.every == 1) {
+                let up = if banded {
+                    [y + 0.5, y + 1.0]
+                } else {
+                    [y - 0.3, y + 0.5]
+                };
+                wall_pane(&mut kit.fine, wall, [0.0, 1.0], up, self.sill);
+            }
+        }
+    }
+}
+
+/// The outline over [from, to] m along the wall from `a` to `b`, which
+/// looks to the right of that way, from the wall to `depth` m behind it, or
+/// before it when negative.
+pub(super) fn strip([a, b]: [[f64; 2]; 2], [from, to]: [f64; 2], depth: f64) -> [[f64; 2]; 4] {
+    let along = bearing(a, b);
+    let inward = dir(along + 90.0) * -depth;
+    let [p, q] = [from, to].map(|u| DVec2::from(a) + dir(along) * u);
+    [p, q, q + inward, p + inward].map(|p| p.to_array())
+}
+
 /// A flat pane on the wall from `a` to `b`, which looks to the right of
 /// that way, over `across`, a share of its length, and `up` m, 3 cm proud.
 pub(super) fn wall_pane(
@@ -171,6 +238,24 @@ pub(super) fn wall_pane(
     let [u, v] = across.map(|t| t * a.distance(b));
     let outline = [[u, 0.0], [v, 0.0], [v, high - low], [u, high - low]];
     s.pane(&outline, [p.x, low, p.y], facing, finish);
+}
+
+/// A row of panes `width` m wide about `spacing` m apart along the wall
+/// from `a` to `b`: shop windows between piers, or a floor's windows.
+pub(super) fn windows(
+    s: &mut Shapes,
+    wall: [[f64; 2]; 2],
+    up: [f64; 2],
+    [width, spacing]: [f64; 2],
+    finish: Finish,
+) {
+    let length = DVec2::from(wall[0]).distance(DVec2::from(wall[1]));
+    let n = (length / spacing).round().max(1.0);
+    let half = (width / length / 2.0).min(0.46 / n);
+    for k in 0..n as usize {
+        let mid = (k as f64 + 0.5) / n;
+        wall_pane(s, wall, [mid - half, mid + half], up, finish);
+    }
 }
 
 /// Glass doors `at` a share of the way along the wall from `a` to `b`.
@@ -202,6 +287,8 @@ pub(super) const SHOP: Finish = Finish::Glass {
 };
 /// Glass rails.
 pub(super) const GLASS_RAIL: Finish = Finish::Paint(0x86A0AA, 0.15, 0.2);
+pub(super) const WHITE: Finish = Finish::Paint(0xE6E8E8, 0.7, 0.0);
+
 /// Glass of a tint that gives back the sky, its rooms dark by day.
 pub(super) const fn mirror(tint: u32, floor: f64, from: f64) -> Finish {
     Finish::Glass {
@@ -209,6 +296,23 @@ pub(super) const fn mirror(tint: u32, floor: f64, from: f64) -> Finish {
         tint,
         floor: floor as f32,
         ground: from as f32,
+    }
+}
+
+/// Balconies on a side, on every floor or every other.
+pub(super) const fn balconies(
+    side: usize,
+    along: [f64; 2],
+    out: f64,
+    every: usize,
+    first: usize,
+) -> Bay {
+    Bay {
+        side,
+        along,
+        depth: -out,
+        every,
+        first,
     }
 }
 

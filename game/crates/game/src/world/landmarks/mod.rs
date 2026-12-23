@@ -154,6 +154,7 @@ mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
 mod rec_center;
+mod residences_360;
 mod riverpark_towers;
 mod san_pedro_market;
 mod san_pedro_parts;
