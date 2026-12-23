@@ -240,6 +240,7 @@ mod santa_clara_convention;
 mod santa_clara_freeway;
 mod santa_clara_halls;
 mod santa_clara_palm_drive;
+mod santana_row;
 mod santana_row_corner;
 mod santana_row_garage;
 mod santana_row_parts;
@@ -388,6 +389,8 @@ const LANDMARKS: &[Landmark] = &[
     sweeney_hall::SWEENEY_HALL,
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
+    santana_row::ROW_SIDE,
+    santana_row::SANTANA_ROW,
     santana_row_corner::CORNER,
     santana_row_garage::GARAGE,
     winchester_dome::DOME,
