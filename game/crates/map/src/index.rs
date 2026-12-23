@@ -3,8 +3,9 @@
 use crate::graph::{LaneId, LaneKind, RoadGraph};
 use glam::{DVec2, DVec3};
 
-/// Grids never grow past this many cells; wider maps get bigger cells.
-const MAX_CELLS: i64 = 1 << 20;
+/// Grids never grow past this many cells, at 4 bytes each; wider maps get
+/// bigger cells. A map 45 km square keeps cells of 16 m.
+const MAX_CELLS: i64 = 1 << 23;
 
 /// Item ids bucketed by the cells their bounding boxes touch, on the `(x, z)` plane.
 #[derive(Debug, PartialEq)]
@@ -13,7 +14,10 @@ pub(crate) struct Grid {
     origin: DVec2,
     w: i64,
     h: i64,
-    cells: Vec<Vec<u32>>,
+    /// Where each cell's ids start in `ids`, row by row, and where the last
+    /// one's end.
+    starts: Vec<u32>,
+    ids: Vec<u32>,
 }
 
 impl Grid {
@@ -43,19 +47,35 @@ impl Grid {
             origin: lo,
             w: dims.x,
             h: dims.y,
-            cells: vec![Vec::new(); (dims.x * dims.y) as usize],
+            starts: vec![0; (dims.x * dims.y) as usize + 1],
+            ids: Vec::new(),
         };
-        for &(id, a, b) in valid() {
-            let ((i0, j0), (i1, j1)) = (grid.key(a.x, a.y), grid.key(b.x, b.y));
-            for j in j0..=j1 {
-                for i in i0..=i1 {
-                    let ids = &mut grid.cells[(j * grid.w + i) as usize];
-                    if ids.last() != Some(&id) {
-                        ids.push(id);
+        // Counts what each cell holds, then files it. An item's boxes that
+        // follow one another file it once in a cell.
+        let each = |grid: &mut Grid, file: &mut dyn FnMut(&mut Grid, usize, u32)| {
+            let mut last = vec![u32::MAX; grid.starts.len()];
+            for &(id, a, b) in valid() {
+                let ((i0, j0), (i1, j1)) = (grid.key(a.x, a.y), grid.key(b.x, b.y));
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let k = (j * grid.w + i) as usize;
+                        if std::mem::replace(&mut last[k], id) != id {
+                            file(grid, k, id);
+                        }
                     }
                 }
             }
+        };
+        each(&mut grid, &mut |grid, k, _| grid.starts[k + 1] += 1);
+        for k in 1..grid.starts.len() {
+            grid.starts[k] += grid.starts[k - 1];
         }
+        let mut next = grid.starts.clone();
+        grid.ids = vec![0; next[next.len() - 1] as usize];
+        each(&mut grid, &mut |grid, k, id| {
+            grid.ids[next[k] as usize] = id;
+            next[k] += 1;
+        });
         grid
     }
 
@@ -68,7 +88,8 @@ impl Grid {
 
     fn cell(&self, i: i64, j: i64) -> &[u32] {
         if (0..self.w).contains(&i) && (0..self.h).contains(&j) {
-            &self.cells[(j * self.w + i) as usize]
+            let k = (j * self.w + i) as usize;
+            &self.ids[self.starts[k] as usize..self.starts[k + 1] as usize]
         } else {
             &[]
         }
@@ -78,6 +99,20 @@ impl Grid {
     pub(crate) fn at(&self, x: f64, z: f64) -> &[u32] {
         let (i, j) = self.key(x, z);
         self.cell(i, j)
+    }
+
+    /// The items whose boxes may reach into the box from `lo` to `hi`, in order.
+    pub(crate) fn within(&self, lo: DVec2, hi: DVec2) -> Vec<u32> {
+        let ((i0, j0), (i1, j1)) = (self.key(lo.x, lo.y), self.key(hi.x, hi.y));
+        let mut ids = Vec::new();
+        for j in j0.max(0)..=j1.min(self.h - 1) {
+            for i in i0.max(0)..=i1.min(self.w - 1) {
+                ids.extend_from_slice(self.cell(i, j));
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     /// The item with the smallest `dist`, which returns `None` for items to skip
@@ -218,6 +253,19 @@ mod tests {
 
         let (lane, _) = index.nearest(mid, FRAC_PI_2).unwrap();
         assert_eq!(lane, street.lanes_back[0]);
+    }
+
+    #[test]
+    fn a_map_of_a_whole_region_keeps_its_small_cells() {
+        let at = |x: f64, z: f64| (DVec2::new(x, z), DVec2::new(x + 20.0, z + 1.0));
+        let (a, b) = (at(0.0, 0.0), at(45_000.0, 45_000.0));
+        // Each in the cells its boxes touch, once where two of them do.
+        let grid = Grid::new(16.0, &[(7, a.0, a.1), (7, a.0, a.1), (8, b.0, b.1)]);
+        assert_eq!(grid.cell, 16.0);
+        assert_eq!([grid.at(1.0, 1.0), grid.at(17.0, 1.0)], [&[7], &[7]]);
+        assert_eq!(grid.at(45_010.0, 45_000.5), [8]);
+        assert!(grid.at(33.0, 1.0).is_empty() && grid.at(-1.0, 0.0).is_empty());
+        assert_eq!(grid.nearest(30_000.0, 30_000.0, |_| Some(1.0)), Some(8));
     }
 
     #[test]

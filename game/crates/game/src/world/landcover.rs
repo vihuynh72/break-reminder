@@ -288,7 +288,9 @@ impl Roads {
             });
         let flat = |p: DVec3| DVec2::new(p.x, p.z);
         let mut pieces = Vec::new();
-        for segment in graph.segments.iter().filter(|s| !s.bridge) {
+        let around = graph.segments_near(lo - BESIDE, hi + BESIDE).into_iter();
+        let around = around.map(|s| &graph.segments[s as usize]);
+        for segment in around.filter(|s| !s.bridge) {
             let half = f64::from(segment.width) / 2.0;
             for w in segment.centerline.windows(2) {
                 let grow = half + BESIDE;

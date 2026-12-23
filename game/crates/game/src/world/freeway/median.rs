@@ -137,7 +137,8 @@ impl Sides {
     /// Those in the box from `lo` to `hi`.
     pub fn new(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Self {
         let mut edges = Vec::new();
-        for segment in &graph.segments {
+        for id in graph.segments_near(lo, hi) {
+            let segment = &graph.segments[id as usize];
             let line = &segment.centerline;
             let near = line.windows(2).any(|w| boxed(lo, hi, w[0], w[1]));
             if segment.class != RoadClass::Motorway || !segment.oneway || !near {

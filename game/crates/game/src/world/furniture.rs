@@ -17,7 +17,7 @@ use super::trees::paint_mesh;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Control, Driveway, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
-use pitstop_map::street::{self, Walks, WALK};
+use pitstop_map::street::{self, WALK};
 use pitstop_map::tile::{inside, Area, AreaKind, Building, BuildingKind, Tile};
 
 /// Nothing stands within this of a segment's ends, where walks turn the
@@ -211,7 +211,7 @@ fn flat(p: DVec3) -> DVec2 {
 /// Meters at the bays of downtown parking lanes, hydrants and bus stops at
 /// theirs, all on the walk just behind the curb.
 fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
-    let rule = Walks::new(graph);
+    let rule = graph.walks();
     for &id in segments {
         let segment = &graph.segments[id as usize];
         let Some((strip, _)) = rule.of(segment) else {
@@ -264,7 +264,7 @@ fn curbs(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
 /// and news racks between; where people live, utility poles and wires on
 /// one side, and hedges and fences at the back of the walk.
 fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
-    let rule = Walks::new(graph);
+    let rule = graph.walks();
     let walked: Vec<SegId> = segments
         .iter()
         .copied()
@@ -365,7 +365,11 @@ fn freeways_near(graph: &RoadGraph, segments: &[SegId]) -> Vec<(DVec2, DVec2, f6
     let min = points().fold(DVec2::MAX, DVec2::min) - reach;
     let max = points().fold(DVec2::MIN, DVec2::max) + reach;
     let mut near = Vec::new();
-    for segment in graph.segments.iter().filter(|s| freeway(s.class)) {
+    let around = graph
+        .segments_near(min, max)
+        .into_iter()
+        .map(|s| &graph.segments[s as usize]);
+    for segment in around.filter(|s| freeway(s.class)) {
         for w in segment.centerline.windows(2) {
             let (a, b) = (flat(w[0]), flat(w[1]));
             if a.min(b).cmple(max).all() && a.max(b).cmpge(min).all() {

@@ -138,17 +138,22 @@ impl Masts {
                 .filter(|s| s.class == RoadClass::Motorway)
         };
         let other = |segment: &Segment, p: DVec3, right: DVec3| {
-            freeways().any(|other| {
+            let round = f64::from(segment.width) / 2.0 + CLOSE;
+            let near = graph.segments_near(p.xz() - round, p.xz() + round);
+            let mut near = near.iter().map(|&s| &graph.segments[s as usize]);
+            near.any(|other| {
                 let reach = f64::from(segment.width + other.width) / 2.0 + CLOSE;
-                other.centerline.windows(2).any(|w| {
-                    let d = (w[1] - w[0]).with_y(0.0);
-                    let t = (p - w[0]).with_y(0.0).dot(d) / d.length_squared().max(1e-9);
-                    let to = w[0] + (w[1] - w[0]) * t.clamp(0.0, 1.0) - p;
-                    right_of(w[0], w[1]).dot(right) < -0.8
-                        && to.dot(right) < 0.0
-                        && to.with_y(0.0).length() < reach
-                        && to.y.abs() < LEVEL
-                })
+                let mut pieces = other.centerline.windows(2);
+                other.class == RoadClass::Motorway
+                    && pieces.any(|w| {
+                        let d = (w[1] - w[0]).with_y(0.0);
+                        let t = (p - w[0]).with_y(0.0).dot(d) / d.length_squared().max(1e-9);
+                        let to = w[0] + (w[1] - w[0]) * t.clamp(0.0, 1.0) - p;
+                        right_of(w[0], w[1]).dot(right) < -0.8
+                            && to.dot(right) < 0.0
+                            && to.with_y(0.0).length() < reach
+                            && to.y.abs() < LEVEL
+                    })
             })
         };
         for segment in freeways() {

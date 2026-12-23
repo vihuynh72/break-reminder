@@ -55,7 +55,8 @@ pub fn read_walks(graph: &pitstop_map::graph::RoadGraph) {
         let ring = vec![plan.outline.iter().map(|&p| point(p)).collect::<Vec<_>>()];
         let flat = |p: DVec3| DVec2::new(p.x, p.z);
         let (lo, hi) = super::bounds(ring[0].iter().copied());
-        let streets: Vec<u32> = (0..graph.segments.len() as u32)
+        let streets = graph.segments_near(lo - 40.0, hi + 40.0).into_iter();
+        let streets: Vec<u32> = streets
             .filter(|&k| {
                 let line = &graph.segments[k as usize].centerline;
                 line.iter().any(|&p| {

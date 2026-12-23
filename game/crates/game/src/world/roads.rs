@@ -40,7 +40,7 @@ pub fn build(
     segments: &[SegId],
     nodes: &[NodeId],
 ) {
-    let rule = Walks::new(graph);
+    let rule = graph.walks();
     for &id in segments {
         road(geometry, graph, id, &rule);
         let segment = &graph.segments[id as usize];
@@ -340,11 +340,17 @@ pub fn piers(
 fn under_road(graph: &RoadGraph, p: DVec3) -> bool {
     let flat = |q: DVec3| DVec2::new(q.x, q.z);
     let lower = |y: f64| y < p.y - 2.0;
-    graph
-        .nodes
-        .iter()
-        .any(|n| lower(n.pos.y) && flat(n.pos).distance(flat(p)) < 15.0)
-        || graph.segments.iter().filter(|s| !s.bridge).any(|s| {
+    let (lo, hi) = (flat(p) - 15.0, flat(p) + 15.0);
+    let mut nodes = graph
+        .nodes_near(lo, hi)
+        .into_iter()
+        .map(|n| &graph.nodes[n as usize]);
+    let segments = graph
+        .segments_near(lo, hi)
+        .into_iter()
+        .map(|s| &graph.segments[s as usize]);
+    nodes.any(|n| lower(n.pos.y) && flat(n.pos).distance(flat(p)) < 15.0)
+        || segments.filter(|s| !s.bridge).any(|s| {
             let clear = f64::from(s.width) / 2.0 + 1.5;
             s.centerline.windows(2).any(|w| {
                 let (a, d) = (flat(w[0]), flat(w[1]) - flat(w[0]));

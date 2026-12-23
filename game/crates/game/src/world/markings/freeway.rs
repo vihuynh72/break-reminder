@@ -469,6 +469,7 @@ pub mod tests {
             lanes,
             signals: Vec::new(),
             driveways: Vec::new(),
+            filed: Default::default(),
         }
     }
 
