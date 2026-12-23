@@ -16,6 +16,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 
+import pitstop_game::world::lamplight::lamplight;
+
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
@@ -27,6 +29,12 @@ import bevy_pbr::ssao::utils::ssao_multibounce;
 // are drawn, meters (facade.rs).
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> settings: vec4<f32>;
 
+// The share of homes (x), offices (y) and shops (z) with their lights on,
+// and how dark it is outside (w), 0 by day to 1 (facade.rs).
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> lit_up: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var lamp_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var lamp_sampler: sampler;
+
 // The paints below are given as they look; buildings reflect this share of
 // it, so sunlit walls sit in the same range as the walks and roads.
 const ALBEDO: f32 = 0.75;
@@ -34,6 +42,12 @@ const ALBEDO: f32 = 0.75;
 // exposure leaves alone: rooms are dim beside the day outside, so glass in
 // a sunlit wall reads a tenth or so as light as the wall.
 const INDOOR: f32 = 0.06;
+// How much brighter than that a room with its lamps on shows after dark,
+// and what is left of one with them off.
+const LAMPLIT: f32 = 5.0;
+const UNLIT: f32 = 0.08;
+// How bright a white shop sign is, lit from within.
+const SIGN_LIT: f32 = 0.8;
 
 // Building kinds, numbered as in buildings.rs.
 const HOUSE: u32 = 0u;
@@ -62,6 +76,7 @@ const BRICK: i32 = 12;
 const SOLAR: i32 = 13;
 const PANELS: i32 = 14;
 const INK: i32 = 15;
+const SIGN: i32 = 16;
 
 // Rooms behind glass.
 const HOME: u32 = 0u;
@@ -597,6 +612,34 @@ fn flights(p: vec2<f32>, height: f32, width: f32, wall: vec3<f32>, w: f32) -> ve
     return c;
 }
 
+// The color of a kind of room's lamps, and the share of such rooms lit.
+fn lamps_of(kind: u32) -> vec4<f32> {
+    if kind == HOME {
+        return vec4(1.0, 0.74, 0.46, lit_up.x);
+    }
+    if kind == WORK || kind == CLASSROOM || kind == LAB {
+        return vec4(0.94, 1.0, 0.96, lit_up.y);
+    }
+    if kind == STORE || kind == DINING || kind == FITNESS || kind == GYM {
+        return vec4(1.0, 0.88, 0.70, lit_up.z);
+    }
+    // Lobbies, stairs and car parks are lit all night.
+    return vec4(1.0, 0.90, 0.74, 1.0);
+}
+
+// What its lamps make of a room's light: nothing by day, and after dark
+// they light the rooms in use and leave the others all but black.
+fn lamplit(kind: u32, seed: u32) -> vec3<f32> {
+    let lamps = lamps_of(kind);
+    let on = step(rnd(seed + 29u), lamps.w);
+    return mix(vec3(1.0), mix(vec3(UNLIT), lamps.rgb * LAMPLIT, on), lit_up.w);
+}
+
+// The light of blinds drawn in a room with its lamps on, after dark.
+fn blind_glow(color: vec3<f32>, kind: u32, seed: u32) -> vec3<f32> {
+    return color * 0.25 * INDOOR * lamplit(kind, seed) * lit_up.w;
+}
+
 // The light a room gives off where the view through glass at q meets it:
 // a room from lo to hi across and up, deep meters back, of a kind.
 fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
@@ -691,9 +734,9 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
             t = row.w;
         }
     }
-    // Daylight from the window falls off toward the back.
-    let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
-    return c * light * fall * INDOOR;
+    // Daylight from the window falls off toward the back; lamps light it all.
+    let fall = mix(1.0, mix(0.35, 0.8, lit_up.w), clamp(t / max(deep, 1.0), 0.0, 1.0));
+    return c * light * fall * INDOOR * lamplit(kind, seed);
 }
 
 // The light a room behind landmarks' glass gives off where the view
@@ -1015,9 +1058,9 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
             t = row.w;
         }
     }
-    // Daylight from the window falls off toward the back.
-    let fall = mix(1.0, 0.35, clamp(t / max(deep, 1.0), 0.0, 1.0));
-    return c * light * fall * INDOOR;
+    // Daylight from the window falls off toward the back; lamps light it all.
+    let fall = mix(1.0, mix(0.35, 0.8, lit_up.w), clamp(t / max(deep, 1.0), 0.0, 1.0));
+    return c * light * fall * INDOOR * lamplit(kind, seed);
 }
 
 // How much of the room behind a window to work out, from 0 for windows a
@@ -1028,7 +1071,7 @@ var<private> room_detail: f32 = 1.0;
 // one, the average a room of the kind gives.
 fn room_lit(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>, kind: u32, seed: u32) -> vec3<f32> {
     var light = array<f32, 5>(0.9, 1.2, 1.3, 1.6, 1.0);
-    let average = srgb(vec3(0.6)) * light[min(kind, 4u)] * 0.6 * INDOOR;
+    let average = srgb(vec3(0.6)) * light[min(kind, 4u)] * 0.6 * INDOOR * lamplit(kind, seed);
     if room_detail < 0.01 {
         return average;
     }
@@ -1046,7 +1089,7 @@ fn glazing(
     if blinds && r > 0.6 && y > 1.0 - (r - 0.6) * 2.2 {
         let slat = 0.9 + 0.1 * step(0.5, fract(q.y / 0.08));
         let color = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.62, 0.60, 0.55), fract(r * 7.0))) * slat;
-        return Shade(matte(color, 0.7), vec3(0.0, 0.0, 1.0), vec3(0.0));
+        return Shade(matte(color, 0.7), vec3(0.0, 0.0, 1.0), blind_glow(color, kind, pane ^ (id * 7919u)));
     }
     let glow = room_lit(q, room_lo, room_hi, deep, drift, kind, pane ^ (id * 7919u));
     return Shade(Look(srgb(vec3(0.02, 0.025, 0.03)), 0.04, 0.0, 0.6), vec3(0.0, 0.0, 1.0), glow);
@@ -1153,7 +1196,7 @@ fn glass(
     let hue = tint / max(max(tint.r, tint.g), max(tint.b, 1e-3));
     // A room's average light where it is too small or far to draw.
     var light = array<f32, 13>(0.9, 1.2, 1.3, 1.6, 1.0, 1.1, 1.5, 1.0, 1.3, 1.4, 1.0, 0.3, 1.1);
-    var lit = srgb(vec3(0.6)) * light[min(k, 12u)] * 0.6 * INDOOR;
+    var lit = srgb(vec3(0.6)) * light[min(k, 12u)] * 0.6 * INDOOR * lamplit(k, seed);
     if room_detail > 0.01 {
         lit = mix(lit, interior(c, vec2(0.0), vec2(size.x, ceiling), size.y, drift, k, seed), room_detail);
     }
@@ -1162,9 +1205,11 @@ fn glass(
     // sunlit ground below the eye's height, trees and walls above it, so
     // glass in shade or under a canopy still reads as glass: a sheen at a
     // glancing look, never a sheet as pale as the walls across the way.
+    // After sunset there is none.
     let fresnel = 0.05 + 0.6 * pow(1.0 - clamp(view.z, 0.0, 1.0), 5.0);
     let opposite = mix(srgb(vec3(0.62, 0.58, 0.52)), srgb(vec3(0.30, 0.33, 0.29)), smoothstep(-0.04, 0.04, -view.y));
-    let mirrored = opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5);
+    let mirrored = opposite * fresnel * (1.0 - smoothstep(0.15, 0.4, -view.y)) * mix(vec3(1.0), hue, 0.5)
+        * (1.0 - lit_up.w);
     // The glass's own color, and some of it in what it reflects: blue or
     // green glass, coated, gives back the sky in its own color, strongest
     // high up where it faces the sky.
@@ -1177,7 +1222,7 @@ fn glass(
     if (k == WORK || k == CLASSROOM || k == LAB || k == HOME) && b > 0.55 && c.y > ceiling * (1.0 - (b - 0.55) * 1.8) {
         let slat = 1.0 - 0.1 * step(0.5, fract(c.y / 0.08)) * (1.0 - smoothstep(0.01, 0.03, room_mpp));
         let blind = srgb(mix(vec3(0.85, 0.83, 0.78), vec3(0.62, 0.60, 0.55), fract(b * 7.0))) * slat;
-        g = Shade(Look(blind * 0.8, 0.06, 0.0, 0.6), g.n, glow * 0.2);
+        g = Shade(Look(blind * 0.8, 0.06, 0.0, 0.6), g.n, glow * 0.2 + blind_glow(blind, k, seed));
     }
     // The slab and the ceiling's void behind the glass at each floor.
     let slab = solid(Look(pane.color * 0.6, 0.05, pane.metal, 0.8));
@@ -1482,7 +1527,7 @@ fn openings(
                 near = Shade(mullion, side_normal(tr.side), vec3(0.0));
             } else if tr.q.y > lo.y && tr.q.y < hi.y {
                 let glow = room_lit(tr.q, vec2(-6.0, 0.0), vec2(bay_m + 6.0, h - 0.6), 10.0, drift, WORK, pane ^ id);
-                near = Shade(Look(tint * 0.5, 0.03, 0.55, 1.0), normalize(vec3(wobble.xy, 1.0)), glow * 0.35);
+                near = Shade(Look(tint * 0.5, 0.03, 0.55, 1.0), normalize(vec3(wobble.xy, 1.0)), glow * mix(0.35, 0.8, lit_up.w));
             } else {
                 near = Shade(spandrel, normalize(vec3(wobble.xy * 0.5, 1.0)), vec3(0.0));
             }
@@ -1627,10 +1672,30 @@ fn wall(
     let c = vec2(fract(uv.x) * bay_m, y);
     if px < 3.0 {
         let f = openings_far(id, kind, base.look, h);
-        return Shade(f, base.n, vec3(0.0));
+        return Shade(f, base.n, glow_far(kind, fl));
     }
     let f = openings(id, kind, base, u32(floor(uv.x)), fl, c, bay_m, h, w, drift);
-    return mixs(solid(f.far), f.near, smoothstep(3.0, 9.0, px));
+    let far = Shade(f.far, vec3(0.0, 0.0, 1.0), glow_far(kind, fl));
+    return mixs(far, f.near, smoothstep(3.0, 9.0, px));
+}
+
+// The light after dark of a wall whose windows are too far off to tell
+// apart: that of the rooms lit, spread over the wall.
+fn glow_far(kind: u32, fl: u32) -> vec3<f32> {
+    var room = WORK;
+    var glass = 0.35;
+    if kind == HOUSE || kind == APARTMENT || (kind == MIXED && fl > 0u) {
+        room = HOME;
+        glass = 0.2;
+    } else if kind == SHOP || kind == MIXED {
+        room = STORE;
+    } else if kind == GARAGE {
+        room = PARKING;
+    } else if kind == WAREHOUSE || kind == SHED {
+        return vec3(0.0);
+    }
+    let lamps = lamps_of(room);
+    return lamps.rgb * (lamps.w * glass * 0.33 * INDOOR * LAMPLIT * lit_up.w);
 }
 
 // A wall's average from afar, as openings gives it, without working out
@@ -1801,6 +1866,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         look = unit(id, in.uv, du, dv);
     } else if surface == PAINT {
         look = paint(in.color.r, in.color.b, in.color.a);
+    } else if surface == SIGN {
+        look = paint(in.color.r, in.color.b, in.color.a);
+        glow = look.color * SIGN_LIT * lit_up.z * lit_up.w;
     } else if surface == SLATS {
         look = slats(paint(in.color.r, in.color.b, in.color.a), in.uv.y, dv);
     } else if surface == TILE {
@@ -1877,6 +1945,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = look.rough;
     pbr.material.metallic = look.metal;
     pbr.material.reflectance = vec3(look.refl);
+    // The streetlights' light on the wall, as on the walk before it.
+    let before = in.world_position.xyz + n * 2.0 + vec3(settings.x, 0.0, settings.z);
+    glow += 0.35 * look.color * ALBEDO * lamplight(lamp_map, lamp_sampler, before, 11.0, in.world_position.xyz);
     pbr.material.emissive = vec4(glow, 0.0);
     if surface == 0 || surface == PLAIN || surface == BRICK {
         pbr.N = normalize(along * shade_n.x + up * shade_n.y + n * shade_n.z);

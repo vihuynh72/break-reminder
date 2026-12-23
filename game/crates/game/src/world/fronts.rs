@@ -357,7 +357,7 @@ fn sign(
         &corners,
         y0,
         y1,
-        paint(board, 0.6, 0.0, Pattern::Flat),
+        paint(board, 0.6, 0.0, Pattern::Sign),
     );
     let along = DVec3::new(a1.x - a0.x, 0.0, a1.y - a0.y).normalize_or_zero();
     let height = fit(name, (y1 - y0) * 0.55, a0.distance(a1) - 0.3);
@@ -370,7 +370,7 @@ fn sign(
         DVec3::Y,
         name,
         height,
-        paint(ink, 0.6, 0.0, Pattern::Flat),
+        paint(ink, 0.6, 0.0, Pattern::Sign),
     );
 }
 
@@ -396,11 +396,11 @@ fn blade(body: &mut Geometry, fine: &mut Geometry, f: &Front, b: &Bay, name: &st
         &corners,
         y0,
         y1,
-        paint(board, 0.6, 0.0, Pattern::Flat),
+        paint(board, 0.6, 0.0, Pattern::Sign),
     );
-    underside(body, &corners, y0, paint(board, 0.6, 0.0, Pattern::Flat));
+    underside(body, &corners, y0, paint(board, 0.6, 0.0, Pattern::Sign));
     let height = fit(name, 0.38, 1.4);
-    let ink = paint(ink, 0.6, 0.0, Pattern::Flat);
+    let ink = paint(ink, 0.6, 0.0, Pattern::Sign);
     let middle = foot + out * 0.5;
     let out3 = DVec3::new(out.x, 0.0, out.y);
     for side in [-1.0, 1.0] {
