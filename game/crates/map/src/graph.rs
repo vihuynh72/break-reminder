@@ -49,6 +49,50 @@ impl std::fmt::Debug for Filed {
 }
 
 impl RoadGraph {
+    /// What is wrong with it, if anything: an id of something it does not have, or a line of
+    /// fewer than two points.
+    pub fn check(&self) -> Result<(), String> {
+        let within = |id: u32, all: usize| (id as usize) < all;
+        let (nodes, segments) = (self.nodes.len(), self.segments.len());
+        let (lanes, conns) = (self.lanes.len(), self.connections.len());
+        let wrong = |what: &str, k: usize| Err(format!("{what} {k} is damaged"));
+        for (k, n) in self.nodes.iter().enumerate() {
+            let lit = match n.control {
+                Control::Signal(id) => within(id, self.signals.len()),
+                _ => true,
+            };
+            if !lit || !n.segments.iter().all(|&s| within(s, segments)) {
+                return wrong("node", k);
+            }
+        }
+        for (k, s) in self.segments.iter().enumerate() {
+            let mut on = s.lanes_fwd.iter().chain(&s.lanes_back);
+            let ends = within(s.from, nodes) && within(s.to, nodes);
+            if !ends || s.centerline.len() < 2 || !on.all(|&l| within(l, lanes)) {
+                return wrong("segment", k);
+            }
+        }
+        for (k, l) in self.lanes.iter().enumerate() {
+            let on = l.outgoing.iter().all(|&c| within(c, conns));
+            if !on || !within(l.segment, segments) || l.path.len() < 2 {
+                return wrong("lane", k);
+            }
+        }
+        for (k, c) in self.connections.iter().enumerate() {
+            let ends = within(c.from, lanes) && within(c.to, lanes) && within(c.node, nodes);
+            if !ends || c.path.len() < 2 || !c.yields_to.iter().all(|&o| within(o, conns)) {
+                return wrong("connection", k);
+            }
+        }
+        for (k, s) in self.signals.iter().enumerate() {
+            let mut on = s.phases.iter().flat_map(|p| &p.connections);
+            if !within(s.node, nodes) || !on.all(|&c| within(c, conns)) {
+                return wrong("signal", k);
+            }
+        }
+        Ok(())
+    }
+
     /// Files what is where, for what looks near a place to look only there. The graph must not
     /// be changed after.
     pub fn file(mut self) -> Self {
