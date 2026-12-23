@@ -1,6 +1,7 @@
 //! A reason to drive. As each drive starts, a card across the top offers
 //! one place a few minutes away, a landmark if one is, chosen afresh each
-//! time: Return sets out for it, and driving on lets it go. On a first
+//! time: Return sets out for it, and driving on lets it go. It is one the
+//! drive has time to reach, and where none is, nothing is offered. On a first
 //! drive it waits until the car can be driven, and then is where the route
 //! goes. Arriving anywhere is met with a card of its own and a chime.
 
@@ -11,7 +12,7 @@ use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
 use crate::coach::{Coach, Floor, Voice};
 use crate::rescue::Rescue;
-use crate::session::{Phase, Session};
+use crate::session::{self, Phase, Session};
 use crate::sound::{CueKind, SoundCue};
 use crate::world::Roads;
 use crate::Args;
@@ -20,8 +21,10 @@ use std::thread::JoinHandle;
 
 /// Offered places take this long to drive to, s, and lie at least this
 /// far off, m, however long the way round.
-const DRIVE: (f64, f64) = (90.0, 330.0);
+const DRIVE: (f64, f64) = (90.0, 200.0);
 const NEAREST: f64 = 600.0;
+/// Seconds left over, at least, once the car is there.
+const SPARE: f64 = 60.0;
 /// Places weighed for the offer, at most, and how long it shows, s.
 const WEIGHED: usize = 16;
 const OFFER_FOR: f64 = 20.0;
@@ -155,6 +158,7 @@ pub(super) fn make(
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     (nav, rescue): (Res<Nav>, Res<Rescue>),
+    (session, time): (Res<Session>, Res<Time<Real>>),
     mut offer: ResMut<Offer>,
 ) {
     let Some(places) = &nav.places else {
@@ -185,6 +189,8 @@ pub(super) fn make(
     weighed.retain(|&k| places.list[k].nearest(from).1 >= NEAREST);
     weighed.truncate(WEIGHED);
     let start = lanes.0.nearest(player.now.pos, player.yaw());
+    // Still to be reached if taken as late as it can be.
+    let most = left(session.phase, session::now(&time)) - SPARE - OFFER_FOR;
     let (places, graph, ways) = (places.clone(), roads.0.clone(), ways.0.clone());
     offer.weighing = Some(std::thread::spawn(move || {
         let away = weighed.into_iter().filter_map(|k| {
@@ -199,18 +205,30 @@ pub(super) fn make(
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos() as usize);
-        pick(&away.collect::<Vec<_>>(), seed)
+        pick(&away.collect::<Vec<_>>(), most, seed)
     }));
 }
 
 /// Of places, each with the seconds a drive there takes and how high it
-/// ranks, one a drive of the right length away, of the highest rank there
-/// is: the `seed`th of them, counting round.
-fn pick(away: &[(usize, f64, u8)], seed: usize) -> Option<(usize, f64)> {
-    let fits = away.iter().filter(|a| (DRIVE.0..DRIVE.1).contains(&a.1));
+/// ranks, one a drive of the right length away and of no more than `most`
+/// seconds, of the highest rank there is: the `seed`th of them, counting
+/// round.
+fn pick(away: &[(usize, f64, u8)], most: f64, seed: usize) -> Option<(usize, f64)> {
+    let fits = away
+        .iter()
+        .filter(|a| (DRIVE.0..DRIVE.1.min(most)).contains(&a.1));
     let best = fits.clone().map(|a| a.2).max()?;
     let pool: Vec<_> = fits.filter(|a| a.2 == best).collect();
     pool.get(seed % pool.len()).map(|a| (a.0, a.1))
+}
+
+/// Seconds left to drive somewhere in `phase`: none once the drive is ending.
+fn left(phase: Phase, now: f64) -> f64 {
+    match phase {
+        Phase::Free => f64::INFINITY,
+        Phase::Driving { ends } => ends - now,
+        _ => 0.0,
+    }
 }
 
 /// Whether a drive in `phase` still has somewhere to go. Once it is ending
@@ -238,7 +256,9 @@ pub(super) fn take(
     let down = keys.pressed(KeyCode::Enter);
     let tapped = down && !*held;
     *held = down;
-    if nav.bound() || offer.shown > OFFER_FOR || !driving(session.phase) {
+    let left = left(session.phase, session::now(&time));
+    let late = offer.place.is_some_and(|(_, takes)| left < takes + SPARE);
+    if nav.bound() || offer.shown > OFFER_FOR || late {
         offer.place = None;
     }
     let wants = offer.place.is_some() && !coach.leads();
@@ -340,18 +360,34 @@ mod tests {
     fn offers_the_best_place_a_few_minutes_away() {
         let away = [
             (1, 60.0, 2),
-            (2, 200.0, 0),
+            (2, 190.0, 0),
             (3, 150.0, 2),
             (4, 400.0, 2),
-            (5, 240.0, 2),
+            (5, 180.0, 2),
             (6, 120.0, 1),
+            (7, 240.0, 2),
         ];
+        let pick = |away: &[_], seed| pick(away, f64::INFINITY, seed);
         // Too near and too far are never offered; the best ranked come first.
         assert_eq!(pick(&away, 0), Some((3, 150.0)));
-        assert_eq!(pick(&away, 1), Some((5, 240.0)));
+        assert_eq!(pick(&away, 1), Some((5, 180.0)));
         assert_eq!(pick(&away, 2), Some((3, 150.0)));
-        assert_eq!(pick(&away[..2], 7), Some((2, 200.0)));
+        assert_eq!(pick(&away[..2], 7), Some((2, 190.0)));
         assert_eq!(pick(&[away[3], away[5], away[1]], 0), Some((6, 120.0)));
         assert_eq!(pick(&away[..1], 0), None);
+    }
+
+    #[test]
+    fn offers_nothing_the_time_left_is_too_short_for() {
+        let away = [(1, 110.0, 0), (2, 190.0, 2)];
+        let offered = |seconds: f64| {
+            let drive = Phase::Driving { ends: 1_000.0 };
+            let most = left(drive, 1_000.0 - seconds) - SPARE - OFFER_FOR;
+            pick(&away, most, 0).map(|p| p.0)
+        };
+        assert_eq!(offered(283.0), Some(2));
+        assert_eq!(offered(240.0), Some(1));
+        assert_eq!(offered(180.0), None);
+        assert_eq!(left(Phase::Free, 0.0), f64::INFINITY);
     }
 }
