@@ -512,7 +512,8 @@ fn appeal(words: &[String]) -> f32 {
     up - down
 }
 
-fn freeway(class: RoadClass) -> bool {
+/// Where a car neither stops nor turns off to a place beside it.
+pub fn freeway(class: RoadClass) -> bool {
     matches!(class, RoadClass::Motorway | RoadClass::Ramp)
 }
 

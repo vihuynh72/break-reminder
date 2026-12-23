@@ -548,6 +548,9 @@ impl Line {
 const CHANGE: f64 = 5.0;
 /// The middles of lanes side by side lie about this far apart, m.
 const LANE: f64 = 3.6;
+/// A joint of two stretches that shifts a car by fewer lanes than this is
+/// driven through in its lane.
+const SLIP: f64 = 1.5;
 
 /// The lanes to drive a stretch of a route in: on in the car's own for as
 /// long as it goes the route's way, then over in time to the nearest that
@@ -579,116 +582,129 @@ impl Course {
         (first, lane): (usize, LaneId),
         (done, until): (f64, f64),
     ) -> Self {
-        let way = |k: usize| &ways.list[route.legs[k].way as usize];
+        let way = |k: usize| &ways.list[route.legs[first + k].way as usize];
         let end = |l: LaneId| *graph.lanes[l as usize].path.last().unwrap();
         // Lanes to change by from one to another.
         let over = |a: LaneId, b: LaneId| (end(a).distance(end(b)) / LANE).round();
         let onto = |c: ConnId| graph.connections[c as usize].to;
         let straight = |c: ConnId| graph.connections[c as usize].turn == Turn::Straight;
-        // Where lanes fork or merge some connections slip sideways: worse than
-        // changing lanes before them.
-        let aside = |c: ConnId| {
-            let path = &graph.lanes[graph.connections[c as usize].from as usize].path;
-            let (from, dir) = at(path, f64::INFINITY);
-            let on = graph.lanes[onto(c) as usize].path[0] - from;
-            let across = on.dot(DVec3::new(-dir.z, 0.0, dir.x)).abs() / LANE;
+        // How many lanes a connection slips sideways, where lanes fork or merge,
+        // against the way the road itself bends there.
+        let slip = |c: ConnId| {
+            let conn = &graph.connections[c as usize];
+            let (a, from) = at(&graph.lanes[conn.from as usize].path, f64::INFINITY);
+            let (b, to) = at(&graph.lanes[conn.to as usize].path, 0.0);
+            let dir = (from + to).normalize_or_zero();
+            let by = (b - a).dot(DVec3::new(-dir.z, 0.0, dir.x)).abs() / LANE;
             if straight(c) {
-                2.0 * across
+                by
             } else {
                 0.0
             }
         };
-        // Each way out of leg `k` onto the next: the lane, and the connection.
-        let outs = |k: usize| {
-            let next = Some(route.legs[k + 1].way);
-            let conns = way(k).lanes.iter().flat_map(|&l| {
-                let out = graph.lanes[l as usize].outgoing.iter();
-                out.map(move |&c| (l, c))
-            });
-            conns.filter(move |(_, c)| ways.of_lane[onto(*c) as usize] == next)
-        };
         let legs = line.legs.iter().skip(first + 1);
-        let last = first + legs.take_while(|l| l.0 < until).count();
-        // The lane that runs straight on into `lane` of leg `k`, and how.
-        let behind = |k: usize, lane: LaneId| {
-            let into = outs(k - 1).filter(|&(_, c)| onto(c) == lane && straight(c));
-            into.min_by(|a, b| aside(a.1).total_cmp(&aside(b.1)))
-        };
-        // Seconds a lane there is to change from one lane to the other on the
-        // way to the end of leg `k`: from as far back as both run side by side.
-        let room = |k: usize, (mut a, mut b): (LaneId, LaneId), by: f64| {
-            let (till, wanted) = (line.legs[k].1, (by + 1.0) * CHANGE * way(k).speed);
-            let mut j = k;
-            while j > first && line.legs[j].0 > till - wanted {
-                match (behind(j, a), behind(j, b)) {
-                    (Some((x, _)), Some((y, _))) if x != y => (a, b, j) = (x, y, j - 1),
-                    _ => break,
-                }
+        let last = legs.take_while(|l| l.0 < until).count();
+        // The ways out of each leg onto the next, the straightest first: the
+        // lane, the connection and its slip.
+        let outs: Vec<Vec<(LaneId, ConnId, f64)>> = (0..last)
+            .map(|k| {
+                let next = Some(route.legs[first + k + 1].way);
+                let lanes = way(k).lanes.iter();
+                let conns = lanes.flat_map(|&l| graph.lanes[l as usize].outgoing.iter());
+                let on = conns.filter(|&&c| ways.of_lane[onto(c) as usize] == next);
+                let from = |c: ConnId| graph.connections[c as usize].from;
+                let mut outs: Vec<_> = on.map(|&c| (from(c), c, slip(c))).collect();
+                outs.sort_by(|a, b| a.2.total_cmp(&b.2));
+                outs
+            })
+            .collect();
+        // The lanes of each leg that go the route's way with no change from
+        // there on, and how. Where none does, those that lead onto the next
+        // leg at all, and there the nearest to one that does.
+        let mut good: Vec<HashMap<LaneId, ConnId>> = vec![HashMap::new(); last];
+        for k in (0..last).rev() {
+            let next = good.get(k + 1);
+            let leads = |c: ConnId| next.is_none_or(|g| g.contains_key(&onto(c)));
+            let mut on: Vec<_> = outs[k]
+                .iter()
+                .filter(|o| o.2 < SLIP && leads(o.1))
+                .collect();
+            if on.is_empty() {
+                let far = |c: ConnId| {
+                    let to = next.into_iter().flat_map(|g| g.keys());
+                    to.map(|&g| over(onto(c), g)).fold(f64::INFINITY, f64::min)
+                };
+                on = outs[k].iter().collect();
+                on.sort_by(|a, b| far(a.1).total_cmp(&far(b.1)));
             }
-            (till - line.legs[j].0.max(done)) / way(k).speed / (by + 1.0)
-        };
-        // Back from the end: the best way out of each leg for each lane it is
-        // entered in, and what that costs from there on.
-        let mut costs: HashMap<LaneId, f64> = HashMap::new();
-        let mut best: Vec<HashMap<LaneId, (LaneId, ConnId)>> = Vec::new();
-        for k in (first..last).rev() {
-            // Each lane costs a little less the later it is changed, and much
-            // more where there is no time to.
-            let cost = |a: LaneId, b: LaneId| match over(a, b) {
-                by if by > 0.0 => {
-                    let late = (CHANGE - room(k, (a, b), by)).max(0.0);
-                    by * (1.0 + 0.01 * (last - k) as f64) + late * by
-                }
-                _ => 0.0,
-            };
-            let on = |c: ConnId| aside(c) + costs.get(&onto(c)).copied().unwrap_or(0.0);
-            let outs: Vec<_> = outs(k).map(|(l, c)| (l, c, on(c))).collect();
-            let legs = way(k).lanes.iter().filter_map(|&i| {
-                let all = outs.iter().map(|&(o, c, on)| (cost(i, o) + on, o, c));
-                Some((i, all.min_by(|a, b| a.0.total_cmp(&b.0))?))
-            });
-            let legs: Vec<_> = legs.collect();
-            costs = legs.iter().map(|&(i, (cost, ..))| (i, cost)).collect();
-            best.push(legs.into_iter().map(|(i, (_, o, c))| (i, (o, c))).collect());
+            let mut here = HashMap::new();
+            for &&(l, c, _) in &on {
+                here.entry(l).or_insert(c);
+            }
+            good[k] = here;
         }
         let mut legs: Vec<Stay> = Vec::new();
-        let mut from = lane;
-        for (k, best) in (first..last).zip(best.iter().rev()) {
-            let Some(&(to, on)) = best.get(&from) else {
-                break;
-            };
-            let (by, till) = (over(from, to), line.legs[k].1);
-            let mut n = legs.len();
-            legs.push(Stay {
-                from,
-                to,
-                on: Some([on; 2]),
-                change: (0.0, 1.0),
-            });
-            if by > 0.0 {
-                // From as far back as the lane to change to runs beside.
-                let wanted = till - (by + 1.0) * CHANGE * way(k).speed;
-                let mut lane = to;
-                while n > 0 && wanted < line.legs[first + n].0 {
-                    let before = &mut legs[n - 1];
-                    let own = before.on.expect("a leg before leads on")[0];
-                    let beside = behind(first + n, lane)
-                        .filter(|b| b.0 != before.from && before.from == before.to);
-                    let Some((l, c)) = beside.filter(|_| straight(own)) else {
-                        break;
-                    };
-                    (before.to, before.on) = (l, Some([own, c]));
-                    (lane, n) = (l, n - 1);
-                }
-                let start = wanted.max(line.legs[first + n].0).max(done);
-                let change = (start, start + (till - start) * by / (by + 1.0));
-                legs[n..].iter_mut().for_each(|l| l.change = change);
+        let mut own = lane;
+        while legs.len() < last {
+            let k = legs.len();
+            if let Some(&c) = good[k].get(&own) {
+                legs.push(Stay {
+                    from: own,
+                    to: own,
+                    on: Some([c; 2]),
+                    change: (0.0, 1.0),
+                });
+                own = onto(c);
+                continue;
             }
-            from = onto(on);
+            // On in it to where it leaves the route,
+            let mut kept: Vec<(LaneId, ConnId)> = Vec::new();
+            let on = |j: usize, own: LaneId| outs[j].iter().find(|o| o.0 == own && o.2 < SLIP);
+            while let Some(&(_, c, _)) = on(k + kept.len(), own) {
+                kept.push((own, c));
+                own = onto(c);
+            }
+            let j = k + kept.len();
+            // and by then over to the nearest that goes on from there,
+            let near = |a: &LaneId, b: &LaneId| {
+                let far = over(own, *a).total_cmp(&over(own, *b));
+                far.then(a.cmp(b))
+            };
+            let to = *good[j]
+                .keys()
+                .min_by(|a, b| near(a, b))
+                .expect("a leg leads on");
+            let (by, till) = (over(own, to), line.legs[first + j].1);
+            let wanted = till - (by + 1.0) * CHANGE * way(j).speed;
+            // from as far back as that one runs beside.
+            let mut beside = vec![(to, good[j][&to])];
+            let mut b = j;
+            while b > k && wanted < line.legs[first + b].0 && straight(kept[b - 1 - k].1) {
+                let next = beside[beside.len() - 1].0;
+                let into = outs[b - 1].iter().find(|o| onto(o.1) == next && o.2 < SLIP);
+                let Some(&(l, c, _)) = into.filter(|o| o.0 != kept[b - 1 - k].0) else {
+                    break;
+                };
+                beside.push((l, c));
+                b -= 1;
+            }
+            let start = wanted.max(line.legs[first + b].0).max(done);
+            let change = (start, start + (till - start) * by / (by + 1.0));
+            for i in k..=j {
+                let (from, on) = kept.get(i - k).copied().unwrap_or((own, beside[0].1));
+                let (to, aside) = if i < b { (from, on) } else { beside[j - i] };
+                legs.push(Stay {
+                    from,
+                    to,
+                    on: Some([on, aside]),
+                    change,
+                });
+            }
+            own = onto(beside[0].1);
         }
         legs.push(Stay {
-            from,
-            to: from,
+            from: own,
+            to: own,
             on: None,
             change: (0.0, 1.0),
         });
@@ -1070,7 +1086,8 @@ mod tests {
     }
 
     /// A freeway north, three lanes wide: a kilometer, then 100 m to where
-    /// the right lane also leads off onto a ramp, and on.
+    /// the right lane also leads off onto a ramp, and on. Where the two meet
+    /// the left lane also leads right across the road.
     fn freeway() -> RoadGraph {
         let mut graph = RoadGraph::default();
         for z in [0.0, -1_000.0, -1_120.0, -2_000.0, -2_001.0] {
@@ -1122,7 +1139,7 @@ mod tests {
             });
         }
         let on = (0..6).map(|k| (k, k + 3));
-        for (from, to) in on.chain([(5, 9)]) {
+        for (from, to) in on.chain([(5, 9), (0, 5)]) {
             let path = vec![
                 graph.lanes[from as usize].path[1],
                 graph.lanes[to as usize].path[0],
@@ -1180,6 +1197,13 @@ mod tests {
         // Already there, it stays; late, it is over before the exit still.
         assert_eq!(across(2, 0.0, 3, &[0.0, 500.0, 1_000.0]), [2.0; 3]);
         assert_eq!(across(1, 940.0, 3, &[940.0, 1_100.0]), [1.0, 2.0]);
+        // Two lanes late it leads over at once, not across in the 10 m between
+        // the two ways.
+        let x = across(0, 900.0, 3, &[900.0, 950.0, 1_000.0, 1_100.0]);
+        assert!(
+            x[0] == 0.0 && x[1] > 0.3 && x[2] > 1.2 && x[3] == 2.0,
+            "{x:?}"
+        );
     }
 
     #[test]

@@ -56,6 +56,10 @@ const OFF_FOR: f64 = 0.4;
 const RETRY: f64 = 2.0;
 /// This close to the end of the route counts as there, m.
 const ARRIVE: f64 = 20.0;
+/// A place is by the streets this much further from it than the nearest, m,
+/// and by a freeway only with no street within `BY`.
+const BESIDE: f64 = 40.0;
+const BY: f64 = 250.0;
 /// Destinations remembered for the suggestions.
 const RECENT: usize = 3;
 
@@ -443,7 +447,8 @@ fn goals(graph: &RoadGraph, ways: &Ways, target: &Target) -> (Vec<(WayId, f64)>,
                 .collect();
             (goals, graph.nodes[*node as usize].pos)
         }
-        // The nearest stretches of road, any of which will do.
+        // The nearest stretches of road, any of which will do; a freeway's
+        // only where no street is near.
         Target::Point(p) => {
             let near: Vec<(WayId, f64, f64, f64)> = all
                 .map(|(k, w)| {
@@ -451,11 +456,16 @@ fn goals(graph: &RoadGraph, ways: &Ways, target: &Target) -> (Vec<(WayId, f64)>,
                     (k, along, d, y)
                 })
                 .collect();
-            let best = near.iter().map(|n| n.2).fold(f64::INFINITY, f64::min);
-            let y = near.iter().find(|n| n.2 == best).map_or(0.0, |n| n.3);
-            let goals = near
-                .into_iter()
-                .filter(|n| n.2 < best + 40.0)
+            let street = |k: WayId| {
+                let segment = ways.list[k as usize].segment;
+                !places::freeway(graph.segments[segment as usize].class)
+            };
+            let streets = near.iter().any(|n| n.2 < BY && street(n.0));
+            let near = || near.iter().filter(|n| !streets || street(n.0));
+            let best = near().map(|n| n.2).fold(f64::INFINITY, f64::min);
+            let y = near().find(|n| n.2 == best).map_or(0.0, |n| n.3);
+            let goals = near()
+                .filter(|n| n.2 < best + BESIDE)
                 .map(|n| (n.0, n.1))
                 .collect();
             (goals, DVec3::new(p.x, y, p.y))
@@ -665,6 +675,7 @@ fn beam(nav: Res<Nav>, beam: Single<(&mut WorldPos, &mut Visibility), With<Beam>
 mod tests {
     use super::places::tests::named_city;
     use super::*;
+    use pitstop_map::{fixtures::grid_city, graph::RoadClass};
     use std::f64::consts::{FRAC_PI_2, PI};
 
     /// Walks the car along the route in steps of `step` meters, `dt`
@@ -732,6 +743,30 @@ mod tests {
         // Driven to the end, it arrives.
         trip.replan(&graph, &ways, &lanes, (start, -FRAC_PI_2), 12.0);
         assert_eq!(drive(&mut trip, 0.0, 10.0, &mut t), Follow::Arrived);
+    }
+
+    #[test]
+    fn a_place_by_a_freeway_is_driven_to_on_a_street() {
+        let mut graph = grid_city(2);
+        // 15 m from the middle of one street, and further from any other.
+        let line = &graph.segments[0].centerline;
+        let place = line[0].lerp(line[1], 0.5) + DVec3::Z * 15.0;
+        let ends = |graph: &RoadGraph| -> Vec<u32> {
+            let ways = Ways::new(graph);
+            let target = Target::Point(DVec2::new(place.x, place.z));
+            let (goals, _) = goals(graph, &ways, &target);
+            let on = |g: &(WayId, f64)| ways.list[g.0 as usize].segment;
+            goals.iter().map(on).collect()
+        };
+        assert!(ends(&graph).contains(&0));
+        graph.segments[0].class = RoadClass::Motorway;
+        let streets = ends(&graph);
+        assert!(!streets.is_empty() && !streets.contains(&0), "{streets:?}");
+        // With no street near, the freeway will do.
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Motorway;
+        }
+        assert!(ends(&graph).contains(&0));
     }
 
     /// Prints routes on the real map from where a new car starts: each

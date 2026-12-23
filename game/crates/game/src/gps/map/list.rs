@@ -4,14 +4,14 @@
 //! foot is what can be done with it.
 
 use super::super::guide::minutes;
-use super::super::places::{Kind, Place, Places, Target};
+use super::super::places::{freeway, Kind, Place, Places, Target};
 use super::super::search::{font, key_cap, GREY, SELECTED};
-use super::super::{closest, LANDMARK, ROUTE};
+use super::super::{closest, BESIDE, BY, LANDMARK, ROUTE};
 use super::{dot, plane, Act, FullMap, PIN};
 use crate::route::{self, Ways};
 use crate::street_names::distance;
 use bevy::{math::DVec2, picking::events::PointerClick, prelude::*};
-use pitstop_map::graph::{LaneId, RoadClass, RoadGraph};
+use pitstop_map::graph::{LaneId, RoadGraph};
 
 /// The list's width, points.
 const WIDTH: f32 = 420.0;
@@ -26,9 +26,6 @@ const FITTING: usize = 3;
 const APART: f64 = 1_000.0;
 const KNOWN: f32 = 0.6;
 const FURTHER: f64 = 4_000.0;
-/// A place is by the streets this near it, and none is further than `BY`, m.
-const BESIDE: f64 = 40.0;
-const BY: f64 = 250.0;
 /// A row's height, points.
 const ROW: f32 = 34.0;
 /// What stands over each group, and the last of them.
@@ -102,7 +99,7 @@ impl<'a> Drives<'a> {
             let w = self.ways.of_lane[l as usize]? as usize;
             let way = &self.ways.list[w];
             let class = self.graph.segments[way.segment as usize].class;
-            if way.lanes[0] != l || matches!(class, RoadClass::Motorway | RoadClass::Ramp) {
+            if way.lanes[0] != l || freeway(class) {
                 return None;
             }
             let (along, far, _) = closest(&self.graph.lanes[l as usize].path, at);
@@ -614,10 +611,7 @@ mod tests {
             eprintln!("\n{name}: on {street}, {off:.0} m off, {on:.0}");
             assert!(off < 120.0, "{name}");
             let class = class_at(&graph, on, None);
-            assert!(!matches!(
-                class,
-                Some(RoadClass::Motorway | RoadClass::Ramp)
-            ));
+            assert!(!class.is_some_and(freeway));
             let spot = crate::rescue::spot::places(
                 &graph,
                 &pitstop_traffic::dead_ends(&graph),
