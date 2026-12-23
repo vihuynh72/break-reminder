@@ -393,9 +393,10 @@ fn shelters(kit: &mut Kit) {
 }
 
 /// The bridge to the light rail: white trusses under a green roof, falling
-/// a little on its way, on round piers, to a lift and stairs.
+/// a little on its way, over Capitol Avenue on round piers. Its floor runs
+/// on under the raised tracks.
 fn bridge(kit: &mut Kit) {
-    const LENGTH: f64 = 76.0;
+    const LENGTH: f64 = 80.4;
     let line = Frame {
         origin: [-0.7, 40.2],
         bearing: 207.5,
@@ -413,7 +414,7 @@ fn bridge(kit: &mut Kit) {
         let roof = |p: DVec2| 10.4 - 1.1 * along(p) / LENGTH - 0.27 * side * across(p);
         plane(b, &plan, roof, 0.22, MINT);
     }
-    let floor = line.block([-3.0, LENGTH], [-2.6, 2.6]);
+    let floor = line.block([-3.0, LENGTH + 9.0], [-2.6, 2.6]);
     plane(b, &floor, |p| 5.6 - 1.1 * along(p) / LENGTH, 0.55, WHITE);
     for v in [-2.6, 2.6] {
         for y in [5.5, 6.7, 9.3] {
@@ -433,11 +434,6 @@ fn bridge(kit: &mut Kit) {
     let piers = [20.0, 48.0].map(|u| line.at(u, 0.0));
     kit.body.columns(&piers, 1.3, 0.0, 4.6, CONCRETE);
     kit.posts(&piers, 0.65);
-    let lift = line.block([LENGTH - 0.1, LENGTH + 5.5], [-3.0, 3.0]);
-    kit.body.extrude(&lift, 0.0, 9.6, PANELS, ROOF);
-    kit.body.extrude(&inset(&lift, -0.06), 5.6, 8.4, HALL, HALL);
-    kit.body.extrude(&inset(&lift, -0.5), 9.6, 9.9, MINT, MINT);
-    kit.solid(&lift);
 }
 
 /// The garage's axes: u toward its east side, v toward the south.

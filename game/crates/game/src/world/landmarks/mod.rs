@@ -221,6 +221,7 @@ mod park_vista;
 mod performing_arts;
 mod plaza_hotel;
 mod pruneyard_towers;
+mod raised_rail;
 mod rec_center;
 mod relay_tower;
 mod residences_360;
@@ -507,6 +508,12 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::EAST_SIDE,
     milpitas_station::STATION,
     milpitas_station::GARAGE,
+    raised_rail::MILPITAS,
+    raised_rail::EAST,
+    raised_rail::MIDDLE,
+    raised_rail::MAIN,
+    raised_rail::MALL,
+    raised_rail::WEST,
     miro_towers::MIRO_TOWERS,
     mission_santa_clara::MISSION,
     noyce_building::NOYCE_BUILDING,
