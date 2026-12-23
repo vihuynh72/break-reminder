@@ -1,27 +1,45 @@
 //! The land of a pack wider than one box: what lies near the freeways and what
-//! they ring.
+//! they ring. The boxes kept in full keep every road and all that stands
+//! there. Elsewhere the bigger roads run everywhere, small streets only near
+//! the freeways, and only what stands beside a road or is high is kept.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use glam::DVec2;
 use pitstop_core::geo::{to_latlon, to_local};
+use pitstop_map::pack::SKYLINE;
 use pitstop_map::tile::{tile_of, TILE_SIZE};
 
-use crate::sources::DEM_SPACING;
-use crate::Bbox;
+use crate::sources::{Building, Osm, OsmNode, OsmShape, OsmWay, Tags, DEM_SPACING};
+use crate::{Bbox, Raw};
 
 /// Tiles as `(tz, tx)`, so they come row by row from the north-west.
 pub type TileSet = BTreeSet<(i32, i32)>;
 
 /// Land this near a freeway is in the area, m.
 const LAND: f64 = 1000.0;
+/// Small streets this near a freeway are in it, with every street they reach
+/// without crossing a bigger road, so none ends in the middle of the map, m.
+const STREETS: f64 = 400.0;
+/// What stands this near a road is in it, m.
+const BESIDE: f64 = 100.0;
+/// Ground cover this wide each way is in it wherever it lies, m.
+const WIDE: f64 = 100.0;
 /// Roads are closed this far inside the last tiles, so there is land past the
 /// closure, m.
 const EDGE: f64 = 40.0;
+/// Ids for the points where roads are closed, below any the road graph makes
+/// for its own.
+const CLOSED: i64 = -(1 << 40);
 
 /// A box in local meters: its north-west and south-east corners.
 fn corners(b: &Bbox) -> [DVec2; 2] {
     [to_local(b.n, b.w), to_local(b.s, b.e)]
+}
+
+pub fn contains(b: &Bbox, p: DVec2) -> bool {
+    let [lo, hi] = corners(b);
+    (p.cmpge(lo) & p.cmple(hi)).all()
 }
 
 fn tiles_from(lo: DVec2, hi: DVec2) -> impl Iterator<Item = (i32, i32)> {
@@ -90,6 +108,275 @@ fn along(line: &[DVec2], step: f64) -> impl Iterator<Item = DVec2> + '_ {
         .chain(line.last().copied())
 }
 
+/// Answers whether any of the lines added lies within `reach` of a place.
+struct Near {
+    reach: f64,
+    cells: HashMap<(i32, i32), Vec<DVec2>>,
+}
+
+impl Near {
+    fn new(reach: f64) -> Near {
+        let cells = HashMap::new();
+        Near { reach, cells }
+    }
+
+    fn cell(&self, p: DVec2) -> (i32, i32) {
+        let c = (p / self.reach).floor();
+        (c.x as i32, c.y as i32)
+    }
+
+    fn add(&mut self, line: &[DVec2]) {
+        for p in along(line, self.reach / 4.0) {
+            let cell = self.cell(p);
+            self.cells.entry(cell).or_default().push(p);
+        }
+    }
+
+    fn has(&self, p: DVec2) -> bool {
+        let (cx, cy) = self.cell(p);
+        (cx - 1..=cx + 1)
+            .flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)))
+            .filter_map(|c| self.cells.get(&c))
+            .flatten()
+            .any(|q| q.distance(p) <= self.reach)
+    }
+}
+
+/// Joins what `full` holds, all of one box, and `rest`, all around it: where
+/// both have something, that of `full` stays.
+pub fn join(full: Raw, mut rest: Raw, b: &Bbox) -> Raw {
+    let out = |lines: &[Vec<DVec2>]| !lines.iter().flatten().any(|&p| contains(b, p));
+    rest.streets.retain(|s| out(&s.paths));
+    rest.signals.retain(|s| !contains(b, s.pos));
+    rest.lights.retain(|p| !contains(b, p.pos));
+    rest.trees.retain(|t| !contains(b, t.pos));
+    rest.buildings.retain(|s| out(&s.rings));
+    rest.land_use.retain(|s| out(&s.rings));
+    rest.neighborhoods.retain(|s| out(&s.rings));
+
+    let mut osm = full.osm;
+    // Not the roads changed since `full` was read, which would lie over its own.
+    let pieces = |w: &OsmWay| -> Vec<[i64; 2]> {
+        let ends = |p: &[i64]| [p[0].min(p[1]), p[0].max(p[1])];
+        w.nodes.windows(2).map(ends).collect()
+    };
+    let there: HashSet<[i64; 2]> = osm.ways.iter().flat_map(pieces).collect();
+    rest.osm.ways.retain(|w| {
+        !pieces(w).iter().any(|p| there.contains(p))
+            && !w.nodes.iter().any(|n| contains(b, rest.osm.nodes[n].pos))
+    });
+    osm.ways.extend(rest.osm.ways);
+    osm.ways.sort_by_key(|w| w.id);
+    osm.restrictions.extend(rest.osm.restrictions);
+    osm.restrictions.sort_by_key(|r| r.id);
+    osm.restrictions.dedup_by_key(|r| r.id);
+    rest.osm.nodes.extend(osm.nodes);
+    osm.nodes = rest.osm.nodes;
+    let mut cover = full.cover;
+    cover.extend(rest.cover);
+    cover.sort_by_key(|s| s.id);
+    cover.dedup_by_key(|s| s.id);
+    fn both<T>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
+        a.extend(b);
+        a
+    }
+    Raw {
+        osm,
+        streets: both(full.streets, rest.streets),
+        signals: both(full.signals, rest.signals),
+        lights: both(full.lights, rest.lights),
+        trees: both(full.trees, rest.trees),
+        buildings: both(full.buildings, rest.buildings),
+        dem: rest.dem,
+        cover,
+        land_use: both(full.land_use, rest.land_use),
+        neighborhoods: both(full.neighborhoods, rest.neighborhoods),
+    }
+}
+
+/// Leaves in `raw` what the area of `tiles` shows, and all there is in `full`.
+pub fn thin(raw: &mut Raw, tiles: &TileSet, freeways: &[Vec<DVec2>], full: &Bbox) {
+    let mut near = Near::new(STREETS);
+    freeways.iter().for_each(|line| near.add(line));
+    raw.osm.ways.retain(|w| w.tags["highway"] != "service");
+    streets(&mut raw.osm, |p| contains(full, p) || near.has(p));
+    close(&mut raw.osm, tiles);
+    connected(&mut raw.osm, full);
+
+    let mut beside = Near::new(BESIDE);
+    for way in &raw.osm.ways {
+        let line: Vec<DVec2> = way.nodes.iter().map(|n| raw.osm.nodes[n].pos).collect();
+        beside.add(&line);
+    }
+    let kept = |p: DVec2| contains(full, p) || beside.has(p);
+    raw.buildings.retain(|b| shown(b, kept));
+    raw.trees.retain(|t| kept(t.pos));
+    raw.lights.retain(|p| kept(p.pos));
+    // Outlines of buildings all stay: they only tell what the buildings are.
+    let lines = ["railway", "waterway", "building"];
+    raw.cover.retain(|s| {
+        lines.iter().any(|&key| s.tags.contains_key(key))
+            || wide(s)
+            || s.parts.iter().flatten().any(|&p| kept(p))
+    });
+}
+
+/// Whether a building has a corner where things are `kept`, or is seen from afar.
+fn shown(b: &Building, kept: impl Fn(DVec2) -> bool) -> bool {
+    b.height.is_some_and(|h| h >= f64::from(SKYLINE)) || b.rings.iter().flatten().any(|&p| kept(p))
+}
+
+fn wide(s: &OsmShape) -> bool {
+    let points = || s.parts.iter().flatten();
+    let lo = points().fold(DVec2::INFINITY, |a, p| a.min(*p));
+    let hi = points().fold(DVec2::NEG_INFINITY, |a, p| a.max(*p));
+    (hi - lo).min_element() >= WIDE
+}
+
+fn small(tags: &Tags) -> bool {
+    let small = ["unclassified", "residential", "living_street"];
+    tags.get("highway")
+        .is_some_and(|h| small.contains(&h.as_str()))
+}
+
+/// Sets of ids that grow together.
+#[derive(Default)]
+struct Groups(HashMap<i64, i64>);
+
+impl Groups {
+    fn of(&mut self, mut id: i64) -> i64 {
+        while let Some(&up) = self.0.get(&id).filter(|&&up| up != id) {
+            let next = self.0.get(&up).copied().unwrap_or(up);
+            self.0.insert(id, next);
+            id = up;
+        }
+        id
+    }
+
+    fn join(&mut self, a: i64, b: i64) {
+        let (a, b) = (self.of(a), self.of(b));
+        self.0.insert(a, b);
+    }
+}
+
+/// Drops the small streets that no freeway or full box is `near`, nor any
+/// street they reach without crossing a bigger road.
+fn streets(osm: &mut Osm, near: impl Fn(DVec2) -> bool) {
+    let big: HashSet<i64> = (osm.ways.iter())
+        .filter(|w| !small(&w.tags))
+        .flat_map(|w| w.nodes.iter().copied())
+        .collect();
+    let mut groups = Groups::default();
+    for way in osm.ways.iter().filter(|w| small(&w.tags)) {
+        for w in way
+            .nodes
+            .windows(2)
+            .filter(|w| w.iter().all(|n| !big.contains(n)))
+        {
+            groups.join(w[0], w[1]);
+        }
+    }
+    let nodes = &osm.nodes;
+    let mut stay = HashSet::new();
+    for n in (osm.ways.iter().filter(|w| small(&w.tags))).flat_map(|w| &w.nodes) {
+        if !big.contains(n) && near(nodes[n].pos) {
+            stay.insert(groups.of(*n));
+        }
+    }
+    osm.ways.retain_mut(|way| {
+        if !small(&way.tags) {
+            return true;
+        }
+        let stays = |w: &[i64]| match w.iter().find(|n| !big.contains(*n)) {
+            Some(&n) => stay.contains(&groups.of(n)),
+            None => w.iter().any(|n| near(nodes[n].pos)),
+        };
+        let kept: Vec<bool> = way.nodes.windows(2).map(stays).collect();
+        let first = kept.iter().position(|&k| k);
+        let last = kept.iter().rposition(|&k| k);
+        if let (Some(first), Some(last)) = (first, last) {
+            way.nodes = way.nodes[first..=last + 1].to_vec();
+        }
+        first.is_some()
+    });
+}
+
+/// Ends every road where it leaves `tiles`, at a point whose id closes it.
+fn close(osm: &mut Osm, tiles: &TileSet) {
+    let on = |p: DVec2| tiles_from(p - EDGE, p + EDGE).all(|t| tiles.contains(&t));
+    let mut id = CLOSED;
+    let mut ways = Vec::new();
+    for way in std::mem::take(&mut osm.ways) {
+        let at = |n: &i64| osm.nodes[n].pos;
+        let mut run: Vec<i64> = way.nodes.first().copied().into_iter().collect();
+        let mut was = run.first().is_some_and(|n| on(at(n)));
+        if !was {
+            run.clear();
+        }
+        let (mut runs, mut ends) = (Vec::new(), Vec::new());
+        for w in way.nodes.windows(2) {
+            let (a, b) = (at(&w[0]), at(&w[1]));
+            let steps = (a.distance(b) / 5.0).ceil().max(1.0);
+            for k in 1..=steps as usize {
+                let t = k as f64 / steps;
+                let is = on(a.lerp(b, t));
+                if is != was {
+                    let (mut from, mut to) = (t - 1.0 / steps, t);
+                    for _ in 0..20 {
+                        let mid = (from + to) / 2.0;
+                        if on(a.lerp(b, mid)) == was {
+                            from = mid;
+                        } else {
+                            to = mid;
+                        }
+                    }
+                    id -= 1;
+                    ends.push((id, a.lerp(b, from)));
+                    run.push(id);
+                    if was {
+                        runs.push(std::mem::take(&mut run));
+                    }
+                }
+                was = is;
+            }
+            if was {
+                run.push(w[1]);
+            }
+        }
+        runs.push(run);
+        for (id, pos) in ends {
+            let tags = Tags::new();
+            osm.nodes.insert(id, OsmNode { pos, tags });
+        }
+        for nodes in runs.into_iter().filter(|r| r.len() > 1) {
+            let (id, tags) = (way.id, way.tags.clone());
+            ways.push(OsmWay { id, nodes, tags });
+        }
+    }
+    osm.ways = ways;
+}
+
+/// Drops the roads no car gets to: all but the largest network and what is in
+/// `full`, and the points no road is left at.
+fn connected(osm: &mut Osm, full: &Bbox) {
+    let mut groups = Groups::default();
+    for w in osm.ways.iter().flat_map(|w| w.nodes.windows(2)) {
+        groups.join(w[0], w[1]);
+    }
+    let mut size: HashMap<i64, usize> = HashMap::new();
+    for way in &osm.ways {
+        *size.entry(groups.of(way.nodes[0])).or_default() += way.nodes.len();
+    }
+    let largest = size.iter().max_by_key(|&(id, n)| (n, id)).map(|g| *g.0);
+    let nodes = &osm.nodes;
+    osm.ways.retain(|w| {
+        Some(groups.of(w.nodes[0])) == largest
+            || w.nodes.iter().any(|n| contains(full, nodes[n].pos))
+    });
+    let used: HashSet<i64> = osm.ways.iter().flat_map(|w| w.nodes.clone()).collect();
+    osm.nodes.retain(|n, _| used.contains(n));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +439,101 @@ mod tests {
         let first = DVec2::new((laid[0] % all.cols) as f64, (laid[0] / all.cols) as f64);
         let at = all.origin + first * DEM_SPACING;
         assert!(at.distance(part.origin) < 1e-6, "{at}");
+    }
+
+    /// Ways of the given class through nodes at the given places.
+    fn osm(ways: &[(i64, &str, &[i64])], nodes: &[(i64, f64, f64)]) -> Osm {
+        let node = |&(id, x, z): &(i64, f64, f64)| {
+            let (pos, tags) = (DVec2::new(x, z), Tags::new());
+            (id, OsmNode { pos, tags })
+        };
+        let way = |&(id, class, nodes): &(i64, &str, &[i64])| OsmWay {
+            id,
+            nodes: nodes.to_vec(),
+            tags: [("highway".to_string(), class.to_string())].into(),
+        };
+        Osm {
+            nodes: nodes.iter().map(node).collect(),
+            ways: ways.iter().map(way).collect(),
+            restrictions: Vec::new(),
+        }
+    }
+
+    fn kept(osm: &Osm) -> Vec<(i64, Vec<i64>)> {
+        osm.ways.iter().map(|w| (w.id, w.nodes.clone())).collect()
+    }
+
+    #[test]
+    fn small_streets_stay_in_whole_blocks() {
+        // Way 1 is a bigger road down the middle. Way 2 crosses it, and way 3
+        // leaves way 2 on the near side, way 4 on the far side.
+        let mut osm = osm(
+            &[
+                (1, "tertiary", &[10, 11, 12]),
+                (2, "residential", &[20, 21, 11, 22, 23]),
+                (3, "residential", &[21, 31]),
+                (4, "residential", &[22, 41]),
+            ],
+            &[
+                (10, 0.0, -500.0),
+                (11, 0.0, 0.0),
+                (12, 0.0, 500.0),
+                (20, -200.0, 0.0),
+                (21, -100.0, 0.0),
+                (22, 100.0, 0.0),
+                (23, 200.0, 0.0),
+                (31, -100.0, 300.0),
+                (41, 100.0, 300.0),
+            ],
+        );
+        // Only the west end of way 2 is near.
+        streets(&mut osm, |p| p.x < -150.0);
+        let whole = [
+            (1, vec![10, 11, 12]),
+            (2, vec![20, 21, 11]),
+            (3, vec![21, 31]),
+        ];
+        assert_eq!(kept(&osm), whole);
+    }
+
+    #[test]
+    fn a_building_shows_by_any_corner_and_by_its_height() {
+        let building = |height| Building {
+            id: 1,
+            rings: vec![vec![DVec2::ZERO, DVec2::X * 200.0, DVec2::Y * 200.0]],
+            base: None,
+            height,
+        };
+        let beside = |x: f64| move |p: DVec2| p.x > x;
+        assert!(shown(&building(None), beside(150.0)));
+        assert!(!shown(&building(Some(17.0)), beside(250.0)));
+        assert!(shown(&building(Some(18.0)), beside(250.0)));
+    }
+
+    #[test]
+    fn roads_are_closed_inside_the_last_tiles_and_stray_ones_go() {
+        // Way 1 runs out of the tile and back in; way 2 meets nothing.
+        let mut osm = osm(
+            &[(1, "primary", &[1, 2, 3, 4]), (2, "primary", &[5, 6])],
+            &[
+                (1, 100.0, 100.0),
+                (2, 700.0, 100.0),
+                (3, 700.0, 300.0),
+                (4, 100.0, 300.0),
+                (5, 200.0, 400.0),
+                (6, 210.0, 400.0),
+            ],
+        );
+        osm.ways[0].nodes.push(1);
+        close(&mut osm, &TileSet::from([(0, 0)]));
+        let ways = kept(&osm);
+        assert_eq!(ways.len(), 3);
+        for (id, x, z) in [(ways[0].1[1], 472.0, 100.0), (ways[1].1[0], 472.0, 300.0)] {
+            assert!(id < CLOSED);
+            assert!(osm.nodes[&id].pos.distance(DVec2::new(x, z)) < 0.01);
+        }
+        connected(&mut osm, &bbox(DVec2::splat(-20.0), DVec2::splat(-10.0)));
+        assert!(kept(&osm).iter().all(|w| w.0 == 1));
+        assert!(!osm.nodes.contains_key(&2) && !osm.nodes.contains_key(&5));
     }
 }
