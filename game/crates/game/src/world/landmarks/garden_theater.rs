@@ -13,7 +13,7 @@
 //! 5.2 to 7. Colors and parts are by eye from photographs on Wikimedia
 //! Commons (2021). No shop has its real name.
 
-use super::kit::{bearing, circle, dir, rect, Finish, Kit, Room, Shapes};
+use super::kit::{arch_curve, bearing, circle, dir, rect, Finish, Kit, Room, Shapes};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -31,12 +31,12 @@ pub const GARDEN_THEATER: Landmark = Landmark {
 
 /// The theater's pale front, its teal frame and the panel in it.
 const PALE: Finish = Finish::Stucco(0xCCCBC4);
-const TEAL: Finish = Finish::Paint(0x33647F, 0.6, 0.0);
+pub(super) const TEAL: Finish = Finish::Paint(0x33647F, 0.6, 0.0);
 const PANEL: Finish = Finish::Paint(0x6F8199, 0.7, 0.0);
 const LIGHTS: Finish = Finish::Paint(0xCFDCE6, 0.4, 0.0);
-const MAROON: Finish = Finish::Paint(0x64222E, 0.5, 0.0);
+pub(super) const MAROON: Finish = Finish::Paint(0x64222E, 0.5, 0.0);
 const GOLD: Finish = Finish::Paint(0xF1DDB0, 0.4, 0.0);
-const BOARD: Finish = Finish::Paint(0xEFEAD6, 0.6, 0.0);
+pub(super) const BOARD: Finish = Finish::Paint(0xEFEAD6, 0.6, 0.0);
 pub(super) const INK: Finish = Finish::Paint(0x26262A, 0.7, 0.0);
 const PETAL: Finish = Finish::Paint(0xA9BCC4, 0.5, 0.0);
 const PINK: Finish = Finish::Panels {
@@ -46,14 +46,14 @@ const PINK: Finish = Finish::Panels {
     tone: 0.35,
 };
 const WOOD: Finish = Finish::Slats(0xA9753F, 0.7, 0.0);
-const RUST: Finish = Finish::Paint(0xA85A32, 0.7, 0.0);
+pub(super) const RUST: Finish = Finish::Paint(0xA85A32, 0.7, 0.0);
 const STEEL: Finish = Finish::Paint(0xA8AAA6, 0.5, 0.3);
-const PINE: Finish = Finish::Paint(0x23423A, 0.7, 0.0);
+pub(super) const PINE: Finish = Finish::Paint(0x23423A, 0.7, 0.0);
 pub(super) const BLACK: Finish = Finish::Paint(0x23252A, 0.9, 0.0);
-const GRAY: Finish = Finish::Stucco(0xB7B1A3);
-const SLATE: Finish = Finish::Stucco(0x6E757C);
+pub(super) const GRAY: Finish = Finish::Stucco(0xB7B1A3);
+pub(super) const SLATE: Finish = Finish::Stucco(0x6E757C);
 const OLIVE: Finish = Finish::Stucco(0x8D8468);
-const SAND: Finish = Finish::Stucco(0xC9BC9F);
+pub(super) const SAND: Finish = Finish::Stucco(0xC9BC9F);
 const RED_LINE: Finish = Finish::Paint(0x8E4236, 0.7, 0.0);
 pub(super) const DECK: Finish = Finish::Deck(2);
 /// The shop windows, their frames and the dark tiles under them.
@@ -63,7 +63,7 @@ pub(super) const SHOP: Finish = Finish::Glass {
     floor: 3.6,
     ground: 3.6,
 };
-const OFFICE: Finish = Finish::Glass {
+pub(super) const OFFICE: Finish = Finish::Glass {
     room: Room::Office,
     tint: 0x4A555C,
     floor: 3.4,
@@ -76,6 +76,10 @@ pub(super) const FRAME: Finish = Finish::Ink {
     metal: 0.2,
 };
 pub(super) const TILES: Finish = Finish::Paint(0x2C2F33, 0.8, 0.0);
+
+/// The gateways' stone, green steel and white sign.
+const STONE: Finish = Finish::Paint(0xB9AC97, 0.9, 0.0);
+const GREEN: Finish = Finish::Paint(0x1F4A40, 0.5, 0.3);
 
 /// The bearing of the avenue southward, and the ways its two sides' fronts
 /// face: `u` runs across it from the west side to the east.
@@ -172,6 +176,69 @@ impl Front {
     }
 }
 
+/// A gateway to a crosswalk at `u`, `v` of the avenue: a frame of green
+/// steel on two stone columns, with an arched sign facing the road `side`
+/// of it, 1 east and -1 west.
+pub(super) fn gateway(kit: &mut Kit, u: f64, v: f64, side: f64) {
+    let front = Front {
+        u,
+        side,
+        v: [v - 1.9, v + 1.9],
+    };
+    let f = &mut kit.fine;
+    let posts = [at(u, v - 1.15), at(u, v + 1.15)];
+    for p in posts {
+        f.extrude(&circle(p, 0.24, 8), 0.0, 2.65, STONE, STONE);
+        f.extrude(&circle(p, 0.31, 8), 2.3, 2.45, STONE, STONE);
+    }
+    kit.posts(&posts, 0.3);
+    let f = &mut kit.fine;
+    let on = |along: f64, out: f64, y: f64| {
+        let [x, _, z] = front.on(v + along, out);
+        [x, y, z]
+    };
+    for out in [-0.4, 0.4] {
+        for y in [2.7, 3.35] {
+            f.bar(on(-1.9, out, y), on(1.9, out, y), 0.09, GREEN);
+        }
+        for along in [-1.9, -0.95, 0.95, 1.9] {
+            f.bar(on(along, out, 2.7), on(along, out, 3.35), 0.09, GREEN);
+        }
+        let mut hoop = arch_curve(1.98, [3.35, 0.95], 8);
+        hoop.extend(arch_curve(1.8, [3.35, 0.86], 8).into_iter().rev());
+        f.upright(&hoop, on(0.0, out, 0.0), front.facing(), 0.09, GREEN);
+    }
+    for along in [-1.9, 1.9] {
+        for y in [2.7, 3.35] {
+            f.bar(on(along, -0.4, y), on(along, 0.4, y), 0.09, GREEN);
+        }
+    }
+    let foot = on(0.0, 0.5, 2.95);
+    let sign = [1.75, 0.62, 0.1];
+    f.sign(
+        foot,
+        front.facing(),
+        sign,
+        "WILLOW GLEN",
+        0.17,
+        [BOARD, INK],
+    );
+    // The little row of houses on it: two blue ones and a red one between.
+    for (along, half, top, finish) in [
+        (-0.5, 0.26, 3.95, TEAL),
+        (0.5, 0.26, 3.95, TEAL),
+        (0.0, 0.22, 4.12, RED_LINE),
+    ] {
+        f.upright(
+            &panel(half, 3.55, top),
+            on(along, 0.5, 0.0),
+            front.facing(),
+            0.06,
+            finish,
+        );
+    }
+}
+
 fn build(kit: &mut Kit) {
     theater(kit);
     marquee(kit);
@@ -179,6 +246,7 @@ fn build(kit: &mut Kit) {
     pink_front(kit);
     gray_front(kit);
     low_shops(kit);
+    gateway(kit, 4.6, -33.5, 1.0);
 }
 
 /// A building on the west side: its walls `top` m up from the front's line
