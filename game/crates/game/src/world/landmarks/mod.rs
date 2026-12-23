@@ -105,6 +105,7 @@ mod almaden_150;
 mod almaden_303;
 mod almaden_488;
 mod almaden_boulevard;
+mod amphitheatre;
 mod arena;
 mod art_building;
 mod athletics_center;
@@ -233,6 +234,7 @@ mod washburn_hall;
 mod washington_square_hall;
 mod wellness_center;
 mod west_garage;
+mod wind_tunnels;
 
 use super::{corner, Geometry, Part};
 use bevy::{
@@ -272,6 +274,7 @@ const LANDMARKS: &[Landmark] = &[
     almaden_boulevard::ALMADEN_1,
     almaden_boulevard::ALMADEN_55,
     almaden_boulevard::ALMADEN_99,
+    amphitheatre::AMPHITHEATRE,
     park_200::PARK_200,
     riverpark_towers::RIVERPARK_TOWERS,
     riverpark_towers::NORTH_TOWER,
@@ -353,6 +356,7 @@ const LANDMARKS: &[Landmark] = &[
     south_sheds::ENCLOSURE,
     south_sheds::WASHBURN_SHED,
     trinity_cathedral::TRINITY,
+    wind_tunnels::WIND_TUNNELS,
     first_unitarian::UNITARIAN,
     scottish_rite::SCOTTISH_RITE,
     family_justice_center::FAMILY_JUSTICE_CENTER,
