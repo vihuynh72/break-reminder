@@ -128,6 +128,7 @@ mod family_justice_center;
 mod first_church;
 mod first_street;
 mod first_unitarian;
+mod federal_building;
 mod gillis_hall;
 mod hammer_theatre;
 mod hotel_de_anza;
