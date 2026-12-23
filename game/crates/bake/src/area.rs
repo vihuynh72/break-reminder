@@ -381,6 +381,8 @@ fn connected(osm: &mut Osm, full: &Bbox) {
 mod tests {
     use super::*;
     use crate::sources::{dem_grid, Dem};
+    use pitstop_map::graph::{path_length, RoadClass, SegId};
+    use pitstop_map::pack::Pack;
 
     /// A box from `lo` to `hi` in local meters.
     fn bbox(lo: DVec2, hi: DVec2) -> Bbox {
@@ -535,5 +537,40 @@ mod tests {
         connected(&mut osm, &bbox(DVec2::splat(-20.0), DVec2::splat(-10.0)));
         assert!(kept(&osm).iter().all(|w| w.0 == 1));
         assert!(!osm.nodes.contains_key(&2) && !osm.nodes.contains_key(&5));
+    }
+
+    /// Every freeway of the pack in `PITSTOP_PACK` is one road each way that
+    /// a car can follow from end to end.
+    #[test]
+    #[ignore]
+    fn freeways_run_end_to_end() {
+        let g = Pack::open(std::env::var("PITSTOP_PACK").unwrap())
+            .unwrap()
+            .graph();
+        for route in [
+            "US 101", "I 280", "I 680", "I 880", "CA 17", "CA 85", "CA 87", "CA 237",
+        ] {
+            let on = |s: SegId| {
+                let s = &g.segments[s as usize];
+                s.class == RoadClass::Motorway && s.route == route
+            };
+            let mut runs = Groups::default();
+            for c in &g.connections {
+                let [a, b] = [c.from, c.to].map(|l| g.lanes[l as usize].segment);
+                if on(a) && on(b) {
+                    runs.join(a.into(), b.into());
+                }
+            }
+            let mut km: HashMap<i64, f64> = HashMap::new();
+            for s in (0..g.segments.len() as SegId).filter(|&s| on(s)) {
+                let length = path_length(&g.segments[s as usize].centerline) / 1000.0;
+                *km.entry(runs.of(s.into())).or_default() += f64::from(length);
+            }
+            let mut km: Vec<f64> = km.into_values().collect();
+            km.sort_by(|a, b| b.total_cmp(a));
+            println!("{route}: {km:.1?} km");
+            let all: f64 = km.iter().sum();
+            assert!(km.len() > 1 && km[1] > 0.4 * all, "{route} is in pieces");
+        }
     }
 }
