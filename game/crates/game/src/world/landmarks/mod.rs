@@ -112,6 +112,7 @@ mod art_building;
 mod athletics_center;
 mod bank_of_italy;
 mod bellew_hotel;
+mod berryessa_station;
 mod bicycle_bridge;
 mod business_tower;
 mod california_theatre;
@@ -348,6 +349,10 @@ const LANDMARKS: &[Landmark] = &[
     bank_of_italy::BANK_OF_ITALY,
     bellew_hotel::BELLEW_HOTEL,
     bicycle_bridge::BICYCLE_BRIDGE,
+    berryessa_station::STATION,
+    berryessa_station::GARAGE,
+    berryessa_station::NORTH,
+    berryessa_station::SOUTH,
     performing_arts::PERFORMING_ARTS,
     museum_of_art::MUSEUM_OF_ART,
     diridon_station::DIRIDON_STATION,

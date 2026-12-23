@@ -491,20 +491,7 @@ fn garage(kit: &mut Kit) {
         kit.fine.extrude(&pier, 0.0, 4.3, PRECAST, PRECAST);
     }
     kit.solid(&plan);
-    // Two rails across each deck's opening.
-    for wall in plan.iter().zip(plan.iter().cycle().skip(1)) {
-        let (a, b) = (DVec2::from(*wall.0), DVec2::from(*wall.1));
-        if a.distance(b) < 8.0 {
-            continue;
-        }
-        let along = (b - a).normalize();
-        let out = -along.perp() * -0.3;
-        for k in 0..5 {
-            let y = decks.from + decks.floor * f64::from(k) + decks.band + 0.35;
-            let [p, q] = [a + out, b + out];
-            kit.fine.bar([p.x, y, p.y], [q.x, y, q.y], 0.14, RAIL);
-        }
-    }
+    rails(kit, &plan, &decks);
     let b = &mut kit.body;
     for (u, v) in [
         ([-43.0, -40.4], [-3.0, 36.5]),
@@ -513,17 +500,42 @@ fn garage(kit: &mut Kit) {
     ] {
         b.extrude(&G.block(u, v), 3.7, 3.95, MINT, MINT);
     }
-    // The solar panels, three tilted rows on steel.
-    for (u, low, high) in [(-26.0, 23.0, 24.0), (-8.0, 23.4, 24.5), (10.0, 23.2, 24.4)] {
-        let row = G.block([u, u + 17.6], [-28.0, 24.0]);
-        b.slab(&row, [low, high], G.bearing, 0.3, SOLAR);
-        let feet: Vec<_> = [-22.0, -2.0, 18.0]
-            .iter()
-            .flat_map(|&v| [u + 4.0, u + 13.6].map(|u| G.at(u, v)))
-            .collect();
-        b.columns(&feet, 0.45, 19.3, low + 0.1, PRECAST);
-    }
+    let rows = [[-26.0, 23.0, 24.0], [-8.0, 23.4, 24.5], [10.0, 23.2, 24.4]];
+    solar(kit, G, &rows, [-28.0, 24.0], 19.3);
     stair_tower(kit);
+}
+
+/// A white rail across every opening of a garage's `decks` round `plan`.
+pub(super) fn rails(kit: &mut Kit, plan: &[[f64; 2]], decks: &Walls) {
+    for (a, b) in plan.iter().zip(plan.iter().cycle().skip(1)) {
+        let (a, b) = (DVec2::from(*a), DVec2::from(*b));
+        if a.distance(b) < 8.0 {
+            continue;
+        }
+        let out = (b - a).normalize().perp() * 0.3;
+        for k in 0..decks.floors {
+            let y = decks.from + decks.floor * f64::from(k) + decks.band + 0.35;
+            let [p, q] = [a + out, b + out];
+            kit.fine.bar([p.x, y, p.y], [q.x, y, q.y], 0.14, RAIL);
+        }
+    }
+}
+
+/// Solar panels over a garage's roof: rows 17.6 m wide over `v`, each
+/// where its west edge is, how high that is and how high the east one, on
+/// steel posts that stand on the `roof`.
+pub(super) fn solar(kit: &mut Kit, axes: Frame, rows: &[[f64; 3]], v: [f64; 2], roof: f64) {
+    let b = &mut kit.body;
+    for &[u, low, high] in rows {
+        let row = axes.block([u, u + 17.6], v);
+        b.slab(&row, [low, high], axes.bearing, 0.3, SOLAR);
+        let feet: Vec<_> = [0.12, 0.5, 0.88]
+            .iter()
+            .map(|t| v[0] + (v[1] - v[0]) * t)
+            .flat_map(|v| [u + 4.0, u + 13.6].map(|u| axes.at(u, v)))
+            .collect();
+        b.columns(&feet, 0.45, roof, low + 0.1, PRECAST);
+    }
 }
 
 fn stair_tower(kit: &mut Kit) {
