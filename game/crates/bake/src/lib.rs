@@ -263,7 +263,7 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
     let (trees, poles) = placed.split_at(raw.trees.len());
     let (tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
     let others = match &wild {
-        Some(wild) => street_trees::plant(&tiles, &roadway, wild),
+        Some(wild) => street_trees::plant(&tiles, &graph, &roadway, wild),
         None => Default::default(),
     };
     let over = terrain::over_pavement(&graph, &tiles);

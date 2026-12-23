@@ -1,15 +1,21 @@
 //! Trees where the city lists none. Only San José publishes its street
-//! trees; in the towns round it stand those OpenStreetMap maps.
+//! trees; in the towns round it stand those OpenStreetMap maps and those the
+//! USGS's lidar shows, as tall and as wide as they are.
 
 mod site;
 mod sorts;
+mod survey;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::ErrorKind;
 
 use glam::DVec2;
 use pitstop_core::geo::to_local;
+use pitstop_map::graph::{NodeId, RoadGraph, SegId};
+use pitstop_map::street::{self, Walk};
 use pitstop_map::tile::TreeKind::{Broadleaf, Conifer, Palm};
 use pitstop_map::tile::{tile_of, HeightGrid, Tile, Tree, TILE_SIZE};
 use serde::Deserialize;
@@ -19,8 +25,9 @@ use crate::kinds::tree_kind;
 use crate::roads::Roadway;
 use crate::sources::Tags;
 use crate::Args;
-use site::{cell, every, flat, Site, REACH};
+use site::{cell, every, flat, Filed, Site, ASIDE, REACH};
 use sorts::{any, key, roll, OAK};
+use survey::Survey;
 
 /// Trees by the `(tx, tz)` of their tile.
 pub type TileTrees = BTreeMap<(i32, i32), Vec<Tree>>;
@@ -31,11 +38,13 @@ const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
 pub struct Wild {
     /// The trees OpenStreetMap maps, one point each, and its rows of trees.
     mapped: Vec<(Vec<DVec2>, Tags)>,
+    survey: Survey,
 }
 
 impl Wild {
     pub fn load(args: &Args) -> Result<Wild, String> {
-        let f = Fetcher::new(args.cache.join(&args.area), args.offline);
+        let dir = args.cache.join(&args.area);
+        let f = Fetcher::new(dir.clone(), args.offline);
         let b = &args.bbox;
         let query = format!(
             "[out:json][timeout:900][bbox:{b}];\
@@ -44,7 +53,14 @@ impl Wild {
         let source = "osm trees (Overpass)";
         let query = [("data", query)];
         let mapped = f.get(source, "osm/trees.json", OVERPASS, &query, parse_trees)?;
-        Ok(Wild { mapped })
+        let read = dir.join("usgs/trees.json");
+        let survey = match fs::read(&read) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("usgs lidar trees: {}: {e}", read.display()))?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Survey::default(),
+            Err(e) => return Err(format!("usgs lidar trees: {}: {e}", read.display())),
+        };
+        Ok(Wild { mapped, survey })
     }
 }
 
@@ -87,8 +103,8 @@ fn parse_trees(bytes: &[u8]) -> Result<Vec<(Vec<DVec2>, Tags)>, String> {
 
 /// The trees of the towns the city's list does not reach, by the `(tx, tz)` of
 /// their tile.
-pub fn plant(tiles: &[Tile], roads: &Roadway, wild: &Wild) -> TileTrees {
-    let planted = all(tiles, roads, wild);
+pub fn plant(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) -> TileTrees {
+    let planted = all(tiles, &graph.clone().file(), roads, wild);
     let terrain: HashMap<(i32, i32), &HeightGrid> =
         (tiles.iter().map(|t| ((t.tx, t.tz), &t.terrain))).collect();
     let mut trees = TileTrees::new();
@@ -105,17 +121,47 @@ pub fn plant(tiles: &[Tile], roads: &Roadway, wild: &Wild) -> TileTrees {
 }
 
 /// The trees to plant, on level ground, the first to come having the place.
-fn all(tiles: &[Tile], roads: &Roadway, wild: &Wild) -> Vec<Tree> {
-    let mut site = Site::new(tiles, roads);
+fn all(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) -> Vec<Tree> {
+    let along = (0..graph.segments.len() as SegId).flat_map(|id| {
+        street::walks(graph, &[id], &[])
+            .into_iter()
+            .map(move |w| (id, w))
+    });
+    let corners = (0..graph.nodes.len() as NodeId).flat_map(|id| {
+        street::walks(graph, &[], &[id])
+            .into_iter()
+            .map(|w| (CORNER, w))
+    });
+    let walks: Vec<(SegId, Walk)> = along.chain(corners).collect();
+    let mut site = Site::new(tiles, graph, &walks, roads);
+    let mut told = Vec::new();
+    let mut before = 0;
+    let mut tell = |site: &Site, what: &str| {
+        told.push(format!("{} {what}", site.out.len() - before));
+        before = site.out.len();
+    };
     mapped(&mut site, wild);
+    tell(&site, "mapped");
+    survey::stand(&mut site, &wild.survey);
+    tell(&site, "surveyed");
+    println!("trees where the city lists none: {}", told.join(", "));
     site.out
 }
+
+/// Marks the walk round a corner, which is no one street's.
+const CORNER: SegId = SegId::MAX;
 
 /// How far apart the trees of a mapped row stand, m.
 const ROW: f64 = 8.0;
 
-/// The trees OpenStreetMap maps, off the roadway as the city's own are.
+/// The trees OpenStreetMap maps, off the roadway as the city's own are, as
+/// tall and wide as the survey shows them.
 fn mapped(site: &mut Site, wild: &Wild) {
+    let mut shown = Filed(HashMap::new());
+    for &(x, z, height, crown, _) in &wild.survey.trees {
+        let p = DVec2::new(x, z);
+        shown.add(&[p], ASIDE, (p, height, crown));
+    }
     for (line, tags) in &wild.mapped {
         let tag = |k: &str| tags.get(k).map_or("", String::as_str);
         let named = match tag("species") {
@@ -140,7 +186,11 @@ fn mapped(site: &mut Site, wild: &Wild) {
             if there || site.listed.contains(&cell(p, REACH)) {
                 continue;
             }
-            site.put(p, sort, roll(p, 0));
+            let near = shown.near(p).filter(|t| t.0.distance(p) < ASIDE);
+            match near.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p))) {
+                Some((_, height, crown)) => site.stand(p, height, crown, kind),
+                None => site.put(p, sort, roll(p, 0)),
+            }
         }
     }
 }
