@@ -172,6 +172,7 @@ mod market_square;
 mod miro_towers;
 mod moorhead_hall;
 mod murphy_avenue;
+mod murphy_ribbon;
 mod museum_of_art;
 mod music;
 mod new_century_block;
@@ -339,6 +340,7 @@ const LANDMARKS: &[Landmark] = &[
     moorhead_hall::MOORHEAD_HALL,
     murphy_avenue::WEST_SIDE,
     murphy_avenue::EAST_SIDE,
+    murphy_ribbon::RIBBON,
     stadium::WEST_STAND,
     stadium_field::STADIUM_FIELD,
     stadium_ends::SOUTH_STAND,
