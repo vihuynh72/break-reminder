@@ -11,7 +11,7 @@
 //! color only.
 
 use super::kit::{rect, Finish, Kit, Room};
-use super::san_pedro_parts::{at, block, glazed, plan, up, DINING, EAST, NORTH, WEST};
+use super::san_pedro_parts::{at, block, glazed, plan, up, DINING, EAST, NORTH, SOUTH, WEST};
 use super::trim::bands;
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -204,7 +204,7 @@ fn north_almaden(kit: &mut Kit) {
         balconies(kit, stack, [17.4, 0.25], [2.85, 15.0], SLAB);
     }
     // Louvred openings between the podium's piers, over glazed ones at the
-    // foot: toward Saint John Street, the avenue and the freeway.
+    // foot, on every side.
     let mut bay = |p: [f64; 3], facing: f64, width: f64| {
         let half = width / 2.0;
         for (from, to) in [(4.4, 6.8), (7.6, 10.2)] {
@@ -230,6 +230,9 @@ fn north_almaden(kit: &mut Kit) {
     bay(up(-41.65, 0.0, -64.0), WEST, 7.0);
     for k in 0..11 {
         bay(up(-41.45, 0.0, -54.8 + 7.2 * f64::from(k)), WEST, 5.2);
+    }
+    for k in 0..7 {
+        bay(up(-37.0 + 7.4 * f64::from(k), 0.0, 24.95), SOUTH, 5.2);
     }
 }
 

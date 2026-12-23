@@ -270,6 +270,19 @@ fn apartments(kit: &mut Kit) {
                 [DINING, BLACK],
             );
         }
+        for k in 0..8 {
+            let v = 45.3 + 6.8 * f64::from(k);
+            let u = -51.45 + 0.5 * (v - 41.4) / 55.4;
+            let foot = up(u, y, v);
+            glazed(
+                kit,
+                foot,
+                WEST - 0.5,
+                [5.4, height],
+                [5, 2],
+                [DINING, BLACK],
+            );
+        }
     }
 }
 
