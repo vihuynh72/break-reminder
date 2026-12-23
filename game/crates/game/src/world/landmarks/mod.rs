@@ -221,6 +221,7 @@ mod office_walls;
 mod old_courthouse;
 mod old_science_building;
 mod old_town;
+mod olsen_glass_office;
 mod one_south_market;
 mod opera_house;
 mod park_200;
@@ -604,6 +605,7 @@ const LANDMARKS: &[Landmark] = &[
     the_axis::THE_AXIS,
     the_fay::THE_FAY,
     the_88::THE_88,
+    olsen_glass_office::GLASS_OFFICE,
     one_south_market::ONE_SOUTH_MARKET,
     the_grad::THE_GRAD,
     theme_park::TOWERS,
