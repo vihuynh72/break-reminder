@@ -9,6 +9,7 @@ use super::map::FullMap;
 use super::places::{Kind, Places};
 use super::{choose, Nav, RoadWays, LANDMARK};
 use crate::car::{Lanes, Player};
+use crate::coach::{Floor, Voice};
 use crate::hud::{tabular, BOLD};
 use crate::street_names::{distance, neighborhood};
 use crate::world::{Neighborhoods, Roads};
@@ -115,6 +116,12 @@ pub(super) fn keys(
     if was_open || search.open {
         keys.reset_all();
     }
+}
+
+/// While a place is picked here or on the map, no card offers another or tells
+/// of the next turn where the box stands.
+pub(super) fn hush(search: Res<SearchBox>, map: Res<FullMap>, mut floor: ResMut<Floor>) {
+    floor.ask(Voice::Picking, search.open || map.open);
 }
 
 /// Acts on what was chosen: sets out for a place or ends the trip.
@@ -347,6 +354,7 @@ fn badge(kind: Kind) -> (Color, &'static str) {
         Kind::Parking => (Color::srgb(0.5, 0.55, 0.62), "P"),
         Kind::Neighborhood => (Color::srgb(0.78, 0.6, 0.95), "N"),
         Kind::Landmark => (LANDMARK, "L"),
+        Kind::Town => (Color::srgb(0.75, 0.8, 0.86), "T"),
     }
 }
 
@@ -582,5 +590,24 @@ mod tests {
         assert!(!world.resource::<SearchBox>().open);
         let keys = world.resource::<ButtonInput<KeyCode>>();
         assert!(!keys.just_pressed(KeyCode::Escape));
+    }
+
+    #[test]
+    fn no_card_stands_while_a_place_is_picked() {
+        let mut world = keyboard();
+        world.init_resource::<Floor>();
+        letter(&mut world, KeyCode::Slash, "/");
+        world.run_system_once(hush).unwrap();
+        let mut floor = world.resource_mut::<Floor>();
+        for voice in [Voice::Turn, Voice::Arrival, Voice::Offer] {
+            assert!(!floor.ask(voice, true), "{voice:?}");
+            floor.ask(voice, false);
+        }
+        press(&mut world, KeyCode::Escape, Key::Escape, None);
+        world.run_system_once(hush).unwrap();
+        assert!(world.resource_mut::<Floor>().ask(Voice::Offer, true));
+        world.resource_mut::<FullMap>().open = true;
+        world.run_system_once(hush).unwrap();
+        assert!(!world.resource_mut::<Floor>().ask(Voice::Offer, true));
     }
 }

@@ -48,6 +48,8 @@ pub enum Voice {
     Stuck,
     Start,
     Lesson,
+    /// The search box or the map, while a place is picked.
+    Picking,
     Turn,
     Arrival,
     Offer,

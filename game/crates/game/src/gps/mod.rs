@@ -116,6 +116,7 @@ impl Plugin for GpsPlugin {
                 Update,
                 (
                     receive,
+                    search::hush,
                     offer::make,
                     offer::take,
                     search::pick,
@@ -170,6 +171,7 @@ pub fn load(source: &dyn WorldSource) -> Places {
             *p = crate::world::campus::way_in(*p).unwrap_or(*p);
         }
     }
+    places.add_towns(&graph);
     places
 }
 
