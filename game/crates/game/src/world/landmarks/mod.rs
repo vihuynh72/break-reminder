@@ -258,6 +258,7 @@ mod santa_clara_palm_drive;
 mod santa_cruz_avenue;
 mod santana_row;
 mod santana_row_corner;
+mod santana_row_east;
 mod santana_row_garage;
 mod santana_row_hotel;
 mod santana_row_parts;
@@ -438,6 +439,8 @@ const LANDMARKS: &[Landmark] = &[
     santana_row::ROW_SIDE,
     santana_row::SANTANA_ROW,
     santana_row_corner::CORNER,
+    santana_row_east::EAST_SIDE,
+    santana_row_east::TERRACES,
     santana_row_garage::GARAGE,
     santana_row_hotel::HOTEL,
     santana_row_hotel::ROUND_TOWERS,
