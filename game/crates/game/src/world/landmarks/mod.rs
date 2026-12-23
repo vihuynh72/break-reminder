@@ -135,6 +135,8 @@ mod castro_street;
 mod cathedral_basilica;
 mod central_classroom;
 mod childrens_museum;
+mod city_center;
+mod city_center_homes;
 mod city_hall;
 mod city_heights;
 mod civic_auditorium;
@@ -389,6 +391,9 @@ const LANDMARKS: &[Landmark] = &[
     washburn_hall::WASHBURN_HALL,
     central_classroom::CENTRAL_CLASSROOM,
     childrens_museum::CHILDRENS_MUSEUM,
+    city_center::HOTEL,
+    city_center::TOWERS,
+    city_center_homes::HOMES,
     wellness_center::WELLNESS_CENTER,
     dwight_bentel::DWIGHT_BENTEL,
     administration::ADMINISTRATION,
