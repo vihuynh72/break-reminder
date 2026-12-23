@@ -306,9 +306,10 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     );
     let rings = vec![outline.to_vec()];
     let pad = DVec2::splat(8.0);
-    let roads: Vec<&[DVec3]> = graph
-        .segments
+    let near = graph.segments_near(lo - pad, hi + pad);
+    let roads: Vec<&[DVec3]> = near
         .iter()
+        .map(|&s| &graph.segments[s as usize])
         .filter(|s| {
             s.centerline.iter().any(|p| {
                 let q = DVec2::new(p.x, p.z);

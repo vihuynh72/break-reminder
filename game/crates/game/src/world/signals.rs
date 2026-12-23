@@ -148,7 +148,7 @@ pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId, decks: &Decks) -> O
     };
     let corner = ahead + right;
     let mut best: Option<(f64, DVec3)> = None;
-    for (curb, width) in street::corners(graph, id, &street::Walks::new(graph)) {
+    for (curb, width) in street::corners(graph, id, &graph.walks()) {
         let Some(stations) = street::stations(&curb) else {
             continue;
         };

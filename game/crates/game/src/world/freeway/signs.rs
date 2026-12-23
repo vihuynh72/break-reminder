@@ -215,84 +215,54 @@ fn at(graph: &RoadGraph, pieces: &[Piece], far: f64) -> Option<(SegId, DVec3, DV
 /// What may be in a sign's way.
 pub(super) struct Roads<'a> {
     graph: &'a RoadGraph,
-    /// Each road, bridge and joint in the box round it, to pass over most of
-    /// them quickly.
-    segments: Vec<(Around, &'a Segment)>,
-    bridges: Vec<(Around, &'a Segment)>,
-    joints: Vec<(Around, &'a [DVec2])>,
-}
-
-/// A box, from its least corner to its greatest.
-#[derive(Clone, Copy)]
-struct Around(DVec2, DVec2);
-
-impl Around {
-    fn new(points: impl Iterator<Item = DVec2>, room: f64) -> Self {
-        let none = (DVec2::INFINITY, DVec2::NEG_INFINITY);
-        let (lo, hi) = points.fold(none, |(lo, hi), p| (lo.min(p), hi.max(p)));
-        Self(lo - room, hi + room)
-    }
-
-    fn has(self, p: DVec2) -> bool {
-        p.cmpgt(self.0).all() && p.cmplt(self.1).all()
-    }
-}
-
-/// How far over `p` each of `roads` runs there, with `room` to its sides, up
-/// to `BESIDE`.
-fn above<'a>(
-    roads: &'a [(Around, &'a Segment)],
-    p: DVec3,
-    room: f64,
-) -> impl Iterator<Item = f64> + 'a {
-    let near = roads.iter().filter(move |(around, _)| around.has(p.xz()));
-    near.filter_map(move |(_, segment)| {
-        let within = f64::from(segment.width) / 2.0 + room;
-        segment.centerline.windows(2).find_map(|w| {
-            let d = w[1] - w[0];
-            let t = (p - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared();
-            let q = w[0] + d * t.clamp(0.0, 1.0);
-            ((q - p).with_y(0.0).length() < within).then_some(q.y - p.y)
-        })
-    })
 }
 
 impl<'a> Roads<'a> {
     pub(super) fn new(graph: &'a RoadGraph) -> Self {
-        let segments = graph.segments.iter().map(|s| {
-            let line = s.centerline.iter().map(|p| p.xz());
-            (Around::new(line, f64::from(s.width) / 2.0 + BESIDE), s)
-        });
-        let segments: Vec<_> = segments.collect();
-        let joints = graph.nodes.iter().map(|n| &n.outline[..]);
-        let joints = joints.map(|line| (Around::new(line.iter().copied(), 0.0), line));
-        Self {
-            graph,
-            bridges: segments.iter().copied().filter(|s| s.1.bridge).collect(),
-            segments,
-            joints: joints.collect(),
-        }
+        Self { graph }
+    }
+
+    /// How far over `p` each road that `is` so runs there, with `room` to its
+    /// sides.
+    fn above(
+        &self,
+        p: DVec3,
+        room: f64,
+        is: impl Fn(&Segment) -> bool + 'a,
+    ) -> impl Iterator<Item = f64> + 'a {
+        let graph = self.graph;
+        let near = graph.segments_near(p.xz() - room, p.xz() + room);
+        let near = near.into_iter().map(|s| &graph.segments[s as usize]);
+        near.filter(move |s| is(s)).filter_map(move |segment| {
+            let within = f64::from(segment.width) / 2.0 + room;
+            segment.centerline.windows(2).find_map(|w| {
+                let d = w[1] - w[0];
+                let t = (p - w[0]).with_y(0.0).dot(d) / d.with_y(0.0).length_squared();
+                let q = w[0] + d * t.clamp(0.0, 1.0);
+                ((q - p).with_y(0.0).length() < within).then_some(q.y - p.y)
+            })
+        })
     }
 
     /// Whether nothing is paved at `p` within a few meters of its height, as
     /// past the open edge of a bridge.
     pub(super) fn edge(&self, p: DVec3) -> bool {
-        let mut joints = self.joints.iter();
-        !above(&self.segments, p, 0.0).any(|up| up.abs() < 4.0)
-            && !joints.any(|(around, outline)| around.has(p.xz()) && inside(outline, p.xz()))
+        !self.above(p, 0.0, |_| true).any(|up| up.abs() < 4.0) && !self.in_joint(p.xz())
+    }
+
+    fn in_joint(&self, p: DVec2) -> bool {
+        let mut joints = self.graph.nodes_near(p, p).into_iter();
+        joints.any(|n| inside(&self.graph.nodes[n as usize].outline, p))
     }
 
     /// Whether a post at `foot` is off every road and joint, at any height.
     pub(super) fn clear(&self, foot: DVec3) -> bool {
-        let p = foot.xz();
-        let mut joints = self.joints.iter();
-        above(&self.segments, foot, BESIDE - 0.2).next().is_none()
-            && !joints.any(|(around, outline)| around.has(p) && inside(outline, p))
+        self.above(foot, BESIDE - 0.2, |_| true).next().is_none() && !self.in_joint(foot.xz())
     }
 
     /// Whether a bridge passes over `p`, or within a meter of that.
     pub(super) fn bridged(&self, p: DVec3) -> bool {
-        above(&self.bridges, p, 1.0).any(|up| up > 3.0)
+        self.above(p, 1.0, |s| s.bridge).any(|up| up > 3.0)
     }
 }
 

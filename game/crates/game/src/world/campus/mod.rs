@@ -209,7 +209,7 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
     fn graph(&self) -> Arc<RoadGraph> {
         self.graph
             .get_or_init(|| {
-                let mut graph = (*self.map.graph()).clone();
+                let mut graph = (*self.map.graph()).clone().file();
                 graph.driveways = entrances::driveways(&graph);
                 ground::read_walks(&graph);
                 Arc::new(graph)

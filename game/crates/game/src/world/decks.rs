@@ -44,28 +44,25 @@ impl<'a> Decks<'a> {
     pub fn between(graph: &'a RoadGraph, lo: DVec2, hi: DVec2) -> Self {
         let (lo, hi) = (lo - AROUND, hi + AROUND);
         let near = |a: DVec2, b: DVec2| a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all();
-        let bridges = graph.segments.iter().filter(|s| s.bridge);
-        let pieces = bridges.flat_map(|s| {
+        let around = graph.segments_near(lo, hi);
+        let segments = || around.iter().map(|&s| &graph.segments[s as usize]);
+        let pieces = segments().filter(|s| s.bridge).flat_map(|s| {
             let pieces = s.centerline.windows(2);
             pieces.map(|w| (w[0], w[1], f64::from(s.width) / 2.0))
         });
-        let joints = (graph.nodes.iter().enumerate())
+        let joints = (graph.nodes_near(lo, hi).into_iter())
+            .map(|n| (n, &graph.nodes[n as usize]))
             .filter(|(_, n)| near(flat(n.pos), flat(n.pos)))
             .filter(|(_, n)| (n.segments.iter()).any(|&s| graph.segments[s as usize].bridge))
-            .map(|(id, n)| (flat(n.pos), Patch::new(graph, id as NodeId), &n.outline[..]));
+            .map(|(id, n)| (flat(n.pos), Patch::new(graph, id), &n.outline[..]));
         let drive = |l: u32| graph.lanes[l as usize].kind == LaneKind::Drive;
-        let along = (graph.lanes.iter())
-            .filter(|l| l.kind == LaneKind::Drive)
-            .map(|l| (&l.path, f64::from(l.length)));
-        let turns = (graph.connections.iter())
-            .filter(|c| drive(c.from) && drive(c.to))
-            .map(|c| (&c.path, f64::from(c.length)));
-        let there = along.chain(turns).filter(|(path, length)| {
-            let start = path.first().map_or(DVec2::INFINITY, |&p| flat(p));
-            near(start - *length, start + *length)
-        });
+        let along = graph.lanes_near(lo, hi).into_iter().filter(|&l| drive(l));
+        let turns = graph.connections_near(lo, hi).into_iter();
+        let turns = turns.map(|c| &graph.connections[c as usize]);
+        let turns = turns.filter(|c| drive(c.from) && drive(c.to));
+        let paths = (along.map(|l| &graph.lanes[l as usize].path)).chain(turns.map(|c| &c.path));
         let mut lanes: HashMap<_, Vec<_>> = HashMap::new();
-        for w in there.flat_map(|(path, _)| path.windows(2)) {
+        for w in paths.flat_map(|path| path.windows(2)) {
             let (a, b) = (flat(w[0]), flat(w[1]));
             if near(a, b) {
                 let (from, to) = (square(a.min(b) - ROOM - 1.0), square(a.max(b) + ROOM + 1.0));

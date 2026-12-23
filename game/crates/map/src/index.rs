@@ -101,6 +101,20 @@ impl Grid {
         self.cell(i, j)
     }
 
+    /// The items whose boxes may reach into the box from `lo` to `hi`, in order.
+    pub(crate) fn within(&self, lo: DVec2, hi: DVec2) -> Vec<u32> {
+        let ((i0, j0), (i1, j1)) = (self.key(lo.x, lo.y), self.key(hi.x, hi.y));
+        let mut ids = Vec::new();
+        for j in j0.max(0)..=j1.min(self.h - 1) {
+            for i in i0.max(0)..=i1.min(self.w - 1) {
+                ids.extend_from_slice(self.cell(i, j));
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// The item with the smallest `dist`, which returns `None` for items to skip
     /// and must never be less than the item's distance on the `(x, z)` plane.
     pub(crate) fn nearest(

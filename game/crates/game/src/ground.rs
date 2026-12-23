@@ -343,18 +343,19 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
     let (lo, hi) = (corner - 60.0, corner + TILE_SIZE + 60.0);
     let near = |a: DVec2, b: DVec2| a.min(b).cmplt(hi).all() && a.max(b).cmpgt(lo).all();
     // Every road piece near the tile, with its half width, and every joint.
-    let pieces: Vec<(DVec3, DVec3, f64)> = graph
-        .segments
-        .iter()
+    let around = graph.segments_near(lo, hi);
+    let segments = || around.iter().map(|&s| &graph.segments[s as usize]);
+    let pieces: Vec<(DVec3, DVec3, f64)> = segments()
         .flat_map(|s| {
             let half = f64::from(s.width) / 2.0;
             s.centerline.windows(2).map(move |w| (w[0], w[1], half))
         })
         .filter(|(a, b, _)| near(flat(*a), flat(*b)))
         .collect();
-    let joints: Vec<(Patch, &[DVec2])> = (graph.nodes.iter().enumerate())
+    let joints: Vec<(Patch, &[DVec2])> = (graph.nodes_near(lo, hi).into_iter())
+        .map(|n| (n, &graph.nodes[n as usize]))
         .filter(|(_, n)| near(flat(n.pos), flat(n.pos)))
-        .map(|(id, n)| (Patch::new(graph, id as NodeId), &n.outline[..]))
+        .map(|(id, n)| (Patch::new(graph, id), &n.outline[..]))
         .collect();
     let paved = |p: DVec2, y: f64| {
         let level = |height: f64| (height + LIFT - y).abs() < SAME_DECK;
@@ -395,7 +396,7 @@ pub fn deck_edges(graph: &RoadGraph, tile: TileId) -> Vec<DeckEdge> {
             last = next;
         }
     };
-    for segment in graph.segments.iter().filter(|s| s.bridge) {
+    for segment in segments().filter(|s| s.bridge) {
         let half = f64::from(segment.width) / 2.0;
         let line = &segment.centerline;
         let right = |w: &[DVec3]| flat(w[1] - w[0]).normalize_or_zero().perp();

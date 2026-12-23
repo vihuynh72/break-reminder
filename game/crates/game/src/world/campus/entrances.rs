@@ -311,8 +311,9 @@ pub fn driveways(graph: &RoadGraph) -> Vec<Driveway> {
             let at = super::point(mouth.at);
             // The nearest piece of road, and where the mouth meets it.
             let (foot, base, half) = graph
-                .segments
-                .iter()
+                .segments_near(at - STREET, at + STREET)
+                .into_iter()
+                .map(|s| &graph.segments[s as usize])
                 .filter(|s| !s.bridge)
                 .flat_map(|s| s.centerline.windows(2).map(move |w| (w, s.width)))
                 .map(|(w, width)| {

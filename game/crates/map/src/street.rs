@@ -12,6 +12,7 @@ use crate::tile::tile_of;
 use glam::{DVec2, DVec3};
 use pitstop_core::ground::{Contact, Surface};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Height of the pavement above the road's base.
 pub const LIFT: f64 = 0.04;
@@ -42,18 +43,25 @@ const BUSY_REACH: f64 = 250.0;
 /// Which streets have walks, and how wide.
 // shortcut: nearby signals stand in for downtown until roads know the
 // buildings around them.
-pub struct Walks(Vec<DVec2>);
+#[derive(Clone)]
+pub struct Walks(Arc<(Vec<DVec2>, Grid)>);
 
 impl Walks {
     pub fn new(graph: &RoadGraph) -> Self {
-        Self(
-            graph
-                .nodes
-                .iter()
-                .filter(|n| matches!(n.control, Control::Signal(_)))
-                .map(|n| flat(n.pos))
-                .collect(),
-        )
+        let signals = graph.nodes.iter();
+        let signals = signals.filter(|n| matches!(n.control, Control::Signal(_)));
+        let at: Vec<DVec2> = signals.map(|n| flat(n.pos)).collect();
+        let boxes = at.iter().enumerate().map(|(k, &p)| (k as u32, p, p));
+        let grid = Grid::new(BUSY_REACH, &boxes.collect::<Vec<_>>());
+        Self(Arc::new((at, grid)))
+    }
+
+    /// How many signals are near `p`.
+    fn signals(&self, p: DVec2) -> usize {
+        let (at, grid) = &*self.0;
+        let near = grid.within(p - BUSY_REACH, p + BUSY_REACH).into_iter();
+        near.filter(|&k| at[k as usize].distance(p) < BUSY_REACH)
+            .count()
     }
 
     /// A planting strip next to the curb, then the paved walk, in meters.
@@ -67,8 +75,7 @@ impl Walks {
             RoadClass::Collector => Some((0.0, 3.0)),
             RoadClass::Residential => {
                 let middle = flat(middle(&segment.centerline));
-                let near = self.0.iter().filter(|s| s.distance(middle) < BUSY_REACH);
-                Some(if near.count() >= BUSY {
+                Some(if self.signals(middle) >= BUSY {
                     (0.0, 3.0)
                 } else {
                     (1.2, 1.5)
@@ -224,7 +231,7 @@ impl Walk {
 
 /// The walks along `segments` and round the corners of `nodes`.
 pub fn walks(graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId]) -> Vec<Walk> {
-    let rule = Walks::new(graph);
+    let rule = graph.walks();
     let mut lines = Vec::new();
     for &id in segments {
         let segment = &graph.segments[id as usize];
@@ -351,13 +358,14 @@ impl<'a> Surfaces<'a> {
         let meets = |a: DVec2, b: DVec2| a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y;
         let mut pieces = Vec::new();
         let mut boxes = Vec::new();
-        for (id, segment) in graph.segments.iter().enumerate() {
+        for id in graph.segments_near(lo, hi) {
+            let segment = &graph.segments[id as usize];
             let half = f64::from(segment.width) / 2.0;
             for w in segment.centerline.windows(2) {
                 let (a, b) = (flat(w[0].min(w[1])) - half, flat(w[0].max(w[1])) + half);
                 if meets(a, b) {
                     boxes.push((pieces.len() as u32, a, b));
-                    pieces.push((w[0], w[1], half - INSET, id as SegId));
+                    pieces.push((w[0], w[1], half - INSET, id));
                 }
             }
         }
@@ -371,7 +379,8 @@ impl<'a> Surfaces<'a> {
                 pieces.push((d.from, d.to, half, DRIVEWAY));
             }
         }
-        for (path, owner) in graph.connections.iter().map(|c| (&c.path, TURN)) {
+        let turns = graph.connections_near(lo - ROOM, hi + ROOM).into_iter();
+        for (path, owner) in turns.map(|c| (&graph.connections[c as usize].path, TURN)) {
             for w in path.windows(2) {
                 let (a, b) = (flat(w[0].min(w[1])) - ROOM, flat(w[0].max(w[1])) + ROOM);
                 if meets(a, b) {
@@ -381,7 +390,8 @@ impl<'a> Surfaces<'a> {
             }
         }
         let mut nodes = Vec::new();
-        for (id, node) in graph.nodes.iter().enumerate() {
+        for id in graph.nodes_near(lo, hi) {
+            let node = &graph.nodes[id as usize];
             let (a, b) = node
                 .outline
                 .iter()
@@ -390,7 +400,7 @@ impl<'a> Surfaces<'a> {
                 });
             if !node.outline.is_empty() && meets(a, b) {
                 boxes.push(((pieces.len() + nodes.len()) as u32, a, b));
-                nodes.push(id as NodeId);
+                nodes.push(id);
             }
         }
         Self {

@@ -1,5 +1,7 @@
 //! The lane-level road graph. Every id is an index into the matching list.
 
+use crate::index::{flat, Grid};
+use crate::street::Walks;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +21,100 @@ pub struct RoadGraph {
     /// Not in a map pack: added by the game to the graph it drives on.
     #[serde(skip)]
     pub driveways: Vec<Driveway>,
+    #[serde(skip)]
+    pub filed: Filed,
+}
+
+/// Where the segments, nodes, connections and lanes lie, and which streets
+/// have walks, once `file` has noted it. A copy has none, as it may be changed.
+#[derive(Default)]
+pub struct Filed(Option<([Grid; 4], Walks)>);
+
+impl Clone for Filed {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Filed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Filed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Filed")
+    }
+}
+
+impl RoadGraph {
+    /// Files what is where, for what looks near a place to look only there. The graph must not
+    /// be changed after.
+    pub fn file(mut self) -> Self {
+        fn grid(boxes: impl Iterator<Item = (DVec2, DVec2)>) -> Grid {
+            let boxes = boxes.enumerate();
+            Grid::new(
+                64.0,
+                &boxes
+                    .map(|(id, (lo, hi))| (id as u32, lo, hi))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        let line = |path: &[DVec3], by: f64| {
+            let empty = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+            let points = path.iter().map(|&p| flat(p));
+            let (lo, hi) = points.fold(empty, |(lo, hi), p| (lo.min(p), hi.max(p)));
+            (lo - by, hi + by)
+        };
+        let half = |s: &Segment| f64::from(s.width) / 2.0;
+        let joint = |n: &Node| {
+            let (at, points) = (flat(n.pos), n.outline.iter());
+            points.fold((at, at), |(lo, hi), &p| (lo.min(p), hi.max(p)))
+        };
+        let grids = [
+            grid(self.segments.iter().map(|s| line(&s.centerline, half(s)))),
+            grid(self.nodes.iter().map(joint)),
+            grid(self.connections.iter().map(|c| line(&c.path, 0.0))),
+            grid(self.lanes.iter().map(|l| line(&l.path, 0.0))),
+        ];
+        self.filed = Filed(Some((grids, Walks::new(&self))));
+        self
+    }
+
+    /// The roads that may reach into the box from `lo` to `hi`, in order: all
+    /// there are unless they are filed.
+    pub fn segments_near(&self, lo: DVec2, hi: DVec2) -> Vec<SegId> {
+        self.within(0, self.segments.len(), lo, hi)
+    }
+
+    /// The same for the joints with their outlines.
+    pub fn nodes_near(&self, lo: DVec2, hi: DVec2) -> Vec<NodeId> {
+        self.within(1, self.nodes.len(), lo, hi)
+    }
+
+    /// The same for the middles of the ways through the joints.
+    pub fn connections_near(&self, lo: DVec2, hi: DVec2) -> Vec<ConnId> {
+        self.within(2, self.connections.len(), lo, hi)
+    }
+
+    /// The same for the middles of the lanes.
+    pub fn lanes_near(&self, lo: DVec2, hi: DVec2) -> Vec<LaneId> {
+        self.within(3, self.lanes.len(), lo, hi)
+    }
+
+    fn within(&self, kind: usize, all: usize, lo: DVec2, hi: DVec2) -> Vec<u32> {
+        match &self.filed.0 {
+            Some((grids, _)) => grids[kind].within(lo, hi),
+            None => (0..all as u32).collect(),
+        }
+    }
+
+    /// Which streets have walks.
+    pub fn walks(&self) -> Walks {
+        let filed = self.filed.0.as_ref();
+        filed.map_or_else(|| Walks::new(self), |(_, walks)| walks.clone())
+    }
 }
 
 /// Where a drive or a pedestrian mall leaves a street across its walk: the
@@ -204,4 +300,53 @@ impl Signal {
 
 pub fn path_length(path: &[DVec3]) -> f32 {
     path.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fixtures::shaped_city;
+    use crate::index::flat;
+    use glam::{DVec2, DVec3};
+
+    #[test]
+    fn a_filed_graph_finds_near_a_place_all_that_is_there() {
+        let plain = shaped_city(6);
+        let filed = plain.clone().file();
+        // What has a corner in the box must be found, whatever else is.
+        let mut left_out = false;
+        for k in 0..40 {
+            let lo = DVec2::new(
+                f64::from(k * 37 % 800) - 400.0,
+                f64::from(k * 91 % 800) - 400.0,
+            );
+            let hi = lo + f64::from(k % 5) * 60.0;
+            let inside = |p: DVec2| p.cmpge(lo).all() && p.cmple(hi).all();
+            let on = |path: &[DVec3]| path.iter().any(|&p| inside(flat(p)));
+            let there: [Vec<bool>; 4] = [
+                plain.segments.iter().map(|s| on(&s.centerline)).collect(),
+                (plain.nodes.iter())
+                    .map(|n| inside(flat(n.pos)) || n.outline.iter().any(|&p| inside(p)))
+                    .collect(),
+                plain.connections.iter().map(|c| on(&c.path)).collect(),
+                plain.lanes.iter().map(|l| on(&l.path)).collect(),
+            ];
+            let found = [
+                filed.segments_near(lo, hi),
+                filed.nodes_near(lo, hi),
+                filed.connections_near(lo, hi),
+                filed.lanes_near(lo, hi),
+            ];
+            for (there, found) in there.iter().zip(&found) {
+                assert!(found.windows(2).all(|w| w[0] < w[1]));
+                let mut must = (0..).zip(there).filter(|(_, &on)| on);
+                assert!(must.all(|(id, _)| found.contains(&id)));
+                left_out |= found.len() < there.len();
+            }
+        }
+        assert!(left_out);
+        // One that may have been changed looks through everything again.
+        let far = DVec2::splat(1e6);
+        let copy = filed.clone();
+        assert_eq!(copy.lanes_near(far, far).len(), copy.lanes.len());
+    }
 }

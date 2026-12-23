@@ -11,7 +11,7 @@ use bevy::math::{DVec2, DVec3, Vec2};
 use bevy::prelude::Color;
 use ground::Surface;
 use pitstop_map::{
-    graph::{NodeId, RoadClass, RoadGraph, SegId},
+    graph::{RoadClass, RoadGraph, SegId},
     ground::{inside, Patch},
     street::LIFT,
     tile::{tile_of, TILE_SIZE},
@@ -82,10 +82,11 @@ pub fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
 }
 
-fn corners(graph: &RoadGraph) -> impl Iterator<Item = Corner> + '_ {
-    let bridges = (0..graph.segments.len()).filter(|&s| graph.segments[s].bridge);
+fn corners(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> impl Iterator<Item = Corner> + '_ {
+    let near = graph.segments_near(lo, hi).into_iter();
+    let bridges = near.filter(|&s| graph.segments[s as usize].bridge);
     bridges.flat_map(|id| {
-        let segment = &graph.segments[id];
+        let segment = &graph.segments[id as usize];
         let line = &segment.centerline;
         let n = line.len();
         let half = f64::from(segment.width) / 2.0;
@@ -98,7 +99,7 @@ fn corners(graph: &RoadGraph) -> impl Iterator<Item = Corner> + '_ {
                     // off the bridge, so to the left of one coming to it.
                     let out = back.perp() * side;
                     Corner {
-                        bridge: id as SegId,
+                        bridge: id,
                         at: end + DVec3::new(out.x, 0.0, out.y) * half + DVec3::Y * LIFT,
                         out,
                         back,
@@ -160,17 +161,18 @@ pub fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
         let class = graph.segments[*s as usize].class;
         matches!(class, RoadClass::Motorway | RoadClass::Ramp)
     };
-    let nodes = graph.nodes.iter().enumerate();
+    let near = graph.nodes_near(lo, hi).into_iter();
+    let nodes = near.map(|n| (n, &graph.nodes[n as usize]));
     let nodes = nodes.filter(|(_, node)| boxed(lo, hi, node.pos, node.pos));
     nodes
         .map(|(n, node)| {
-            let outline = roads::outline(graph, n as NodeId);
+            let outline = roads::outline(graph, n);
             let at = flat(node.pos);
             Joint {
                 lo: outline.iter().fold(at, |lo, &p| lo.min(p)),
                 hi: outline.iter().fold(at, |hi, &p| hi.max(p)),
                 outline,
-                patch: Patch::new(graph, n as NodeId),
+                patch: Patch::new(graph, n),
                 street: node.segments.len() > 2 && !node.segments.iter().all(fast),
             }
         })
@@ -179,15 +181,20 @@ pub fn joints(graph: &RoadGraph, lo: DVec2, hi: DVec2) -> Vec<Joint> {
 
 impl<'a> Around<'a> {
     pub fn new(graph: &RoadGraph, joints: &'a [Joint], lo: DVec2, hi: DVec2) -> Self {
-        let pieces = graph.segments.iter().flat_map(|s| {
+        let segments = graph.segments_near(lo, hi).into_iter();
+        let segments = segments.map(|s| &graph.segments[s as usize]);
+        let pieces = segments.flat_map(|s| {
             let half = f64::from(s.width) / 2.0;
             let pieces = s.centerline.windows(2);
             pieces.map(move |w| (w[0], w[1], half, s.bridge))
         });
-        let lanes = graph.lanes.iter().map(|l| &l.path);
-        let ways = lanes.chain(graph.connections.iter().map(|c| &c.path));
+        let lanes = graph.lanes_near(lo, hi).into_iter();
+        let lanes = lanes.map(|l| &graph.lanes[l as usize].path);
+        let turns = graph.connections_near(lo, hi).into_iter();
+        let turns = turns.map(|c| &graph.connections[c as usize].path);
+        let ways = lanes.chain(turns);
         let ways = ways.flat_map(|path| path.windows(2).map(|w| (w[0], w[1])));
-        let corners = corners(graph).filter(|c| boxed(lo, hi, c.at, c.at));
+        let corners = corners(graph, lo, hi).filter(|c| boxed(lo, hi, c.at, c.at));
         Self {
             pieces: pieces.filter(|&(a, b, ..)| boxed(lo, hi, a, b)).collect(),
             ways: ways.filter(|&(a, b)| boxed(lo, hi, a, b)).collect(),
@@ -417,7 +424,7 @@ pub fn rails(graph: &RoadGraph, (tx, tz): TileId) -> Vec<Rail> {
     let hi = lo + TILE_SIZE;
     // Those whose rails may reach the tile.
     let far = LENGTH + 5.0;
-    let walls = corners(graph).filter(|c| c.facing);
+    let walls = corners(graph, lo - far, hi + far).filter(|c| c.facing);
     let walls: Vec<Corner> = walls
         .filter(|c| boxed(lo - far, hi + far, c.at, c.at))
         .collect();
