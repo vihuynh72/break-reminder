@@ -1,11 +1,13 @@
-//! Afternoon light: a low, warm sun from the south-west with soft shadows, a
-//! physical sky that also lights the shade, sunlight thrown back from the
-//! ground, ambient occlusion, a little bloom, filmic tone mapping, an
-//! exposure that follows the eye between shade and sun, and haze the color
-//! of the horizon that thickens with distance over plain ground. The
+//! The light of the hour: the sun where it stands over the city, or the
+//! moon, with soft shadows, a physical sky that also lights the shade, light
+//! thrown back from the ground, ambient occlusion, a little bloom, filmic
+//! tone mapping, an exposure that follows the eye between shade and sun, and
+//! haze the color of the horizon that thickens with distance over plain
+//! ground. [`HOURS`] holds all that changes with the sun's height. The
 //! quality level decides which of the costly parts are drawn.
 
 use crate::car::mirrors::MirrorQuality;
+use crate::clock::Daytime;
 use crate::ipc::Received;
 use crate::origin::{OriginFocus, WorldPos};
 use bevy::{
@@ -17,7 +19,7 @@ use bevy::{
     light::{
         atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, AtmosphereEnvironmentMapLight,
         CascadeShadowConfigBuilder, Cascades, DirectionalLightShadowMap, EnvironmentMapLight,
-        NotShadowCaster, ShadowFilteringMethod,
+        NotShadowCaster, ShadowFilteringMethod, SunDisk,
     },
     math::{vec2, DVec3},
     pbr::{
@@ -38,10 +40,143 @@ use bevy::{
 };
 use pitstop_core::ipc::{Quality, ToGame};
 
-/// The sun: this many degrees above the horizon, from this compass bearing.
-/// Across the downtown grid, so every street gets long shadows.
-const SUN_HEIGHT: f32 = 22.0;
-const SUN_BEARING: f32 = 215.0;
+/// The light at one height of the sun, in degrees. The exposure never
+/// changes with the hour: the lights do, so the low sun is stronger here
+/// than it is, and whatever glows by itself keeps one brightness all day.
+#[derive(Clone, Copy)]
+struct Light {
+    height: f32,
+    /// The sun's strength above the air, as a share of the true one.
+    sun: f32,
+    /// Light thrown back by the ground and the facades into the shade, and
+    /// by night by the lamps of the whole city; the sky's blue light comes
+    /// from the environment map.
+    bounce: Color,
+    brightness: f32,
+    /// The sky's color at the horizon, so the far city fades into it, and
+    /// the strength of the warm glow in it toward the sun.
+    haze: Color,
+    glow: f32,
+    /// How bright the sky is beside the afternoon's.
+    sky: f32,
+}
+
+/// From the afternoon down to the night. Higher suns light the city as the
+/// first does, and deeper nights as the last.
+const HOURS: [Light; 8] = [
+    Light {
+        height: 22.0,
+        sun: 1.0,
+        bounce: Color::srgb(1.0, 0.92, 0.82),
+        brightness: 26_500.0,
+        haze: Color::srgb(0.9, 0.93, 0.97),
+        glow: 0.5,
+        sky: 1.0,
+    },
+    Light {
+        height: 10.0,
+        sun: 1.1,
+        bounce: Color::srgb(1.0, 0.90, 0.80),
+        brightness: 21_000.0,
+        haze: Color::srgb(0.90, 0.90, 0.90),
+        glow: 0.45,
+        sky: 0.75,
+    },
+    Light {
+        height: 4.0,
+        sun: 1.4,
+        bounce: Color::srgb(1.0, 0.86, 0.76),
+        brightness: 15_000.0,
+        haze: Color::srgb(0.88, 0.80, 0.72),
+        glow: 0.3,
+        sky: 0.50,
+    },
+    Light {
+        height: 0.0,
+        sun: 2.4,
+        bounce: Color::srgb(0.90, 0.85, 0.88),
+        brightness: 9_000.0,
+        haze: Color::srgb(0.72, 0.64, 0.60),
+        glow: 0.05,
+        sky: 0.18,
+    },
+    Light {
+        height: -3.0,
+        sun: 4.5,
+        bounce: Color::srgb(0.80, 0.84, 1.0),
+        brightness: 4_200.0,
+        haze: Color::srgb(0.44, 0.46, 0.56),
+        glow: 0.0,
+        sky: 0.06,
+    },
+    Light {
+        height: -6.0,
+        sun: 13.0,
+        bounce: Color::srgb(0.78, 0.80, 0.95),
+        brightness: 2_200.0,
+        haze: Color::srgb(0.19, 0.21, 0.30),
+        glow: 0.0,
+        sky: 0.018,
+    },
+    Light {
+        height: MOONRISE,
+        sun: 45.0,
+        bounce: Color::srgb(0.95, 0.88, 0.82),
+        brightness: 2_000.0,
+        haze: Color::srgb(0.11, 0.11, 0.15),
+        glow: 0.0,
+        sky: 0.006,
+    },
+    Light {
+        height: -13.0,
+        sun: 45.0,
+        bounce: Color::srgb(1.0, 0.87, 0.72),
+        brightness: 1_900.0,
+        haze: Color::srgb(0.11, 0.10, 0.11),
+        glow: 0.0,
+        sky: 0.005,
+    },
+];
+
+/// The sun's height when the moon takes over its light, the last of the
+/// dusk gone, and the full moon's strength beside the sun's: far more than
+/// it has, as an eye used to the dark sees it.
+const MOONRISE: f32 = -9.5;
+const MOON: f32 = 0.004;
+
+impl Light {
+    /// The light with the sun `height` degrees up. What spans many times
+    /// its size changes by shares, so it falls as evenly as the eye sees it.
+    fn at(height: f32) -> Self {
+        let below = HOURS.iter().position(|l| l.height <= height);
+        let (a, b) = match below {
+            Some(0) => (HOURS[0], HOURS[0]),
+            Some(i) => (HOURS[i - 1], HOURS[i]),
+            None => (HOURS[HOURS.len() - 1], HOURS[HOURS.len() - 1]),
+        };
+        let t = if a.height > b.height {
+            (a.height - height) / (a.height - b.height)
+        } else {
+            0.0
+        };
+        let share = |a: f32, b: f32| a * (b / a).powf(t);
+        Self {
+            height,
+            sun: share(a.sun, b.sun),
+            bounce: a.bounce.mix(&b.bounce, t),
+            brightness: share(a.brightness, b.brightness),
+            haze: a.haze.mix(&b.haze, t),
+            glow: a.glow.lerp(b.glow, t),
+            sky: share(a.sky, b.sky),
+        }
+    }
+
+    /// 0 with the sun up to 1 in the night, for the eye.
+    fn dark(&self) -> f32 {
+        (self.height / MOONRISE).clamp(0.0, 1.0)
+    }
+}
+
 /// The plain ground beyond the tiles: meters across, and its height, below
 /// any ground the downtown map holds.
 const FAR_GROUND: f32 = 60_000.0;
@@ -116,29 +251,101 @@ pub fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        // Yaw 0 faces north (−Z) and turns toward the west; the light
-        // shines away from the sun.
-        Transform::from_rotation(Quat::from_euler(
-            EulerRot::YXZ,
-            (180.0 - SUN_BEARING).to_radians(),
-            -SUN_HEIGHT.to_radians(),
-            0.0,
-        )),
     ));
-    // The eye adapts two thirds of the way beyond a middle scene, so a
-    // shaded street stays darker than a sunlit one.
-    let curve = LinearSpline::new([vec2(-8.0, -3.8), vec2(-2.5, -2.0), vec2(8.0, 1.5)]);
     commands.insert_resource(Metering(AutoExposure {
         speed_brighten: 1.5,
         speed_darken: 1.0,
         metering_mask: images.add(metering_mask()),
-        compensation_curve: curves.add(
-            AutoExposureCompensationCurve::from_curve(curve)
-                .expect("the exposure curve rises steadily"),
-        ),
+        compensation_curve: curves.add(adapting(0.0)),
         ..default()
     }));
     commands.insert_resource(SkyLight(sky_light_maps(&mut images)));
+}
+
+/// How far the eye adapts to a scene, `dark` from 0 by day to 1 by night.
+/// By day it goes two thirds of the way beyond a middle scene, so a shaded
+/// street stays darker than a sunlit one. By night it hardly moves: the dark
+/// stays dark, and a lit crossing does not dim the road beyond it.
+fn adapting(dark: f32) -> AutoExposureCompensationCurve {
+    // In steps of 1/256 stop, as the engine takes a curve only if its pieces
+    // meet to the last bit, which sums of other fractions miss.
+    let (day, night) = ([-3.8, -2.0, 1.5], [-6.0, -2.0, 1.5]);
+    let y = |i: usize| (f32::lerp(day[i], night[i], dark) * 256.0).round() / 256.0;
+    AutoExposureCompensationCurve::from_curve(LinearSpline::new([
+        vec2(-8.0, y(0)),
+        vec2(-2.5, y(1)),
+        vec2(8.0, y(2)),
+    ]))
+    .expect("the exposure curve rises steadily")
+}
+
+/// Sets the light of the hour: for every sun and camera when the sun has
+/// moved, and for a camera just arrived. It changes numbers alone, so it
+/// makes no pipeline.
+#[allow(clippy::too_many_arguments)]
+pub fn follow(
+    mut commands: Commands,
+    daytime: Res<Daytime>,
+    metering: Res<Metering>,
+    kept: Option<Res<KeptSky>>,
+    mut light: ResMut<SkyLight>,
+    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
+    mut suns: Query<&mut DirectionalLight>,
+    mut sun: Single<(Entity, &mut Transform), With<Sun>>,
+    mut cameras: Query<
+        (
+            &mut AmbientLight,
+            &mut DistanceFog,
+            Option<&mut EnvironmentMapLight>,
+        ),
+        With<AtmosphereSettings>,
+    >,
+    added: Query<(), Added<AtmosphereSettings>>,
+    mut formed: Local<f32>,
+    mut adapted: Local<f32>,
+) {
+    if !daytime.is_changed() && added.is_empty() {
+        return;
+    }
+    let now = Light::at(daytime.height);
+    // The full moon stands across the sky from the sun, and takes its place
+    // when it has gone: one light and one set of shadows for both.
+    let moon = daytime.height < MOONRISE;
+    let (toward, strength, disk) = if moon {
+        let up = ((MOONRISE - daytime.height) / 3.0).min(1.0);
+        let disk = SunDisk {
+            intensity: 0.02,
+            ..SunDisk::EARTH
+        };
+        (-daytime.sun, MOON * up, disk)
+    } else {
+        (daytime.sun, now.sun, SunDisk::EARTH)
+    };
+    sun.1.look_to(-toward, Vec3::Y);
+    commands.entity(sun.0).insert(disk);
+    for mut sun in &mut suns {
+        // Unfiltered: the atmosphere dims and warms it.
+        sun.illuminance = lux::RAW_SUNLIGHT * strength;
+    }
+    // The sky the light was worked out from brightens and darkens.
+    if kept.is_none() {
+        *formed = now.sky;
+    }
+    // shortcut: its colors stay those it formed in; form it again if one
+    // drive ever spans a whole dusk.
+    light.0.intensity = SKY_LIGHT * now.sky / *formed;
+    for (mut ambient, mut fog, map) in &mut cameras {
+        (ambient.color, ambient.brightness) = (now.bounce, now.brightness);
+        fog.color = now.haze;
+        fog.directional_light_color.set_alpha(now.glow);
+        if let Some(mut map) = map {
+            map.intensity = light.0.intensity;
+        }
+    }
+    if (now.dark() - *adapted).abs() > 0.01 {
+        *adapted = now.dark();
+        let _ = curves.insert(&metering.0.compensation_curve, adapting(*adapted));
+    }
 }
 
 /// The light from the sky, shared by every camera that shows the sky from
@@ -212,26 +419,20 @@ fn metering_mask() -> Image {
 pub fn view() -> impl Bundle {
     (
         AtmosphereSettings::default(),
-        // Sunlight thrown back by the ground and the facades into the shade;
-        // the sky's blue light comes from the environment map.
-        AmbientLight {
-            color: Color::srgb(1.0, 0.92, 0.82),
-            brightness: 26_500.0,
-            ..default()
-        },
+        // The hour sets these two's colors (see `follow`).
+        AmbientLight::default(),
         // Where the exposure starts; it then follows the scene.
         Exposure { ev100: 12.9 },
         Tonemapping::AcesFitted,
         // Ambient occlusion needs multisampling off; SMAA smooths the edges.
         Msaa::Off,
         DistanceFog {
-            // The sky's color at the horizon, so the far city fades into it.
-            color: Color::srgb(0.9, 0.93, 0.97),
             // Warm glow looking toward the sun.
             directional_light_color: Color::srgba(1.0, 0.86, 0.66, 0.5),
             directional_light_exponent: 12.0,
             // Squared, so the near city stays clear.
             falloff: FogFalloff::from_visibility_squared(3_200.0),
+            ..default()
         },
     )
 }
@@ -256,8 +457,8 @@ const SKY_LIGHT: f32 = 0.50;
 const SKY_MAP: u32 = 128;
 
 /// Keeps the main camera's light from the sky once it has formed. The sky
-/// does not change while the sun stands still, and working its light out
-/// each frame costs more than any other effect.
+/// hardly changes in one drive, and working its light out each frame costs
+/// more than any other effect.
 pub fn keep_sky_light(mut commands: Commands, mut forming: Query<(Entity, &mut Forming)>) {
     if !crate::ipc::DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -455,6 +656,30 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_light_falls_evenly_from_the_afternoon_into_the_night() {
+        assert!(HOURS.is_sorted_by(|a, b| a.height > b.height));
+        // A 5 s step of the clock is at most 0.02° of sun.
+        let step = 0.02;
+        for i in 0..2_000 {
+            let h = 22.5 - i as f32 * step;
+            let (a, b) = (Light::at(h), Light::at(h - step));
+            for (a, b) in [(a.brightness, b.brightness), (a.sky, b.sky)] {
+                assert!(b <= a && b > 0.98 * a, "{a} to {b} at {h}");
+            }
+            let haze = |l: Light| l.haze.to_linear().luminance();
+            assert!((haze(a) - haze(b)).abs() < 0.01, "haze at {h}");
+        }
+        // Whatever is above the first row or below the last holds.
+        assert_eq!(Light::at(76.0).brightness, HOURS[0].brightness);
+        assert_eq!(Light::at(-76.0).sky, HOURS[HOURS.len() - 1].sky);
+        assert_eq!((Light::at(5.0).dark(), Light::at(-20.0).dark()), (0.0, 1.0));
+        // The engine takes the exposure curve of every step between.
+        for i in 0..=1_000 {
+            adapting(i as f32 / 1_000.0);
+        }
+    }
 
     #[test]
     fn shadows_cost_less_at_each_lower_level() {

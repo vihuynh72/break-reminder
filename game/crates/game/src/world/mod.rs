@@ -164,7 +164,7 @@ impl Plugin for WorldPlugin {
             )
             .add_systems(
                 Update,
-                (sky::settings, sky::apply, sky::keep_sky_light).chain(),
+                (sky::settings, sky::apply, sky::keep_sky_light, sky::follow).chain(),
             )
             .add_systems(
                 PostUpdate,
