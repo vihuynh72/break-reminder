@@ -184,6 +184,7 @@ mod old_science_building;
 mod one_south_market;
 mod park_200;
 mod park_avenue_towers;
+mod park_vista;
 mod performing_arts;
 mod plaza_hotel;
 mod pruneyard_towers;
@@ -307,6 +308,7 @@ const LANDMARKS: &[Landmark] = &[
     los_gatos_theatre::THEATRE,
     los_gatos_theatre::SHOPS_NORTH,
     los_gatos_theatre::SHOPS_SOUTH,
+    park_vista::PARK_VISTA,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
