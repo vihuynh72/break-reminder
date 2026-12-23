@@ -1,20 +1,39 @@
-//! The places listed beside the map, numbered, and their pins on it: the
-//! landmarks nearest first, then the grounds and squares nearby. The up and
-//! down keys or a click pick one, and at the foot is what can be done with
-//! it.
+//! The places listed beside the map, numbered, and their pins on it, in
+//! three groups: those near the car, those a drive as long as the break
+//! away, and the towns. The up and down keys or a click pick one, and at the
+//! foot is what can be done with it.
 
-use super::super::places::{Kind, Places};
+use super::super::guide::minutes;
+use super::super::places::{Kind, Place, Places, Target};
 use super::super::search::{font, key_cap, GREY, SELECTED};
-use super::super::{LANDMARK, ROUTE};
+use super::super::{closest, LANDMARK, ROUTE};
 use super::{dot, plane, Act, FullMap, PIN};
+use crate::route::{self, Ways};
 use crate::street_names::distance;
 use bevy::{math::DVec2, picking::events::PointerClick, prelude::*};
+use pitstop_map::graph::{LaneId, RoadClass, RoadGraph};
 
 /// The list's width, points.
 const WIDTH: f32 = 420.0;
-/// Landmarks, and grounds and squares nearby, listed at most.
-const LANDMARKS: usize = 8;
-const NEARBY: usize = 3;
+/// Landmarks, and grounds and squares, listed near the car at most, and how
+/// near they lie, m.
+const NEAR: f64 = 1_000.0;
+const LANDMARKS: usize = 3;
+const GROUNDS: usize = 2;
+/// Places a break's drive away listed at most, how far apart, m, and how well
+/// known at least. Lying this much further, m, makes up for any fame.
+const FITTING: usize = 3;
+const APART: f64 = 1_000.0;
+const KNOWN: f32 = 0.6;
+const FURTHER: f64 = 4_000.0;
+/// A place is by the streets this near it, and none is further than `BY`, m.
+const BESIDE: f64 = 40.0;
+const BY: f64 = 250.0;
+/// A row's height, points.
+const ROW: f32 = 34.0;
+/// What stands over each group, and the last of them.
+const GROUPS: [&str; 3] = ["NEAR HERE", "FITS YOUR BREAK", "TOWNS"];
+const TOWNS: usize = 2;
 /// The pin picked, against the others.
 const PICKED: f32 = 1.35;
 /// What is written on a pin or a gold button.
@@ -26,18 +45,101 @@ pub(crate) struct Rows;
 #[derive(Component)]
 pub(crate) struct Foot;
 
-/// The landmarks nearest `from`, then the grounds and squares nearby.
-pub(super) fn listed(places: &Places, from: DVec2) -> Vec<usize> {
-    let mut rows = places.landmarks(from);
-    rows.truncate(LANDMARKS);
+/// The best known landmarks near `from`, then the best known grounds and
+/// squares, each the nearest first.
+pub(super) fn near(places: &Places, from: DVec2) -> Vec<usize> {
+    let near = |k: &usize| places.list[*k].nearest(from).1 < NEAR;
+    let landmarks = places.landmarks(from).into_iter().filter(near);
     // Grounds and squares: places to go for themselves.
-    let others = places.nearby(from, usize::MAX);
-    let others = others.into_iter().filter(|&k| {
+    let grounds = places.nearby(from, usize::MAX).into_iter().filter(near);
+    let grounds = grounds.filter(|&k| {
         let place = &places.list[k];
         matches!(place.kind, Kind::Park | Kind::Plaza) && place.appeal() >= 0.0
     });
-    rows.extend(others.take(NEARBY));
-    rows
+    let best = |nearest: Vec<usize>, most: usize| {
+        let mut best = nearest.clone();
+        best.sort_by(|&a, &b| places.list[b].fame.total_cmp(&places.list[a].fame));
+        best.truncate(most);
+        nearest.into_iter().filter(move |k| best.contains(k))
+    };
+    let landmarks = best(landmarks.collect(), LANDMARKS);
+    landmarks.chain(best(grounds.collect(), GROUNDS)).collect()
+}
+
+/// How long the drives from the car to the places take.
+pub(super) struct Drives<'a> {
+    places: &'a Places,
+    graph: &'a RoadGraph,
+    ways: &'a Ways,
+    /// Seconds to the start of each way.
+    times: Vec<f64>,
+}
+
+impl<'a> Drives<'a> {
+    /// From `start`, a lane and meters along it, if the car is by one.
+    pub fn new(
+        places: &'a Places,
+        (graph, ways): (&'a RoadGraph, &'a Ways),
+        start: Option<(LaneId, f32)>,
+    ) -> Self {
+        let times = start.map(|(lane, along)| route::reach(graph, ways, (lane, along.into())));
+        Self {
+            places,
+            graph,
+            ways,
+            times: times.unwrap_or_else(|| vec![f64::INFINITY; ways.list.len()]),
+        }
+    }
+
+    /// Seconds to place `k`, by the first of the streets beside it.
+    pub fn to(&self, k: usize) -> Option<f64> {
+        let Target::Point(at) = self.places.list[k].target else {
+            return None;
+        };
+        let lanes = self.graph.lanes_near(at - BY, at + BY).into_iter();
+        // Each street by one of its lanes: how far from the place, and when.
+        let by = lanes.filter_map(|l| {
+            let w = self.ways.of_lane[l as usize]? as usize;
+            let way = &self.ways.list[w];
+            let class = self.graph.segments[way.segment as usize].class;
+            if way.lanes[0] != l || matches!(class, RoadClass::Motorway | RoadClass::Ramp) {
+                return None;
+            }
+            let (along, far, _) = closest(&self.graph.lanes[l as usize].path, at);
+            Some((far, self.times[w] + along / way.speed))
+        });
+        let by: Vec<_> = by.collect();
+        let near = by.iter().map(|b| b.0).fold(BY, f64::min) + BESIDE;
+        let first = by.iter().filter(|b| b.0 < near).map(|b| b.1);
+        first.reduce(f64::min).filter(|t| t.is_finite())
+    }
+
+    /// Places not near `from` that a drive of between half of `most` seconds
+    /// and all of them leads to, and the seconds it takes: the best worth
+    /// going to, the nearest first.
+    pub fn fitting(&self, from: DVec2, most: f64) -> Vec<(usize, f64)> {
+        let list = &self.places.list;
+        // The better known, and of those as well known the further: more road
+        // and fewer lights for the same time.
+        let worth = |p: &Place| f64::from(p.fame) + p.nearest(from).1 / FURTHER;
+        let kinds = [Kind::Landmark, Kind::Park, Kind::Plaza];
+        let mut worth: Vec<(f64, usize)> = (list.iter().enumerate())
+            .filter(|(_, p)| kinds.contains(&p.kind) && p.appeal() >= 0.0 && p.fame >= KNOWN)
+            .filter(|(_, p)| p.nearest(from).1 >= NEAR)
+            .map(|(k, p)| (worth(p), k))
+            .collect();
+        worth.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut out: Vec<(usize, f64)> = Vec::new();
+        for (_, k) in worth {
+            let apart = |o: &(usize, f64)| list[k].nearest(list[o.0].points[0]).1 > APART;
+            if out.len() < FITTING && out.iter().all(apart) {
+                let takes = self.to(k).filter(|t| (most / 2.0..most).contains(t));
+                out.extend(takes.map(|t| (k, t)));
+            }
+        }
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out
+    }
 }
 
 impl FullMap {
@@ -164,16 +266,23 @@ fn pinned(map: &FullMap, places: &Places, from: DVec2, i: usize) -> Vec2 {
     map.project(stands(map, places, from, i))
 }
 
+/// Whether row `i` has a pin: on the map of the towns only they do, as the
+/// rest would lie in a heap on the car.
+fn has_pin(map: &FullMap, i: usize) -> bool {
+    map.framed < TOWNS || map.group(i) == TOWNS
+}
+
 /// The row whose pin is at a point of the frame, the last listed first.
 pub(super) fn row_at(map: &FullMap, places: &Places, from: DVec2, at: Vec2) -> Option<usize> {
-    let hit = |&i: &usize| pinned(map, places, from, i).distance(at) < PIN * PICKED / 2.0;
+    let near = |i: usize| pinned(map, places, from, i).distance(at) < PIN * PICKED / 2.0;
+    let hit = |&i: &usize| has_pin(map, i) && near(i);
     (0..map.rows.len()).rev().find(hit)
 }
 
 /// A numbered pin for each place listed, the one picked larger and named.
 /// The map takes their clicks (see `row_at`).
 pub(super) fn pins(pins: &mut ChildSpawnerCommands, map: &FullMap, places: &Places, from: DVec2) {
-    for (i, &k) in map.rows.iter().enumerate() {
+    for (i, &k) in map.rows.iter().enumerate().filter(|r| has_pin(map, r.0)) {
         let place = &places.list[k];
         let on = stands(map, places, from, i);
         let picked = i == map.pick && map.pin.is_none();
@@ -191,9 +300,11 @@ pub(super) fn pins(pins: &mut ChildSpawnerCommands, map: &FullMap, places: &Plac
             TextColor(INK),
         ));
         if picked {
-            // Its name over the other pins.
-            pin.insert(ZIndex(1))
-                .with_child(label(map.project(on), size, &place.name));
+            // Over the other pins, and named, as the map itself names the towns.
+            pin.insert(ZIndex(1));
+            if place.kind != Kind::Town {
+                pin.with_child(label(map.project(on), size, &place.name));
+            }
         }
     }
 }
@@ -276,27 +387,26 @@ pub(super) fn rows(
     let mut heading = None;
     for (i, &k) in map.rows.iter().enumerate() {
         let place = &places.list[k];
-        let group = if place.kind == Kind::Landmark {
-            "Landmarks"
-        } else {
-            "Nearby"
-        };
+        let group = map.group(i);
         if heading != Some(group) {
             heading = Some(group);
             list.spawn((
-                Text::new(group.to_uppercase()),
+                Text::new(GROUPS[group]),
                 font(12.0, true),
                 TextColor(LANDMARK),
                 Node {
-                    margin: UiRect::new(px(20.0), px(20.0), px(10.0), px(2.0)),
+                    margin: UiRect::new(px(20.0), px(20.0), px(9.0), px(2.0)),
                     ..default()
                 },
             ));
         }
+        // How long the drive takes, or for a place near by how far it is.
+        let far = map.takes.get(&k).map(|&t| minutes(t));
+        let far = far.unwrap_or_else(|| distance(place.nearest(from).1));
         let picked = i == map.pick && map.pin.is_none();
         list.spawn((
             Node {
-                height: px(46.0),
+                height: px(ROW),
                 padding: UiRect::horizontal(px(14.0)),
                 margin: UiRect::horizontal(px(6.0)),
                 align_items: AlignItems::Center,
@@ -310,17 +420,17 @@ pub(super) fn rows(
         .with_children(|row| {
             row.spawn((
                 Node {
-                    width: px(26.0),
-                    height: px(26.0),
+                    width: px(24.0),
+                    height: px(24.0),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border_radius: BorderRadius::all(px(13.0)),
+                    border_radius: BorderRadius::all(px(12.0)),
                     ..default()
                 },
                 BackgroundColor(color_of(place.kind)),
                 children![(
                     Text::new((i + 1).to_string()),
-                    font(15.0, true),
+                    font(14.0, true),
                     TextColor(INK),
                 )],
             ));
@@ -337,7 +447,7 @@ pub(super) fn rows(
                 },
             ));
             row.spawn((
-                Text::new(distance(place.nearest(from).1)),
+                Text::new(far),
                 font(16.0, false),
                 TextColor(GREY),
                 TextLayout::no_wrap(),
@@ -361,7 +471,7 @@ fn color_of(kind: Kind) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::places::tests::named_city;
+    use super::super::super::places::{self, tests::named_city};
     use super::*;
 
     #[test]
@@ -423,5 +533,117 @@ mod tests {
         assert_eq!(press(&mut map, 2), (None, false));
         map.step(false, true);
         assert_eq!((map.pick, map.pin), (1, None));
+    }
+
+    #[test]
+    fn groups_what_is_near_what_fits_the_break_and_the_towns() {
+        let (mut graph, tiles) = named_city();
+        let tower = ("Tower Hall", DVec2::new(180.0, -180.0));
+        let mut places = Places::build(&graph, &[], tiles, &[tower]);
+        // A road by Los Gatos and none by any other town.
+        let mut far = graph.nodes[0].clone();
+        let (_, lat, lon) = places::TOWNS
+            .into_iter()
+            .find(|t| t.0 == "Los Gatos")
+            .unwrap();
+        let at = pitstop_core::geo::to_local(lat, lon);
+        (far.pos.x, far.pos.z) = (at.x, at.y);
+        graph.nodes.push(far);
+        places.add_towns(&graph);
+        let name = |k: &usize| places.list[*k].name.as_str();
+        let ways = Ways::new(&graph);
+        let start = Some((ways.list[0].lanes[0], 0.0));
+        let drives = Drives::new(&places, (&graph, &ways), start);
+        // The parks lie within a kilometer, and Tower Hall a little past it.
+        let from = DVec2::new(-900.0, 0.0);
+        let listed = near(&places, from);
+        assert!(!listed.is_empty() && listed.iter().all(|k| name(k) != "Tower Hall"));
+        // Tower Hall fits a break it takes most of, and no shorter or much
+        // longer one.
+        let fits = |most: f64| {
+            let fitting = drives.fitting(from, most);
+            fitting.into_iter().find(|d| name(&d.0) == "Tower Hall")
+        };
+        let most = (10..200)
+            .map(f64::from)
+            .find(|&m| fits(m).is_some())
+            .unwrap();
+        let (_, takes) = fits(most).unwrap();
+        assert!((most - 1.0..most).contains(&takes), "{takes}");
+        assert!(fits(2.0 * takes + 1.0).is_none());
+
+        let mut map = FullMap::default();
+        let car = plane(from);
+        map.open(&places, Rect::EMPTY, from, car, None);
+        map.time(&drives, from, most);
+        let groups: Vec<usize> = (0..map.rows.len()).map(|i| map.group(i)).collect();
+        assert!(groups.is_sorted() && groups.contains(&0) && groups.contains(&1));
+        assert_eq!(groups.last(), Some(&2));
+        assert_eq!(name(map.rows.last().unwrap()), "Los Gatos");
+        // Down to the towns, the view widens to them, and back it closes in.
+        let close = map.span;
+        for (up, group) in [(false, 2), (true, 0)] {
+            for _ in 0..map.rows.len() {
+                map.step(up, !up);
+            }
+            map.frame(&places, from, car, None);
+            assert_eq!(map.framed, group);
+            let seen = map.seen(1.0).contains(plane(at));
+            assert_eq!(seen, group == 2);
+        }
+        assert_eq!(map.span, close);
+    }
+
+    /// Prints what is listed in each town, and checks that a drive can start
+    /// there, on a street.
+    #[test]
+    #[ignore = "needs a map pack"]
+    fn a_drive_can_start_in_every_town() {
+        use crate::rescue::spot::{class_at, flat};
+        use crate::rescue::Rescue;
+        let dir = std::env::var("PITSTOP_PACK").unwrap();
+        let pack = pitstop_map::pack::Pack::open(dir).unwrap();
+        let graph = (*pack.graph()).clone().file();
+        let places = super::super::super::load(&pack);
+        let (ways, rescue) = (Ways::new(&graph), Rescue::new(&graph));
+        let lanes = pitstop_map::index::LaneIndex::new(&graph);
+        for k in places.towns(DVec2::splat(1e6)) {
+            let (name, from) = (&places.list[k].name, places.list[k].points[0]);
+            let (street, on) = rescue.road_near(&graph, from).expect(name);
+            let off = on.distance(from);
+            eprintln!("\n{name}: on {street}, {off:.0} m off, {on:.0}");
+            assert!(off < 120.0, "{name}");
+            let class = class_at(&graph, on, None);
+            assert!(!matches!(
+                class,
+                Some(RoadClass::Motorway | RoadClass::Ramp)
+            ));
+            let spot = crate::rescue::spot::places(
+                &graph,
+                &pitstop_traffic::dead_ends(&graph),
+                &crate::rescue::want(&graph, from),
+            )[0]
+            .spot;
+            let start = lanes.nearest(spot.pos, spot.yaw);
+            let from = flat(spot.pos);
+            let rows = near(&places, from);
+            for &k in &rows {
+                let p = &places.list[k];
+                eprintln!("  near  {} {:.0} m", p.name, p.nearest(from).1);
+            }
+            let at = std::time::Instant::now();
+            let drives = Drives::new(&places, (&graph, &ways), start);
+            let fits = drives.fitting(from, 300.0);
+            let took = at.elapsed().as_secs_f64() * 1_000.0;
+            for &(k, t) in &fits {
+                let p = &places.list[k];
+                eprintln!("  fits  {} {:.0} m, {t:.0} s", p.name, p.nearest(from).1);
+            }
+            for k in places.towns(from) {
+                let (town, takes) = (&places.list[k].name, drives.to(k).expect("a way"));
+                eprintln!("  town  {town} {takes:.0} s");
+            }
+            eprintln!("  found in {took:.1} ms");
+        }
     }
 }

@@ -446,6 +446,20 @@ impl Places {
         near.into_iter().map(|n| n.1).collect()
     }
 
+    /// The towns, nearest first, but for the one the car is in.
+    pub fn towns(&self, from: DVec2) -> Vec<usize> {
+        let mut far: Vec<(f64, usize)> = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == Kind::Town)
+            .map(|(k, p)| (p.nearest(from).1, k))
+            .filter(|(d, _)| *d > NEARBY.1)
+            .collect();
+        far.sort_by(|a, b| a.0.total_cmp(&b.0));
+        far.into_iter().map(|n| n.1).collect()
+    }
+
     /// The first `max` places, each name and kind once: a long park cut
     /// into pieces shows once, at its best.
     fn distinct(&self, ks: impl Iterator<Item = usize>, max: usize) -> Vec<usize> {
@@ -1022,6 +1036,13 @@ pub(super) mod tests {
         let has = |town: &str| places.list.iter().any(|p| p.name == town);
         assert!(has("Los Gatos") && !has("Milpitas"));
         assert_eq!(named(&places, "los gat")[0], "Los Gatos");
+        // Not the one the car is in.
+        let names = |from: DVec2| -> Vec<&str> {
+            let ks = places.towns(from);
+            ks.iter().map(|&k| places.list[k].name.as_str()).collect()
+        };
+        assert!(names(DVec2::splat(5_000.0)).contains(&"Los Gatos"));
+        assert!(!names(at).contains(&"Los Gatos"));
     }
 
     /// Prints what the real downtown pack holds and how real queries match.

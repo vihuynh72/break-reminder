@@ -433,6 +433,34 @@ fn search(
     None
 }
 
+/// Seconds to drive from `along` meters into `lane` to the start of each way,
+/// infinite where no road leads.
+pub fn reach(graph: &RoadGraph, ways: &Ways, (lane, along): (LaneId, f64)) -> Vec<f64> {
+    let mut best = vec![f64::INFINITY; ways.list.len()];
+    let mut heap = BinaryHeap::new();
+    let leave = |heap: &mut BinaryHeap<_>, best: &mut Vec<f64>, w: WayId, t: f64| {
+        for &(next, c) in &ways.out[w as usize] {
+            let t = t + turn_cost(graph, c);
+            if t < best[next as usize] {
+                best[next as usize] = t;
+                heap.push(Reverse((t.to_bits(), next)));
+            }
+        }
+    };
+    if let Some(first) = ways.of_lane[lane as usize] {
+        let way = &ways.list[first as usize];
+        let t = (way.length - along).max(0.0) / way.speed;
+        leave(&mut heap, &mut best, first, t);
+    }
+    while let Some(Reverse((bits, w))) = heap.pop() {
+        let (t, way) = (f64::from_bits(bits), &ways.list[w as usize]);
+        if t == best[w as usize] {
+            leave(&mut heap, &mut best, w, t + way.length / way.speed);
+        }
+    }
+    best
+}
+
 /// A route drawn out: points along its lanes and connections, each with
 /// meters from the start, and where each leg's lane starts and ends.
 #[derive(Debug, Clone, Default)]
@@ -1152,5 +1180,16 @@ mod tests {
         // Already there, it stays; late, it is over before the exit still.
         assert_eq!(across(2, 0.0, 3, &[0.0, 500.0, 1_000.0]), [2.0; 3]);
         assert_eq!(across(1, 940.0, 3, &[940.0, 1_100.0]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn reaches_each_way_when_a_route_does() {
+        let graph = grid_city(5);
+        let ways = Ways::new(&graph);
+        let start = (ways.list[7].lanes[0], 30.0);
+        for (k, t) in reach(&graph, &ways, start).into_iter().enumerate() {
+            let route = plan(&graph, &ways, start, &[(k as WayId, 0.001)]).unwrap();
+            assert!((route.time - t).abs() < 0.01, "{k}: {t} {}", route.time);
+        }
     }
 }
