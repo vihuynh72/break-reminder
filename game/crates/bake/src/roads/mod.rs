@@ -32,7 +32,9 @@ mod tests;
 use std::collections::HashMap;
 
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, Control, Lane, LaneKind, Node, RoadGraph, SegId, Segment};
+use pitstop_map::graph::{
+    path_length, Control, Lane, LaneKind, Node, RoadClass, RoadGraph, SegId, Segment,
+};
 
 use crate::Raw;
 pub use bridges::BridgeStats;
@@ -321,7 +323,7 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         .flat_map(|a| next[a].iter().map(move |&(b, _)| (a, b)))
         .filter(|&(a, b)| half(a) && graph.segments[a].to == graph.segments[b].from)
         .collect();
-    let moves = apart::moves(&edges, &on, |a, b, along, x| {
+    let moves = apart::moves(&edges, &on, false, |a, b, along, x| {
         let wide = layouts[a].drive_width() + layouts[b].drive_width();
         let name = &graph.segments[a].name;
         // The two sides of one road may close at an angle and lie wholly across
@@ -334,6 +336,34 @@ pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
         };
         if along < -least && levels[a] == levels[b] && x > 0.0 && x < most {
             x / 2.0
+        } else {
+            0.0
+        }
+    });
+    for (line, by) in lines.iter_mut().zip(&moves) {
+        line.iter_mut().zip(by).for_each(|(p, by)| *p += *by);
+    }
+    // A smaller road keeps off the lanes of a bigger street it runs along, and
+    // a slip road parts from them sooner than the map draws it.
+    let rank = |s: usize| match graph.segments[s].class {
+        RoadClass::Motorway => None,
+        RoadClass::Arterial => Some(3),
+        RoadClass::Collector => Some(2),
+        RoadClass::Residential | RoadClass::Service => Some(1),
+        RoadClass::Ramp => Some(0),
+    };
+    let middles: Vec<Vec<DVec2>> = (lines.iter().zip(&layouts).zip(&oneway))
+        .map(|((line, layout), &oneway)| geom::offset(line, layout.middle(oneway)))
+        .collect();
+    let moves = apart::moves(&middles, &[], true, |a, b, along, x| {
+        let wide = (layouts[a].drive_width() + layouts[b].drive_width()) / 2.0;
+        // Left of one side of a divided street lies the other.
+        let median = oneway[b] && x * along > 0.0;
+        let smaller = rank(a).is_some() && rank(a) < rank(b) && !median;
+        // Where it starts on its middle there is no telling yet to which side.
+        let beside = x.abs() > 1.5 && x.abs() < wide;
+        if smaller && levels[a] == levels[b] && along.abs() > 0.9 && beside {
+            (x.abs() - wide) * x.signum()
         } else {
             0.0
         }

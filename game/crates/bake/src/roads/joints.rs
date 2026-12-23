@@ -505,7 +505,7 @@ fn keep_off(lines: &mut [Vec<DVec2>], road: &Road, at: &BTreeMap<i64, Arms>, way
         .map(|arms| (arms.main[0], arms.main[1]))
         .filter(|&(i, o)| [i, o].iter().all(|&e| way(e).class == RoadClass::Ramp))
         .collect();
-    let moves = apart::moves(lines, &on, |ramp, main, along, x| {
+    let moves = apart::moves(lines, &on, false, |ramp, main, along, x| {
         let (w, all) = (road.width(ramp).0, road.width(main).0);
         // How far the ramp's lanes reach over the freeway's from either side.
         let (left, right) = (w - x, all + x);

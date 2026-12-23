@@ -1415,7 +1415,7 @@ fn the_halves_of_a_street_lie_side_by_side() {
         ],
         &[],
     ));
-    let gap = between(&g, 1000, 1001, -300.0);
+    let gap = between(&g, 1000, 1001, -300.0..300.0);
     assert!(gap > 3.2, "lanes of the two sides lie {gap} m apart");
     // East is on the south side.
     let end = |way: i64, last: bool| {
@@ -1428,8 +1428,8 @@ fn the_halves_of_a_street_lie_side_by_side() {
 }
 
 /// The least distance between the middles of the lanes of ways `a` and `b`,
-/// those of `a` from `x` on east.
-fn between(g: &RoadGraph, a: i64, b: i64, x: f64) -> f64 {
+/// along `x` of those of `a`.
+fn between(g: &RoadGraph, a: i64, b: i64, x: std::ops::Range<f64>) -> f64 {
     let lanes = |way: i64| {
         let own = move |s: &&Segment| s.way_id == way;
         let ids = g.segments.iter().filter(own).flat_map(|s| &s.lanes_fwd);
@@ -1441,9 +1441,73 @@ fn between(g: &RoadGraph, a: i64, b: i64, x: f64) -> f64 {
         })
     };
     let lines: Vec<Vec<DVec2>> = lanes(b).map(|l| l.collect()).collect();
-    let points = lanes(a).flatten().filter(|p| p.x > x);
+    let points = lanes(a).flatten().filter(|p| x.contains(&p.x));
     let gaps = points.flat_map(|p| lines.iter().map(move |l| super::geom::project(l, p).1));
     gaps.fold(f64::MAX, f64::min)
+}
+
+/// A side street drawn on the lanes of an expressway lies beside them, and a
+/// slip road that leaves a street at a slant is soon clear of it. One in a
+/// median stays there: on its other side lies the other half.
+#[test]
+fn smaller_roads_keep_off_the_lanes_of_a_street() {
+    let big = |name| {
+        [
+            ("highway", "primary"),
+            ("oneway", "yes"),
+            ("lanes", "4"),
+            ("name", name),
+        ]
+    };
+    let slip = [("highway", "primary_link"), ("oneway", "yes")];
+    let side = [("highway", "residential"), ("name", "Comstock")];
+    let along = |id: i64, from: f64, z: f64| [(id, from, z), (id + 1, 0.0, z), (id + 2, -from, z)];
+    let g = build_graph(&map(
+        &[
+            (
+                &big("Montague"),
+                &[(1, -300.0, 0.0), (2, -200.0, 0.0), (3, 300.0, 0.0)],
+            ),
+            (
+                &slip,
+                &[
+                    (2, -200.0, 0.0),
+                    (4, 0.0, 14.0),
+                    (5, 100.0, 60.0),
+                    (6, 300.0, 60.0),
+                ],
+            ),
+            (&big("Central"), &along(10, -300.0, -150.0)),
+            (&side, &along(20, -300.0, -142.0)),
+            (&big("Lawrence"), &along(30, -300.0, 150.0)),
+            (&big("Lawrence"), &along(40, 300.0, 136.0)),
+            (&slip, &along(50, -300.0, 143.0)),
+            (
+                &slip,
+                &[
+                    (2, -200.0, 0.0),
+                    (60, -190.0, 0.4),
+                    (61, 0.0, -14.0),
+                    (62, 100.0, -60.0),
+                    (63, 300.0, -60.0),
+                ],
+            ),
+        ],
+        &[],
+    ));
+    // The map has it clear of the lanes at 119 m.
+    let gap = between(&g, 1001, 1000, -130.0..300.0);
+    assert!(gap > 3.2, "the slip road lies {gap} m from a lane");
+    let gap = between(&g, 1003, 1002, -200.0..200.0);
+    assert!(gap > 3.2, "the side street lies {gap} m from a lane");
+    let median = g.segments.iter().find(|s| s.way_id == 1006).unwrap();
+    let lane = &g.lanes[median.lanes_fwd[0] as usize].path;
+    assert!(lane.iter().all(|p| (p.z - 143.0).abs() < 0.1), "{lane:?}");
+    // Nor does one that leaves on the left, though it starts out on the right.
+    let left = g.segments.iter().find(|s| s.way_id == 1007).unwrap();
+    let lane = &g.lanes[left.lanes_fwd[0] as usize].path;
+    let past = lane.iter().find(|p| p.x > -100.0).unwrap();
+    assert!((past.z + 6.4).abs() < 1.0, "it lies at {past}");
 }
 
 /// The map draws ramps on a freeway's outer lanes, one that only runs beside
@@ -1473,7 +1537,7 @@ fn a_ramp_lies_beside_the_lanes_of_a_freeway() {
     ));
     for way in [1001, 1002] {
         // The ramp starts where the lane it goes on from ends.
-        let gap = between(&g, way, 1000, -190.0);
+        let gap = between(&g, way, 1000, -190.0..300.0);
         assert!(gap > 3.2, "ramp {way} lies {gap} m from a lane");
     }
 }
