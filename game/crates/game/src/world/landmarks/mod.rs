@@ -183,6 +183,7 @@ mod south_market_55;
 mod south_sheds;
 mod spartan_complex;
 mod spartan_memorial;
+mod st_james_monuments;
 mod st_james_square;
 mod stadium;
 mod stadium_ends;
@@ -360,6 +361,8 @@ const LANDMARKS: &[Landmark] = &[
     almaden_488::ALMADEN_488,
     south_market_55::SOUTH_MARKET_55,
     santa_clara_160::SANTA_CLARA_160,
+    st_james_monuments::MCKINLEY,
+    st_james_monuments::NAGLEE,
 ];
 
 pub struct Landmark {

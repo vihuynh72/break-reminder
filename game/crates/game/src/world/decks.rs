@@ -199,9 +199,14 @@ mod tests {
     fn what_would_reach_up_through_a_deck_is_left_out() {
         let grounds = Grounds::new(Lit(Arc::new(under_a_deck())));
         let tile = grounds.tile(-1, -1).unwrap();
-        let lights: Vec<f64> = tile.lights.iter().map(|l| l.pos.x).collect();
-        assert_eq!(lights, [-21.0, -20.0, -22.0]);
-        assert!(tile.trees.is_empty());
+        // The tile has a park's trees and lamps too, north of the block.
+        let block = |p: DVec3| p.z > -100.0;
+        let lights = tile.lights.iter().filter(|l| block(l.pos));
+        assert_eq!(
+            lights.map(|l| l.pos.x).collect::<Vec<_>>(),
+            [-21.0, -20.0, -22.0]
+        );
+        assert!(!tile.trees.iter().any(|t| block(t.pos)));
 
         // The street's utility poles go too, for the car as for the eye.
         let graph = grounds.graph();
