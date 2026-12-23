@@ -143,6 +143,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
 mod macquarrie_hall;
+mod market_60;
 mod miro_towers;
 mod moorhead_hall;
 mod museum_of_art;
@@ -349,6 +350,7 @@ const LANDMARKS: &[Landmark] = &[
     the_88::THE_88,
     one_south_market::ONE_SOUTH_MARKET,
     the_grad::THE_GRAD,
+    market_60::MARKET_60,
 ];
 
 pub struct Landmark {
