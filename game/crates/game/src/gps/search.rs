@@ -354,6 +354,7 @@ fn badge(kind: Kind) -> (Color, &'static str) {
         Kind::Parking => (Color::srgb(0.5, 0.55, 0.62), "P"),
         Kind::Neighborhood => (Color::srgb(0.78, 0.6, 0.95), "N"),
         Kind::Landmark => (LANDMARK, "L"),
+        Kind::Town => (Color::srgb(0.75, 0.8, 0.86), "T"),
     }
 }
 

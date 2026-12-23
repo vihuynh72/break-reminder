@@ -2,7 +2,7 @@
 //! big streets' further in, and the neighborhoods' where there is room. They
 //! move with the map, and are chosen again when it shows something else.
 
-use super::super::places::{Kind, Place, Places};
+use super::super::places::{Kind, Place, Places, TOWNS};
 use super::super::search::font;
 use super::{plane, FullMap, Names, Nav, Stands, HEIGHT, WIDTH};
 use crate::minimap::{
@@ -29,26 +29,6 @@ const APART: f32 = 190.0;
 const PAST: f32 = 0.25;
 const MOVED: f32 = 0.15;
 const ZOOMED: f32 = 1.12;
-
-/// Where the cities of the South Bay and round it have their middles:
-/// latitude and longitude.
-const CITIES: [(&str, f64, f64); 15] = [
-    ("San José", 37.3361, -121.8906),
-    ("Santa Clara", 37.3541, -121.9552),
-    ("Sunnyvale", 37.3688, -122.0363),
-    ("Mountain View", 37.3861, -122.0839),
-    ("Palo Alto", 37.4419, -122.1430),
-    ("Los Altos", 37.3852, -122.1141),
-    ("Cupertino", 37.3230, -122.0322),
-    ("Campbell", 37.2872, -121.9500),
-    ("Saratoga", 37.2638, -122.0230),
-    ("Los Gatos", 37.2358, -121.9624),
-    ("Milpitas", 37.4323, -121.8996),
-    ("Fremont", 37.5485, -121.9886),
-    ("Newark", 37.5297, -122.0402),
-    ("Menlo Park", 37.4530, -122.1817),
-    ("Morgan Hill", 37.1305, -121.6544),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Of {
@@ -84,7 +64,7 @@ fn choose(map: &FullMap, places: &Places, shields: &[Shield]) -> Vec<(Named, Vec
     };
 
     if map.span > CITIES_FROM {
-        for (name, lat, lon) in CITIES {
+        for (name, lat, lon) in TOWNS {
             let on = plane(to_local(lat, lon));
             if map.area.contains(on) && past.contains(map.project(on)) {
                 fit(Of::City, name, on, size(name, 5.8, 15.0));

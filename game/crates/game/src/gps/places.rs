@@ -5,8 +5,9 @@
 
 use crate::street_names::abbreviate;
 use bevy::math::DVec2;
+use pitstop_core::geo::to_local;
 use pitstop_map::{
-    graph::{NodeId, RoadClass, RoadGraph, SegId},
+    graph::{Node, NodeId, RoadClass, RoadGraph, SegId},
     tile::{AreaKind, BuildingKind, Neighborhood, Tile},
 };
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ pub enum Kind {
     Neighborhood,
     /// One of the buildings modeled by hand.
     Landmark,
+    Town,
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ impl Kind {
             Kind::Parking => "Parking",
             Kind::Neighborhood => "Neighborhood",
             Kind::Landmark => "Landmark",
+            Kind::Town => "Town",
         }
     }
 }
@@ -97,6 +100,28 @@ pub struct Places {
     vocabulary: Vec<String>,
     spelled: Vec<Vec<u32>>,
 }
+
+/// The towns of the South Bay and round it, and where the main streets of each
+/// meet: latitude and longitude.
+pub const TOWNS: [(&str, f64, f64); 15] = [
+    ("San José", 37.3361, -121.8906),
+    ("Santa Clara", 37.3493, -121.9429),
+    ("Sunnyvale", 37.3760, -122.0304),
+    ("Mountain View", 37.3883, -122.0823),
+    ("Palo Alto", 37.4419, -122.1430),
+    ("Los Altos", 37.3852, -122.1141),
+    ("Cupertino", 37.3229, -122.0323),
+    ("Campbell", 37.2871, -121.9436),
+    ("Saratoga", 37.2638, -122.0230),
+    ("Los Gatos", 37.2225, -121.9839),
+    ("Milpitas", 37.4283, -121.9065),
+    ("Fremont", 37.5485, -121.9886),
+    ("Newark", 37.5297, -122.0402),
+    ("Menlo Park", 37.4530, -122.1817),
+    ("Morgan Hill", 37.1305, -121.6544),
+];
+/// A town with no road this near its middle is not on the map, m.
+const IN_TOWN: f64 = 250.0;
 
 /// Pieces of a named area or building closer than this are one place, m.
 const SAME_PLACE: f64 = 400.0;
@@ -283,6 +308,34 @@ impl Places {
         }
     }
 
+    /// Adds the towns on the map.
+    pub fn add_towns(&mut self, graph: &RoadGraph) {
+        for (name, lat, lon) in TOWNS {
+            let at = to_local(lat, lon);
+            let near = |n: &Node| DVec2::new(n.pos.x, n.pos.z).distance(at) < IN_TOWN;
+            if !graph.nodes.iter().any(near) {
+                continue;
+            }
+            let words = words(name);
+            let spelled = words.iter().map(|word| {
+                let known = self.vocabulary.iter().position(|w| w == word);
+                known.unwrap_or_else(|| {
+                    self.vocabulary.push(word.clone());
+                    self.vocabulary.len() - 1
+                }) as u32
+            });
+            self.spelled.push(spelled.collect());
+            self.list.push(Place {
+                name: name.to_string(),
+                kind: Kind::Town,
+                target: Target::Point(at),
+                points: vec![at],
+                fame: LANDMARK_FAME,
+                words,
+            });
+        }
+    }
+
     /// The places that best match `query`, best first: how well they match,
     /// then how well known and how near `from` they are.
     pub fn search(&self, query: &str, from: DVec2, max: usize) -> Vec<usize> {
@@ -427,7 +480,7 @@ const SIGHTS: &str = "museum center park garden gardens plz station arena theate
     library cathedral basilica market mission stadium zoo airport tech pavilion";
 const DULL: &str = "jail sheriff police justice campus dining parking garage apartments \
     lofts office offices student building complex commons dog post health emergency village \
-    storage terminal school";
+    storage terminal school nursing medical dental data business professional";
 
 /// How much a name says the place is worth a drive.
 fn appeal(words: &[String]) -> f32 {
@@ -954,6 +1007,21 @@ pub(super) mod tests {
             places.list[places.landmarks(DVec2::ZERO)[0]].kind,
             Kind::Landmark
         );
+    }
+
+    #[test]
+    fn towns_with_a_road_are_places_too() {
+        let (mut graph, tiles) = named_city();
+        let mut places = Places::build(&graph, &[], tiles, &[]);
+        let (_, lat, lon) = TOWNS.into_iter().find(|t| t.0 == "Los Gatos").unwrap();
+        let at = to_local(lat, lon);
+        let mut far = graph.nodes[0].clone();
+        (far.pos.x, far.pos.z) = (at.x + 100.0, at.y);
+        graph.nodes.push(far);
+        places.add_towns(&graph);
+        let has = |town: &str| places.list.iter().any(|p| p.name == town);
+        assert!(has("Los Gatos") && !has("Milpitas"));
+        assert_eq!(named(&places, "los gat")[0], "Los Gatos");
     }
 
     /// Prints what the real downtown pack holds and how real queries match.
