@@ -168,6 +168,7 @@ pub(super) mod kit;
 mod la_canada;
 mod lick_1375;
 mod little_saigon;
+mod little_saigon_shops;
 mod loop_offices;
 mod los_gatos_high;
 mod los_gatos_theatre;
@@ -473,6 +474,7 @@ const LANDMARKS: &[Landmark] = &[
     heritage_plaza::HERITAGE_PLAZA,
     little_saigon::LITTLE_SAIGON,
     little_saigon::ARCADED_BUILDING,
+    little_saigon_shops::SHOPS,
 ];
 
 pub struct Landmark {

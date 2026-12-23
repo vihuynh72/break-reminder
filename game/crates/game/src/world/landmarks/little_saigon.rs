@@ -19,7 +19,7 @@ use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
 /// Where both are measured from: at the lot's edge.
-const AT: (f64, f64) = (37.332400, -121.856450);
+pub(super) const AT: (f64, f64) = (37.332400, -121.856450);
 
 pub const LITTLE_SAIGON: Landmark = Landmark {
     name: "Little Saigon",
@@ -44,14 +44,14 @@ const WHITE: Finish = Finish::Paint(0xE8E3DA, 0.8, 0.0);
 const BROWN: Finish = Finish::Paint(0xA48470, 0.8, 0.0);
 /// The columns' dark red footings.
 const FOOTING: Finish = Finish::Paint(0x74291E, 0.6, 0.0);
-const DECK: Finish = Finish::Deck(2);
+pub(super) const DECK: Finish = Finish::Deck(2);
 const MARBLE: Finish = Finish::Paint(0xF0EFEA, 0.6, 0.0);
 const GRANITE: Finish = Finish::Paint(0xB9B2A2, 0.7, 0.0);
 /// The fountain's ochre wall and its water.
 const OCHRE: Finish = Finish::Paint(0xD0A24A, 0.8, 0.0);
 const WATER: Finish = Finish::Paint(0x5E9A98, 0.1, 0.0);
 const SIGN: Finish = Finish::Paint(0x9E2029, 0.5, 0.0);
-const SHOP: Finish = Finish::Glass {
+pub(super) const SHOP: Finish = Finish::Glass {
     room: Room::Shop,
     tint: 0x4A5A60,
     floor: 4.5,
@@ -78,16 +78,16 @@ const BAR: Finish = Finish::Ink {
 };
 
 /// The bearing the fronts face, toward Story Road.
-const STREET: f64 = 140.2;
-const EAST: f64 = STREET - 90.0;
+pub(super) const STREET: f64 = 140.2;
+pub(super) const EAST: f64 = STREET - 90.0;
 
 /// The point `u` m along Story Road eastward and `v` m toward it.
-fn at(u: f64, v: f64) -> [f64; 2] {
+pub(super) fn at(u: f64, v: f64) -> [f64; 2] {
     let p = dir(EAST) * u + dir(STREET) * v;
     [p.x, p.y]
 }
 
-fn block(u: [f64; 2], v: [f64; 2]) -> Vec<[f64; 2]> {
+pub(super) fn block(u: [f64; 2], v: [f64; 2]) -> Vec<[f64; 2]> {
     let middle = at((u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0);
     rect(middle, [(v[1] - v[0]).abs(), (u[1] - u[0]).abs()], STREET)
 }
