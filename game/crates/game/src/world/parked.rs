@@ -5,6 +5,7 @@
 //! junctions. Where the car is sent to park there is always a free bay
 //! (see [`room`]). Each car is solid to the player's car, as a row of posts.
 
+use super::lamps::Takes;
 use super::props::{Band, Part};
 use super::roads::hash;
 use crate::traffic_view::body::{self, Part as Piece, Style};
@@ -431,6 +432,9 @@ impl CarKit {
             matte: materials.add(body::matte_material()),
             far_paint: materials.add(body::far_material()),
         };
+        let mut takes = world.get_resource_or_init::<Takes>();
+        takes.add(&kit.paints);
+        takes.add([&kit.gloss, &kit.matte, &kit.far_paint]);
         world.insert_resource(kit.clone());
         kit
     }

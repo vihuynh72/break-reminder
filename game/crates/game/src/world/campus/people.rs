@@ -24,7 +24,7 @@ use crate::input::Switches;
 use crate::ipc::WORLD_LOADED;
 use crate::origin::WorldPos;
 use crate::traffic_view::Traffic;
-use crate::world::sky::Graphics;
+use crate::world::{lamps::Takes, sky::Graphics};
 use bevy::{
     camera::{primitives::Aabb, visibility::VisibilityRange},
     light::NotShadowCaster,
@@ -176,6 +176,7 @@ impl Looks {
         mut meshes: ResMut<Assets<Mesh>>,
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+        mut takes: ResMut<Takes>,
     ) {
         let outfits = (0..figure::OUTFITS)
             .map(|n| {
@@ -209,6 +210,7 @@ impl Looks {
             reflectance: 0.3,
             ..default()
         });
+        takes.add([&material]);
         commands.insert_resource(Looks {
             outfits,
             rides,

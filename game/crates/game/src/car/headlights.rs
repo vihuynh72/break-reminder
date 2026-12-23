@@ -3,12 +3,14 @@
 //! would take a pass and pipelines of their own.
 
 use super::{
+    lights::Lamp,
     model::{Body, Loading},
     Player,
 };
 use crate::clock::Daytime;
 use crate::input::Switches;
-use bevy::prelude::*;
+use crate::world::lamps::Takes;
+use bevy::{gltf::GltfMaterialName, prelude::*};
 use std::f32::consts::PI;
 
 /// One of the two lights of the headlights: 0 spreads over the road right
@@ -60,15 +62,36 @@ const HIGH: [Aim; 2] = [
 /// graze the road and light all that stands on it far more than the road.
 const RAISED: f32 = 5.0;
 
-/// Hangs the lights on each new model of the car as it is shown.
+/// Hangs the lights on each new model of the car as it is shown, and has the
+/// streetlights shine on it: on all but its own lamps.
 pub fn mount(
     mut commands: Commands,
     player: Res<Player>,
     mut loaded: RemovedComponents<Loading>,
     bodies: Query<Entity, With<Body>>,
+    children: Query<&Children>,
+    surfaces: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>), Without<Lamp>>,
+    plain: Res<Assets<StandardMaterial>>,
+    mut takes: ResMut<Takes>,
 ) {
     let nose = player.spec.half_extents.y as f32;
     for body in bodies.iter_many(loaded.read()).flatten() {
+        for surface in children.iter_descendants(body) {
+            let Ok((name, material)) = surfaces.get(surface) else {
+                continue;
+            };
+            // Under the roof none of it falls but on the dashboard.
+            let inside = ["interior", "seat", "headliner"].map(|n| name.0.starts_with(n));
+            let solid = |m: &StandardMaterial| m.alpha_mode == AlphaMode::Opaque && !m.unlit;
+            if (!inside.contains(&true) || name.0 == "interior_dash")
+                && plain.get(&material.0).is_some_and(solid)
+            {
+                takes.renew(&material.0);
+                let mut surface = commands.entity(surface);
+                surface.remove::<MeshMaterial3d<StandardMaterial>>();
+                surface.insert(material.clone());
+            }
+        }
         for beam in 0..2 {
             commands.spawn((
                 Beam(beam),

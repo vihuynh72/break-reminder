@@ -19,7 +19,7 @@
 use super::decks::Decks;
 use super::freeway::lamps::Mast;
 use super::furniture::{self, FurnitureKit, Placed};
-use super::lamps::Lamp;
+use super::lamps::{Lamp, Takes};
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::sky::Graphics;
@@ -408,6 +408,8 @@ impl Props {
         let street = street.map(|(&(foot, height), &yaw)| Lamp::street(foot, height, yaw));
         let tall = self.masts.iter().flat_map(|m| m.lamps(self.corner));
         super::lamps::hang(world, root, street.chain(tall).collect());
+        let mut takes = world.get_resource_or_init::<Takes>();
+        takes.add([&kit.painted, &palette.metal]);
         let mut parts = Vec::new();
         let cars = CarKit::get(world);
         for car in &self.cars {
