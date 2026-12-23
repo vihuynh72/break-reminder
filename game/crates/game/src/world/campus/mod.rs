@@ -107,7 +107,7 @@ use pitstop_map::{
 };
 use plan::{Area, Cover, Line, Point};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// A part of the university's grounds: its ground plan, and the layers
 /// that draw it, in order.
@@ -193,28 +193,23 @@ const PRECINCTS: &[Precinct] = &[
 /// leave gaps where the malls and drives meet them.
 pub struct Grounds<S> {
     map: S,
-    graph: OnceLock<Arc<RoadGraph>>,
+    graph: Arc<RoadGraph>,
 }
 
 impl<S: WorldSource> Grounds<S> {
-    pub fn new(map: S) -> Self {
-        Self {
-            map,
-            graph: OnceLock::new(),
-        }
+    pub fn new(mut map: S) -> Self {
+        let mut graph = (*map.graph()).clone().file();
+        graph.driveways = entrances::driveways(&graph);
+        ground::read_walks(&graph);
+        let graph = Arc::new(graph);
+        map.keep(graph.clone());
+        Self { map, graph }
     }
 }
 
 impl<S: WorldSource> WorldSource for Grounds<S> {
     fn graph(&self) -> Arc<RoadGraph> {
-        self.graph
-            .get_or_init(|| {
-                let mut graph = (*self.map.graph()).clone().file();
-                graph.driveways = entrances::driveways(&graph);
-                ground::read_walks(&graph);
-                Arc::new(graph)
-            })
-            .clone()
+        self.graph.clone()
     }
 
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
