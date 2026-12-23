@@ -744,7 +744,7 @@ pub(crate) mod signs {
         (fit, text * fit + pad + border, sign.cap * FACE + border)
     }
 
-    fn size(sign: &Sign) -> (f32, f32) {
+    pub fn size(sign: &Sign) -> (f32, f32) {
         let (_, w, h) = squeeze(sign);
         (w, h)
     }
