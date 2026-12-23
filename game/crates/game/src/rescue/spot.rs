@@ -7,7 +7,7 @@ use crate::route;
 use crate::session::Spot;
 use bevy::math::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Ground, Surface};
-use pitstop_map::graph::{LaneId, LaneKind, RoadClass, RoadGraph, SegId, Turn};
+use pitstop_map::graph::{ConnId, LaneId, LaneKind, RoadClass, RoadGraph, SegId, Turn};
 use pitstop_map::index::LaneIndex;
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls};
@@ -117,7 +117,8 @@ fn near(
     at: DVec2,
     height: Option<f64>,
 ) -> impl Iterator<Item = (f64, LaneId, f64)> + '_ {
-    let lanes = graph.lanes.iter().enumerate();
+    let lanes = graph.lanes_near(at - ON, at + ON).into_iter();
+    let lanes = lanes.map(|id| (id, &graph.lanes[id as usize]));
     let lanes = lanes.filter(|(_, l)| l.kind == LaneKind::Drive);
     lanes.filter_map(move |(id, lane)| {
         let (mut best, mut start) = ((ON, None), 0.0);
@@ -131,7 +132,7 @@ fn near(
             }
             start += length;
         }
-        best.1.map(|along| (best.0, id as LaneId, along))
+        best.1.map(|along| (best.0, id, along))
     })
 }
 
@@ -186,16 +187,22 @@ fn own_street(
             named(k) != named(lane),
         )
     };
-    let straight = || {
-        graph
-            .connections
-            .iter()
-            .filter(|c| c.turn == Turn::Straight)
+    let lanes = |lane: LaneId| {
+        let l = &graph.lanes[lane as usize];
+        let segment = &graph.segments[l.segment as usize];
+        if l.forward {
+            &segment.lanes_fwd
+        } else {
+            &segment.lanes_back
+        }
     };
+    let conn = |c: ConnId| &graph.connections[c as usize];
     let (mut last, mut start) = (lane, -along);
     while start + length(last) < KEEP {
-        let on = straight().filter(|c| side(c.from) == side(last));
-        let Some(on) = on.min_by_key(|c| other(c.to)) else {
+        let on = lanes(last).iter();
+        let on = on.flat_map(|&k| graph.lanes[k as usize].outgoing.iter().copied());
+        let on = on.filter(|&c| conn(c).turn == Turn::Straight);
+        let Some(on) = on.min_by_key(|&c| (other(conn(c).to), c)).map(conn) else {
             break;
         };
         start += length(last) + f64::from(on.length);
@@ -207,8 +214,9 @@ fn own_street(
     }
     let (mut first, mut start) = (lane, -along);
     while start > -KEEP {
-        let into = straight().filter(|c| side(c.to) == side(first));
-        let Some(into) = into.min_by_key(|c| other(c.from)) else {
+        let into = lanes(first).iter().flat_map(|&k| route::into(graph, k));
+        let into = into.filter(|&c| conn(c).turn == Turn::Straight);
+        let Some(into) = into.min_by_key(|&c| (other(conn(c).from), c)).map(conn) else {
             break;
         };
         first = into.from;
@@ -228,9 +236,10 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
     // Those on its own street ahead first, then behind, then all others.
     let mut found: Vec<((u8, f64), Place)> = Vec::new();
     // Outward until no place further out could be better.
-    for reach in [1_000.0, f64::INFINITY] {
+    for reach in [1_000.0, 4_000.0, f64::INFINITY] {
         found.clear();
-        for (id, lane) in graph.lanes.iter().enumerate() {
+        for id in graph.lanes_near(want.at - reach, want.at + reach) {
+            let lane = &graph.lanes[id as usize];
             let length = f64::from(lane.length);
             let far = lane.kind != LaneKind::Drive
                 || length < 2.0 * FROM_END
@@ -254,14 +263,14 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
                 RoadClass::Service => SERVICE,
                 _ => 0.0,
             };
-            if dead_ends[id] {
+            if dead_ends[id as usize] {
                 cost += DEAD_END;
             }
             let freeway = segment.class == RoadClass::Motorway;
             let suits = segment.class != RoadClass::Ramp && freeway == want.freeway;
             let start = own.as_ref().filter(|_| suits);
             let start = start.and_then(|(street, _)| street.get(&(lane.segment, lane.forward)));
-            if side.iter().filter(drives).next_back() != Some(&(id as LaneId)) {
+            if side.iter().filter(drives).next_back() != Some(&id) {
                 // On a freeway the others are no place to stand.
                 if freeway {
                     continue;
@@ -308,7 +317,7 @@ pub fn places(graph: &RoadGraph, dead_ends: &[bool], want: &Want) -> Vec<Place> 
                 let place = Place {
                     spot: Spot { pos, yaw },
                     own: rank < 2,
-                    lane: id as LaneId,
+                    lane: id,
                     along,
                 };
                 found.push(((rank, cost), place));
