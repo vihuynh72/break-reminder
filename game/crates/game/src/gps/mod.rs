@@ -22,6 +22,7 @@ mod search;
 use crate::autodrive::Autodrive;
 use crate::car::{Lanes, Player};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
+use crate::minimap::roads::Filed;
 use crate::origin::WorldPos;
 use crate::route::{self, Line, Route, WayId, Ways};
 use crate::world::{Roads, WorldSource};
@@ -78,7 +79,9 @@ impl Plugin for GpsPlugin {
             })
             .expect("the place index thread starts");
         let ways = Ways::new(&app.world().resource::<Roads>().0);
+        let roads = map::AllRoads::new(app.world().resource::<Filed>().clone());
         app.insert_resource(RoadWays(ways))
+            .insert_resource(roads)
             .insert_resource(Loading(Mutex::new(loaded)))
             .init_resource::<Nav>()
             .init_resource::<NextTurn>()
@@ -122,7 +125,7 @@ impl Plugin for GpsPlugin {
                     search::show,
                     panel::show,
                     prompt::show,
-                    map::show,
+                    (map::show, map::roads),
                     offer::show,
                     beam,
                     road::band,
