@@ -1,14 +1,15 @@
 //! How a map pack writes its many numbers: in whole steps of `STEP` from
 //! what the numbers before let one expect, most of which fit one byte.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserializer, Serializer};
+use std::fmt;
+use std::marker::PhantomData;
 
 /// Steps to a meter: a place is kept to 2 mm, land to 4 mm.
 const STEPS: f64 = 256.0;
-
-fn whole(v: f64) -> i64 {
-    (v * STEPS).round() as i64
-}
+/// Room is made at once for this many at most, whatever a damaged file says.
+const ROOM: usize = 1 << 16;
 
 /// A place on the ground plane or in space.
 pub trait Point: Copy + Default + std::ops::IndexMut<usize, Output = f64> {
@@ -27,37 +28,66 @@ impl Point for glam::DVec3 {
 pub mod line {
     use super::*;
 
-    /// What number `k` is expected to be, after those `before` it.
-    fn ahead(before: &[i64], axes: usize) -> i64 {
-        let k = before.len();
-        match k / axes {
-            0 => 0,
-            1 => before[k - axes],
-            _ => 2 * before[k - axes] - before[k - 2 * axes],
+    /// Where the line is, along each axis, and the step that led there.
+    #[derive(Default)]
+    struct Ahead {
+        at: [i64; 3],
+        step: [i64; 3],
+    }
+
+    impl Ahead {
+        /// Goes on to `v` along `axis`; the `first` point led nowhere yet.
+        fn go(&mut self, axis: usize, v: i64, first: bool) {
+            self.step[axis] = if first { 0 } else { v - self.at[axis] };
+            self.at[axis] = v;
+        }
+
+        fn next(&self, axis: usize) -> i64 {
+            self.at[axis] + self.step[axis]
         }
     }
 
     pub fn serialize<P: Point, S: Serializer>(line: &[P], to: S) -> Result<S::Ok, S::Error> {
-        let all: Vec<i64> = (line.iter())
-            .flat_map(|p| (0..P::AXES).map(|i| whole(p[i])))
-            .collect();
-        let steps = (0..all.len()).map(|k| (all[k] - ahead(&all[..k], P::AXES)) as i32);
-        steps.collect::<Vec<_>>().serialize(to)
+        let mut ahead = Ahead::default();
+        let off = |k: usize| {
+            let v = (line[k / P::AXES][k % P::AXES] * STEPS).round() as i64;
+            let off = v - ahead.next(k % P::AXES);
+            ahead.go(k % P::AXES, v, k < P::AXES);
+            off as i32
+        };
+        to.collect_seq((0..line.len() * P::AXES).map(off))
+    }
+
+    struct Line<P>(PhantomData<P>);
+
+    impl<'a, P: Point> Visitor<'a> for Line<P> {
+        type Value = Vec<P>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("the points of a line")
+        }
+
+        fn visit_seq<A: SeqAccess<'a>>(self, mut from: A) -> Result<Vec<P>, A::Error> {
+            let count = from.size_hint().unwrap_or(0) / P::AXES;
+            let mut line = Vec::with_capacity(count.min(ROOM));
+            let mut ahead = Ahead::default();
+            loop {
+                let mut p = P::default();
+                for axis in 0..P::AXES {
+                    let Some(off) = from.next_element::<i32>()? else {
+                        return Ok(line);
+                    };
+                    let v = ahead.next(axis) + i64::from(off);
+                    ahead.go(axis, v, line.is_empty());
+                    p[axis] = v as f64 / STEPS;
+                }
+                line.push(p);
+            }
+        }
     }
 
     pub fn deserialize<'a, P: Point, D: Deserializer<'a>>(from: D) -> Result<Vec<P>, D::Error> {
-        let mut all: Vec<i64> = Vec::new();
-        for step in Vec::<i32>::deserialize(from)? {
-            all.push(ahead(&all, P::AXES) + i64::from(step));
-        }
-        let point = |place: &[i64]| {
-            let mut p = P::default();
-            for (i, &v) in place.iter().enumerate() {
-                p[i] = v as f64 / STEPS;
-            }
-            p
-        };
-        Ok(all.chunks(P::AXES).map(point).collect())
+        from.deserialize_seq(Line(PhantomData))
     }
 }
 
@@ -67,6 +97,8 @@ pub mod line {
 pub mod land {
     use super::*;
 
+    /// What the height after those `before` it is expected to be, in a grid
+    /// `side` wide.
     fn plane(before: &[i64], side: usize) -> i64 {
         let k = before.len();
         match (k % side, k / side) {
@@ -82,18 +114,31 @@ pub mod land {
         let all: Vec<i64> = (heights.iter())
             .map(|&h| (f64::from(h) * STEPS).floor() as i64)
             .collect();
-        let steps = (0..all.len()).map(|k| (all[k] - plane(&all[..k], side)) as i32);
-        steps.collect::<Vec<_>>().serialize(to)
+        to.collect_seq((0..all.len()).map(|k| (all[k] - plane(&all[..k], side)) as i32))
+    }
+
+    struct Land;
+
+    impl<'a> Visitor<'a> for Land {
+        type Value = Vec<f32>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("the heights of a grid")
+        }
+
+        fn visit_seq<A: SeqAccess<'a>>(self, mut from: A) -> Result<Vec<f32>, A::Error> {
+            let count = from.size_hint().unwrap_or(0);
+            let side = count.isqrt().max(1);
+            let mut all: Vec<i64> = Vec::with_capacity(count.min(ROOM));
+            while let Some(off) = from.next_element::<i32>()? {
+                all.push(plane(&all, side) + i64::from(off));
+            }
+            Ok(all.iter().map(|&h| (h as f64 / STEPS) as f32).collect())
+        }
     }
 
     pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<f32>, D::Error> {
-        let steps = Vec::<i32>::deserialize(from)?;
-        let side = steps.len().isqrt().max(1);
-        let mut all: Vec<i64> = Vec::new();
-        for step in steps {
-            all.push(plane(&all, side) + i64::from(step));
-        }
-        Ok(all.iter().map(|&h| (h as f64 / STEPS) as f32).collect())
+        from.deserialize_seq(Land)
     }
 }
 
