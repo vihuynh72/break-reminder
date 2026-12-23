@@ -1320,6 +1320,43 @@ fn lanes_that_open_on_a_freeway_are_reached() {
 
 /// Straight off a ramp whose left lanes turn, the right lane keeps right.
 #[test]
+fn a_slip_road_does_not_lead_back_into_the_street_it_leaves() {
+    // A one-way street off an avenue that runs north, and a slip road from it
+    // back to the avenue just past their corner, all one junction there.
+    let avenue = [("highway", "secondary"), ("oneway", "yes"), ("lanes", "4")];
+    let street = [("highway", "residential"), ("oneway", "yes")];
+    let slip = [("highway", "secondary_link"), ("oneway", "yes")];
+    let g = build_graph(&map(
+        &[
+            (
+                &avenue,
+                &[
+                    (1, 0.0, 200.0),
+                    (2, 0.0, 0.0),
+                    (3, 0.0, -17.0),
+                    (4, 0.0, -200.0),
+                ],
+            ),
+            (&street, &[(2, 0.0, 0.0), (5, 36.0, -25.0)]),
+            (
+                &slip,
+                &[(5, 36.0, -25.0), (7, 18.0, -11.0), (3, 0.0, -17.0)],
+            ),
+            (
+                &[("highway", "residential")],
+                &[(5, 36.0, -25.0), (6, 200.0, -140.0)],
+            ),
+        ],
+        &[],
+    ));
+    let class = |l: u32| g.segments[g.lanes[l as usize].segment as usize].class;
+    let from_slip = || (g.connections.iter()).filter(|c| class(c.from) == RoadClass::Ramp);
+    assert!(from_slip().any(|c| class(c.to) == RoadClass::Arterial));
+    assert!(from_slip().all(|c| class(c.to) != RoadClass::Residential));
+    assert_eq!(check::stuck_lanes(&g), 0);
+}
+
+#[test]
 fn the_right_lane_of_a_ramp_goes_on_clear_of_those_that_turn() {
     let ramp = [
         ("highway", "motorway_link"),

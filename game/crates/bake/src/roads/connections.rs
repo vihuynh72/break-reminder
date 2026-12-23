@@ -13,6 +13,15 @@ use super::shoulders::freeway;
 use super::{ends_at, geom, Context};
 use crate::sources::Osm;
 
+/// The lengths a way that would leave the pavement of its junction runs
+/// straight out of its lane, and into the next, to stay on it, m.
+const STRAIGHT: [f64; 7] = [0.0, 3.0, 6.0, 9.0, 12.0, 16.0, 20.0];
+/// Less than this of a way off the pavement is its edge, m.
+const OFF: f64 = 0.75;
+/// On a bridge it keeps this far from the wall at the edge, half a car and some
+/// room, m.
+const WALL: f64 = 1.2;
+
 /// One segment end at a node, with its drive lanes left to right as a driver sees them.
 pub(crate) struct Approach {
     pub seg: SegId,
@@ -147,13 +156,25 @@ pub fn connect(graph: &mut RoadGraph, ctx: &Context, osm: &Osm) {
         let first = graph.connections.len() as ConnId;
         let patch = Patch::new(graph, n);
         let joint = ctx.joints[n as usize].is_some();
+        let arms: Vec<(Vec<DVec2>, f64)> = (graph.nodes[n as usize].segments.iter())
+            .map(|&s| &graph.segments[s as usize])
+            .map(|s| {
+                let line = s.centerline.iter().map(|&p| flat(p)).collect();
+                let room = if s.bridge { WALL } else { 0.0 };
+                (line, f64::from(s.width) / 2.0 - room)
+            })
+            .collect();
         for a in &apps {
             for (from, to, turn) in movements(graph, ctx, &rules, n, a, &apps) {
                 let conn = graph.connections.len() as ConnId;
-                let mut path = curve(graph, from, to, turn == Turn::UTurn);
+                let outline = &graph.nodes[n as usize].outline;
+                let paved = |p: DVec2| {
+                    let on = |(line, half): &(Vec<DVec2>, f64)| geom::project(line, p).1 < *half;
+                    inside(outline, p) || arms.iter().any(on)
+                };
+                let mut path = curve(graph, from, to, turn == Turn::UTurn, &paved);
                 // On the pavement, which is not one plane; short of it, a street's
                 // lanes still go by the street.
-                let outline = &graph.nodes[n as usize].outline;
                 if let [_, inner @ .., _] = &mut path[..] {
                     for p in inner {
                         if joint || inside(outline, flat(*p)) {
@@ -259,12 +280,22 @@ fn movements(
     // Sharp turns back are left out, unless they are the only way on, as at
     // the end of a crossover between the halves of a divided road; so is
     // going straight on to a road that starts behind, as between parallel
-    // roads at a merged node.
+    // roads at a merged node, and turning to one that crosses this road
+    // behind, as from a slip road back into the street it cuts the corner of.
+    let behind = |b: &Approach| {
+        let (across, to) = (a.dir_in.perp_dot(b.dir_out), b.end - a.end);
+        let before = to.perp_dot(b.dir_out) / across;
+        let after = a.dir_in.perp_dot(to) / across;
+        before.max(after) < -2.0
+    };
     let mut moves: Vec<(&Approach, Turn)> = allowed
         .iter()
         .copied()
-        .filter(|(_, t)| dead_end || *t != Turn::UTurn)
-        .filter(|(b, t)| *t != Turn::Straight || (b.end - a.end).dot(a.dir_in) > -2.0)
+        .filter(|&(b, t)| match t {
+            Turn::UTurn => dead_end,
+            Turn::Straight => (b.end - a.end).dot(a.dir_in) > -2.0,
+            Turn::Left | Turn::Right => !behind(b),
+        })
         .collect();
     if moves.is_empty() {
         moves = allowed;
@@ -393,8 +424,15 @@ fn straight_on(
     pairs
 }
 
-/// A smooth path from the end of lane `from` to the start of lane `to`.
-fn curve(graph: &RoadGraph, from: LaneId, to: LaneId, uturn: bool) -> Vec<DVec3> {
+/// A smooth path from the end of lane `from` to the start of lane `to`, on
+/// what is `paved` where there is one.
+fn curve(
+    graph: &RoadGraph,
+    from: LaneId,
+    to: LaneId,
+    uturn: bool,
+    paved: &dyn Fn(DVec2) -> bool,
+) -> Vec<DVec3> {
     let p = &graph.lanes[from as usize].path;
     let q = &graph.lanes[to as usize].path;
     let (a, b) = (p[p.len() - 1], q[0]);
@@ -419,19 +457,48 @@ fn curve(graph: &RoadGraph, from: LaneId, to: LaneId, uturn: bool) -> Vec<DVec3>
     } else {
         (l.min(chord).min(ahead(da)), l.min(chord).min(ahead(db)))
     };
-    let (c1, c2) = (flat(a) + da * l1, flat(b) - db * l2);
-    let steps = ((chord + l) / 2.0).ceil().clamp(4.0, 16.0) as usize;
-    (0..=steps)
-        .map(|i| {
-            let t = i as f64 / steps as f64;
-            let u = 1.0 - t;
-            let xz = flat(a) * u * u * u
-                + c1 * 3.0 * u * u * t
-                + c2 * 3.0 * u * t * t
-                + flat(b) * t * t * t;
-            DVec3::new(xz.x, a.y + (b.y - a.y) * t, xz.y)
-        })
-        .collect()
+    let bezier = |l1: f64, l2: f64, steps: f64| -> Vec<DVec3> {
+        let (c1, c2) = (flat(a) + da * l1, flat(b) - db * l2);
+        (0..=steps as usize)
+            .map(|i| {
+                let t = i as f64 / steps;
+                let u = 1.0 - t;
+                let xz = flat(a) * u * u * u
+                    + c1 * 3.0 * u * u * t
+                    + c2 * 3.0 * u * t * t
+                    + flat(b) * t * t * t;
+                DVec3::new(xz.x, a.y + (b.y - a.y) * t, xz.y)
+            })
+            .collect()
+    };
+    let path = bezier(l1, l2, ((chord + l) / 2.0).ceil().clamp(4.0, 16.0));
+    // How much of a path is not paved.
+    let off = |path: &[DVec3]| -> f64 {
+        let line: Vec<DVec2> = path.iter().map(|&p| flat(p)).collect();
+        let line = geom::resample(&line, 0.5);
+        let pieces = line.windows(2).filter(|w| !paved(w[0]));
+        pieces.map(|w| w[0].distance(w[1])).sum()
+    };
+    let mut best = (off(&path), path);
+    if uturn || best.0 < OFF {
+        return best.1;
+    }
+    // Round the end of a median, or a corner: straight on for longer first.
+    let mut longer: Vec<(f64, f64)> = (STRAIGHT.iter())
+        .flat_map(|&l1| STRAIGHT.map(|l2| (l1, l2)))
+        .collect();
+    longer.sort_by(|p, q| (p.0 + p.1).total_cmp(&(q.0 + q.1)));
+    for (l1, l2) in longer {
+        let path = bezier(l1, l2, 16.0);
+        let off = off(&path);
+        if off < best.0 - OFF / 3.0 {
+            best = (off, path);
+        }
+        if best.0 < OFF / 3.0 {
+            break;
+        }
+    }
+    best.1
 }
 
 #[cfg(test)]
@@ -458,9 +525,25 @@ mod tests {
         let mut g = RoadGraph::default();
         g.lanes.push(lane([(-10.0, 0.0), (0.0, 0.0)]));
         g.lanes.push(lane([(2.0, 10.0), (12.0, 10.0)]));
-        let path = curve(&g, 0, 1, false);
+        let path = curve(&g, 0, 1, false, &|_| true);
         for w in path.windows(2) {
             assert!(w[1].x - w[0].x >= -1e-9, "{} to {}", w[0], w[1]);
         }
+    }
+
+    #[test]
+    fn a_path_goes_round_the_end_of_a_median() {
+        // Left from a lane going east onto one going north 20 m further on,
+        // where a median 1 m to the left reaches 4 m past the lane's end.
+        let mut g = RoadGraph::default();
+        g.lanes.push(lane([(-10.0, 0.0), (0.0, 0.0)]));
+        g.lanes.push(lane([(-1.0, -20.0), (-1.0, -30.0)]));
+        let paved = |p: DVec2| p.x > 4.0 || p.y > -1.0 || p.y < -12.0;
+        let off = |path: &[DVec3]| path.iter().filter(|&&p| !paved(flat(p))).count();
+        assert!(off(&curve(&g, 0, 1, false, &|_| true)) > 2);
+        let path = curve(&g, 0, 1, false, &paved);
+        assert_eq!(off(&path), 0, "{path:.1?}");
+        let ends = [path[0], path[path.len() - 1]];
+        assert_eq!(ends, [g.lanes[0].path[1], g.lanes[1].path[0]]);
     }
 }
