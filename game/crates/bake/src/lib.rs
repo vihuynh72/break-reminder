@@ -1,5 +1,6 @@
 //! Turns open map data into a Pit Stop map pack.
 
+pub mod area;
 pub mod cache;
 pub mod cover;
 pub mod fetch;
@@ -217,7 +218,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     let (placed, moved) = roadway.move_off(&points);
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
-    let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads, trees, poles);
+    let (tiles, kinds) = tiles::build(raw, &area::whole(&args.bbox), &roads, trees, poles);
     let over = terrain::over_pavement(&graph, &tiles);
     for (at, by) in &over {
         println!("the land lies {by:.2} m over a road at {at:.0}");

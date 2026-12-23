@@ -103,6 +103,18 @@ fn osm_pieces(b: &Bbox, wanted: Wanted) -> Vec<(usize, usize, Bbox)> {
     pieces
 }
 
+/// The middles of the freeways in `b`.
+pub fn freeways(f: &Fetcher, b: &Bbox) -> Result<Vec<Vec<DVec2>>, String> {
+    let query = format!("[out:json][timeout:900][bbox:{b}];way[highway=motorway];out body geom;");
+    let source = "osm freeways (Overpass)";
+    let query = [("data", query)];
+    let shapes = f.get(source, "osm/freeways.json", OVERPASS, &query, parse_shapes)?;
+    if shapes.is_empty() {
+        return Err(format!("{source}: none in the area"));
+    }
+    Ok(shapes.into_iter().flat_map(|s| s.parts).collect())
+}
+
 pub fn osm(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Osm, String> {
     let mut osm = Osm::default();
     for (r, c, bbox) in osm_pieces(b, wanted) {
@@ -705,6 +717,18 @@ pub struct Dem {
     /// Bare-earth elevation in meters, row by row from north to south,
     /// each row from west to east.
     pub heights: Vec<f32>,
+}
+
+impl Dem {
+    /// Takes over every sample of `other`, a smaller box inside this one whose
+    /// samples lie in the same grid.
+    pub fn lay(&mut self, other: &Dem) {
+        let at = ((other.origin - self.origin) / self.spacing).round();
+        let (col, row) = (at.x as usize, at.y as usize);
+        for (r, line) in other.heights.chunks(other.cols).enumerate() {
+            self.heights[(row + r) * self.cols + col..][..other.cols].copy_from_slice(line);
+        }
+    }
 }
 
 pub const DEM_SPACING: f64 = 2.0;
