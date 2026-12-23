@@ -88,6 +88,7 @@ struct Crossing {
     sides: [Vec<usize>; 2],
 }
 
+#[derive(Default)]
 pub struct Places {
     pub list: Vec<Place>,
     crossings: Vec<Crossing>,
