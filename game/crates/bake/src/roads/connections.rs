@@ -401,14 +401,23 @@ fn straight_on(
         let p = &graph.lanes[l as usize].path;
         (flat(p[p.len() - 1]), flat(p[0]))
     };
+    let starts = |l: LaneId| {
+        let p = &graph.lanes[l as usize].path;
+        (flat(p[1]) - flat(p[0])).normalize_or_zero()
+    };
     let (k, m) = (a.lanes_in.len(), on.len());
     let mut pairs: Vec<(LaneId, LaneId, Turn)> = (a.lanes_in.iter().enumerate())
         .filter_map(|(i, &from)| {
             let to = match joint {
                 Joint::Change(false) => *on.get(i.min(m - 1))?,
                 Joint::Change(true) => *on.get((i + m).saturating_sub(k))?,
+                // To the side only, as some start further on than others, and
+                // half round where the road bends.
                 Joint::Meet => *on.iter().min_by(|&&x, &&y| {
-                    let far = |l| end(l).1.distance(end(from).0);
+                    let far = |l| {
+                        let ahead = (a.dir_in + starts(l)).normalize_or_zero();
+                        (end(l).1 - end(from).0).perp_dot(ahead).abs()
+                    };
                     far(x).total_cmp(&far(y))
                 })?,
             };
@@ -508,6 +517,7 @@ fn curve(
 mod tests {
     use super::*;
     use pitstop_map::graph::Lane;
+    use std::f64::consts::FRAC_PI_6;
 
     fn lane(path: [(f64, f64); 2]) -> Lane {
         Lane {
@@ -520,6 +530,41 @@ mod tests {
             length: 10.0,
             outgoing: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_lane_at_a_fork_goes_on_in_the_one_it_lies_behind() {
+        let graph = RoadGraph {
+            lanes: vec![
+                // Two that part: the exit's begins further on than the freeway's.
+                lane([(0.0, 0.0), (100.0, 0.0)]),
+                lane([(0.0, 3.6), (100.0, 3.6)]),
+                lane([(102.0, 0.0), (200.0, 0.0)]),
+                lane([(104.5, 3.9), (200.0, 20.0)]),
+                // One that joins from the right, still turning.
+                lane([(13.4, 50.0), (100.0, 0.0)]),
+                lane([(104.4, -3.0), (200.0, -3.0)]),
+                lane([(103.6, 0.3), (200.0, 0.3)]),
+            ],
+            ..RoadGraph::default()
+        };
+        let on = |from: &[LaneId], to: &[LaneId], dir_in: DVec2| -> Vec<_> {
+            let road = |lanes_in: &[LaneId], lanes_out: &[LaneId]| Approach {
+                seg: 0,
+                at_to: true,
+                way: 0,
+                lanes_in: lanes_in.to_vec(),
+                lanes_out: lanes_out.to_vec(),
+                dir_in,
+                dir_out: DVec2::X,
+                end: DVec2::ZERO,
+            };
+            let pairs = straight_on(&graph, Joint::Meet, &road(from, &[]), &[road(&[], to)]);
+            pairs.iter().map(|p| (p.0, p.1)).collect()
+        };
+        assert_eq!(on(&[0, 1], &[2, 3], DVec2::X), [(0, 2), (1, 3)]);
+        let turning = DVec2::from_angle(-FRAC_PI_6);
+        assert_eq!(on(&[4], &[5, 6], turning), [(4, 6)]);
     }
 
     #[test]
