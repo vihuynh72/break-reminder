@@ -9,14 +9,14 @@ use crate::autodrive::Autodrive;
 use crate::ground::TileGround;
 use crate::rescue::spot::fits;
 use crate::session::Spot;
-use crate::world::{foliage, parked, posts, source, trees, TileIndex};
+use crate::world::{foliage, home, parked, posts, source, trees, TileIndex};
 use bevy::math::Affine3A;
 use pitstop_core::ipc::Quality;
 use pitstop_map::{
     graph::{LaneKind, RoadClass, RoadGraph},
     ground::TilePlanner,
     index::LaneIndex,
-    tile::{tile_of, Tile},
+    tile::Tile,
 };
 use pitstop_traffic::{TrafficConfig, TrafficSim};
 use std::collections::HashMap;
@@ -135,10 +135,7 @@ impl City {
         let (mut plants, mut parked) = (Vec::new(), Vec::new());
         for (tile, part) in tiles {
             plants.extend(trees::plants(&tile, DVec3::ZERO));
-            let own = |s: &u32| {
-                let p = graph.segments[*s as usize].centerline[0];
-                tile_of(p.x, p.z) == (tile.tx, tile.tz)
-            };
+            let own = |s: &u32| home(&graph.segments[*s as usize]) == (tile.tx, tile.tz);
             let own: Vec<u32> = (0..graph.segments.len() as u32).filter(own).collect();
             let cars = parked::cars(&tile, &graph, &own).into_iter();
             parked.extend(cars.flat_map(|c| shape(c.style.kind(), c.pos, c.yaw)));

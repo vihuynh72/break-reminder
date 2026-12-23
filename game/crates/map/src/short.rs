@@ -12,7 +12,7 @@ const STEPS: f64 = 256.0;
 const ROOM: usize = 1 << 16;
 
 /// A place on the ground plane or in space.
-pub trait Point: Copy + Default + std::ops::IndexMut<usize, Output = f64> {
+pub trait Point: Copy + Default + PartialEq + std::ops::IndexMut<usize, Output = f64> {
     const AXES: usize;
 }
 
@@ -75,7 +75,7 @@ pub mod line {
                 let mut p = P::default();
                 for axis in 0..P::AXES {
                     let Some(off) = from.next_element::<i32>()? else {
-                        return Ok(line);
+                        return Ok(apart(line));
                     };
                     let v = ahead.next(axis) + i64::from(off);
                     ahead.go(axis, v, line.is_empty());
@@ -84,6 +84,17 @@ pub mod line {
                 line.push(p);
             }
         }
+    }
+
+    /// Without points that rounding laid on the one before them, as from one
+    /// to the next there would be no way ahead. A line keeps two points.
+    fn apart<P: Point>(mut line: Vec<P>) -> Vec<P> {
+        let two = line.len() > 1;
+        line.dedup();
+        if two && line.len() == 1 {
+            line.push(line[0]);
+        }
+        line
     }
 
     pub fn deserialize<'a, P: Point, D: Deserializer<'a>>(from: D) -> Result<Vec<P>, D::Error> {
@@ -180,6 +191,19 @@ mod tests {
         assert!(off.fold(0.0, f64::max) <= 0.5 / STEPS);
         assert!(bytes < 60 * 5, "{bytes} bytes");
         assert_eq!(again(&rail).0, rail);
+    }
+
+    #[test]
+    fn no_point_of_a_line_lies_on_the_one_before_it() {
+        let kind = RailKind::Railway;
+        let back = |xs: &[f64]| {
+            let path = xs.iter().map(|&x| DVec2::new(x, 7.0)).collect();
+            let (rail, _) = again(&Rail { kind, path });
+            rail.path.iter().map(|p| p.x).collect::<Vec<_>>()
+        };
+        // The last two are 1 mm apart, less than a step.
+        assert_eq!(back(&[0.0, 10.0, 20.0, 20.001]), [0.0, 10.0, 20.0]);
+        assert_eq!(back(&[5.0, 5.001]), [5.0, 5.0], "still a line");
     }
 
     #[test]

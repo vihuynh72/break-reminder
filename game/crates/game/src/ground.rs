@@ -293,11 +293,11 @@ impl WorldGround {
         tile.is_some_and(|t| t.paving.iter().any(|ring| inside(ring, p))) || campus::on_grounds(p)
     }
 
-    /// The tiles whose walls may reach `(x, z)`: a building belongs to the
-    /// tile holding its middle, so the neighboring tiles too.
-    fn around(&self, x: f64, z: f64) -> impl Iterator<Item = &Solids> {
+    /// The tiles up to `far` tiles from the one `(x, z)` is in.
+    fn around(&self, x: f64, z: f64, far: i32) -> impl Iterator<Item = &Solids> {
         let (cx, cz) = tile_of(x, z);
-        let near = (cx - 1..=cx + 1).flat_map(move |tx| (cz - 1..=cz + 1).map(move |tz| (tx, tz)));
+        let side = move |c: i32| c - far..=c + far;
+        let near = side(cx).flat_map(move |tx| side(cz).map(move |tz| (tx, tz)));
         near.filter_map(|id| self.tiles.get(&id))
     }
 
@@ -306,7 +306,8 @@ impl WorldGround {
         let p = DVec2::new(x, z);
         let near = |w: &Wall| w.nearest(p).distance(p) < reach;
         let mut found = Vec::new();
-        for solids in self.around(x, z) {
+        // A building belongs to the tile holding its middle.
+        for solids in self.around(x, z, 1) {
             let (walls, _) = solids.near(p, reach);
             found.extend(walls.iter().map(|&i| solids.walls[i as usize]).filter(near));
         }
@@ -317,7 +318,9 @@ impl WorldGround {
     pub fn posts_near(&self, x: f64, z: f64, reach: f64) -> Vec<Post> {
         let p = DVec2::new(x, z);
         let mut found = Vec::new();
-        for solids in self.around(x, z) {
+        // The cars parked along a street and its poles belong to the tile
+        // holding the street's middle, which may be over 1 km away.
+        for solids in self.around(x, z, 3) {
             let (_, posts) = solids.near(p, reach);
             let posts = posts.iter().map(|&i| solids.posts[i as usize]);
             found.extend(posts.filter(|q| q.at.distance(p) - q.radius < reach));
@@ -815,6 +818,20 @@ mod tests {
             }
             assert_eq!(player.stray, stray, "{over} m over it: {}", player.now.pos);
         }
+    }
+
+    #[test]
+    fn a_car_parked_far_along_its_street_is_solid() {
+        // Filed with the tile of the street's middle, 1.1 km away.
+        let (graph, _, _) = bridged_over(Vec::new(), Vec::new(), Vec::new());
+        let mut world = WorldGround::new(graph.clone());
+        let at = DVec3::new(1_100.0, 0.0, 5.0);
+        let post = Post::standing(at, 0.8, 1.4);
+        world
+            .tiles
+            .insert((0, 0), Solids::new(Vec::new(), vec![post]));
+        assert_eq!(world.posts_near(1_101.0, 5.0, 2.0).len(), 1);
+        assert!(world.posts_near(1_120.0, 5.0, 2.0).is_empty());
     }
 
     #[test]

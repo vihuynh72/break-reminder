@@ -93,7 +93,7 @@ fn right_of(a: DVec3, b: DVec3) -> DVec3 {
 }
 
 /// The point halfway along `line`, measured on the ground plane.
-fn middle(line: &[DVec3]) -> DVec3 {
+pub fn middle(line: &[DVec3]) -> DVec3 {
     let length: f64 = line.windows(2).map(|w| flat(w[1] - w[0]).length()).sum();
     let mut left = length / 2.0;
     for w in line.windows(2) {
