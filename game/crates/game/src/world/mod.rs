@@ -14,7 +14,7 @@ mod furniture;
 pub mod glow;
 mod ground;
 mod horizon;
-mod lamps;
+pub mod lamps;
 mod landcover;
 pub mod landmarks;
 mod markings;
@@ -41,6 +41,7 @@ use bevy::{
     prelude::*,
     shape::Aabb3d,
 };
+use freeway::lamps::Masts;
 use freeway::signs::{self, letters::LETTERS};
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId},
@@ -358,16 +359,19 @@ pub struct BuiltTile {
 }
 
 /// The segments and nodes each tile draws, those that start in it, and the
-/// freeway signs that stand in it.
+/// freeway signs and lamps that stand in it.
 #[derive(Default)]
 pub struct TileIndex(
     HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>,
     HashMap<TileId, Vec<signs::Sign>>,
+    Masts,
 );
 
 impl TileIndex {
     pub fn new(graph: &RoadGraph) -> Self {
-        let mut index = Self(HashMap::new(), signs::signs(graph));
+        let signs = signs::signs(graph);
+        let masts = Masts::new(graph, &signs);
+        let mut index = Self(HashMap::new(), signs, masts);
         for (id, segment) in graph.segments.iter().enumerate() {
             let p = segment.centerline[0];
             index
@@ -429,7 +433,8 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     roads::piers(&mut decks, graph, segments, ground);
     roads::parapets(&mut decks, &crate::ground::deck_edges(graph, id));
     freeway::rail::build(&mut decks, &freeway::rail::rails(graph, id));
-    freeway::median::build(&mut decks, &freeway::median::barriers(graph, id));
+    let barrier = freeway::median::barriers(graph, id);
+    freeway::median::build(&mut decks, &barrier);
     landcover::rails(&mut road, tile, corner, graph);
     add(Part::Road, road);
     add(Part::Deck, decks);
@@ -438,6 +443,9 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     add(Part::Marking, paint);
     let mut over = Geometry::new(middle);
     signs::build(&mut over, index.signs(id), ground);
+    let mut masts = index.2.between(graph, id, &barrier, index.signs(id));
+    masts.extend_from_slice(index.2.beside(id));
+    freeway::lamps::build(&mut over, &masts, ground);
     add(Part::Sign, over);
     let mut walls = Geometry::new(middle);
     let fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
@@ -445,16 +453,18 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     add(Part::Detail, fine);
     landmarks::build(tile, middle, &mut add);
     campus::build(tile, middle, &mut add);
+    let mut props = props::Props::new(tile, graph, segments, nodes, corner);
+    props.masts = masts;
     BuiltTile {
         meshes,
-        props: props::Props::new(tile, graph, segments, nodes, corner),
+        props,
         campus: campus::placed(tile),
         signals: signals::heads(graph, nodes, corner),
     }
 }
 
-/// The parked cars, street furniture and freeway signs of `tile` as the car
-/// meets them.
+/// The parked cars, street furniture and freeway signs and lamps of `tile` as
+/// the car meets them.
 #[cfg(test)]
 pub fn posts(
     tile: &Tile,
@@ -465,6 +475,7 @@ pub fn posts(
     let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
     let mut posts = props::Props::new(tile, graph, segments, nodes, corner(id)).posts();
     posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
+    posts.extend(index.2.beside(id).iter().filter_map(|m| m.post()));
     posts
 }
 

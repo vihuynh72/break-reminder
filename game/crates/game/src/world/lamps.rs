@@ -34,21 +34,32 @@ const LONG: f32 = 1.4;
 /// The light right under one lamp, as a share of the brightest the map
 /// holds, which a lit crossing comes near.
 const UNDER: f32 = 0.45;
-/// How far in front of its pole a lamp hangs over the road, m.
+/// How far in front of its pole a streetlight hangs over the road, m.
 const ARM: f32 = 2.55;
 
 /// One streetlight, in its tile's frame or the world's.
 #[derive(Clone, Copy, Debug)]
-struct Lamp {
-    foot: Vec3,
-    height: f32,
-    /// The way its arm points over the road, or none for a lantern.
-    arm: Option<Vec2>,
+pub struct Lamp {
+    /// On the ground it lights.
+    pub foot: Vec3,
+    pub height: f32,
+    /// How far over the road it hangs from its pole, or none for a lantern.
+    pub arm: Option<Vec2>,
 }
 
 impl Lamp {
+    /// A pole of the street's, its arm turned by `yaw`.
+    pub fn street(foot: Vec3, height: f32, yaw: f32) -> Self {
+        let arm = Vec2::new(-yaw.sin(), -yaw.cos()) * ARM;
+        Self {
+            foot,
+            height,
+            arm: (height >= WALK_LIGHT).then_some(arm),
+        }
+    }
+
     fn light(&self) -> Vec3 {
-        let over = self.arm.unwrap_or_default() * ARM;
+        let over = self.arm.unwrap_or_default();
         // A lantern's glass stands on top of its pole.
         let up = self.height + if self.arm.is_none() { 0.35 } else { 0.05 };
         self.foot + Vec3::new(over.x, up, over.y)
@@ -59,18 +70,8 @@ impl Lamp {
 #[derive(Component)]
 struct Lamps(Vec<Lamp>);
 
-/// Lights the poles of a tile, given as (foot, height) in its frame, with
-/// the turn of each one's arm.
-pub fn hang(world: &mut World, root: Entity, poles: &[(Vec3, f32)], arms: &[f32]) {
-    let lamps: Vec<Lamp> = poles
-        .iter()
-        .zip(arms)
-        .map(|(&(foot, height), &yaw)| Lamp {
-            foot,
-            height,
-            arm: (height >= WALK_LIGHT).then(|| Vec2::new(-yaw.sin(), -yaw.cos())),
-        })
-        .collect();
+/// Lights the lamps of a tile, given in its frame.
+pub fn hang(world: &mut World, root: Entity, lamps: Vec<Lamp>) {
     let spots = lamps.iter().map(|lamp| Spot {
         at: lamp.light(),
         facing: Vec3::ZERO,
@@ -250,10 +251,14 @@ impl Lamp {
             return 0.0;
         }
         // Along the road, which its arm reaches across, it goes further.
-        let across = self.arm.map_or(to.length(), |arm| arm.dot(to));
-        let along = self.arm.map_or(0.0, |arm| arm.perp_dot(to) / LONG);
+        let arm = self.arm.map(Vec2::normalize_or_zero);
+        let across = arm.map_or(to.length(), |arm| arm.dot(to));
+        let along = arm.map_or(0.0, |arm| arm.perp_dot(to) / LONG);
         let tan = Vec2::new(across, along).length() / self.height;
-        (1.0 + tan * tan).powf(-1.5) * (near / 0.4).min(1.0)
+        // Little of it goes back past the pole.
+        let back = self.arm.map_or(0.0, |arm| -across - arm.length());
+        let back = 1.0 - 0.85 * (back / (0.7 * self.height)).clamp(0.0, 1.0);
+        (1.0 + tan * tan).powf(-1.5) * (near / 0.4).min(1.0) * back
     }
 }
 
@@ -267,7 +272,7 @@ mod tests {
         let lamp = Lamp {
             foot: Vec3::new(2.0, 27.0, -1.0),
             height: 9.0,
-            arm: Some(Vec2::NEG_X),
+            arm: Some(Vec2::NEG_X * ARM),
         };
         let map = paint(&[lamp], 1.0);
         let at = |x: f32, z: f32| {
