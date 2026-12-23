@@ -147,6 +147,7 @@ mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
 mod rec_center;
+mod san_pedro_market;
 mod san_pedro_parts;
 mod san_pedro_square;
 mod san_pedro_towers;
@@ -302,6 +303,9 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_square::SAN_PEDRO_SQUARE,
     san_pedro_towers::NORTH_ALMADEN,
     san_pedro_towers::WEST_SAINT_JAMES,
+    san_pedro_market::MARKET,
+    san_pedro_market::PERALTA_ADOBE,
+    san_pedro_market::FALLON_HOUSE,
 ];
 
 pub struct Landmark {
