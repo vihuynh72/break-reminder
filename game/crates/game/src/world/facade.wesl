@@ -46,6 +46,9 @@ const INDOOR: f32 = 0.06;
 // and what is left of one with them off.
 const LAMPLIT: f32 = 5.0;
 const UNLIT: f32 = 0.08;
+// The same for a shop with the strongest lamps, dimmer than they are, as a
+// window full of light flattens all that stands in it.
+const SHOP_LIT: f32 = 4.0;
 // How bright a white shop sign is, lit from within.
 const SIGN_LIT: f32 = 0.8;
 
@@ -627,12 +630,31 @@ fn lamps_of(kind: u32) -> vec4<f32> {
     return vec4(1.0, 0.90, 0.74, 1.0);
 }
 
+// The shop behind the windows at hand, which has the same lamps in all of
+// them.
+var<private> shop: u32 = 0u;
+
 // What its lamps make of a room's light: nothing by day, and after dark
 // they light the rooms in use and leave the others all but black.
 fn lamplit(kind: u32, seed: u32) -> vec3<f32> {
     let lamps = lamps_of(kind);
+    if kind == STORE {
+        // Each shop's are of its own color and strength. Of those that have
+        // closed, some leave a light on at the back.
+        let color = mix(vec3(1.0, 0.76, 0.48), vec3(0.93, 0.98, 1.0), rnd(shop + 3u));
+        let strength = SHOP_LIT * mix(0.35, 1.0, rnd(shop + 7u));
+        let left = mix(0.03, 0.25, step(0.6, rnd(shop + 11u)));
+        let on = step(rnd(shop + 29u), lamps.w);
+        return mix(vec3(1.0), color * mix(left, strength, on), lit_up.w);
+    }
     let on = step(rnd(seed + 29u), lamps.w);
     return mix(vec3(1.0), mix(vec3(UNLIT), lamps.rgb * LAMPLIT, on), lit_up.w);
+}
+
+// How much of a shop's light its lamps, up in the ceiling, leave at a share
+// of its height.
+fn from_above(kind: u32, high: f32) -> f32 {
+    return mix(1.0, 0.25 + 0.85 * high * high, lit_up.w * f32(kind == STORE));
 }
 
 // The light of blinds drawn in a room with its lamps on, after dark.
@@ -736,7 +758,8 @@ fn room(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f32>,
     }
     // Daylight from the window falls off toward the back; lamps light it all.
     let fall = mix(1.0, mix(0.35, 0.8, lit_up.w), clamp(t / max(deep, 1.0), 0.0, 1.0));
-    return c * light * fall * INDOOR * lamplit(kind, seed);
+    let high = saturate((h.y - lo.y) / (hi.y - lo.y));
+    return c * light * fall * from_above(kind, high) * INDOOR * lamplit(kind, seed);
 }
 
 // The light a room behind landmarks' glass gives off where the view
@@ -1060,7 +1083,8 @@ fn interior(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
     }
     // Daylight from the window falls off toward the back; lamps light it all.
     let fall = mix(1.0, mix(0.35, 0.8, lit_up.w), clamp(t / max(deep, 1.0), 0.0, 1.0));
-    return c * light * fall * INDOOR * lamplit(kind, seed);
+    let high = saturate((h.y - lo.y) / (hi.y - lo.y));
+    return c * light * fall * from_above(kind, high) * INDOOR * lamplit(kind, seed);
 }
 
 // How much of the room behind a window to work out, from 0 for windows a
@@ -1181,6 +1205,7 @@ fn glass(
     let bay = floor(p.x / size.x);
     let c = vec2(p.x - bay * size.x, y);
     let seed = pcg(bitcast<u32>(i32(bay)) * 7919u + fl * 131u + kind) ^ u32(tint_packed);
+    shop = pcg(bitcast<u32>(i32(floor(bay / 3.0))) * 7919u + kind) ^ u32(tint_packed);
     // Some of a classroom building's rooms are offices.
     var k = kind;
     if kind == CLASSROOM && rnd(seed + 5u) < 0.2 {
@@ -1200,7 +1225,8 @@ fn glass(
     if room_detail > 0.01 {
         lit = mix(lit, interior(c, vec2(0.0), vec2(size.x, ceiling), size.y, drift, k, seed), room_detail);
     }
-    let glow = lit * mix(vec3(1.8), hue * 1.8, 0.7);
+    // Lamps are bright enough to keep most of their own.
+    let glow = lit * mix(vec3(1.8), hue * 1.8, 0.7 - 0.45 * lit_up.w);
     // What stands opposite, faint in the glass where the sky is not: the
     // sunlit ground below the eye's height, trees and walls above it, so
     // glass in shade or under a canopy still reads as glass: a sheen at a
@@ -1239,6 +1265,7 @@ fn openings(
     let base = base_s.look;
     let r = rnd(id * 13u + 3u);
     let pane = bay * 131u + fl * 7919u;
+    shop = pcg(id * 7919u + bay / 3u);
     let x = c.x / bay_m;
     var near = base_s;
     var glass_share = 0.0;
@@ -1695,7 +1722,8 @@ fn glow_far(kind: u32, fl: u32) -> vec3<f32> {
         return vec3(0.0);
     }
     let lamps = lamps_of(room);
-    return lamps.rgb * (lamps.w * glass * 0.33 * INDOOR * LAMPLIT * lit_up.w);
+    let strength = select(LAMPLIT, 0.4 * SHOP_LIT, room == STORE);
+    return lamps.rgb * (lamps.w * glass * 0.33 * INDOOR * strength * lit_up.w);
 }
 
 // A wall's average from afar, as openings gives it, without working out
