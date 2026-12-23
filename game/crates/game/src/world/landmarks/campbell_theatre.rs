@@ -13,7 +13,8 @@
 
 use super::campbell_fronts::{Face, FLAT_ROOF, LOBBY};
 use super::campbell_school::{
-    arcade, block, frieze, pavilion, tiled, BLUE_TILE, CLASS, RUST_TILE, SOUTH, STEP, TRIM, WHITE,
+    arcade, block, frieze, pavilion, tiled, BLUE_TILE, CLASS, RUST_TILE, SOUTH, SPANISH, STEP,
+    TRIM, WHITE,
 };
 use super::kit::{Finish, Kit};
 use super::trim::bands;
@@ -47,7 +48,13 @@ const DOORS: f64 = 18.3;
 
 fn build(kit: &mut Kit) {
     // The hall under a flat-topped tile roof, and the stage tower.
-    tiled(kit, &block([-HALF, HALF], [-17.4, 13.0]), [9.3, 10.8], 4.0);
+    tiled(
+        kit,
+        &block([-HALF, HALF], [-17.4, 13.0]),
+        [9.3, 10.8],
+        4.0,
+        SPANISH,
+    );
     let tower = block([-HALF - 0.1, HALF + 0.1], [-25.4, -17.3]);
     kit.solid(&tower);
     kit.body.extrude(&tower, 0.0, 12.8, WHITE, FLAT_ROOF);

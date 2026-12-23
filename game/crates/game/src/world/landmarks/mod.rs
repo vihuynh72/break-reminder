@@ -94,6 +94,7 @@
 //! - The kit's point is `kit.origin()`; never read it back from the meshes.
 
 mod administration;
+mod ainsley_house;
 mod airport;
 mod airport_garage;
 mod airport_shelters;
@@ -479,6 +480,7 @@ const LANDMARKS: &[Landmark] = &[
     santa_clara_palm_drive::SCIENCE,
     swig_hall::SWIG_HALL,
     california_theatre::CALIFORNIA_THEATRE,
+    ainsley_house::AINSLEY_HOUSE,
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
     campbell_avenue_south::SOUTH_SIDE,
