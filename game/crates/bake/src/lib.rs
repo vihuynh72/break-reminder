@@ -1,5 +1,6 @@
 //! Turns open map data into a Pit Stop map pack.
 
+pub mod area;
 pub mod cache;
 pub mod cover;
 pub mod fetch;
@@ -23,7 +24,8 @@ use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
 use pitstop_map::ground::MapGround;
 use pitstop_map::pack::{
-    write_graph, write_manifest, write_neighborhoods, write_tile, Manifest, PACK_VERSION,
+    write_graph, write_manifest, write_neighborhoods, write_skyline, write_tile, Manifest,
+    PACK_VERSION,
 };
 use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
@@ -217,7 +219,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
     let (placed, moved) = roadway.move_off(&points);
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
-    let (tiles, kinds) = tiles::build(raw, &args.bbox, &roads, trees, poles);
+    let (tiles, kinds) = tiles::build(raw, &area::whole(&args.bbox), &roads, trees, poles);
     let over = terrain::over_pavement(&graph, &tiles);
     for (at, by) in &over {
         println!("the land lies {by:.2} m over a road at {at:.0}");
@@ -246,6 +248,7 @@ pub fn write_pack(raw: &Raw, args: &Args) -> Result<Baked, String> {
         write_manifest(dir, &manifest)?;
         write_graph(dir, &graph)?;
         write_neighborhoods(dir, &raw.neighborhoods)?;
+        write_skyline(dir, &tiles)?;
         tiles.iter().try_for_each(|tile| write_tile(dir, tile))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use pitstop_bake::kinds::Source;
 use pitstop_bake::{cover, load, write_pack, Args, BUMP};
+use pitstop_map::pack::SKYLINE;
 use pitstop_map::steps::{places, Kind};
 use pitstop_map::tile::{RailKind, TreeKind};
 
@@ -74,6 +75,10 @@ fn run() -> Result<(), String> {
     );
     println!("pack tiles: {}", tiles.len());
     println!("pack buildings: {}", count(|t| t.buildings.len()));
+    println!(
+        "pack skyline: {} buildings of {SKYLINE} m or higher",
+        count(|t| t.buildings.iter().filter(|b| b.height >= SKYLINE).count())
+    );
     println!("pack trees: {}", count(|t| t.trees.len()));
     println!("pack light poles: {}", count(|t| t.lights.len()));
     println!(

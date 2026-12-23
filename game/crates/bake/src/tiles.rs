@@ -4,16 +4,16 @@
 use std::collections::BTreeMap;
 
 use glam::{DVec2, DVec3};
-use pitstop_core::geo::to_local;
 use pitstop_map::ground::MapGround;
 use pitstop_map::tile::{
     tile_of, Building, BuildingKind, LightPole, Tile, Tree, TreeKind, TILE_SIZE,
 };
 
+use crate::area::TileSet;
 use crate::cover;
 use crate::kinds::{tree_kind, Kinds, Source};
 use crate::terrain::tile_terrain;
-use crate::{Bbox, Raw};
+use crate::Raw;
 
 /// Outlines enclosing less than this many square meters are not buildings.
 const MIN_BUILDING_AREA: f64 = 4.0;
@@ -31,35 +31,31 @@ type Tiles = BTreeMap<(i32, i32), Tile>;
 /// How many buildings got each kind from each source.
 pub type KindCounts = BTreeMap<(BuildingKind, Source), usize>;
 
-/// Every tile the bbox touches, its terrain fitted to `roads`. Each building
+/// Every tile of `area`, its terrain fitted to `roads`. Each building
 /// goes to the tile holding its centroid, and everything stands on that
 /// tile's terrain; ground cover and rails are cut at tile edges. Trees and
 /// light poles stand at `trees` and `poles`, one place for each in `raw`.
 pub fn build(
     raw: &Raw,
-    bbox: &Bbox,
+    area: &TileSet,
     roads: &MapGround,
     trees: &[DVec2],
     poles: &[DVec2],
 ) -> (Vec<Tile>, KindCounts) {
-    let (nw, se) = (to_local(bbox.n, bbox.w), to_local(bbox.s, bbox.e));
-    let ((x0, z0), (x1, z1)) = (tile_of(nw.x, nw.y), tile_of(se.x, se.y));
     let mut tiles = Tiles::new();
-    for tz in z0..=z1 {
-        for tx in x0..=x1 {
-            let terrain = tile_terrain(&raw.dem, tx, tz, roads);
-            let tile = Tile {
-                tx,
-                tz,
-                terrain,
-                buildings: Vec::new(),
-                trees: Vec::new(),
-                lights: Vec::new(),
-                areas: Vec::new(),
-                rails: Vec::new(),
-            };
-            tiles.insert((tz, tx), tile);
-        }
+    for &(tz, tx) in area {
+        let terrain = tile_terrain(&raw.dem, tx, tz, roads);
+        let tile = Tile {
+            tx,
+            tz,
+            terrain,
+            buildings: Vec::new(),
+            trees: Vec::new(),
+            lights: Vec::new(),
+            areas: Vec::new(),
+            rails: Vec::new(),
+        };
+        tiles.insert((tz, tx), tile);
     }
     let kinds = Kinds::new(&raw.cover, &raw.land_use);
     let mut counts = KindCounts::new();
@@ -152,7 +148,7 @@ mod tests {
     use super::*;
     use crate::sources::{self, Dem, Osm, OsmShape, Pole};
     use crate::terrain::SAMPLES;
-    use crate::{write_pack, Args};
+    use crate::{area, write_pack, Args, Bbox};
     use pitstop_core::geo::to_latlon;
     use pitstop_core::ground::Ground;
     use pitstop_map::ground::MapGround;
@@ -195,7 +191,7 @@ mod tests {
     fn build_here(raw: &Raw, bbox: &Bbox) -> Vec<Tile> {
         let trees: Vec<DVec2> = raw.trees.iter().map(|t| t.pos).collect();
         let poles: Vec<DVec2> = raw.lights.iter().map(|p| p.pos).collect();
-        build(raw, bbox, &no_roads(), &trees, &poles).0
+        build(raw, &area::whole(bbox), &no_roads(), &trees, &poles).0
     }
 
     fn no_roads() -> MapGround {
