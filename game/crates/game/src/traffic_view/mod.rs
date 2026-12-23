@@ -8,13 +8,13 @@ pub(crate) mod body;
 
 use crate::autodrive::Autodrive;
 use crate::car::{Player, PlayerState};
-use crate::clock::WorldClock;
+use crate::clock::{Daytime, WorldClock};
 use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
 use crate::rescue::Rescue;
 use crate::sound::{CueKind, SoundCue};
-use crate::world::{parked::CarKit, Roads};
+use crate::world::{glow::CarLamps, parked::CarKit, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
@@ -31,10 +31,6 @@ use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-/// The hour traffic runs at, to match the mid-afternoon sun.
-// shortcut: a fixed hour; the world clock counts seconds from the start and
-// has no time of day yet. Read it from there once it has one.
-const HOUR: f32 = 14.0;
 /// Seconds of traffic run before the first frame, so queues have formed.
 const WARM_UP: f64 = 15.0;
 /// How long a head lamp flash lasts: two blinks, s.
@@ -168,6 +164,8 @@ struct Looks {
     /// Each style's left and right wheel, where its wheels sit, and the
     /// distance between its axles.
     wheels: Vec<([Handle<Mesh>; 2], Vec<Wheel>, f32)>,
+    /// Where each style's lamps glow after dark.
+    lamps: Vec<CarLamps>,
     /// One per entry of `body::PAINTS`.
     paints: Vec<Handle<StandardMaterial>>,
     /// Glass and bright trim, colored by vertex.
@@ -207,12 +205,15 @@ impl Looks {
         let head = lamp([1.5, 1.45, 1.3]);
         let tail = lamp([0.8, 0.0, 0.0]);
         let signal = lamp([1.5, 0.6, 0.0]);
+        let mut lamps = Vec::new();
         let looks = Looks {
             meshes: STYLES
                 .iter()
                 .chain(&TRUCKS)
                 .map(|&style| {
-                    body::meshes(style)
+                    let parts = body::meshes(style);
+                    lamps.push(glow_of(&parts));
+                    parts
                         .into_iter()
                         .map(|(part, mesh)| (part, meshes.add(mesh)))
                         .collect()
@@ -228,6 +229,7 @@ impl Looks {
                     ([side(-1.0), side(1.0)], wheels, base)
                 })
                 .collect(),
+            lamps,
             paints,
             gloss: materials.add(body::gloss_material()),
             matte,
@@ -299,6 +301,7 @@ impl Looks {
         };
         let wheels = places.iter().map(wheel).collect();
         let pose = (v.pos, v.yaw, v.pitch);
+        commands.entity(root).insert(self.lamps[style as usize]);
         commands.entity(root).insert(Car {
             id: v.id,
             before: pose,
@@ -316,6 +319,24 @@ impl Looks {
             drawn: None,
         });
         root
+    }
+}
+
+/// Where the lamps of a car glow: at the middle of each side's lenses.
+fn glow_of(parts: &[(Part, Mesh)]) -> CarLamps {
+    let right = |lens: Part| {
+        let mesh = parts.iter().find(|(part, _)| *part == lens);
+        let places = mesh.and_then(|(_, m)| m.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3());
+        let side = places.into_iter().flatten().filter(|p| p[0] > 0.0);
+        let extent = side.fold((Vec3::MAX, Vec3::MIN), |(low, high), &p| {
+            (low.min(p.into()), high.max(p.into()))
+        });
+        extent.0.midpoint(extent.1)
+    };
+    CarLamps {
+        head: right(Part::Head),
+        tail: right(Part::Tail),
+        braking: false,
     }
 }
 
@@ -378,7 +399,7 @@ fn settings(mut received: MessageReader<Received>, mut traffic: ResMut<Traffic>)
 fn step(
     mut commands: Commands,
     time: Res<Time>,
-    clock: Res<WorldClock>,
+    (clock, daytime): (Res<WorldClock>, Res<Daytime>),
     (mut player, mut state, switches): (ResMut<Player>, ResMut<PlayerState>, Res<Switches>),
     (looks, kit): (Res<Looks>, Res<CarKit>),
     mut traffic: ResMut<Traffic>,
@@ -420,11 +441,11 @@ fn step(
         let steps = (WARM_UP / dt) as u32;
         for k in 0..steps {
             let before = f64::from(steps - k) * dt;
-            traffic.sim.step(dt, t - before, HOUR, &me);
+            traffic.sim.step(dt, t - before, daytime.hour, &me);
         }
     }
     let start = std::time::Instant::now();
-    let events = traffic.sim.step(dt, t, HOUR, &me).to_vec();
+    let events = traffic.sim.step(dt, t, daytime.hour, &me).to_vec();
     traffic.took += start.elapsed();
     auto.see(&player, traffic.sim.vehicles(), &roads.0, t);
     drawn.stamp += 1;
@@ -514,16 +535,21 @@ fn place(
     }
 }
 
-/// Lights brake lamps while braking, blinks turn signals, and flashes the
-/// head lamps twice after a driver's flash.
+/// Lights brake lamps while braking, blinks turn signals, and lights the
+/// head lamps after dark and twice at a driver's flash.
 fn lamps(
     clock: Res<WorldClock>,
+    daytime: Res<Daytime>,
     looks: Res<Looks>,
-    cars: Query<&Car>,
+    mut cars: Query<(&Car, &mut CarLamps)>,
     mut lit: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
-    for car in &cars {
-        let on = car.lit(clock.0);
+    for (car, mut glow) in &mut cars {
+        let mut on = car.lit(clock.0);
+        on[0] |= daytime.lamps() > 0.0;
+        if glow.braking != car.braking {
+            glow.braking = car.braking;
+        }
         let sets = [&looks.head, &looks.tail, &looks.signal, &looks.signal];
         for k in 0..4 {
             let wanted = &sets[k][usize::from(on[k])];
@@ -539,6 +565,29 @@ fn lamps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOUR: f32 = 14.0;
+
+    #[test]
+    fn every_style_glows_at_its_lenses() {
+        for &style in STYLES.iter().chain(&TRUCKS) {
+            let parts = body::meshes(style);
+            let CarLamps { head, tail, .. } = glow_of(&parts);
+            for (lens, glow) in [(Part::Head, head), (Part::Tail, tail)] {
+                let (_, mesh) = parts.iter().find(|(part, _)| *part == lens).unwrap();
+                let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+                let right = places.as_float3().unwrap().iter().filter(|p| p[0] > 0.0);
+                let (low, high) = right.fold((Vec3::MAX, Vec3::MIN), |(low, high), &p| {
+                    (low.min(p.into()), high.max(p.into()))
+                });
+                let inside = glow.cmpge(low).all() && glow.cmple(high).all();
+                assert!(inside, "{style:?}: {glow} in {low} to {high}");
+            }
+            let half = style.kind().size().0 / 2.0;
+            assert!((0.4..1.3).contains(&head.y) && (0.4..1.3).contains(&tail.y));
+            assert!(head.z < -0.7 * half && tail.z > 0.7 * half, "{style:?}");
+        }
+    }
 
     fn car() -> Car {
         let at = (DVec3::ZERO, 0.0, 0.0);
