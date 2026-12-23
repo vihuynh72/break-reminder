@@ -26,7 +26,7 @@ pub const SKYLINE: f32 = 18.0;
 
 /// Goes up when the files change, and when the game drives on the same roads
 /// in a way older ones were not laid for.
-pub const PACK_VERSION: u32 = 4;
+pub const PACK_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -166,16 +166,23 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fixtures::grid_city;
     use crate::tile::{AreaKind, BuildingKind, RailKind, TreeKind};
     use glam::{DVec2, DVec3};
 
+    /// `value` as it is read back from a pack, and how many bytes it took.
+    pub fn again<T: Serialize + DeserializeOwned>(value: &T) -> (T, usize) {
+        let bytes = postcard::to_stdvec(value).unwrap();
+        (postcard::from_bytes(&bytes).unwrap(), bytes.len())
+    }
+
     #[test]
     fn pack_round_trip() {
         let dir = std::env::temp_dir().join(format!("pitstop-pack-{}", std::process::id()));
-        let graph = grid_city(3);
+        // A second time round nothing changes any more.
+        let graph = again(&grid_city(3)).0;
         let mut tile = Tile {
             tx: -1,
             tz: 0,

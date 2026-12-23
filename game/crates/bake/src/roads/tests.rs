@@ -626,7 +626,8 @@ fn terrain_lies_close_under_roads() {
             if c.surface == pitstop_core::ground::Surface::Asphalt {
                 under += 1;
                 assert!(
-                    (-1e-3..0.1).contains(&(c.height - h)),
+                    // The pack keeps the road to 2 mm.
+                    (-3e-3..0.1).contains(&(c.height - h)),
                     "terrain {h} at a road {} high at ({x}, {z}) + ({dx}, {dz})",
                     c.height
                 );

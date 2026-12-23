@@ -143,9 +143,11 @@ pub enum Control {
 /// A place where segments meet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
+    #[serde(with = "crate::short::point")]
     pub pos: DVec3,
     pub control: Control,
     /// The intersection area on the ground plane, as `(x, z)` points.
+    #[serde(with = "crate::short::line")]
     pub outline: Vec<DVec2>,
     pub segments: Vec<SegId>,
 }
@@ -171,6 +173,7 @@ pub struct Segment {
     pub speed_limit: f32,
     pub oneway: bool,
     /// From `from` to `to`, trimmed where the intersections begin.
+    #[serde(with = "crate::short::line")]
     pub centerline: Vec<DVec3>,
     pub width: f32,
     /// Lanes running `from` to `to`, nearest the centerline first.
@@ -207,6 +210,7 @@ pub struct Lane {
     pub kind: LaneKind,
     pub width: f32,
     /// The middle of the lane, in the direction of travel.
+    #[serde(with = "crate::short::line")]
     pub path: Vec<DVec3>,
     pub length: f32,
     pub outgoing: Vec<ConnId>,
@@ -227,6 +231,7 @@ pub struct Connection {
     pub to: LaneId,
     pub node: NodeId,
     pub turn: Turn,
+    #[serde(with = "crate::short::line")]
     pub path: Vec<DVec3>,
     pub length: f32,
     /// Connections that have priority over this one when both may go.
