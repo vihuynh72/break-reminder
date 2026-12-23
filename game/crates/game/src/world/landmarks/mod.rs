@@ -187,6 +187,8 @@ mod sweeney_hall;
 mod tech_museum;
 mod technology_services;
 mod ten_almaden;
+mod the_axis;
+mod the_fay;
 mod tower;
 mod tower_hall;
 mod trim;
@@ -339,6 +341,8 @@ const LANDMARKS: &[Landmark] = &[
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
     residences_360::RESIDENCES_360,
+    the_axis::THE_AXIS,
+    the_fay::THE_FAY,
 ];
 
 pub struct Landmark {
