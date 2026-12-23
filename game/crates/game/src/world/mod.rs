@@ -152,6 +152,10 @@ impl Plugin for WorldPlugin {
                 hide: nothing_to_hide,
             })
             .add_sample(Sample {
+                show: sample_fading,
+                hide: nothing_to_hide,
+            })
+            .add_sample(Sample {
                 show: campus::sample_object,
                 hide: nothing_to_hide,
             })
@@ -490,14 +494,14 @@ pub fn posts(
 #[derive(Component)]
 pub struct TileRoot;
 
-/// Spawns a built tile under one root entity placed at its corner.
+/// Spawns a built tile under one root entity placed at its corner, but for
+/// its meshes, which are handed back for `put_up`.
 fn spawn(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
     palette: &Palette,
     id: TileId,
     built: BuiltTile,
-) -> Entity {
+) -> (Entity, Vec<(Part, Mesh)>) {
     let root = commands
         .spawn((
             TileRoot,
@@ -506,24 +510,31 @@ fn spawn(
             Visibility::default(),
         ))
         .id();
-    for (part, mesh) in built.meshes {
-        let mut entity = commands.spawn((
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(palette.material(part)),
-            Transform::from_translation(MIDDLE.as_vec3()),
-            ChildOf(root),
-        ));
-        if let Some(range) = part.range() {
-            entity.insert(range);
-        }
-        if part.shadeless() {
-            entity.insert(NotShadowCaster);
-        }
-    }
     built.props.spawn(commands, root, palette);
     campus::spawn(built.campus, commands, root, palette);
     signals::spawn(built.signals, commands, root, palette);
-    root
+    (root, built.meshes)
+}
+
+/// Puts up one mesh of the tile that hangs from `root`.
+fn put_up(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    palette: &Palette,
+    (root, part, mesh): (Entity, Part, Mesh),
+) {
+    let mut entity = commands.spawn((
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(palette.material(part)),
+        Transform::from_translation(MIDDLE.as_vec3()),
+        ChildOf(root),
+    ));
+    if let Some(range) = part.range() {
+        entity.insert(range);
+    }
+    if part.shadeless() {
+        entity.insert(NotShadowCaster);
+    }
 }
 
 /// For `firsts`: on each stand, a square of each part of a tile, made and
@@ -545,6 +556,32 @@ fn sample_parts(world: &mut World, stands: [Entity; 2]) -> bool {
             if part.shadeless() {
                 square.insert(NotShadowCaster);
             }
+        }
+    }
+    true
+}
+
+/// For `firsts`: what fades out with the distance, colored by vertex or with a
+/// picture's coordinates, as signals and parked cars are. A start by a freeway
+/// has none in sight.
+fn sample_fading(world: &mut World, stands: [Entity; 2]) -> bool {
+    let plain = Mesh::from(Cuboid::default());
+    let mut colored = plain.clone();
+    colored.remove_attribute(Mesh::ATTRIBUTE_UV_0);
+    let white = vec![[1.0f32; 4]; colored.count_vertices()];
+    colored.insert_attribute(Mesh::ATTRIBUTE_COLOR, white);
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let cubes = [plain, colored].map(|mesh| meshes.add(mesh));
+    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+    let material = materials.add(StandardMaterial::default());
+    for stand in stands {
+        for cube in &cubes {
+            world.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(material.clone()),
+                props::Band::Signal.range(pitstop_core::ipc::Quality::High),
+                ChildOf(stand),
+            ));
         }
     }
     true

@@ -3,7 +3,7 @@
 //! border from flickering. A worker builds a tile's meshes and its ground,
 //! so the main thread only files them.
 
-use super::{BuiltTile, Palette, TileId, Tiles, WorldSource};
+use super::{BuiltTile, Palette, Part, TileId, Tiles, WorldSource};
 use crate::ground::{street_posts, TileGround, WorldGround};
 use crate::ipc::{READY, WORLD_LOADED};
 use crate::origin::{OriginFocus, WorldPos};
@@ -11,7 +11,7 @@ use crate::rescue::Rescue;
 use bevy::prelude::*;
 use pitstop_map::ground::TilePlanner;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
@@ -75,6 +75,8 @@ pub struct Streaming {
     results: Mutex<mpsc::Receiver<(TileId, Option<Loaded>)>>,
     pending: usize,
     spawned: HashMap<TileId, Entity>,
+    /// Meshes still to put up, and the tile each hangs from.
+    waiting: VecDeque<(Entity, Part, Mesh)>,
 }
 
 impl Streaming {
@@ -127,6 +129,7 @@ impl Streaming {
             results: Mutex::new(results),
             pending: 0,
             spawned: HashMap::new(),
+            waiting: VecDeque::new(),
         }
     }
 }
@@ -147,6 +150,7 @@ pub fn stream(
         results,
         pending,
         spawned,
+        waiting,
     } = &mut *streaming;
     let (load, drop) = ring.update(focus.0.x, focus.0.z);
     for id in load {
@@ -157,14 +161,18 @@ pub fn stream(
         ground.remove(id);
         tiles.0.remove(&id);
         if let Some(root) = spawned.remove(&id) {
+            waiting.retain(|(of, ..)| *of != root);
             commands.entity(root).despawn();
         }
     }
     // Until the game is ready, and behind the black of a move, every loaded
-    // tile goes in at once; else one a frame, as each brings meshes to
-    // upload and props to place.
+    // tile goes in at once; else one mesh a frame, and the next tile after
+    // the last one's, as each is megabytes to upload.
     let shown = READY.load(Relaxed) && !rescue.busy();
-    let take = if shown { 1 } else { usize::MAX };
+    let take = match shown {
+        true => usize::from(waiting.is_empty()),
+        false => usize::MAX,
+    };
     for (id, loaded) in results.get_mut().unwrap().try_iter().take(take) {
         *pending -= 1;
         // Dropped while it loaded, or loaded twice after a quick return.
@@ -172,9 +180,14 @@ pub fn stream(
         if let Some((built, part, tile)) = loaded.filter(|_| wanted) {
             ground.file(part);
             tiles.0.insert(id, tile);
-            let root = super::spawn(&mut commands, &mut meshes, &palette, id, built);
+            let (root, left) = super::spawn(&mut commands, &palette, id, built);
+            waiting.extend(left.into_iter().map(|(part, mesh)| (root, part, mesh)));
             spawned.insert(id, root);
         }
+    }
+    let up = if shown { 1 } else { waiting.len() };
+    for mesh in waiting.drain(..up.min(waiting.len())) {
+        super::put_up(&mut commands, &mut meshes, &palette, mesh);
     }
     crate::startup::tiles(spawned.len(), ring.wanted.len());
     if *pending == 0 && !WORLD_LOADED.load(Relaxed) {
