@@ -94,6 +94,8 @@
 //! - The kit's point is `kit.origin()`; never read it back from the meshes.
 
 mod administration;
+mod airport;
+mod airport_garage;
 mod almaden_111;
 mod almaden_150;
 mod almaden_488;
@@ -231,6 +233,7 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 
 /// Every landmark.
 const LANDMARKS: &[Landmark] = &[
+    airport_garage::GARAGE,
     city_hall::CITY_HALL,
     civic_auditorium::CIVIC_AUDITORIUM,
     tower_hall::TOWER_HALL,
