@@ -7,6 +7,8 @@
 //! becomes the ride-along.
 
 #[allow(dead_code)]
+mod sight;
+#[allow(dead_code)]
 mod track;
 
 use crate::car::Player;
