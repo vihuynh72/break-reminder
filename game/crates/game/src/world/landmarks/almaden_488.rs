@@ -19,7 +19,7 @@
 //! which no picture shows, repeats the north.
 
 use super::kit::{dir, inset, Finish, Kit, Room};
-use super::wall::{Axes, Wall};
+use super::office_walls::{Frame, Wall};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
@@ -77,7 +77,10 @@ const fn mirror(tint: u32) -> Finish {
 /// The bearing u runs along, away from the boulevard; v runs along it,
 /// south-south-east.
 const GRID: f64 = 59.4;
-const AXES: Axes = Axes(GRID);
+const AXES: Frame = Frame {
+    origin: [0.0, 0.0],
+    bearing: GRID,
+};
 /// The foot of the tower over the entrance and the height of a floor.
 const BASE: f64 = 11.0;
 const FLOOR: f64 = 4.2;
@@ -368,7 +371,7 @@ fn podium(kit: &mut Kit) {
     kit.body
         .columns(&AXES.plan(&columns), 1.1, 0.0, BASE, METAL);
     kit.posts(&AXES.plan(&columns), 0.6);
-    let [x, z] = AXES.at([-19.66, 10.2]);
+    let [x, z] = AXES.at(-19.66, 10.2);
     for along in [-3.0, 3.0] {
         let d = dir(GRID + 90.0) * along;
         kit.fine.doors(

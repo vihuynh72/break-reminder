@@ -18,7 +18,7 @@
 //! of the podium away from Market Street are drawn plainly.
 
 use super::kit::{inset, rect, Finish, Kit, Room};
-use super::wall::Axes;
+use super::office_walls::Frame;
 use super::{Landmark, Replace};
 
 pub const SOUTH_MARKET_55: Landmark = Landmark {
@@ -74,7 +74,10 @@ const ROOF: Finish = Finish::Deck(1);
 
 /// u runs along Post Street toward Market Street, v along Market Street,
 /// south-south-east.
-const AXES: Axes = Axes(59.0);
+const AXES: Frame = Frame {
+    origin: [0.0, 0.0],
+    bearing: 59.0,
+};
 
 /// The foot of the gold glass, the height of its floors, its roof and the
 /// turrets' tops.
