@@ -313,6 +313,7 @@ mod winchester_house;
 mod winchester_house_towers;
 mod winchester_house_wings;
 mod winchester_parts;
+mod winchester_white_towers;
 mod wind_tunnels;
 
 use super::{corner, Geometry, Part};
@@ -635,6 +636,8 @@ const LANDMARKS: &[Landmark] = &[
     lick_1375::LICK_1375,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
+    winchester_white_towers::WHITE_TOWERS,
+    winchester_white_towers::BLUE_BANDS,
     five_wounds_church::FIVE_WOUNDS_CHURCH,
     heritage_plaza::HERITAGE_PLAZA,
     little_saigon::LITTLE_SAIGON,
