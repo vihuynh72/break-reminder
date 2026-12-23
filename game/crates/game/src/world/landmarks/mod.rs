@@ -100,6 +100,7 @@ mod almaden_111;
 mod almaden_150;
 mod almaden_488;
 mod almaden_boulevard;
+mod airport_terminal_b;
 mod arena;
 mod art_building;
 mod athletics_center;
@@ -234,6 +235,7 @@ pub const DETAIL: VisibilityRange = VisibilityRange {
 /// Every landmark.
 const LANDMARKS: &[Landmark] = &[
     airport_garage::GARAGE,
+    airport_terminal_b::TERMINAL_B,
     city_hall::CITY_HALL,
     civic_auditorium::CIVIC_AUDITORIUM,
     tower_hall::TOWER_HALL,
