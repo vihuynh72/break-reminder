@@ -13,7 +13,7 @@ use crate::Event;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// The afternoon hour the game runs at.
+/// An hour of usual daytime traffic.
 const AFTERNOON: f32 = 14.0;
 
 fn class(g: &RoadGraph, l: LaneId) -> RoadClass {
