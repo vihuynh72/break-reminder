@@ -118,6 +118,7 @@ mod cathedral_basilica;
 mod central_classroom;
 mod childrens_museum;
 mod city_hall;
+mod city_heights;
 mod civic_auditorium;
 mod clark_hall;
 mod convention_center;
@@ -378,6 +379,7 @@ const LANDMARKS: &[Landmark] = &[
     second_street_towers::NORTH_TOWER,
     south_market_125::SOUTH_MARKET_125,
     first_street_675::FIRST_STREET_675,
+    city_heights::CITY_HEIGHTS,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
