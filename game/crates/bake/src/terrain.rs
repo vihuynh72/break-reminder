@@ -1,8 +1,10 @@
 //! Terrain tiles resampled from the USGS elevation grid.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
 use glam::{DVec2, DVec3};
+use pitstop_core::geo::to_local;
 use pitstop_map::graph::RoadGraph;
 use pitstop_map::ground::{inside, MapGround, Patch};
 use pitstop_map::street::LIFT;
@@ -15,6 +17,93 @@ use crate::sources::Dem;
 pub const SAMPLES: u16 = 129;
 /// Meters between samples.
 pub const CELL: f64 = TILE_SIZE / (SAMPLES - 1) as f64;
+
+/// Where the survey caught the pit dug for a building that stands there today,
+/// latitude and longitude.
+const PITS: [(f64, f64); 8] = [
+    (37.32009, -121.9511),
+    (37.32012, -121.95242),
+    (37.41097, -121.88887),
+    (37.38547, -122.05481),
+    (37.39866, -122.06204),
+    (37.38554, -122.00077),
+    (37.33217, -121.89554),
+    (37.37335, -121.93079),
+];
+/// A pit and the land round it lie within this many meters of there.
+const AROUND: f64 = 150.0;
+/// It is as deep as this at least, and its sides end this far past where it is, m.
+const DEEP: f32 = 0.3;
+const SIDES: f64 = 6.0;
+
+/// Fills the pits of building sites with land like that around them.
+pub fn fill_pits(dem: &mut Dem) {
+    PITS.iter()
+        .for_each(|&(lat, lon)| fill(dem, to_local(lat, lon)));
+}
+
+/// Fills the hollow at `p`, if the grid has the land round it.
+fn fill(dem: &mut Dem, p: DVec2) {
+    let n = (2.0 * AROUND / dem.spacing) as usize;
+    let first = ((p - AROUND - dem.origin) / dem.spacing).round();
+    let last = first + n as f64;
+    if first.min_element() < 0.0 || last.x >= dem.cols as f64 || last.y >= dem.rows as f64 {
+        return;
+    }
+    let at = |k: usize| (first.y as usize + k / n) * dem.cols + first.x as usize + k % n;
+    let land: Vec<f32> = (0..n * n).map(|k| dem.heights[at(k)]).collect();
+    let rim = |k: usize| k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1;
+    // How high water would stand, let in from the lowest place on.
+    let mut water = vec![f32::INFINITY; n * n];
+    let order = |h: f32| Reverse((h * 1000.0) as i64);
+    let mut next = BinaryHeap::new();
+    for k in (0..n * n).filter(|&k| rim(k)) {
+        water[k] = land[k];
+        next.push((order(land[k]), k));
+    }
+    while let Some((_, k)) = next.pop() {
+        for q in [k.wrapping_sub(1), k + 1, k.wrapping_sub(n), k + n] {
+            if q < n * n && water[q].is_infinite() {
+                water[q] = land[q].max(water[k]);
+                next.push((order(water[q]), q));
+            }
+        }
+    }
+    let middle = n * n / 2 + n / 2;
+    if water[middle] - land[middle] < DEEP {
+        return;
+    }
+    let mut pit = vec![middle];
+    let mut within = vec![false; n * n];
+    let mut i = 0;
+    while let Some(&k) = pit.get(i) {
+        i += 1;
+        for q in [k - 1, k + 1, k - n, k + n] {
+            if !rim(q) && !within[q] && water[q] - land[q] > DEEP {
+                within[q] = true;
+                pit.push(q);
+            }
+        }
+    }
+    let place = |k: usize| DVec2::new((k % n) as f64, (k / n) as f64) * dem.spacing;
+    let near = |k: usize| pit.iter().any(|&q| place(k).distance(place(q)) <= SIDES);
+    let made: Vec<usize> = (0..n * n).filter(|&k| near(k)).collect();
+    made.iter().for_each(|&k| within[k] = true);
+    let edge: Vec<usize> = (0..n * n)
+        .filter(|&k| !within[k] && !rim(k))
+        .filter(|&k| [k - 1, k + 1, k - n, k + n].iter().any(|&q| within[q]))
+        .collect();
+    // The land at its edge, the nearer the more.
+    for k in made {
+        let (mut sum, mut all) = (0.0, 0.0);
+        for &e in &edge {
+            let part = place(k).distance_squared(place(e)).recip();
+            sum += f64::from(land[e]) * part;
+            all += part;
+        }
+        dem.heights[at(k)] = (sum / all) as f32;
+    }
+}
 
 /// The elevation at a world position, blended from the four nearest samples.
 /// Positions beyond the grid take its nearest edge. Needs 2 by 2 samples or more.
@@ -160,4 +249,44 @@ pub fn over_pavement(graph: &RoadGraph, tiles: &[Tile]) -> Vec<(DVec3, f64)> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pit_is_filled_and_a_creek_is_not() {
+        let slope = |x: f64, z: f64| 20.0 + 0.01 * x - 0.02 * z;
+        let cols = 200;
+        let land = |k: usize| {
+            let (x, z) = ((k % cols) as f64 * 2.0, (k / cols) as f64 * 2.0);
+            // 40 by 60 m and 4 m deep, and a creek 3 m deep that runs off south.
+            let pit = (180.0..220.0).contains(&x) && (170.0..230.0).contains(&z);
+            let creek = (260.0..270.0).contains(&x);
+            let down = f64::from(u8::from(pit)) * 4.0 + f64::from(u8::from(creek)) * 3.0;
+            (slope(x, z) - down) as f32
+        };
+        let mut dem = Dem {
+            origin: DVec2::ZERO,
+            spacing: 2.0,
+            cols,
+            rows: cols,
+            heights: (0..cols * cols).map(land).collect(),
+        };
+        fill(&mut dem, DVec2::new(200.0, 200.0));
+        for (x, z) in [
+            (200.0, 200.0),
+            (182.0, 172.0),
+            (216.0, 226.0),
+            (100.0, 100.0),
+        ] {
+            let off = height(&dem, DVec2::new(x, z)) - slope(x, z);
+            assert!(off.abs() < 0.3, "{off:.2} m off at {x}, {z}");
+        }
+        let creek = DVec2::new(264.0, 200.0);
+        assert!((height(&dem, creek) - slope(264.0, 200.0) + 3.0).abs() < 0.01);
+        fill(&mut dem, creek);
+        assert!((height(&dem, creek) - slope(264.0, 200.0) + 3.0).abs() < 0.01);
+    }
 }
