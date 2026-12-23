@@ -3,25 +3,30 @@
 //! stacks of balconies and its corners by one more behind a grey column.
 //! The top two floors of each end are ribbed grey metal with tall windows,
 //! a glass room between them, and over each end flares a white trellis like
-//! an open box.
+//! an open box. Its low garage lies behind it to the north.
 //!
 //! Sources: the outline is OpenStreetMap's (way 39018318; © OpenStreetMap
 //! contributors, ODbL), simplified. The heights (ends 47.2 m, middle
-//! 44.6 m, trellises 51.5 m) are measured from the 2020 USGS 3DEP lidar
+//! 44.6 m, trellises 51.5 m, garage 8.8 m) are measured from the 2020 USGS 3DEP lidar
 //! survey of the county. Windows, balconies and colors are by eye from a
 //! photograph of the west side on Wikimedia Commons, for shape and color
 //! only; the east side repeats it and the narrow ends are drawn plainly.
 
 use super::kit::{dir, inset, Finish, Kit, Room};
-use super::office_walls::{glass, paint, Frame, ROOF};
+use super::office_walls::{glass, paint, Frame, ROOF, SHADE};
 use super::{Landmark, Replace};
 use bevy::math::DVec2;
 
 pub const CITY_HEIGHTS: Landmark = Landmark {
     name: "City Heights",
     at: (37.33808, -121.89565),
-    replaces: &[Replace::Named("City Heights")],
-    bounds: [[-28.0, -1.5, -28.0], [28.0, 53.0, 28.0]],
+    // The second is its garage, two floors that the map raises as high as
+    // the tower.
+    replaces: &[
+        Replace::Named("City Heights"),
+        Replace::Containing(37.33839, -121.89584),
+    ],
+    bounds: [[-36.0, -1.5, -62.0], [28.0, 53.0, 28.0]],
     build,
 };
 
@@ -118,6 +123,7 @@ fn build(kit: &mut Kit) {
         }
     }
     corners(kit);
+    garage(kit);
 
     // Between the ends, a glass room under a thin roof.
     let b = &mut kit.body;
@@ -222,6 +228,32 @@ fn corners(kit: &mut Kit) {
             for k in 0..=12 {
                 let y = FOOT + FLOOR * f64::from(k);
                 kit.fine.extrude(&floor, y - 0.12, y + 0.12, GREY, GREY);
+            }
+        }
+    }
+}
+
+/// The garage behind: two decks of long dark openings.
+fn garage(kit: &mut Kit) {
+    let blocks = [
+        ([-12.4, 30.0], [-41.5, -END + 0.1]),
+        ([-5.7, 30.0], [-52.9, -41.4]),
+    ];
+    for (u, v) in blocks {
+        let plan = AXES.block(u, v);
+        kit.solid(&plan);
+        kit.body.extrude(&plan, 0.0, 3.2, TAN, ROOF);
+        kit.body.extrude(&plan, 3.2, 8.4, CREAM, ROOF);
+        kit.body.extrude(&inset(&plan, -0.15), 8.4, 8.8, TRIM, ROOF);
+        let corners = [[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]];
+        for wall in AXES.walls(&corners) {
+            let bays = (wall.length() / 5.6).round();
+            let bay = wall.length() / bays;
+            for k in 0..bays as usize {
+                let along = bay * (k as f64 + 0.5);
+                for y in [1.0, 4.6] {
+                    wall.pane(&mut kit.signature, along, y, [bay - 1.2, 1.5], SHADE);
+                }
             }
         }
     }
