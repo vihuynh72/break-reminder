@@ -178,6 +178,7 @@ mod south_campus;
 mod south_campus_garage;
 mod south_garage;
 mod south_hall;
+mod south_market_55;
 mod south_sheds;
 mod spartan_complex;
 mod spartan_memorial;
@@ -356,6 +357,7 @@ const LANDMARKS: &[Landmark] = &[
     market_60::MARKET_60,
     county_center::COUNTY_CENTER,
     almaden_488::ALMADEN_488,
+    south_market_55::SOUTH_MARKET_55,
 ];
 
 pub struct Landmark {
