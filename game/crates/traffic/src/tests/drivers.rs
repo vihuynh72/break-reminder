@@ -339,6 +339,32 @@ fn to_the_end(sim: &mut TrafficSim, t0: f64, secs: u32, player: &PlayerObs) -> V
 }
 
 #[test]
+fn cars_drive_on_where_the_freeway_leaves_the_map() {
+    let mut graph = two_lane_road();
+    graph.segments[0].class = RoadClass::Motorway;
+    graph.segments[0].speed_limit = 29.0;
+    let cfg = TrafficConfig {
+        level: TrafficLevel::None,
+        radius_m: 5000.0,
+        ..TrafficConfig::default()
+    };
+    let mut sim = TrafficSim::new(Arc::new(graph), cfg);
+    sim.add(0, 400.0, 28.0, crate::Kind::Sedan, calm());
+    let (mut slowest, mut last) = (f64::MAX, 0.0);
+    // From beside the end of the road.
+    run(&mut sim, 0.0, 10.0, &player_at(600.0, 20.0), |sim, _| {
+        for v in sim.vehicles() {
+            (slowest, last) = (slowest.min(v.speed), v.d.s);
+        }
+    });
+    assert!(sim.vehicles().is_empty());
+    assert!(
+        slowest > 25.0 && last > 595.0,
+        "{slowest:.1} m/s, {last:.0} m"
+    );
+}
+
+#[test]
 fn dead_ends_empty_out_of_sight() {
     let cfg = TrafficConfig {
         level: TrafficLevel::None,

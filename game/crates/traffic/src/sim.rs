@@ -422,7 +422,11 @@ impl TrafficSim {
                         |&&(k, _): &&(ConnId, f64)| self.holders[k as usize] > 0 && !me.holds(k);
                     let near = self.net.brushed_by[l as usize].iter().filter(used);
                     let keep = near.map(|&(_, depth)| depth).fold(0.0, f64::max);
-                    let Some(c) = self.vehicles[i].d.route.get(k).copied() else {
+                    let next = self.vehicles[i].d.route.get(k).copied();
+                    if next.is_none() && self.net.leaves(l) {
+                        break;
+                    }
+                    let Some(c) = next else {
                         (gap, speed, cause) = (dist - keep, 0.0, Cause::End);
                         break;
                     };

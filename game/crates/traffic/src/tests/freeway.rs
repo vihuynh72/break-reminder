@@ -109,6 +109,28 @@ fn east(x0: f64, z0: f64, x1: f64, z1: f64) -> [DVec3; 2] {
     [DVec3::new(x0, 0.0, z0), DVec3::new(x1, 0.0, z1)]
 }
 
+/// Two roads of two lanes each way whose inner lanes lie on one another: one
+/// of those stays empty, and no car meets another head on.
+#[test]
+fn no_car_meets_another_head_on() {
+    let mut g = nodes(4);
+    let (class, z) = (RoadClass::Motorway, [0.0, 3.6]);
+    let there = z.map(|z| east(0.0, z, 900.0, z));
+    let there = road(&mut g, class, (0, 1), &there);
+    let back = z.map(|z| east(900.0, 0.5 - z, 0.0, 0.5 - z));
+    let back = road(&mut g, class, (2, 3), &back);
+    let mut sim = TrafficSim::new(Arc::new(g), config(TrafficLevel::Real));
+    let (mut used, mut met) = (HashSet::new(), None);
+    for k in 0..60 * 60 {
+        sim.step(DT, f64::from(k) * DT, HOUR, &player_at(450.0, 100.0));
+        used.extend(sim.vehicles().iter().map(|v| sim.net.key(v.d.edge)));
+        met = met.or(overlapping(sim.vehicles()));
+    }
+    assert_eq!(met, None);
+    let inner = [there[0], back[0]].map(|l| used.contains(&l));
+    assert!(inner[0] != inner[1] && used.len() == 3, "{used:?}");
+}
+
 /// Three lanes in, two on and one off to the right: each lane has one way
 /// on, and none crosses another.
 #[test]

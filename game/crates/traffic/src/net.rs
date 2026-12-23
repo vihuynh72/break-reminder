@@ -4,13 +4,23 @@
 use crate::freeway::{bend, is_freeway, Freeway};
 use crate::vehicle::{Blinker, Driver, Edge, Vehicle};
 use glam::{DVec2, DVec3};
-use pitstop_map::graph::{path_length, ConnId, Lane, LaneId, RoadClass, RoadGraph, Turn};
+use pitstop_map::graph::{
+    path_length, ConnId, Lane, LaneId, LaneKind, RoadClass, RoadGraph, SegId, Turn,
+};
 use std::sync::Arc;
 
 /// Roads further apart in height than this pass over one another, m.
 pub(crate) const LEVEL: f64 = 3.5;
 /// How long a freeway must run on for cars to take it off the map, m.
 const FAR_END: f64 = 800.0;
+/// Two lanes closer than this have no room for two cars side by side, m, and
+/// lie on one another if they are so for this long, m.
+const ABREAST: f64 = 1.9;
+const MEETING: f64 = 5.0;
+/// Where two roads fork or merge their lanes lie side by side this long, m.
+const FORKING: f64 = 60.0;
+/// More road than this is not emptied for it, m.
+const LOST: f32 = 1200.0;
 /// Sideways acceleration drivers accept in a turn, m/s².
 pub(crate) const TURN_ACCEL: f64 = 3.0;
 
@@ -48,6 +58,8 @@ pub(crate) struct Net {
     /// Connections cars must take turns on: something crosses them or has
     /// priority over them.
     pub busy: Vec<bool>,
+    /// Lanes that stay empty (see `close`).
+    pub closed: Vec<bool>,
     /// Lanes whose only ways on are U-turns, such as one side of a dead-end
     /// street, which drivers do not choose to enter.
     pub pocket: Vec<bool>,
@@ -68,6 +80,7 @@ impl Net {
             })
             .collect();
         let mut freeway = Freeway::new(&g);
+        let closed = close(&g, &mut freeway.barred);
         let v_turn = g
             .connections
             .iter()
@@ -135,6 +148,7 @@ impl Net {
             back,
             freeway,
             busy,
+            closed,
             pocket,
         }
     }
@@ -193,6 +207,11 @@ impl Net {
 
     pub fn class(&self, l: LaneId) -> RoadClass {
         self.g.segments[self.g.lanes[l as usize].segment as usize].class
+    }
+
+    /// Whether a lane of a motorway leaves the map at its end.
+    pub fn leaves(&self, l: LaneId) -> bool {
+        self.class(l) == RoadClass::Motorway && self.g.lanes[l as usize].outgoing.is_empty()
     }
 
     /// Whether a lane is all of a ramp.
@@ -390,6 +409,140 @@ fn doomed(g: &RoadGraph, barred: &[bool], into: &[Vec<ConnId>]) -> Vec<bool> {
         }
     }
     doomed
+}
+
+/// Lanes no car drives on, so that none runs into another where the map has
+/// two roads on top of each other: of two such lanes the one whose loss empties
+/// less road, with those that lead only to it. Bars the ways into and out of
+/// them.
+fn close(g: &RoadGraph, barred: &mut [bool]) -> Vec<bool> {
+    let into = into(g, barred);
+    let mut closed = vec![false; g.lanes.len()];
+    for (a, b) in stacked(g) {
+        if closed[a as usize] || closed[b as usize] {
+            continue;
+        }
+        let [a, b] = [a, b].map(|l| {
+            let mut with = vec![l];
+            let mut k = 0;
+            while let Some(&l) = with.get(k) {
+                for &c in &into[l as usize] {
+                    let from = g.connections[c as usize].from;
+                    let ways = &g.lanes[from as usize].outgoing;
+                    let mut on = ways.iter().filter(|&&c| !barred[c as usize]);
+                    let gone = |to: LaneId| closed[to as usize] || with.contains(&to);
+                    if !with.contains(&from) && on.all(|&c| gone(g.connections[c as usize].to)) {
+                        with.push(from);
+                    }
+                }
+                k += 1;
+            }
+            let long = with.iter().map(|&l| g.lanes[l as usize].length);
+            (long.sum::<f32>(), with)
+        });
+        let (long, with) = if a.0 <= b.0 { a } else { b };
+        for l in with.into_iter().filter(|_| long < LOST) {
+            closed[l as usize] = true;
+        }
+    }
+    for (c, barred) in g.connections.iter().zip(barred) {
+        *barred |= closed[c.from as usize] || closed[c.to as usize];
+    }
+    closed
+}
+
+/// The pairs of drive lanes that lie on one another for `MEETING` meters or
+/// more, or for `FORKING` where they fork or merge.
+pub(crate) fn stacked(g: &RoadGraph) -> Vec<(LaneId, LaneId)> {
+    let lanes = |s: SegId| {
+        let s = &g.segments[s as usize];
+        let all = s.lanes_fwd.iter().chain(&s.lanes_back).copied();
+        all.filter(|&l| g.lanes[l as usize].kind == LaneKind::Drive)
+    };
+    // The pieces of a road, as boxes as wide as it is, and their directions.
+    let pieces: Vec<Vec<(DVec2, DVec2, DVec2)>> = g
+        .segments
+        .iter()
+        .map(|s| {
+            let half = f64::from(s.width) / 2.0;
+            let piece = |w: &[DVec3]| {
+                let (p, q) = (flat(w[0]), flat(w[1]));
+                let way = (q - p).normalize_or_zero();
+                (p.min(q) - half, p.max(q) + half, way)
+            };
+            s.centerline.windows(2).map(piece).collect()
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (a, s) in g.segments.iter().enumerate() {
+        let mut near: Vec<SegId> = Vec::new();
+        for some in pieces[a].chunks(8) {
+            let lo = some.iter().fold(DVec2::INFINITY, |lo, p| lo.min(p.0));
+            let hi = some.iter().fold(DVec2::NEG_INFINITY, |hi, p| hi.max(p.1));
+            let beside = |x: &(DVec2, DVec2, DVec2)| {
+                let on = |p: &(DVec2, DVec2, DVec2)| {
+                    p.0.max(x.0).cmple(p.1.min(x.1)).all() && p.2.dot(x.2).abs() > 0.5
+                };
+                some.iter().any(on)
+            };
+            for b in g.segments_near(lo, hi) {
+                let new = b as usize > a && !near.contains(&b);
+                if new && pieces[b as usize].iter().any(beside) {
+                    near.push(b);
+                }
+            }
+        }
+        for b in near {
+            let other = &g.segments[b as usize];
+            let joined = [s.from, s.to]
+                .iter()
+                .any(|n| [other.from, other.to].contains(n));
+            let beside = if joined { FORKING } else { MEETING };
+            for a in lanes(a as SegId) {
+                for b in lanes(b) {
+                    let (with, against) = shared(g, a, b);
+                    if with >= beside || against >= MEETING {
+                        found.push((a, b));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// For how many meters lane `a` lies on lane `b` that runs its way, and for
+/// how many on one that runs against it.
+fn shared(g: &RoadGraph, a: LaneId, b: LaneId) -> (f64, f64) {
+    let (mut with, mut against) = (0.0, 0.0);
+    for w in g.lanes[a as usize].path.windows(2) {
+        let (from, to) = (flat(w[0]), flat(w[1]));
+        let (lo, hi) = (from.min(to) - ABREAST, from.max(to) + ABREAST);
+        let far = w[0].distance(w[1]);
+        let n = (far / 2.0).ceil().max(1.0);
+        for x in g.lanes[b as usize].path.windows(2) {
+            let (p, q) = (flat(x[0]), flat(x[1]));
+            if p.max(q).cmplt(lo).any() || p.min(q).cmpgt(hi).any() {
+                continue;
+            }
+            let ab = x[1] - x[0];
+            let on = |k: &u32| {
+                let p = w[0].lerp(w[1], f64::from(*k) / n);
+                let f = (p - x[0]).dot(ab) / ab.length_squared().max(1e-9);
+                (0.0..1.0).contains(&f) && apart(p, x[0] + ab * f) < ABREAST
+            };
+            let long = (0..n as u32).filter(on).count() as f64 * far / n;
+            let turn = (q - p)
+                .normalize_or_zero()
+                .dot((to - from).normalize_or_zero());
+            if turn > 0.5 {
+                with += long;
+            } else if turn < -0.5 {
+                against += long;
+            }
+        }
+    }
+    (with, against)
 }
 
 /// How sharply a path turns: the angle between its ends over its length.
