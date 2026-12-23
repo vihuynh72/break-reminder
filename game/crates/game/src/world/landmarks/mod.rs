@@ -166,6 +166,7 @@ mod five_wounds_church;
 mod football_stadium;
 mod garden_theater;
 mod gillis_hall;
+mod great_mall;
 mod hammer_theatre;
 mod hangar_one;
 mod hangar_two;
@@ -508,6 +509,11 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::EAST_SIDE,
     milpitas_station::STATION,
     milpitas_station::GARAGE,
+    great_mall::GREAT_MALL,
+    great_mall::CINEMA,
+    great_mall::DRIVE_PALMS,
+    great_mall::CORNER_PALMS,
+    great_mall::WEST_PALMS,
     raised_rail::MILPITAS,
     raised_rail::EAST,
     raised_rail::MIDDLE,
