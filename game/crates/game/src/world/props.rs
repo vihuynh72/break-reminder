@@ -398,6 +398,7 @@ impl Props {
             .iter()
             .map(|&(base, _)| arm_yaw(world, self.corner + base.as_dvec3()))
             .collect();
+        super::lamps::hang(world, root, &self.poles, &arms);
         let mut parts = Vec::new();
         let cars = CarKit::get(world);
         for car in &self.cars {

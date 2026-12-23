@@ -12,6 +12,8 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+import pitstop_game::world::lamplight::lamplight;
+
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::render::mesh_view_bindings::{view, screen_space_ambient_occlusion_texture};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
@@ -28,6 +30,8 @@ import bevy_pbr::ssao::utils::ssao_multibounce;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var color_tex: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var tex_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var surface_tex: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var lamp_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var lamp_sampler: sampler;
 
 // Every pattern repeats after this many meters (ground.rs).
 const PERIOD: f32 = 4096.0;
@@ -1056,6 +1060,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.base_color = vec4(look.albedo, alpha);
     pbr.material.perceptual_roughness = clamp(look.rough, 0.06, 1.0);
     pbr.material.metallic = look.metal;
+    let lamps = lamplight(lamp_map, lamp_sampler, world, 4.0, in.world_position.xyz);
+    pbr.material.emissive = vec4(look.albedo * lamps, 0.0);
     // Bevy works the ambient occlusion out from the base color times the
     // vertex color, which here holds numbers, not a color. Work it out
     // again from the color drawn.
