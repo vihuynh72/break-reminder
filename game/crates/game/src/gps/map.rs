@@ -16,7 +16,11 @@ use super::search::font;
 use super::{choose, set_out, Nav, Offer, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::{Lanes, Player};
 use crate::coach::start;
-use crate::minimap::{arrow_mesh, background, flat, Shapes, ROADS};
+use crate::minimap::{
+    arrow_mesh, background, flat,
+    roads::{level, Filed, Squares},
+    Shapes,
+};
 use crate::rescue::Rescue;
 use crate::session::Session;
 use crate::street_names::abbreviate;
@@ -56,7 +60,14 @@ const CAR: f32 = 30.0;
 pub(super) const PIN: f32 = 26.0;
 /// Streets at least this well known are named on the map.
 const STREET_FAME: f32 = 0.45;
-/// The map's own render layer, beside the roads it shares with the mini-map.
+/// The small streets show whole on a map this many meters from top to bottom,
+/// and fade to the ground's color, this share of their own, over the second.
+const STREETS: (f32, f32) = (4_500.0, 12_800.0);
+const FADED: f32 = 0.06;
+/// Roads are made this much past the frame, against its size, before a drag
+/// brings them into it, and kept this much past it.
+const AHEAD: (f32, f32) = (1.3, 2.0);
+/// The map's own render layer.
 const LAYER: usize = 3;
 
 #[derive(Resource, Default)]
@@ -161,6 +172,12 @@ impl FullMap {
         self.shift(Vec2::new(off.x as f32, -off.y as f32));
     }
 
+    /// The part of the map plane in the frame, `by` times as wide and high.
+    fn seen(&self, by: f32) -> Rect {
+        let size = Vec2::new(self.span * WIDTH / HEIGHT, self.span);
+        Rect::from_center_size(self.middle, size * by)
+    }
+
     /// Where a point of the map plane falls in the frame, points from its
     /// top left.
     fn project(&self, p: Vec2) -> Vec2 {
@@ -183,6 +200,58 @@ pub(super) struct Pins;
 
 #[derive(Component)]
 pub(super) struct RouteMark;
+
+/// The roads on the map.
+#[derive(Resource)]
+pub(super) struct AllRoads(Squares);
+
+impl AllRoads {
+    pub fn new(roads: Filed) -> Self {
+        Self(Squares::new(roads, LAYER))
+    }
+}
+
+/// Puts up the roads in view while the map is open.
+pub(super) fn roads(
+    mut commands: Commands,
+    map: Res<FullMap>,
+    mut roads: ResMut<AllRoads>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut paint: Local<Option<([Handle<ColorMaterial>; 2], f32)>>,
+) {
+    if !map.open {
+        return;
+    }
+    let whole = fade(map.span);
+    let ([main, streets], was) = paint.get_or_insert_with(|| {
+        let paint = [(); 2].map(|_| materials.add(Color::WHITE));
+        (paint, 1.0)
+    });
+    if *was != whole {
+        *was = whole;
+        if let Some(mut streets) = materials.get_mut(&*streets) {
+            streets.color = Color::linear_rgb(whole, whole, whole);
+        }
+    }
+    let views = (map.seen(AHEAD.0), map.seen(AHEAD.1));
+    let materials = [&*main, &*streets];
+    (roads.0).show(
+        level(map.span),
+        views,
+        &mut commands,
+        &mut meshes,
+        materials,
+    );
+}
+
+/// How bright the small streets are on a map with `span` meters from top to
+/// bottom, against their own color.
+fn fade(span: f32) -> f32 {
+    let (whole, gone) = STREETS;
+    let t = ((span - whole) / (gone - whole)).clamp(0.0, 1.0);
+    1.0 + (FADED - 1.0) * t
+}
 
 /// The car's arrow, and its size against [`CAR`].
 #[derive(Component)]
@@ -273,7 +342,7 @@ pub(super) fn spawn(
         Tonemapping::None,
         DebandDither::Disabled,
         Projection::Orthographic(OrthographicProjection::default_2d()),
-        RenderLayers::from_layers(&[ROADS, LAYER]),
+        RenderLayers::layer(LAYER),
     ));
     let white = materials.add(Color::WHITE);
     // The car: a white arrow on a blue disc ringed in white, unlike any pin.
