@@ -17,6 +17,7 @@
 //! color only.
 
 use super::kit::{band, Finish, Kit};
+use super::winchester_house_towers::{corner, north_tower, south_tower};
 use super::winchester_parts::{
     arched, finial, gable, sash, span, timbers, AT, BOARDS, EAST, FLAT, NORTH, OLIVE, ROOMS,
     SCALES, SHADE, SHINGLES, SOUTH, TAN, WEST, WHITE,
@@ -37,6 +38,9 @@ fn build(kit: &mut Kit) {
     masses(kit);
     gables(kit);
     porch(kit);
+    corner(kit);
+    south_tower(kit);
+    north_tower(kit);
     fronts(kit);
 }
 

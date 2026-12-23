@@ -287,6 +287,7 @@ mod washington_square_hall;
 mod wellness_center;
 mod west_garage;
 mod winchester_house;
+mod winchester_house_towers;
 mod winchester_parts;
 mod wind_tunnels;
 
