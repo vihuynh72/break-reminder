@@ -3,14 +3,14 @@
 //! anything: the light on the ground is `lamps`' and the car's own
 //! headlights'. By day nothing of it is drawn.
 
-use super::Geometry;
+use super::{roads::hash, Geometry};
 use crate::clock::Daytime;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use bevy::{
     asset::embedded_asset,
     camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
-    math::DVec3,
+    math::{vec2, DVec3},
     mesh::{MeshTag, MeshVertexBufferLayoutRef},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -19,13 +19,34 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use std::f64::consts::TAU;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default, PartialEq)]
 pub struct Glow {
-    /// x: how far the city's lamps are up, 0 to 1.
+    /// x: how far the city's lamps are up, 0 to 1; y: how far the night sky
+    /// is; z: how much of the dusk is left in it, where the sun went down.
     #[uniform(0)]
-    settings: Vec4,
+    up: Vec4,
+    /// The way to the sun on the level: east and south.
+    #[uniform(0)]
+    sun: Vec4,
+}
+
+impl Glow {
+    /// In steps, as a change to a material has everything that wears it
+    /// looked over again.
+    fn at(daytime: &Daytime) -> Self {
+        let share = |v: f32| (v.clamp(0.0, 1.0) * 64.0).round() / 64.0;
+        // The engine's own dusk is over at 9.5 degrees down; what the eye
+        // still sees of it after that goes by 19.
+        let night = share((-daytime.height - 6.0) / 6.0);
+        let dusk = night.min(share((daytime.height + 19.0) / 7.0));
+        let toward = daytime.sun.xz().normalize_or_zero() * f32::from(dusk > 0.0);
+        let toward = (toward * 32.0).round() / 32.0;
+        Self {
+            up: Vec4::new((daytime.lamps() * 64.0).ceil() / 64.0, night, dusk, 0.0),
+            sun: toward.extend(0.0).extend(0.0),
+        }
+    }
 }
 
 impl Material for Glow {
@@ -150,7 +171,7 @@ impl Plugin for GlowPlugin {
                 show: sample,
                 hide: nothing_to_hide,
             })
-            .add_systems(Startup, horizon)
+            .add_systems(Startup, night)
             .add_systems(Update, (wire, brake, follow).chain());
     }
 }
@@ -202,29 +223,53 @@ fn stretch(CarLamps { head, tail, .. }: &CarLamps) -> Transform {
     }
 }
 
-/// Hangs the light of the whole city over its horizon: a band all round the
-/// eye, which the shader draws only where the sky is.
-fn horizon(
+/// How many stars show over a city, and how high the lowest stand, as the
+/// sine of it: haze and lamps hide the others.
+const STARS: u64 = 420;
+const LOWEST: f32 = 0.22;
+
+/// Hangs the night sky over the city: a box all round the eye, which the
+/// shader colors by the way it is seen and draws only where the sky is, and
+/// the stars.
+fn night(
     mut commands: Commands,
     glows: Res<Glows>,
     daytime: Res<Daytime>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    const SIDES: usize = 24;
-    let light = Color::linear_rgba(0.022, 0.015, 0.010, -2.0);
-    let mut band = Geometry::new(DVec3::ZERO);
-    for side in 0..SIDES {
-        let corners = [(0, 0.0), (1, 0.0), (1, 1.0), (0, 1.0)].map(|(i, up)| {
-            let (sin, cos) = (((side + i) as f64 / SIDES as f64) * TAU).sin_cos();
-            let at = DVec3::new(sin, 0.4 * f64::from(up), cos);
-            band.vertex(at, Vec3::ZERO, Vec2::new(0.0, up), light)
-        });
-        band.quad(corners);
+    let mut sky = Geometry::new(DVec3::ZERO);
+    let dome = Color::linear_rgba(0.0, 0.0, 0.0, -2.0);
+    let mut face = |corners: [Vec3; 4]| {
+        let corners = corners.map(|at| sky.vertex(at.as_dvec3(), Vec3::ZERO, Vec2::ZERO, dome));
+        sky.quad(corners);
+    };
+    // From just under the horizon to the top.
+    let (low, high) = (-0.05, 1.0);
+    let ring = [Vec2::NEG_ONE, vec2(1.0, -1.0), Vec2::ONE, vec2(-1.0, 1.0)];
+    for k in 0..4 {
+        let (a, b) = (ring[k], ring[(k + 1) % 4]);
+        face([(a, low), (b, low), (b, high), (a, high)].map(|(p, y)| Vec3::new(p.x, y, p.y)));
+    }
+    face(ring.map(|p| Vec3::new(p.x, high, p.y)));
+    for k in 0..STARS {
+        let [up, round, bright, tone] = [0, 1, 2, 3].map(|n| hash(4 * k + n) as f32);
+        // As many to each part of the sky, few of them bright, and fewer
+        // toward the lamps.
+        let y = LOWEST.lerp(1.0, up);
+        let (sin, cos) = (round * std::f32::consts::TAU).sin_cos();
+        let at = Vec3::new(sin, 0.0, cos) * (1.0 - y * y).sqrt() + Vec3::Y * y;
+        let light = (0.08 + 0.5 * bright.powi(6)) * ((y - LOWEST) / 0.3).min(1.0);
+        let color = Vec3::new(1.0, 0.95, 0.88).lerp(Vec3::new(0.8, 0.9, 1.0), tone) * light;
+        let color = Color::linear_rgba(color.x, color.y, color.z, -3.0);
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let corners =
+            corners.map(|(x, y)| sky.vertex(at.as_dvec3(), Vec3::ZERO, Vec2::new(x, y), color));
+        sky.quad(corners);
     }
     commands.spawn((
         lit(
             &glows,
-            meshes.add(band.into_mesh().expect("the band has sides")),
+            meshes.add(sky.into_mesh().expect("the sky has sides")),
         ),
         shown(&daytime),
         AfterDark,
@@ -264,8 +309,8 @@ fn brake(cars: Query<&CarLamps, Changed<CarLamps>>, mut glows: Query<(&GlowOf, &
     }
 }
 
-/// Brings the lamps up with the dusk and down with the dawn, in steps, as a
-/// change to a material has everything that wears it looked over again.
+/// Brings the lamps up with the dusk and down with the dawn, and the night
+/// sky after them.
 fn follow(
     daytime: Res<Daytime>,
     glows: Res<Glows>,
@@ -273,20 +318,21 @@ fn follow(
     mut materials: ResMut<Assets<Glow>>,
     mut signs: ResMut<Assets<StandardMaterial>>,
     mut glowing: Query<&mut Visibility, With<AfterDark>>,
-    mut was: Local<f32>,
+    mut was: Local<Glow>,
 ) {
-    let up = (daytime.lamps() * 64.0).ceil() / 64.0;
-    if up == *was {
+    let now = Glow::at(&daytime);
+    if now == *was {
         return;
     }
-    if (up > 0.0) != (*was > 0.0) {
+    let up = now.up.x;
+    if (up > 0.0) != (was.up.x > 0.0) {
         for mut visibility in &mut glowing {
             *visibility = shown(&daytime);
         }
     }
-    *was = up;
+    *was = now.clone();
     if let Some(mut glow) = materials.get_mut(&glows.material) {
-        glow.settings.x = up;
+        *glow = now;
     }
     for sign in &reflective.0 {
         if let Some(mut sign) = signs.get_mut(sign) {
@@ -329,5 +375,26 @@ mod tests {
             height: 23.0,
         };
         assert_eq!(shown(&day), Visibility::Hidden);
+    }
+
+    #[test]
+    fn the_last_of_the_dusk_is_over_before_the_night_is_deep() {
+        let at = |height: f32| {
+            let sun = Vec3::new(-1.0, 0.0, 0.5);
+            Glow::at(&Daytime {
+                hour: 18.0,
+                sun,
+                height,
+            })
+        };
+        assert_eq!(at(22.0), Glow::default());
+        let (dusk, late, night) = (at(-3.0), at(-15.5), at(-40.0));
+        assert!(dusk.up.x > 0.7 && dusk.up.y == 0.0, "{dusk:?}");
+        assert!(
+            late.up.y == 1.0 && (0.3..0.7).contains(&late.up.z),
+            "{late:?}"
+        );
+        assert!(late.sun.x < -0.8 && late.sun.y > 0.3, "{late:?}");
+        assert_eq!((night.up.y, night.up.z), (1.0, 0.0));
     }
 }

@@ -3,7 +3,7 @@
 // be less than a pixel or two is drawn that large and fainter instead, so
 // rows of lamps run on into the distance and none flickers. The patch of
 // road before a car's headlights is drawn here too, flat on the ground, and
-// the light of the whole city in the sky over the horizon.
+// the night sky with its stars.
 
 import bevy_pbr::render::{
     forward_io::Vertex,
@@ -12,8 +12,14 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 
-// x: how far the city's lamps are up, 0 to 1.
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> settings: vec4<f32>;
+struct Glow {
+    // x: how far the city's lamps are up, 0 to 1; y: how far the night sky
+    // is; z: how much of the dusk is left in it.
+    up: vec4<f32>,
+    // The way to the sun on the level: east and south.
+    sun: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> glow: Glow;
 
 // The least and the greatest radius of a lamp's halo, as shares of its
 // distance: right before the eye it would hide the car it is on.
@@ -24,10 +30,21 @@ const PROUD: f32 = 0.45;
 // How fast haze takes a lamp's light, by distance squared, as sky.rs has it.
 const HAZE: f32 = 0.00054;
 
+// The clear night sky over a city: blue-gray overhead, the light of the
+// lamps on the haze in a band over the horizon, and the last blue where the
+// sun went down.
+const OVERHEAD: vec3<f32> = vec3(0.0090, 0.0125, 0.0240);
+const CITY: vec3<f32> = vec3(0.0850, 0.0620, 0.0430);
+const DUSK: vec3<f32> = vec3(0.0220, 0.0500, 0.1200);
+// A star's radius, as a share of its distance: a pixel or so.
+const STAR: f32 = 0.0014;
+
 struct Lit {
     @builtin(position) position: vec4<f32>,
-    // Across the quad, -1 to 1; z: 1 for a patch of road, 2 for the sky.
+    // Across the quad, -1 to 1; z: 1 for a patch of road, 2 for the sky, 3
+    // for a star.
     @location(0) uv: vec3<f32>,
+    // For the sky, the way it is seen.
     @location(1) light: vec3<f32>,
 }
 
@@ -38,14 +55,20 @@ fn vertex(v: Vertex) -> Lit {
     let to_eye = view.world_position - p;
     let far = max(length(to_eye), 0.01);
     var out: Lit;
-    out.light = v.color.rgb * settings.x * exp(-pow(far * HAZE, 2.0));
-    // Alpha is a lamp's radius, m, -1 for a patch of road and -2 for the sky.
+    out.light = v.color.rgb * glow.up.x * exp(-pow(far * HAZE, 2.0));
+    // Alpha is a lamp's radius, m, -1 for a patch of road, -2 for the sky and
+    // -3 for a star.
     let radius = v.color.a;
     out.uv = vec3(v.uv, max(-radius, 0.0));
     if radius < -1.5 {
         // Round the eye, and as far off as can be: behind all but the sky.
-        out.light = v.color.rgb * settings.x;
-        out.position = position_world_to_clip(view.world_position + v.position);
+        out.light = v.position;
+        p = view.world_position + v.position;
+        if radius < -2.5 {
+            out.light = v.color.rgb * glow.up.y * (1.0 - glow.up.z);
+            p += (view.world_from_view[0].xyz * v.uv.x + view.world_from_view[1].xyz * v.uv.y) * STAR;
+        }
+        out.position = position_world_to_clip(p);
         out.position.z = 0.0;
         return out;
     }
@@ -71,12 +94,22 @@ fn vertex(v: Vertex) -> Lit {
     return out;
 }
 
+// What the night sky adds to the engine's, seen along `way`.
+fn sky(way: vec3<f32>) -> vec3<f32> {
+    let high = max(way.y, 0.0);
+    let west = saturate(dot(normalize(way.xz + vec2(1e-5, 0.0)), glow.sun.xy));
+    return OVERHEAD * (0.65 + 0.35 * exp(-3.0 * high)) + CITY * exp(-16.0 * high)
+        + DUSK * glow.up.z * (0.3 + 0.7 * west * west) * exp(-4.0 * high);
+}
+
 @fragment
 fn fragment(in: Lit) -> @location(0) vec4<f32> {
     let r = length(in.uv.xy);
     var shape: f32;
-    if in.uv.z > 1.5 {
-        shape = pow(1.0 - in.uv.y, 3.0);
+    if in.uv.z > 2.5 {
+        shape = 1.0 - smoothstep(0.2, 1.0, r);
+    } else if in.uv.z > 1.5 {
+        return vec4(sky(normalize(in.light)) * glow.up.y, 0.0);
     } else if in.uv.z > 0.5 {
         // Brightest a third of the way out, and wider as it goes.
         let along = 0.5 * (in.uv.y + 1.0);
