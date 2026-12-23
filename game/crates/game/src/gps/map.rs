@@ -82,8 +82,9 @@ pub struct FullMap {
     rows: Vec<usize>,
     near: usize,
     fitting: usize,
-    /// Seconds the drives to some of them take.
+    /// Seconds the drives to some of them take, and seconds left to drive.
     takes: HashMap<usize, f64>,
+    left: f64,
     pick: usize,
     /// The group the view was last set for.
     framed: usize,
@@ -111,6 +112,15 @@ enum Act {
     Start,
 }
 
+impl Act {
+    fn other(self) -> Self {
+        match self {
+            Act::Drive => Act::Start,
+            Act::Start => Act::Drive,
+        }
+    }
+}
+
 impl FullMap {
     /// Opens on the places near `from`, framing them with the car at `car` and
     /// the destination, if any. The roads lie in `area`.
@@ -131,6 +141,7 @@ impl FullMap {
     /// Lists what a drive of `whole` seconds leads to, too, and notes how long
     /// the drives there and to the towns take.
     fn time(&mut self, drives: &list::Drives, from: DVec2, whole: f64) {
+        self.left = whole;
         let fitting = drives.fitting(from, whole);
         let at = self.near;
         let towns = self.rows[at..].iter();
@@ -169,6 +180,22 @@ impl FullMap {
     fn picked(&self, places: &Places, from: DVec2) -> Option<DVec2> {
         let listed = || Some(places.list[*self.rows.get(self.pick)?].nearest(from).0);
         self.pin.or_else(listed)
+    }
+
+    /// Seconds the drive to the place picked takes, if known.
+    fn drive(&self) -> Option<f64> {
+        let k = self.rows.get(self.pick).filter(|_| self.pin.is_none());
+        k.and_then(|k| self.takes.get(k)).copied()
+    }
+
+    /// What Return does with what is picked: drives there, or starts there
+    /// when the drive takes longer than is left and the car can be put there.
+    /// Space does the other.
+    fn main(&self) -> Act {
+        match self.drive() {
+            Some(takes) if takes > self.left && self.can(Act::Start) => Act::Start,
+            _ => Act::Drive,
+        }
     }
 
     /// Whether `act` can be done with what is picked.

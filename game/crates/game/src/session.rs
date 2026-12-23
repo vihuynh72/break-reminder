@@ -26,8 +26,8 @@ const BRAKING: f64 = 3.0;
 /// car parked there may be, m.
 const SIZE: (f64, f64) = (2.4, 5.5);
 const SLACK: f64 = 0.6;
-/// A bay is in reach up to this far ahead, m.
-const REACH: f64 = 200.0;
+/// A bay is in sight up to this far ahead, m.
+const REACH: f64 = 70.0;
 /// A car this close to the curb spot beside it is parked at the curb, m;
 /// one in the middle of the lane, about half a meter off, is moved to it.
 const AT_CURB: f64 = 0.2;
@@ -57,13 +57,14 @@ impl Spot {
             && (car.pos.y - self.pos.y).abs() < 3.0
     }
 
-    /// Whether the driver of a car at `car` can still stop in the bay here:
-    /// it lies down the same road, on the same side and deck.
+    /// Whether the driver of a car at `car` sees the bay here and can still
+    /// stop in it: it lies a little down the same road, on the same side and
+    /// deck.
     pub fn in_reach(&self, car: Spot) -> bool {
         let (right, ahead) = car.see(self.pos);
-        let down_the_road = (self.yaw - car.yaw).cos() > 0.0
+        let down_the_road = (self.yaw - car.yaw).cos() > 0.5
             && (0.0..REACH).contains(&ahead)
-            && right.abs() < 10.0 + ahead / 2.0
+            && right.abs() < 10.0 + ahead / 3.0
             && (car.pos.y - self.pos.y).abs() < 3.0 + 0.08 * ahead;
         down_the_road || self.holds(car)
     }
@@ -415,6 +416,12 @@ mod tests {
     fn a_bay_is_in_reach_until_it_is_passed() {
         assert!(BAY.in_reach(NEAR.0) && BAY.in_reach(beside(0.0, 1.0)));
         assert!(!BAY.in_reach(beside(-3.0, 20.0)) && !BAY.in_reach(beside(0.0, -300.0)));
+        // Not two junctions off, nor round a corner.
+        let turned = Spot {
+            yaw: 1.3,
+            ..beside(0.0, -30.0)
+        };
+        assert!(!BAY.in_reach(beside(0.0, -110.0)) && !BAY.in_reach(turned));
         // On the way back, and on the road above.
         let back = Spot {
             pos: BAY.pos + DVec3::new(-6.0, 0.0, -30.0),
