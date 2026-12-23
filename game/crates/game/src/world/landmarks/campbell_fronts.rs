@@ -12,6 +12,7 @@ use bevy::math::DVec2;
 pub(super) const SHOP: Finish = glass(Room::Shop);
 pub(super) const DINING: Finish = glass(Room::Dining);
 pub(super) const OFFICE: Finish = glass(Room::Office);
+pub(super) const ROOMS: Finish = glass(Room::Residence);
 pub(super) const LOBBY: Finish = glass(Room::Lobby);
 
 pub(super) const FLAT_ROOF: Finish = Finish::Deck(0);
