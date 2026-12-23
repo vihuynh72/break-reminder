@@ -10,14 +10,14 @@
 use super::decks::Decks;
 use super::parked::{self, bays, Bay};
 use super::props::{Band, Part};
-use super::roads::hash;
+use super::roads::{freeway, hash};
 use super::signals;
 use super::trees::paint_mesh;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Control, Driveway, LaneKind, NodeId, RoadClass, RoadGraph, SegId};
 use pitstop_map::street::{self, Walks, WALK};
-use pitstop_map::tile::{inside, Area, AreaKind, Tile};
+use pitstop_map::tile::{inside, Area, AreaKind, Building, BuildingKind, Tile};
 
 /// Nothing stands within this of a segment's ends, where walks turn the
 /// corner and crosswalks meet them.
@@ -62,6 +62,8 @@ const ITEMS: [Item; 12] = [
 
 /// Length of a fence section, m.
 const FENCE: f64 = 2.4;
+/// The least ground between a walk and a freeway's edge that a home fits on.
+const LOT: f64 = 15.0;
 
 impl Item {
     /// Posts the car hits, as (across, along, radius) in the item's frame,
@@ -171,6 +173,21 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
             |a: &Area| a.kind != AreaKind::Water && inside(std::slice::from_ref(&a.outline), at);
         tile.areas.iter().any(area) || super::campus::on_grounds(at)
     };
+    // A front yard is a home's: not a shop's, a church's or a named building's.
+    let yard = |at: DVec2| {
+        let far = |b: &Building| {
+            b.footprint
+                .iter()
+                .map(|q| q.distance(at))
+                .fold(f64::MAX, f64::min)
+        };
+        let near = tile.buildings.iter().map(|b| (far(b), b));
+        near.min_by(|a, b| a.0.total_cmp(&b.0))
+            .is_none_or(|(_, b)| {
+                use BuildingKind::{Apartments, House, Other, Unknown};
+                b.name.is_none() && matches!(b.kind, House | Apartments | Other | Unknown)
+            })
+    };
     cabinets(graph, nodes, &stems, &built, &open, &mut out);
     out.retain(|p| {
         let at = flat(p.at);
@@ -179,7 +196,9 @@ pub fn place(tile: &Tile, graph: &RoadGraph, segments: &[SegId], nodes: &[NodeId
         } else {
             1.0
         };
-        stems.iter().all(|s| s.distance(at) > reach) && !built(at)
+        stems.iter().all(|s| s.distance(at) > reach)
+            && !built(at)
+            && (!matches!(p.item, Item::Hedge | Item::Fence) || yard(at))
     });
     out
 }
@@ -253,6 +272,16 @@ fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
             rule.of(segment).is_some() && street::stations(&segment.centerline).is_some()
         })
         .collect();
+    let freeways = freeways_near(graph, &walked);
+    let homes = |at: DVec3, away: DVec3| {
+        let at = flat(at);
+        freeways.iter().all(|&(a, b, half)| {
+            let along = b - a;
+            let t = (at - a).dot(along) / along.length_squared().max(1e-9);
+            let to = a + along * t.clamp(0.0, 1.0) - at;
+            to.dot(flat(away)) <= 0.0 || to.length() > half + LOT
+        })
+    };
     let up = DVec3::Y * WALK;
     // Two walks per segment, left side first.
     for (k, walk) in street::walks(graph, &walked, &[]).iter().enumerate() {
@@ -268,7 +297,8 @@ fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
                 length,
             })
         };
-        if strip == 0.0 && segment.class != RoadClass::Residential {
+        // Walks paved to the curb are downtown's, on its side streets too.
+        if strip == 0.0 {
             let spots = spots(walk, 11.0);
             let last = spots.len().saturating_sub(1);
             for (n, &(curb, _, away)) in spots.iter().enumerate() {
@@ -315,11 +345,34 @@ fn walks(graph: &RoadGraph, segments: &[SegId], out: &mut Vec<Placed>) {
                 r if r < 0.6 => Item::Fence,
                 _ => continue,
             };
-            if n % 6 != 5 {
-                put(item, curb + away * back, facing(-away), FENCE);
+            let at = curb + away * back;
+            if n % 6 != 5 && homes(at, away) {
+                put(item, at, facing(-away), FENCE);
             }
         }
     }
+}
+
+/// The straight pieces of the freeways and ramps round these segments, each
+/// with half its width.
+fn freeways_near(graph: &RoadGraph, segments: &[SegId]) -> Vec<(DVec2, DVec2, f64)> {
+    let points = || {
+        let line = |&s: &SegId| graph.segments[s as usize].centerline.iter();
+        segments.iter().flat_map(line).map(|&p| flat(p))
+    };
+    let reach = DVec2::splat(60.0);
+    let min = points().fold(DVec2::MAX, DVec2::min) - reach;
+    let max = points().fold(DVec2::MIN, DVec2::max) + reach;
+    let mut near = Vec::new();
+    for segment in graph.segments.iter().filter(|s| freeway(s.class)) {
+        for w in segment.centerline.windows(2) {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            if a.min(b).cmple(max).all() && a.max(b).cmpge(min).all() {
+                near.push((a, b, f64::from(segment.width) / 2.0));
+            }
+        }
+    }
+    near
 }
 
 /// Points every `step` meters along a walk where it is kept, from `ENDS` in
@@ -923,6 +976,97 @@ mod tests {
             let off = (p.at.x.hypot(p.at.z) - 60.0).abs();
             assert!(off > half, "{p:?} stands {off} m from the middle");
         }
+    }
+
+    #[test]
+    fn side_streets_downtown_have_no_front_yards() {
+        let placed = |graph: &RoadGraph| {
+            let ids: Vec<SegId> = (0..graph.segments.len() as SegId).collect();
+            let mut out = Vec::new();
+            walks(graph, &ids, &mut out);
+            let homes =
+                |p: &&Placed| matches!(p.item, Item::Hedge | Item::Fence | Item::UtilityPole);
+            (out.len(), out.iter().filter(homes).count())
+        };
+        let mut graph = pitstop_map::fixtures::grid_city(6);
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Residential;
+        }
+        for node in &mut graph.nodes {
+            node.control = Control::None;
+        }
+        assert!(placed(&graph).1 > 0);
+        for node in &mut graph.nodes {
+            node.control = Control::Signal(0);
+        }
+        let (all, homes) = placed(&graph);
+        assert!(all > 0 && homes == 0, "{homes} of {all}");
+    }
+
+    #[test]
+    fn only_homes_have_hedges_and_fences() {
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Residential;
+        }
+        let ids: Vec<SegId> = (0..graph.segments.len() as SegId).collect();
+        let mut tile = flat_tile();
+        let mut yards = |kind, name: Option<&str>| {
+            tile.buildings = vec![Building {
+                footprint: [(0.0, 0.0), (9.0, 0.0), (9.0, 9.0), (0.0, 9.0)]
+                    .map(DVec2::from)
+                    .to_vec(),
+                base_y: 0.0,
+                height: 6.0,
+                kind,
+                name: name.map(String::from),
+            }];
+            let placed = place(&tile, &graph, &ids, &[]);
+            let yard = |p: &&Placed| matches!(p.item, Item::Hedge | Item::Fence);
+            placed.iter().filter(yard).count()
+        };
+        assert!(yards(BuildingKind::House, None) > 0);
+        assert_eq!(yards(BuildingKind::Civic, None), 0);
+        assert_eq!(yards(BuildingKind::Unknown, Some("A museum")), 0);
+    }
+
+    #[test]
+    fn no_front_yard_backs_onto_a_freeway() {
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        for segment in &mut graph.segments {
+            segment.class = RoadClass::Residential;
+        }
+        let ids: Vec<SegId> = (0..graph.segments.len() as SegId).collect();
+        let yards = |graph: &RoadGraph| {
+            let mut out = Vec::new();
+            walks(graph, &ids, &mut out);
+            out.retain(|p| matches!(p.item, Item::Hedge | Item::Fence));
+            out
+        };
+        let before = yards(&graph);
+        // A freeway beyond each side of the block, 25 m out from its streets.
+        let edge = graph.nodes.iter().map(|n| n.pos.x).fold(0.0, f64::max);
+        let out = edge + 25.0;
+        let mut freeway = graph.segments[0].clone();
+        freeway.class = RoadClass::Motorway;
+        freeway.width = 16.0;
+        for (a, b) in [
+            ((-out, -out), (out, -out)),
+            ((out, -out), (out, out)),
+            ((out, out), (-out, out)),
+            ((-out, out), (-out, -out)),
+        ] {
+            let mut side = freeway.clone();
+            side.centerline = vec![DVec3::new(a.0, 0.0, a.1), DVec3::new(b.0, 0.0, b.1)];
+            graph.segments.push(side);
+        }
+        let after = yards(&graph);
+        let outside = |p: &&Placed| p.at.x.abs().max(p.at.z.abs()) > edge;
+        assert!(before.iter().any(|p| outside(&p)));
+        assert_eq!(after.iter().filter(outside).count(), 0);
+        let inside = before.iter().filter(|p| !outside(p)).count();
+        assert!(inside > 0);
+        assert_eq!(after.len(), inside);
     }
 
     /// Where a junction's cabinet stands is clear of the landings at each
