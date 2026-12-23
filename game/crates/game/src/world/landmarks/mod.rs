@@ -166,6 +166,7 @@ pub(super) mod kit;
 mod la_canada;
 mod lick_1375;
 mod loop_offices;
+mod los_gatos_theatre;
 mod macquarrie_hall;
 mod main_jail;
 mod market_60;
@@ -303,6 +304,9 @@ const LANDMARKS: &[Landmark] = &[
     loop_offices::FIFTH,
     loop_offices::SIXTH,
     la_canada::LA_CANADA,
+    los_gatos_theatre::THEATRE,
+    los_gatos_theatre::SHOPS_NORTH,
+    los_gatos_theatre::SHOPS_SOUTH,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,

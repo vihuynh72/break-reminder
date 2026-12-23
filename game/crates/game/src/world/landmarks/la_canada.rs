@@ -62,9 +62,9 @@ const LIME: Finish = Finish::Paint(0x86A23C, 0.8, 0.0);
 
 /// The bearing of North Santa Cruz Avenue away from Main Street, and those
 /// the fronts on the avenue and on Main Street face.
-const UP: f64 = 21.2;
-const EAST: f64 = UP + 90.0;
-const SOUTH: f64 = UP + 180.0;
+pub(super) const UP: f64 = 21.2;
+pub(super) const EAST: f64 = UP + 90.0;
+pub(super) const SOUTH: f64 = UP + 180.0;
 /// How far out of the bay's middle the front on the avenue stands, and the
 /// one on Main Street.
 const AVENUE: f64 = 0.9;
@@ -110,7 +110,7 @@ fn build(kit: &mut Kit) {
 }
 
 /// The corners of a block between spans along the avenue and out toward it.
-fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> [[f64; 2]; 4] {
+pub(super) fn block([u0, u1]: [f64; 2], [v0, v1]: [f64; 2]) -> [[f64; 2]; 4] {
     [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
 }
 
