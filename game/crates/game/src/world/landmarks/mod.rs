@@ -158,6 +158,7 @@ mod rec_center;
 mod residences_360;
 mod riverpark_towers;
 mod sainte_claire;
+mod sainte_claire_building;
 mod san_pedro_market;
 mod san_pedro_parts;
 mod san_pedro_sides;
