@@ -63,6 +63,19 @@ fn same_seed_same_run() {
 }
 
 #[test]
+fn looking_only_near_the_player_changes_no_car() {
+    let cars = |graph: RoadGraph| {
+        let mut sim = TrafficSim::new(Arc::new(graph), config(TrafficLevel::Heavy));
+        run(&mut sim, 0.0, 10.0, &player_at(-600.0, -500.0), |_, _| {});
+        let cars = sim.vehicles().iter();
+        cars.map(|v| (v.id, v.pos)).collect::<Vec<_>>()
+    };
+    let all = cars(grid_city(20));
+    assert!(!all.is_empty());
+    assert_eq!(all, cars(grid_city(20).file()));
+}
+
+#[test]
 fn ten_minutes_no_collisions() {
     let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Real));
     let mut most = 0;

@@ -52,6 +52,8 @@ const FREEWAY_MORE: f64 = 1.5;
 /// Where one does not fit, a spot this much further along is tried, m.
 const FURTHER: f64 = 15.0;
 
+/// A lane's middle this near the player's car is under it, m.
+const UNDER: f64 = 6.0;
 /// A player's car this far from where it was a step ago was put there, m: it
 /// cannot drive so far, nor be knocked.
 const PUT: f64 = 2.0;
@@ -141,7 +143,11 @@ impl TrafficSim {
         self.spawn.freeway = self.on_freeway(player);
         let g = &self.net.g;
         let mut pools = [Pool::default(), Pool::default()];
-        for (id, lane) in g.lanes.iter().enumerate() {
+        // As far as cars are kept from the player anywhere.
+        let reach = self.cfg.radius_m.max(FREEWAY_AHEAD + FREEWAY_RADIUS);
+        let at = flat(player.pos);
+        for id in g.lanes_near(at - reach, at + reach) {
+            let (lane, id) = (&g.lanes[id as usize], id as usize);
             let avoided = self.net.doomed[id] || self.net.pocket[id];
             if lane.kind != LaneKind::Drive || lane.path.len() < 2 || avoided {
                 continue;
@@ -180,9 +186,11 @@ impl TrafficSim {
         let under = |a: DVec3, b: DVec3| {
             let ab = b - a;
             let k = ((player.pos - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
-            apart(player.pos, a + ab * k) < 6.0
+            apart(player.pos, a + ab * k) < UNDER
         };
-        g.lanes.iter().any(|l| {
+        let at = flat(player.pos);
+        g.lanes_near(at - UNDER, at + UNDER).into_iter().any(|l| {
+            let l = &g.lanes[l as usize];
             is_freeway(g.segments[l.segment as usize].class)
                 && l.path.windows(2).any(|w| under(w[0], w[1]))
         })
