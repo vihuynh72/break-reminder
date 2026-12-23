@@ -334,6 +334,10 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::WEST_SIDE,
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
+    california_theatre::CALIFORNIA_THEATRE,
+    sainte_claire::SAINTE_CLAIRE,
+    sainte_claire_building::SAINTE_CLAIRE_BUILDING,
+    federal_building::FEDERAL_BUILDING,
 ];
 
 pub struct Landmark {
