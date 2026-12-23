@@ -116,6 +116,7 @@ impl Plugin for GpsPlugin {
                 Update,
                 (
                     receive,
+                    search::hush,
                     offer::make,
                     offer::take,
                     search::pick,
