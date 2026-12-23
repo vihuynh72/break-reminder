@@ -3,7 +3,7 @@
 //! it turns onto, which lanes make it, and the time and distance to go.
 //! Then the arrival. The arrows are drawn here, as the typeface has none.
 
-use super::guide::{instruction, minutes, Move};
+use super::guide::{minutes, Move};
 use super::{Nav, NextTurn, ROUTE};
 use crate::hud::{tabular, BOLD};
 use crate::minimap::Above;
@@ -217,8 +217,7 @@ pub(super) fn show(
                 let (meters, seconds) = plan.left();
                 let street = match next.act {
                     Move::Arrive => trip.name.clone(),
-                    _ if next.onto.is_empty() => instruction(next, &trip.name),
-                    _ => next.onto.clone(),
+                    _ => next.line(&trip.name, false),
                 };
                 Shown {
                     act: Some(next.act),

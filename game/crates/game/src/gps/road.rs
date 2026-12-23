@@ -173,7 +173,8 @@ pub(super) fn band(
         return;
     };
     shown.set_if_neq(Visibility::Inherited);
-    let (from, to) = (plan.done, (plan.done + AHEAD).min(plan.line.length()));
+    let from = plan.done;
+    let to = (from + AHEAD).min(plan.drawn_to()).max(from);
     let leg = plan.line.legs.iter().position(|l| l.1 >= from);
     let leg = leg.unwrap_or(plan.line.legs.len() - 1);
     let Leg { way, lane, .. } = plan.route.legs[leg];

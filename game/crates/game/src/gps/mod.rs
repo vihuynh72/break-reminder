@@ -242,6 +242,17 @@ impl Plan {
             .expect("a route ends in an arrival")
     }
 
+    /// Meters along it to where it is drawn on the road: the end, or where it
+    /// next turns round, as it comes back over itself from there.
+    pub fn drawn_to(&self) -> f64 {
+        let next = self.next();
+        if next.act == guide::Move::UTurn {
+            next.at
+        } else {
+            self.line.length()
+        }
+    }
+
     /// Meters and seconds still to go.
     pub fn left(&self) -> (f64, f64) {
         let meters = (self.line.length() - self.done).max(0.0);
@@ -898,8 +909,15 @@ mod tests {
             "st james park",
             "japantown",
             "1st and julian",
+            // Over freeways, on a map that has them.
+            "winchester mystery house",
+            "santa clara university",
+            "mountain view",
+            "los gatos",
         ] {
-            let k = places.search(query, from, 1)[0];
+            let Some(&k) = places.search(query, from, 1).first() else {
+                continue;
+            };
             let place = &places.list[k];
             let mut trip = Trip::new(&graph, &ways, &place.name, &place.target, 0.0);
             trip.replan(&graph, &ways, &lanes, (start, route::yaw_of(dir)), 0.0);
