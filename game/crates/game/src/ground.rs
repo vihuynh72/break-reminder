@@ -231,6 +231,29 @@ impl WorldGround {
         }
     }
 
+    /// The roads of `graph` on level land at 0 m, for tests.
+    #[cfg(test)]
+    pub fn level(graph: Arc<RoadGraph>) -> Self {
+        let mut world = Self::new(graph);
+        for (tx, tz) in (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))) {
+            world.add(&Tile {
+                tx,
+                tz,
+                terrain: tile::HeightGrid {
+                    n: 2,
+                    cell: TILE_SIZE as f32,
+                    heights: vec![0.0; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
+            });
+        }
+        world
+    }
+
     /// Adds `tile` on this thread, with no parked cars or street furniture,
     /// for tests.
     #[cfg(test)]

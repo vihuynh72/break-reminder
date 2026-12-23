@@ -10,7 +10,7 @@ use crate::car::Player;
 use crate::route;
 use bevy::{math::DVec3, prelude::*};
 use pitstop_map::{
-    graph::{ConnId, Control, LaneId, Light, RoadGraph},
+    graph::{ConnId, Connection, Control, LaneId, Light, RoadGraph, Turn},
     index::LaneIndex,
 };
 use pitstop_traffic::Vehicle;
@@ -139,7 +139,8 @@ impl Autodrive {
             };
         }
 
-        let (on_path, aim) = self.ahead(rear, (2.0 + 0.6 * speed).clamp(4.0, 15.0));
+        let reach = (1.0 + 0.6 * speed).clamp(4.0, 15.0);
+        let (on_path, aim) = self.ahead(rear, reach);
         let to = (aim - rear).with_y(0.0);
         let right = DVec3::new(-fwd.z, 0.0, fwd.x);
         let alpha = (-to.dot(right)).atan2(to.dot(fwd));
@@ -155,9 +156,15 @@ impl Autodrive {
 
         // No faster while the wheel is near the lock, which narrows with
         // speed: accelerating out of a bend would run the car wide.
-        let mut target = self.safe_speed(on_path, nose(spec));
+        let mut target = self.safe_speed(on_path, nose(spec), reach);
         if steer.abs() > NEAR_LOCK {
             target = target.min(speed.max(CRAWL));
+        }
+        // Past the lock it runs wide of the bend until it is slow enough for
+        // the wheel to turn that far.
+        if wheel.abs() > lock {
+            let bend = wheel.abs().tan() / spec.steering.wheelbase;
+            target = target.min((SIDEWAYS / bend).sqrt().max(CRAWL));
         }
         let error = target - speed;
         // Held back, as on a bank beside a wall, it presses harder and harder.
@@ -246,7 +253,13 @@ impl Autodrive {
                 .iter()
                 .map(|&c| &graph.connections[c as usize])
                 .find(|c| self.route.contains(&c.to));
-            let Some(conn) = on_route.or_else(|| route::next(graph, self.lane, self.turns)) else {
+            // Where a road ends the car has no room to turn round.
+            let ends = |c: &&Connection| {
+                let node = &graph.nodes[c.node as usize];
+                c.turn == Turn::UTurn && node.segments.len() == 1
+            };
+            let on = on_route.or_else(|| route::next(graph, self.lane, self.turns));
+            let Some(conn) = on.filter(|c| !ends(c)) else {
                 self.dead_end = true;
                 break;
             };
@@ -325,9 +338,10 @@ impl Autodrive {
     }
 
     /// The speed to drive at now: the limit, less what lets the car slow in
-    /// time for each bend ahead, for the end of a dead end, and to stop
-    /// behind what is in the way, its bumper `nose` meters ahead of `from`.
-    fn safe_speed(&self, from: DVec3, nose: f64) -> f64 {
+    /// time for each bend ahead, which it steers into `reach` meters before,
+    /// for the end of a dead end, and to stop behind what is in the way, its
+    /// bumper `nose` meters ahead of `from`.
+    fn safe_speed(&self, from: DVec3, nose: f64, reach: f64) -> f64 {
         let p = &self.path;
         let mut target = p[1].1;
         for &(at, vel, back) in &self.blocks {
@@ -345,7 +359,8 @@ impl Autodrive {
             );
             let bend = u.angle_between(v) / ((u.length() + v.length()) / 2.0).max(2.0);
             let safe = (SIDEWAYS / bend.max(1e-6)).sqrt().min(p[k].1);
-            target = target.min((safe * safe + 2.0 * BRAKING * dist).sqrt());
+            let room = (dist - reach).max(0.0);
+            target = target.min((safe * safe + 2.0 * BRAKING * room).sqrt());
             dist += v.length();
             if dist > 100.0 {
                 return target;
@@ -427,13 +442,63 @@ mod tests {
     }
 
     #[test]
+    fn stays_on_a_bend_as_tight_as_it_can_turn_and_stops_where_the_road_ends() {
+        // Along the first street, right round a corner of 5 m, and on for 40 m
+        // to the end of the road, where a way turns back.
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        let corner = (0..=9).map(|k| f64::from(k) * std::f64::consts::FRAC_PI_2 / 9.0);
+        let corner = corner.map(|a| DVec3::new(5.0 * a.sin(), 0.0, 5.0 - 5.0 * a.cos()));
+        let ends = [DVec3::new(-60.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 45.0)];
+        let path: Vec<DVec3> = [ends[0]]
+            .into_iter()
+            .chain(corner)
+            .chain([ends[1]])
+            .collect();
+        let mut lane = graph.lanes[0].clone();
+        (lane.path, lane.length, lane.outgoing) = (path.clone(), 107.9, vec![0]);
+        graph.lanes = vec![lane];
+        graph.nodes.truncate(1);
+        graph.nodes[0].segments = vec![0];
+        graph.connections = vec![Connection {
+            from: 0,
+            to: 0,
+            node: 0,
+            turn: Turn::UTurn,
+            path: vec![ends[1], ends[0]],
+            ..graph.connections[0].clone()
+        }];
+        let (lanes, graph) = (LaneIndex::new(&graph), std::sync::Arc::new(graph));
+        let world = crate::ground::WorldGround::level(graph.clone());
+        let mut player = Player::new(DVec3::X * -55.0, route::yaw_of(DVec3::X));
+        player.arrived = true;
+        let mut auto = Autodrive::new(true);
+        for _ in 0..60 * 40 {
+            let controls = auto.drive(&player, &graph, &lanes);
+            player.step(1.0 / 60.0, controls, &world, &lanes, &graph);
+            let at = rear(&player);
+            let off = path.windows(2).map(|w| {
+                let (d, to) = (w[1] - w[0], at.with_y(0.0) - w[0]);
+                to.distance(d * (to.dot(d) / d.length_squared()).clamp(0.0, 1.0))
+            });
+            let off = off.fold(f64::INFINITY, f64::min);
+            assert!(off < 0.8, "{off:.2} m off at {at:.1}");
+        }
+        assert!(player.now.speed < 0.1, "at {}", player.now.pos);
+        assert!(
+            (30.0..45.0).contains(&player.now.pos.z),
+            "{}",
+            player.now.pos
+        );
+    }
+
+    #[test]
     fn slows_to_keep_its_distance_and_stops_behind_what_stands() {
         // Straight north at 13 m/s, the bumper 4 m ahead of the rear axle.
         let mut auto = Autodrive::new(true);
         for k in 0..20 {
             auto.push(DVec3::new(0.0, 0.0, -10.0 * f64::from(k)), 13.0);
         }
-        let speed = |auto: &Autodrive| auto.safe_speed(DVec3::ZERO, 4.0);
+        let speed = |auto: &Autodrive| auto.safe_speed(DVec3::ZERO, 4.0, 5.0);
         // A car standing in the next lane is no matter.
         auto.blocks = vec![(DVec3::new(3.3, 0.0, -20.0), DVec3::ZERO, 5.0)];
         assert_eq!(speed(&auto), 13.0);

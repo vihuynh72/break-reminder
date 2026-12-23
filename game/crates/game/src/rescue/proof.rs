@@ -7,7 +7,7 @@ use crate::autodrive::Autodrive;
 use crate::ground::TileGround;
 use crate::world::{landmarks, posts, source, TileIndex};
 use pitstop_map::{
-    graph::{Lane, LaneKind},
+    graph::{ConnId, Lane, LaneKind, Turn},
     ground::TilePlanner,
 };
 use pitstop_vehicle::{coupe90, Controls};
@@ -238,9 +238,15 @@ impl Map {
             if still > 3.0 {
                 // At the end of a road that leads nowhere there is no more.
                 let lane = self.lanes.nearest(t.pos, player.yaw());
+                // Nor where the road ends and the only way is back.
+                let back = |&c: &ConnId| {
+                    let way = &self.graph.connections[c as usize];
+                    let node = &self.graph.nodes[way.node as usize];
+                    way.turn == Turn::UTurn && node.segments.len() == 1
+                };
                 let over = lane.is_none_or(|(l, _)| {
                     let onward = &self.graph.lanes[l as usize].outgoing;
-                    self.dead_ends[l as usize] || onward.is_empty()
+                    self.dead_ends[l as usize] || onward.iter().all(back)
                 });
                 return (!over).then_some((t.pos, "stands still"));
             }
