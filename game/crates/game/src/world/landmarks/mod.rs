@@ -191,6 +191,7 @@ mod ten_almaden;
 mod the_88;
 mod the_axis;
 mod the_fay;
+mod the_grad;
 mod tower;
 mod tower_hall;
 mod trim;
@@ -347,6 +348,7 @@ const LANDMARKS: &[Landmark] = &[
     the_fay::THE_FAY,
     the_88::THE_88,
     one_south_market::ONE_SOUTH_MARKET,
+    the_grad::THE_GRAD,
 ];
 
 pub struct Landmark {
