@@ -88,6 +88,7 @@ pub fn hang(world: &mut World, root: Entity, lamps: Vec<Lamp>) {
             None => [2.2, 1.4, 0.7],
         },
         radius: 1.3,
+        foot: lamp.arm.map(|_| lamp.foot),
     });
     glow::hang(world, root, spots.collect::<Vec<_>>());
     if let Ok(mut tile) = world.get_entity_mut(root) {

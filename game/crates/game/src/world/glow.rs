@@ -94,7 +94,14 @@ pub struct Spot {
     pub facing: Vec3,
     pub color: [f32; 3],
     pub radius: f32,
+    /// The ground it lights, on which it lays a faint pool where it is too
+    /// far off for the painted one.
+    pub foot: Option<Vec3>,
 }
+
+/// How far a far lamp's pool reaches, m, and its light beside the lamp's.
+const POOL: f32 = 17.0;
+const FAINT: f32 = 0.045;
 
 /// The mesh of some lamps, which the shader turns to the eye.
 fn lamps(spots: impl IntoIterator<Item = Spot>) -> Geometry {
@@ -105,6 +112,14 @@ fn lamps(spots: impl IntoIterator<Item = Spot>) -> Geometry {
         let quad =
             corners.map(|(x, y)| mesh.vertex(s.at.as_dvec3(), s.facing, Vec2::new(x, y), color));
         mesh.quad(quad);
+        let Some(foot) = s.foot else { continue };
+        let [r, g, b] = s.color.map(|c| c * FAINT);
+        let color = Color::linear_rgba(r, g, b, -5.0);
+        let pool = corners.map(|(x, y)| {
+            let at = s.at.with_y(foot.y + 0.4) + Vec3::new(x, 0.0, y) * POOL;
+            mesh.vertex(at.as_dvec3(), Vec3::Y, Vec2::new(x, y), color)
+        });
+        mesh.quad(pool);
     }
     mesh
 }
@@ -118,6 +133,7 @@ fn car() -> Mesh {
         facing: Vec3::Z * z,
         color,
         radius,
+        foot: None,
     };
     let mut mesh = lamps([-1.0, 1.0].into_iter().flat_map(|x| {
         [

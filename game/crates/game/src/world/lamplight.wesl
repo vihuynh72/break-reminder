@@ -21,7 +21,8 @@ fn lamplight(map: texture_2d<f32>, tiled: sampler, p: vec3<f32>, reach: f32, dra
 
 // The same from what the map holds there, at the height y.
 fn shed(here: vec4<f32>, y: f32, reach: f32, drawn: vec3<f32>) -> vec3<f32> {
-    // It is painted for a tile, 512 m, every way from the camera's.
+    // It is painted for a tile, 512 m, every way from the camera's. Past
+    // that glow.wesl draws a faint pool under each lamp.
     let near = 1.0 - smoothstep(400.0, 500.0, distance(drawn, view.world_position));
     let up = y - here.b * 255.0;
     let level = smoothstep(-6.0, -3.0, up) * (1.0 - smoothstep(0.5 * reach, reach, up));
