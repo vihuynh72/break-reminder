@@ -153,6 +153,7 @@ mod joe_west_hall;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
+mod lick_1375;
 mod macquarrie_hall;
 mod main_jail;
 mod market_60;
@@ -388,6 +389,7 @@ const LANDMARKS: &[Landmark] = &[
     san_fernando_50::SAN_FERNANDO_50,
     almaden_303::ALMADEN_303,
     main_jail::MAIN_JAIL,
+    lick_1375::LICK_1375,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
