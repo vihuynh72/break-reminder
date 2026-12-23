@@ -117,6 +117,7 @@ mod business_tower;
 mod california_theatre;
 mod campbell_avenue_north;
 mod campbell_avenue_south;
+mod campbell_cannery;
 mod campbell_crossing;
 mod campbell_fronts;
 mod campbell_school;
@@ -484,6 +485,7 @@ const LANDMARKS: &[Landmark] = &[
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
     campbell_avenue_south::SOUTH_SIDE,
+    campbell_cannery::CANNERY,
     campbell_crossing::BANK_CORNER,
     campbell_crossing::NORTH_WEST_CORNER,
     campbell_school::COMMUNITY_CENTER,
