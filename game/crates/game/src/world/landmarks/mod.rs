@@ -228,6 +228,7 @@ mod scottish_rite;
 mod second_street;
 mod second_street_towers;
 mod security_building;
+mod silver_canopies;
 mod soccer_stadium;
 mod south_campus;
 mod south_campus_garage;
@@ -402,6 +403,7 @@ const LANDMARKS: &[Landmark] = &[
     spartan_memorial::SPARTAN_MEMORIAL,
     engineering::ENGINEERING_NORTH,
     faculty_offices::FACULTY_OFFICES,
+    silver_canopies::SILVER_CANOPIES,
     south_campus::TRAINING_CENTER,
     south_campus::STADIUM_CENTER,
     south_campus::ATHLETIC_BUILDING,
