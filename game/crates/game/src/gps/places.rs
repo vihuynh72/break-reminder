@@ -92,6 +92,10 @@ struct Crossing {
 pub struct Places {
     pub list: Vec<Place>,
     crossings: Vec<Crossing>,
+    /// Every word the names are made of, and the words of each place by where
+    /// they are there: a few make up most of a region's names.
+    vocabulary: Vec<String>,
+    spelled: Vec<Vec<u32>>,
 }
 
 /// Pieces of a named area or building closer than this are one place, m.
@@ -258,7 +262,25 @@ impl Places {
             list[k].kind = Kind::Landmark;
             list[k].fame = list[k].fame.max(LANDMARK_FAME);
         }
-        Places { list, crossings }
+        let mut vocabulary = Vec::new();
+        let mut known: HashMap<&str, u32> = HashMap::new();
+        let mut spell = |word| {
+            *known.entry(word).or_insert_with(|| {
+                vocabulary.push(word.to_string());
+                vocabulary.len() as u32 - 1
+            })
+        };
+        let spelled = list.iter().map(|p: &Place| {
+            // As many as `score` has bits for.
+            let words = p.words.iter().take(u64::BITS as usize);
+            words.map(|w| spell(w)).collect()
+        });
+        Places {
+            spelled: spelled.collect(),
+            vocabulary,
+            crossings,
+            list,
+        }
     }
 
     /// The places that best match `query`, best first: how well they match,
@@ -266,11 +288,12 @@ impl Places {
     pub fn search(&self, query: &str, from: DVec2, max: usize) -> Vec<usize> {
         let all = words(query);
         let typing = !query.ends_with(char::is_whitespace);
-        let terms: Vec<(&str, bool)> = all
+        let terms: Vec<Term> = all
             .iter()
             .enumerate()
-            .map(|(i, w)| (w.as_str(), typing && i + 1 == all.len()))
+            .map(|(i, w)| Term::new(w, typing && i + 1 == all.len(), &self.vocabulary))
             .collect();
+        let weak: Vec<bool> = self.vocabulary.iter().map(|w| weak(w)).collect();
         if terms.is_empty() {
             return Vec::new();
         }
@@ -281,17 +304,16 @@ impl Places {
         let mut hits: Vec<(f32, usize)> = Vec::new();
         for (k, place) in self.list.iter().enumerate() {
             if place.kind != Kind::Intersection {
-                if let Some(s) = score(&terms, &place.words) {
+                if let Some(s) = score(&terms, &self.spelled[k], &weak) {
                     hits.push((s + near(place), k));
                 }
             }
         }
         for (a, b, joined) in splits(&terms) {
-            let scores = |part: &[(&str, bool)]| -> Vec<Option<f32>> {
-                self.list
-                    .iter()
-                    .map(|p| {
-                        let s = (p.kind == Kind::Street).then(|| score(part, &p.words))?;
+            let scores = |part| -> Vec<Option<f32>> {
+                (self.list.iter().zip(&self.spelled))
+                    .map(|(p, words)| {
+                        let s = (p.kind == Kind::Street).then(|| score(part, words, &weak))?;
                         // Without "and", only near-exact names pair up.
                         s.filter(|&s| joined || s >= 0.8)
                     })
@@ -642,7 +664,7 @@ fn likeness(typed: &str, word: &str, typing: bool) -> f32 {
         _ => 2,
     };
     if allowed > 0 {
-        if typos(typed, word) <= allowed {
+        if n.abs_diff(m) <= allowed && typos(typed, word) <= allowed {
             return 0.7;
         }
         if typing && m > n && typos(typed, &word.chars().take(n).collect::<String>()) <= allowed {
@@ -677,26 +699,45 @@ fn typos(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
-/// How well typed words match a name's words, or `None` when a word that
-/// matters is missing. Each word of the name matches one typed word.
-fn score(terms: &[(&str, bool)], words: &[String]) -> Option<f32> {
-    let mut used = vec![false; words.len()];
+/// A typed word, and how well it matches each word names are made of.
+struct Term<'a> {
+    typed: &'a str,
+    weak: bool,
+    like: Vec<f32>,
+}
+
+impl<'a> Term<'a> {
+    fn new(typed: &'a str, typing: bool, vocabulary: &[String]) -> Self {
+        let like = vocabulary.iter().map(|w| likeness(typed, w, typing));
+        Self {
+            typed,
+            weak: weak(typed),
+            like: like.collect(),
+        }
+    }
+}
+
+/// How well typed words match a name's words, given by where they are in the
+/// vocabulary, or `None` when a word that matters is missing. Each word of
+/// the name matches one typed word.
+fn score(terms: &[Term], words: &[u32], weak: &[bool]) -> Option<f32> {
+    let mut used = 0u64;
     let (mut sum, mut strong, mut extra) = (0.0, 0, 0.0);
-    for &(typed, typing) in terms {
+    for term in terms {
         let best = words
             .iter()
             .enumerate()
-            .filter(|(i, _)| !used[*i])
-            .map(|(i, w)| (i, likeness(typed, w, typing)))
+            .filter(|(i, _)| used & (1 << i) == 0)
+            .map(|(i, &w)| (i, term.like[w as usize]))
             .filter(|(_, s)| *s > 0.0)
             .max_by(|a, b| a.1.total_cmp(&b.1));
-        match (best, weak(typed)) {
+        match (best, term.weak) {
             (Some((i, s)), true) => {
-                used[i] = true;
+                used |= 1 << i;
                 extra += 0.05 * s;
             }
             (Some((i, s)), false) => {
-                used[i] = true;
+                used |= 1 << i;
                 sum += s;
                 strong += 1;
             }
@@ -709,13 +750,13 @@ fn score(terms: &[(&str, bool)], words: &[String]) -> Option<f32> {
     }
     let missed = words
         .iter()
-        .zip(&used)
-        .filter(|(w, u)| !**u && !weak(w))
+        .enumerate()
+        .filter(|(i, &w)| used & (1 << i) == 0 && !weak[w as usize])
         .count();
     Some(sum / strong as f32 + extra - 0.06 * missed as f32)
 }
 
-type Terms<'a> = &'a [(&'a str, bool)];
+type Terms<'a> = &'a [Term<'a>];
 
 /// Ways to read the typed words as two streets: around "and" or "at" if
 /// there is one, joined, or else at every gap between words.
@@ -725,7 +766,7 @@ fn splits<'a>(terms: Terms<'a>) -> Vec<(Terms<'a>, Terms<'a>, bool)> {
     }
     let at = terms[1..terms.len() - 1]
         .iter()
-        .position(|(w, _)| matches!(*w, "and" | "at"))
+        .position(|t| matches!(t.typed, "and" | "at"))
         .map(|k| k + 1);
     match at {
         Some(k) => vec![(&terms[..k], &terms[k + 1..], true)],
