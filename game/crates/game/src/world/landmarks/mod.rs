@@ -221,6 +221,8 @@ const LANDMARKS: &[Landmark] = &[
     almaden_111::ALMADEN_111,
     almaden_150::ALMADEN_150,
     almaden_boulevard::ALMADEN_1,
+    almaden_boulevard::ALMADEN_55,
+    almaden_boulevard::ALMADEN_99,
     park_200::PARK_200,
     riverpark_towers::RIVERPARK_TOWERS,
     riverpark_towers::NORTH_TOWER,
