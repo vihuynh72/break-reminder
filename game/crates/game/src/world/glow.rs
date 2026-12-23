@@ -1,7 +1,7 @@
 //! Lamps as the eye sees them lit after dark: a bright core in a soft halo,
-//! drawn over the world by one material (`glow.wesl`). Nothing here lights
-//! anything: the light on the ground is `lamps`' and the car's own
-//! headlights'. By day nothing of it is drawn.
+//! drawn over the world by one material (`glow.wesl`), and by day the glare
+//! of the sun. Nothing here lights anything: the light on the ground is
+//! `lamps`' and the car's own headlights'.
 
 use super::{roads::hash, Geometry};
 use crate::clock::Daytime;
@@ -24,9 +24,11 @@ use bevy::{
 pub struct Glow {
     /// x: how far the city's lamps are up, 0 to 1; y: how far the night sky
     /// is; z: how much of the dusk is left in it, where the sun went down.
+    /// The sun's glare has its color here, and w: how much of it is haze.
     #[uniform(0)]
     up: Vec4,
-    /// The way to the sun on the level: east and south.
+    /// The way to the sun on the level: east and south. The glare has the
+    /// way itself, and w: how wide it is, as a slope from its middle.
     #[uniform(0)]
     sun: Vec4,
 }
@@ -45,6 +47,18 @@ impl Glow {
         Self {
             up: Vec4::new((daytime.lamps() * 64.0).ceil() / 64.0, night, dusk, 0.0),
             sun: toward.extend(0.0).extend(0.0),
+        }
+    }
+
+    /// The glare of the sun: white and close about it high up, and warmer
+    /// and wider the lower it stands, until it has set.
+    fn glare(daytime: &Daytime) -> Self {
+        let low = 1.0 - (daytime.height / 16.0).clamp(0.0, 1.0);
+        let color = Vec3::new(1.0, 0.95, 0.86).lerp(Vec3::new(1.0, 0.55, 0.03), low);
+        let left = ((daytime.height + 1.5) / 2.0).clamp(0.0, 1.0);
+        Self {
+            up: (color * left).extend(0.35.lerp(2.0, low)),
+            sun: daytime.sun.extend(0.25.lerp(0.6, low)),
         }
     }
 }
@@ -80,7 +94,14 @@ pub struct Spot {
     pub facing: Vec3,
     pub color: [f32; 3],
     pub radius: f32,
+    /// The ground it lights, on which it lays a faint pool where it is too
+    /// far off for the painted one.
+    pub foot: Option<Vec3>,
 }
+
+/// How far a far lamp's pool reaches, m, and its light beside the lamp's.
+const POOL: f32 = 17.0;
+const FAINT: f32 = 0.045;
 
 /// The mesh of some lamps, which the shader turns to the eye.
 fn lamps(spots: impl IntoIterator<Item = Spot>) -> Geometry {
@@ -91,6 +112,14 @@ fn lamps(spots: impl IntoIterator<Item = Spot>) -> Geometry {
         let quad =
             corners.map(|(x, y)| mesh.vertex(s.at.as_dvec3(), s.facing, Vec2::new(x, y), color));
         mesh.quad(quad);
+        let Some(foot) = s.foot else { continue };
+        let [r, g, b] = s.color.map(|c| c * FAINT);
+        let color = Color::linear_rgba(r, g, b, -5.0);
+        let pool = corners.map(|(x, y)| {
+            let at = s.at.with_y(foot.y + 0.4) + Vec3::new(x, 0.0, y) * POOL;
+            mesh.vertex(at.as_dvec3(), Vec3::Y, Vec2::new(x, y), color)
+        });
+        mesh.quad(pool);
     }
     mesh
 }
@@ -104,6 +133,7 @@ fn car() -> Mesh {
         facing: Vec3::Z * z,
         color,
         radius,
+        foot: None,
     };
     let mut mesh = lamps([-1.0, 1.0].into_iter().flat_map(|x| {
         [
@@ -147,6 +177,10 @@ const BESIDES: f32 = 0.04;
 #[derive(Component)]
 struct AfterDark;
 
+/// The sun's glare.
+#[derive(Component)]
+struct Glare;
+
 /// On a car with its lamps on after dark: where its headlamps and tail
 /// lamps are, in its own frame, right of its middle; and whether it brakes.
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -171,8 +205,8 @@ impl Plugin for GlowPlugin {
                 show: sample,
                 hide: nothing_to_hide,
             })
-            .add_systems(Startup, night)
-            .add_systems(Update, (wire, brake, follow).chain());
+            .add_systems(Startup, (night, sun))
+            .add_systems(Update, ((wire, brake, follow).chain(), dazzle));
     }
 }
 
@@ -275,6 +309,50 @@ fn night(
         AfterDark,
         NoFrustumCulling,
     ));
+}
+
+/// Hangs the glare round the sun, where the engine draws no more than a bare
+/// white disk. Like the night sky it shows only where the sky does, so all
+/// that stands before the sun hides it. A material of its own follows the
+/// sun, so that nothing else is looked over again as it moves.
+fn sun(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Glow>>,
+) {
+    let mut glare = Geometry::new(DVec3::ZERO);
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let color = Color::linear_rgba(1.0, 1.0, 1.0, -4.0);
+    let corners =
+        corners.map(|(x, y)| glare.vertex(DVec3::ZERO, Vec3::ZERO, Vec2::new(x, y), color));
+    glare.quad(corners);
+    commands.spawn((
+        Glare,
+        Mesh3d(meshes.add(glare.into_mesh().expect("a quad"))),
+        MeshMaterial3d(materials.add(Glow::default())),
+        NotShadowCaster,
+        NoFrustumCulling,
+    ));
+}
+
+/// Keeps the glare on the sun, and off once it has set.
+fn dazzle(
+    daytime: Res<Daytime>,
+    mut glare: Single<(&MeshMaterial3d<Glow>, &mut Visibility), With<Glare>>,
+    mut materials: ResMut<Assets<Glow>>,
+) {
+    if !daytime.is_changed() {
+        return;
+    }
+    let now = Glow::glare(&daytime);
+    glare.1.set_if_neq(if now.up.x == 0.0 {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    });
+    if let Some(mut glow) = materials.get_mut(glare.0) {
+        *glow = now;
+    }
 }
 
 /// Gives each new car its glow.
@@ -396,5 +474,21 @@ mod tests {
         );
         assert!(late.sun.x < -0.8 && late.sun.y > 0.3, "{late:?}");
         assert_eq!((night.up.y, night.up.z), (1.0, 0.0));
+        // The sun's glare grows wider and redder as it sinks, and is gone
+        // with it.
+        let glare = |height: f32| {
+            Glow::glare(&Daytime {
+                hour: 16.0,
+                sun: Vec3::NEG_X,
+                height,
+            })
+        };
+        let (high, low) = (glare(26.0), glare(3.0));
+        assert!(low.sun.w > 1.5 * high.sun.w, "{high:?} {low:?}");
+        assert!(
+            low.up.z < 0.5 * high.up.z && low.up.x == high.up.x,
+            "{high:?} {low:?}"
+        );
+        assert_eq!(glare(-2.0).up.x, 0.0);
     }
 }
