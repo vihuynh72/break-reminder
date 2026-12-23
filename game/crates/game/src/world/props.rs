@@ -17,7 +17,9 @@
 //! has their posts from the start.
 
 use super::decks::Decks;
+use super::freeway::lamps::Mast;
 use super::furniture::{self, FurnitureKit, Placed};
+use super::lamps::Lamp;
 use super::parked::{self, CarKit, Parked};
 use super::roads::hash;
 use super::sky::Graphics;
@@ -324,6 +326,8 @@ pub struct Props {
     poles: Vec<(Vec3, f32)>,
     cars: Vec<Parked>,
     furniture: Vec<Placed>,
+    /// The lamps along the freeways, in world meters.
+    pub masts: Vec<Mast>,
 }
 
 impl Props {
@@ -360,11 +364,12 @@ impl Props {
                 .collect(),
             cars,
             furniture,
+            masts: Vec::new(),
         }
     }
 
-    /// The parked cars and the sturdy street furniture as posts the car can
-    /// hit, in world meters.
+    /// The parked cars, the sturdy street furniture and the freeways' lamps
+    /// as posts the car can hit, in world meters.
     pub fn posts(&self) -> Vec<Post> {
         let cars = self
             .cars
@@ -378,6 +383,7 @@ impl Props {
             .map(|((p, r), y, height)| {
                 Post::standing(DVec3::new(p.x, y, p.y), f64::from(r), height)
             })
+            .chain(self.masts.iter().filter_map(Mast::post))
             .collect()
     }
 
@@ -398,7 +404,10 @@ impl Props {
             .iter()
             .map(|&(base, _)| arm_yaw(world, self.corner + base.as_dvec3()))
             .collect();
-        super::lamps::hang(world, root, &self.poles, &arms);
+        let street = self.poles.iter().zip(&arms);
+        let street = street.map(|(&(foot, height), &yaw)| Lamp::street(foot, height, yaw));
+        let tall = self.masts.iter().flat_map(|m| m.lamps(self.corner));
+        super::lamps::hang(world, root, street.chain(tall).collect());
         let mut parts = Vec::new();
         let cars = CarKit::get(world);
         for car in &self.cars {

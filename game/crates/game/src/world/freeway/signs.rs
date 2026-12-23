@@ -213,7 +213,7 @@ fn at(graph: &RoadGraph, pieces: &[Piece], far: f64) -> Option<(SegId, DVec3, DV
 }
 
 /// What may be in a sign's way.
-struct Roads<'a> {
+pub(super) struct Roads<'a> {
     graph: &'a RoadGraph,
     /// Each road, bridge and joint in the box round it, to pass over most of
     /// them quickly.
@@ -258,7 +258,7 @@ fn above<'a>(
 }
 
 impl<'a> Roads<'a> {
-    fn new(graph: &'a RoadGraph) -> Self {
+    pub(super) fn new(graph: &'a RoadGraph) -> Self {
         let segments = graph.segments.iter().map(|s| {
             let line = s.centerline.iter().map(|p| p.xz());
             (Around::new(line, f64::from(s.width) / 2.0 + BESIDE), s)
@@ -274,8 +274,16 @@ impl<'a> Roads<'a> {
         }
     }
 
+    /// Whether nothing is paved at `p` within a few meters of its height, as
+    /// past the open edge of a bridge.
+    pub(super) fn edge(&self, p: DVec3) -> bool {
+        let mut joints = self.joints.iter();
+        !above(&self.segments, p, 0.0).any(|up| up.abs() < 4.0)
+            && !joints.any(|(around, outline)| around.has(p.xz()) && inside(outline, p.xz()))
+    }
+
     /// Whether a post at `foot` is off every road and joint, at any height.
-    fn clear(&self, foot: DVec3) -> bool {
+    pub(super) fn clear(&self, foot: DVec3) -> bool {
         let p = foot.xz();
         let mut joints = self.joints.iter();
         above(&self.segments, foot, BESIDE - 0.2).next().is_none()
@@ -283,7 +291,7 @@ impl<'a> Roads<'a> {
     }
 
     /// Whether a bridge passes over `p`, or within a meter of that.
-    fn bridged(&self, p: DVec3) -> bool {
+    pub(super) fn bridged(&self, p: DVec3) -> bool {
         above(&self.bridges, p, 1.0).any(|up| up > 3.0)
     }
 }
@@ -532,7 +540,7 @@ fn truss(geometry: &mut Geometry, from: DVec3, along: DVec3, [low, high]: [f64; 
 }
 
 /// A round bar from `a` to `b`.
-fn tube(geometry: &mut Geometry, a: DVec3, b: DVec3, radius: f64, sides: u32) {
+pub(super) fn tube(geometry: &mut Geometry, a: DVec3, b: DVec3, radius: f64, sides: u32) {
     let along = (b - a).normalize();
     let across = along.any_orthonormal_vector();
     let up = along.cross(across);
