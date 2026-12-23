@@ -14,7 +14,7 @@ pub(super) mod names;
 
 use super::places::{Places, Target};
 use super::search::font;
-use super::{choose, set_out, Nav, Offer, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
+use super::{choose, offer, set_out, Nav, Offer, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::{Lanes, Player};
 use crate::coach::start;
 use crate::minimap::{
@@ -23,7 +23,7 @@ use crate::minimap::{
     Shapes,
 };
 use crate::rescue::Rescue;
-use crate::session::Session;
+use crate::session::{self, Session};
 use crate::street_names::abbreviate;
 use crate::world::Roads;
 use bevy::{
@@ -38,6 +38,7 @@ use bevy::{
     },
 };
 use pitstop_map::graph::RoadGraph;
+use std::collections::HashMap;
 
 /// The map's frame, points.
 const WIDTH: f32 = 960.0;
@@ -76,9 +77,16 @@ pub struct FullMap {
     pub open: bool,
     /// Asked for from elsewhere than its key: it opens at the next chance.
     pub asked: bool,
-    /// The places listed, by their index among all places.
+    /// The places listed, by their index among all places: so many near the
+    /// car, then so many that fit the break, then the towns.
     rows: Vec<usize>,
+    near: usize,
+    fitting: usize,
+    /// Seconds the drives to some of them take.
+    takes: HashMap<usize, f64>,
     pick: usize,
+    /// The group the view was last set for.
+    framed: usize,
     /// A ground point clicked on, picked instead of a place listed.
     pin: Option<DVec2>,
     /// The ground point of what is picked, and the road the car would be put
@@ -104,22 +112,51 @@ enum Act {
 }
 
 impl FullMap {
-    /// Opens on the landmarks and the places near `from`, framing them with
-    /// the car at `car` and the destination, if any. The roads lie in `area`.
+    /// Opens on the places near `from`, framing them with the car at `car` and
+    /// the destination, if any. The roads lie in `area`.
     fn open(&mut self, places: &Places, area: Rect, from: DVec2, car: Vec2, goal: Option<Vec2>) {
-        let rows = list::listed(places, from);
-        let at = |k: usize| plane(places.list[k].nearest(from).0);
-        let points = rows.iter().map(|&k| at(k)).chain(goal);
-        let (lo, hi) = points.fold((car, car), |(lo, hi), p| (lo.min(p), hi.max(p)));
-        let size = hi - lo;
+        let mut rows = list::near(places, from);
+        let near = rows.len();
+        rows.extend(places.towns(from));
         *self = FullMap {
             open: true,
             rows,
-            middle: (lo + hi) / 2.0,
-            span: (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST),
+            near,
             area,
             ..default()
         };
+        self.frame(places, from, car, goal);
+    }
+
+    /// Lists what a drive of `whole` seconds leads to, too, and notes how long
+    /// the drives there and to the towns take.
+    fn time(&mut self, drives: &list::Drives, from: DVec2, whole: f64) {
+        let fitting = drives.fitting(from, whole);
+        let at = self.near;
+        let towns = self.rows[at..].iter();
+        self.takes = towns.filter_map(|&k| Some((k, drives.to(k)?))).collect();
+        let takes = |k: &usize| self.takes.get(k).copied().unwrap_or(f64::INFINITY);
+        self.rows[at..].sort_by(|a, b| takes(a).total_cmp(&takes(b)));
+        self.rows.splice(at..at, fitting.iter().map(|f| f.0));
+        self.fitting = fitting.len();
+        self.takes.extend(fitting);
+    }
+
+    /// Which group row `i` is in.
+    fn group(&self, i: usize) -> usize {
+        usize::from(i >= self.near) + usize::from(i >= self.near + self.fitting)
+    }
+
+    /// Frames the car, the destination and the group picked from.
+    fn frame(&mut self, places: &Places, from: DVec2, car: Vec2, goal: Option<Vec2>) {
+        self.framed = self.group(self.pick);
+        let rows = (0..self.rows.len()).filter(|&i| self.group(i) == self.framed);
+        let points = rows.map(|i| plane(places.list[self.rows[i]].nearest(from).0));
+        let points = points.chain(goal);
+        let (lo, hi) = points.fold((car, car), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let size = hi - lo;
+        self.middle = (lo + hi) / 2.0;
+        self.span = (size.y.max(size.x * HEIGHT / WIDTH) * ROOM).max(LEAST);
     }
 
     /// Picks the place on row `i`.
@@ -310,7 +347,11 @@ fn click(click: On<PointerClick>, mut map: ResMut<FullMap>, nav: Res<Nav>, playe
     let frame = (at + 0.5) * Vec2::new(WIDTH, HEIGHT);
     let row = nav.places.as_ref();
     match row.and_then(|places| list::row_at(&map, places, from, frame)) {
-        Some(i) => map.choose(i),
+        Some(i) => {
+            map.choose(i);
+            // In view already.
+            map.framed = map.group(i);
+        }
         None => map.pin = Some(map.ground(at)),
     }
 }
@@ -494,11 +535,16 @@ pub(super) fn keys(
         return;
     };
     let from = DVec2::new(player.now.pos.x, player.now.pos.z);
+    let car = flat(player.now.pos);
+    let goal = nav.trip.as_ref().map(|t| flat(t.point));
+    let now = time.elapsed_secs_f64();
     if !map.open {
         if map.asked || (m && !command && !search.open) {
-            let goal = nav.trip.as_ref().map(|t| flat(t.point));
-            let car = flat(player.now.pos);
             map.open(&places, area(&roads.0), from, car, goal);
+            let start = lanes.0.nearest(player.now.pos, player.yaw());
+            let whole = offer::whole(session.phase, session::now(&time));
+            let drives = list::Drives::new(&places, (&roads.0, &ways.0), start);
+            map.time(&drives, from, whole);
         }
         return;
     }
@@ -507,12 +553,14 @@ pub(super) fn keys(
         return;
     }
     map.step(up, down);
+    if map.pin.is_none() && map.framed != map.group(map.pick) {
+        map.frame(&places, from, car, goal);
+    }
     let at = map.picked(&places, from);
     if map.at != at {
         map.at = at;
         map.road = at.and_then(|at| rescue.road_near(&roads.0, at));
     }
-    let now = time.elapsed_secs_f64();
     match (map.press([enter, space, escape || m]), at) {
         (Some(Act::Start), Some(at)) => start::go(at, &mut player, &mut rescue, &mut offer),
         (Some(Act::Drive), _) => match (map.pin, map.street(), &map.road) {

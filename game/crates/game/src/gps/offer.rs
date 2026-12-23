@@ -28,6 +28,8 @@ const SPARE: f64 = 60.0;
 /// Places weighed for the offer, at most, and how long it shows, s.
 const WEIGHED: usize = 16;
 const OFFER_FOR: f64 = 20.0;
+/// A break's usual length, s.
+const BREAK: f64 = 300.0;
 /// How long the arrival shows, s, what it says over the place, and how
 /// loud its chime is, 0 to 1.
 const ARRIVED_FOR: f64 = 7.0;
@@ -228,6 +230,17 @@ fn left(phase: Phase, now: f64) -> f64 {
         Phase::Free => f64::INFINITY,
         Phase::Driving { ends } => ends - now,
         _ => 0.0,
+    }
+}
+
+/// Seconds a drive as long as what is left of the break takes, or as a whole
+/// one of the usual length with no clock running.
+pub(super) fn whole(phase: Phase, now: f64) -> f64 {
+    let left = left(phase, now);
+    if left.is_finite() {
+        left
+    } else {
+        BREAK
     }
 }
 
