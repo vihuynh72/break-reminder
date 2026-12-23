@@ -34,6 +34,9 @@ pub(super) const FLAT_ROOF: Finish = Finish::Deck(0);
 /// Pavement furniture and the strings of bulbs.
 const CABLE: Finish = Finish::Paint(0x1E1E1E, 0.8, 0.0);
 pub(super) const BULB: Finish = Finish::Paint(0xFFF1C8, 0.3, 0.0);
+const TABLE: Finish = Finish::Paint(0x4B3A2E, 0.8, 0.0);
+const STOOL: Finish = Finish::Paint(0xE2B92E, 0.6, 0.1);
+const UMBRELLA: Finish = Finish::Paint(0xA5262B, 0.9, 0.0);
 
 /// The point `u` m east along Santa Clara Street and `v` m south along San
 /// Pedro Street from the landmark's.
@@ -126,6 +129,28 @@ pub(super) fn bulbs(s: &mut Shapes, a: [f64; 3], b: [f64; 3], sag: f64) {
         .collect();
     both_ways(s, a, b, &cable, 0.03, CABLE);
     both_ways(s, a, b, &dots, 0.11, BULB);
+}
+
+/// A table between two stools at (`u`, `v`), under an umbrella or not.
+pub(super) fn table(kit: &mut Kit, u: f64, v: f64, umbrella: bool) {
+    let f = &mut kit.fine;
+    let square = |du: f64, side: f64| rect(at(u + du, v), [side, side], EAST);
+    f.extrude(&square(0.0, 0.8), 0.9, 0.98, TABLE, TABLE);
+    f.extrude(&square(0.0, 0.1), 0.0, 0.9, DARK, DARK);
+    for du in [-0.75, 0.75] {
+        f.extrude(&square(du, 0.34), 0.6, 0.67, STOOL, STOOL);
+        // Two legs across each diagonal, their feet splayed.
+        for side in [-0.2, 0.2] {
+            let legs = [[[0.0, 0.0], [0.07, 0.6]], [[0.57, 0.0], [0.5, 0.6]]];
+            let foot = |k: f64| up(u + du + 0.2 * k, 0.0, v + side * k);
+            both_ways(f, foot(-1.0), foot(1.0), &legs, 0.06, STOOL);
+        }
+    }
+    if umbrella {
+        f.bar(up(u, 0.98, v), up(u, 2.5, v), 0.06, DARK);
+        f.cone(at(u, v), 1.35, 2.1, 0.5, 8, UMBRELLA);
+    }
+    kit.posts(&[at(u, v)], 0.4);
 }
 
 /// A letter of a sign whose letters do not all stand on one level line: the
