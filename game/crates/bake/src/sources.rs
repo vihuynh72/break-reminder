@@ -77,14 +77,17 @@ impl Osm {
 }
 
 const DRIVEABLE: &str = "motorway|motorway_link|trunk|trunk_link|primary|primary_link|\
-    secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service";
+    secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street";
 
 /// Degrees per side of one Overpass query, so each stays well inside the
 /// public server's time limits.
 const OSM_PIECE: f64 = 0.04;
 
-/// The Overpass pieces covering `b`: row, column and `s,w,n,e`.
-fn osm_pieces(b: &Bbox) -> Vec<(usize, usize, String)> {
+/// Which parts of a box to ask for: all of it, or the pieces that touch some land.
+pub type Wanted<'a> = &'a (dyn Fn(&Bbox) -> bool + Sync);
+
+/// The Overpass pieces covering what is `wanted` of `b`: row, column and box.
+fn osm_pieces(b: &Bbox, wanted: Wanted) -> Vec<(usize, usize, Bbox)> {
     let rows = ((b.n - b.s) / OSM_PIECE).ceil() as usize;
     let cols = ((b.e - b.w) / OSM_PIECE).ceil() as usize;
     let lat = |r: usize| b.s + (b.n - b.s) * r as f64 / rows as f64;
@@ -92,16 +95,17 @@ fn osm_pieces(b: &Bbox) -> Vec<(usize, usize, String)> {
     let mut pieces = Vec::new();
     for r in 0..rows {
         for c in 0..cols {
-            let bbox = format!("{},{},{},{}", lat(r), lon(c), lat(r + 1), lon(c + 1));
-            pieces.push((r, c, bbox));
+            let (s, w, n, e) = (lat(r), lon(c), lat(r + 1), lon(c + 1));
+            pieces.push((r, c, Bbox { s, w, n, e }));
         }
     }
+    pieces.retain(|p| wanted(&p.2));
     pieces
 }
 
-pub fn osm(f: &Fetcher, b: &Bbox) -> Result<Osm, String> {
+pub fn osm(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Osm, String> {
     let mut osm = Osm::default();
-    for (r, c, bbox) in osm_pieces(b) {
+    for (r, c, bbox) in osm_pieces(b, wanted) {
         let query = format!(
             "[out:json][timeout:900][bbox:{bbox}];\
              way[highway~\"^({DRIVEABLE})$\"][area!=yes]->.roads;\
@@ -208,9 +212,9 @@ const COVER: &str = "\
     wr[highway=pedestrian];wr[\"area:highway\"=pedestrian];\
     way[railway~\"^(rail|light_rail|tram)$\"];wr[building][building!=yes];wr[building][name];";
 
-pub fn osm_shapes(f: &Fetcher, b: &Bbox) -> Result<Vec<OsmShape>, String> {
+pub fn osm_shapes(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Vec<OsmShape>, String> {
     let mut shapes = Vec::new();
-    for (r, c, bbox) in osm_pieces(b) {
+    for (r, c, bbox) in osm_pieces(b, wanted) {
         let query = format!("[out:json][timeout:900][bbox:{bbox}];({COVER});out body geom;");
         let key = format!("osm/cover_{r}_{c}.json");
         let source = "osm ground cover (Overpass)";
@@ -769,44 +773,48 @@ pub fn dem_raster(b: &Bbox) -> ((f64, f64), f64, usize, usize, Vec<DemPiece>) {
     ((north, west), d, dc, dr, pieces)
 }
 
-pub fn dem(f: &Fetcher, b: &Bbox) -> Result<Dem, String> {
+/// The elevation of `b`, 0 where it is not `wanted`. Only two rows of pieces
+/// are in memory at a time.
+pub fn dem(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Dem, String> {
     let (nw, cols, rows) = dem_grid(b);
-    let ((north, west), d, dc, dr, pieces) = dem_raster(b);
-    let mut raster = vec![0f32; dc * dr];
-    for p in &pieces {
+    let ((north, west), d, dc, dr, mut pieces) = dem_raster(b);
+    pieces.retain(|p| {
         let [w, s, e, n] = p.bbox;
-        let query = [
-            ("bbox", format!("{w},{s},{e},{n}")),
-            ("bboxSR", "4326".into()),
-            ("imageSR", "4326".into()),
-            ("size", format!("{},{}", p.w, p.h)),
-            ("format", "tiff".into()),
-            ("pixelType", "F32".into()),
-            ("interpolation", "RSP_BilinearInterpolation".into()),
-            ("f", "image".into()),
-        ];
-        let piece = f.get("usgs elevation", &p.key, USGS, &query, |bytes| {
-            parse_tiff(bytes, p.w, p.h)
-        })?;
-        for (i, line) in piece.chunks(p.w).enumerate() {
-            let start = (p.row + i) * dc + p.col;
-            raster[start..start + p.w].copy_from_slice(line);
+        wanted(&Bbox { s, w, n, e })
+    });
+    let mut loaded: BTreeMap<(usize, usize), Vec<f32>> = BTreeMap::new();
+    let mut heights = vec![0f32; cols * rows];
+    for (r, out) in heights.chunks_mut(cols).enumerate() {
+        let at = |c: usize| to_latlon(nw + (DVec2::new(c as f64, r as f64) + 0.5) * DEM_SPACING);
+        let fy = ((north - at(0).0) / d - 0.5).max(0.0);
+        let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
+        let [top, bottom] = [y0, y0 + 1].map(|y| y.min(dr - 1));
+        loaded.retain(|&(row, _), _| row + PIECE > top);
+        for p in &pieces {
+            let here = p.row <= bottom && p.row + PIECE > top;
+            if here && !loaded.contains_key(&(p.row, p.col)) {
+                loaded.insert((p.row, p.col), dem_piece(f, p)?);
+            }
         }
-    }
-    let at = |c: usize, r: usize| f64::from(raster[r.min(dr - 1) * dc + c.min(dc - 1)]);
-    let mut heights = Vec::with_capacity(cols * rows);
-    for r in 0..rows {
-        for c in 0..cols {
-            let (lat, lon) = to_latlon(nw + (DVec2::new(c as f64, r as f64) + 0.5) * DEM_SPACING);
-            let (fx, fy) = (
-                ((lon - west) / d - 0.5).max(0.0),
-                ((north - lat) / d - 0.5).max(0.0),
-            );
-            let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-            let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
-            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
-            let bottom = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
-            heights.push((top * (1.0 - ty) + bottom * ty) as f32);
+        // The two lines of pixels around the row, by the column of their piece.
+        let lines = [top, bottom].map(|y| {
+            let piece = |col: usize| {
+                let w = PIECE.min(dc - col);
+                let heights = loaded.get(&(y / PIECE * PIECE, col))?;
+                Some(&heights[y % PIECE * w..][..w])
+            };
+            (0..dc).step_by(PIECE).map(piece).collect::<Vec<_>>()
+        });
+        for (c, height) in out.iter_mut().enumerate() {
+            let fx = ((at(c).1 - west) / d - 0.5).max(0.0);
+            let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
+            let [x0, x1] = [x0, x0 + 1].map(|x| x.min(dc - 1));
+            let pixel =
+                |line: usize, x: usize| lines[line][x / PIECE].map(|l| f64::from(l[x % PIECE]));
+            let across = |line| Some(pixel(line, x0)? * (1.0 - tx) + pixel(line, x1)? * tx);
+            if let (Some(top), Some(bottom)) = (across(0), across(1)) {
+                *height = (top * (1.0 - ty) + bottom * ty) as f32;
+            }
         }
     }
     Ok(Dem {
@@ -815,6 +823,23 @@ pub fn dem(f: &Fetcher, b: &Bbox) -> Result<Dem, String> {
         cols,
         rows,
         heights,
+    })
+}
+
+fn dem_piece(f: &Fetcher, p: &DemPiece) -> Result<Vec<f32>, String> {
+    let [w, s, e, n] = p.bbox;
+    let query = [
+        ("bbox", format!("{w},{s},{e},{n}")),
+        ("bboxSR", "4326".into()),
+        ("imageSR", "4326".into()),
+        ("size", format!("{},{}", p.w, p.h)),
+        ("format", "tiff".into()),
+        ("pixelType", "F32".into()),
+        ("interpolation", "RSP_BilinearInterpolation".into()),
+        ("f", "image".into()),
+    ];
+    f.get("usgs elevation", &p.key, USGS, &query, |bytes| {
+        parse_tiff(bytes, p.w, p.h)
     })
 }
 
@@ -877,7 +902,7 @@ mod tests {
 
     #[test]
     fn reads_overpass() {
-        let osm = osm(&fixtures(), &BBOX).unwrap();
+        let osm = osm(&fixtures(), &BBOX, &|_| true).unwrap();
         assert_eq!(
             (osm.nodes.len(), osm.ways.len(), osm.restrictions.len()),
             (6, 2, 1)
@@ -909,7 +934,7 @@ mod tests {
             e: BBOX.w + 1.5 * OSM_PIECE,
             ..BBOX
         };
-        let osm = osm(&Fetcher::new(dir, true), &wide).unwrap();
+        let osm = osm(&Fetcher::new(dir, true), &wide, &|_| true).unwrap();
         assert_eq!(
             (osm.nodes.len(), osm.ways.len(), osm.restrictions.len()),
             (6, 2, 1)
@@ -926,7 +951,7 @@ mod tests {
 
     #[test]
     fn reads_overpass_shapes() {
-        let shapes = osm_shapes(&fixtures(), &BBOX).unwrap();
+        let shapes = osm_shapes(&fixtures(), &BBOX, &|_| true).unwrap();
         assert_eq!(
             shapes.iter().map(|s| s.id).collect::<Vec<_>>(),
             [-11, 11, 12, 13]
@@ -1070,7 +1095,7 @@ mod tests {
                 .collect();
             std::fs::write(dir.join(&p.key), tiff(p.w as u32, p.h as u32, &v)).unwrap();
         }
-        let dem = dem(&Fetcher::new(dir, true), &BBOX).unwrap();
+        let dem = dem(&Fetcher::new(dir, true), &BBOX, &|_| true).unwrap();
         for (c, r) in [(0, 0), (40, 7), (88, 111)] {
             let want = (c as f64 + 0.5) * 2.0 + 3.0 * (r as f64 + 0.5) * 2.0;
             assert!(

@@ -7,7 +7,11 @@ use std::time::Duration;
 use crate::cache;
 
 const USER_AGENT: &str = "map-bake/0.1";
+const TRIES: u32 = 6;
+/// Longer after each failure in a row, as a busy server asks for.
 const RETRY_PAUSE: Duration = Duration::from_secs(20);
+/// Between one download and the next from a server.
+const PAUSE: Duration = Duration::from_secs(1);
 const MAX_BODY: u64 = 2 << 30;
 
 pub struct Fetcher {
@@ -50,15 +54,17 @@ impl Fetcher {
         };
         eprintln!("{source}: downloading {key}");
         let mut error = String::new();
-        for attempt in 0..2 {
+        for attempt in 0..TRIES {
             if attempt > 0 {
-                eprintln!("{source}: {error}; retrying in {} s", RETRY_PAUSE.as_secs());
-                sleep(RETRY_PAUSE);
+                let pause = RETRY_PAUSE * attempt;
+                eprintln!("{source}: {error}; retrying in {} s", pause.as_secs());
+                sleep(pause);
             }
             match download(agent, url, query).and_then(|bytes| Ok((parse(&bytes)?, bytes))) {
                 Ok((value, bytes)) => {
                     cache::write(&path, &bytes)
                         .map_err(|e| format!("{source}: writing {}: {e}", path.display()))?;
+                    sleep(PAUSE);
                     return Ok(value);
                 }
                 Err(e) => error = e,

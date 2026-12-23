@@ -16,6 +16,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 
 use fetch::Fetcher;
 use glam::DVec2;
@@ -26,7 +27,7 @@ use pitstop_map::pack::{
 };
 use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
-use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree};
+use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree, Wanted};
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
@@ -127,22 +128,51 @@ pub struct Raw {
     pub neighborhoods: Vec<Neighborhood>,
 }
 
-/// Loads every source from the cache, downloading what is missing unless
-/// `--offline`. The first source that fails stops the load.
+/// Loads every source of one box from the cache, downloading what is missing
+/// unless `--offline`.
 pub fn load(args: &Args) -> Result<Raw, String> {
     let f = Fetcher::new(args.cache.join(args.bbox.to_string()), args.offline);
-    let b = &args.bbox;
-    Ok(Raw {
-        osm: sources::osm(&f, b)?,
-        streets: sources::streets(&f, b)?,
-        signals: sources::signals(&f, b)?,
-        lights: sources::lights(&f, b)?,
-        trees: sources::trees(&f, b)?,
-        buildings: sources::buildings(&f, b)?,
-        dem: sources::dem(&f, b)?,
-        cover: sources::osm_shapes(&f, b)?,
-        land_use: sources::land_use(&f, b)?,
-        neighborhoods: sources::neighborhoods(&f, b)?,
+    fetch_all(&f, &args.bbox, &|_| true)
+}
+
+/// Every source of the box `b`, those that come in pieces only where `wanted`.
+/// Each server gets one request at a time.
+fn fetch_all(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Raw, String> {
+    thread::scope(|s| -> Result<Raw, String> {
+        let osm = s.spawn(|| -> Result<_, String> {
+            Ok((
+                sources::osm(f, b, wanted)?,
+                sources::osm_shapes(f, b, wanted)?,
+            ))
+        });
+        let city = s.spawn(|| -> Result<_, String> {
+            let streets = (sources::streets(f, b)?, sources::signals(f, b)?);
+            let stands = (sources::lights(f, b)?, sources::trees(f, b)?);
+            Ok((
+                streets,
+                stands,
+                sources::land_use(f, b)?,
+                sources::neighborhoods(f, b)?,
+            ))
+        });
+        let buildings = s.spawn(|| sources::buildings(f, b));
+        let dem = sources::dem(f, b, wanted)?;
+        let whole = "a source's thread panicked";
+        let (osm, cover) = osm.join().expect(whole)?;
+        let ((streets, signals), (lights, trees), land_use, neighborhoods) =
+            city.join().expect(whole)?;
+        Ok(Raw {
+            osm,
+            streets,
+            signals,
+            lights,
+            trees,
+            buildings: buildings.join().expect(whole)?,
+            dem,
+            cover,
+            land_use,
+            neighborhoods,
+        })
     })
 }
 
