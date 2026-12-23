@@ -470,6 +470,7 @@ pub(crate) mod signs {
     use super::*;
     use crate::ground::SIGN_POST;
     use crate::world::decks::Decks;
+    use crate::world::glow::Reflective;
     use crate::world::signals::{mast, Mast};
 
     /// Cap height of the lettering on mast arms and on blades, m.
@@ -516,12 +517,16 @@ pub(crate) mod signs {
         roads: Res<Roads>,
         mut images: ResMut<Assets<Image>>,
         mut materials: ResMut<Assets<StandardMaterial>>,
+        mut reflective: ResMut<Reflective>,
     ) {
+        let atlas = images.add(atlas());
         let material = materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(atlas())),
+            base_color_texture: Some(atlas.clone()),
+            emissive_texture: Some(atlas),
             perceptual_roughness: 0.5,
             ..default()
         });
+        reflective.0.push(material.clone());
         commands.insert_resource(Signs {
             tiles: place(&roads.0),
             spawned: HashMap::new(),
