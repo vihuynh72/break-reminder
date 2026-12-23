@@ -3,7 +3,7 @@
 //! with bronze edges, and an octagonal tower on an open foot, stepping up
 //! through a ring of small windows to a weathervane.
 
-use super::kit::{dir, rect, Finish, Kit, Room, Shapes};
+use super::kit::{arch, dir, rect, Finish, Kit, Room, Shapes};
 use super::office_walls::{Frame, Wall};
 use std::f64::consts::PI;
 
@@ -139,6 +139,28 @@ pub(super) fn window(kit: &mut Kit, wall: Wall, along: f64, y: f64, [width, heig
     let glass = [[-half, 0.0], [half, 0.0], [half, height], [-half, height]];
     let [x, z] = wall.at(along, 0.08);
     kit.fine.pane(&glass, [x, y, z], wall.facing(), OFFICES);
+}
+
+/// An arched window from `y` m up, `width` m wide, its arch springing
+/// `spring` m over its sill, in a `border` with a `bar` across it.
+pub(super) fn arched(
+    kit: &mut Kit,
+    wall: Wall,
+    along: f64,
+    y: f64,
+    [width, spring]: [f64; 2],
+    [border, bar]: [Finish; 2],
+) {
+    let facing = wall.facing();
+    for (by, out, finish) in [(0.14, 0.06, border), (0.0, 0.09, OFFICES)] {
+        let head = width / 2.0 + by;
+        let outline = arch(2.0 * head, [-by, spring], head);
+        let [x, z] = wall.at(along, out);
+        kit.fine.pane(&outline, [x, y, z], facing, finish);
+    }
+    let [x, z] = wall.at(along, 0.11);
+    let transom = [[[-width / 2.0, spring - 0.2], [width / 2.0, spring - 0.2]]];
+    kit.fine.strokes([x, y, z], facing, &transom, 0.25, bar);
 }
 
 /// A weathervane on a pole from `y` m up: a swallow-tailed banner over a

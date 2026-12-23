@@ -9,12 +9,12 @@
 //! eye from photographs on Wikimedia Commons (category "Mountain View City Hall"), for shape and
 //! color only.
 
-use super::kit::{arch, dir, rect, Finish, Kit};
+use super::kit::{dir, rect, Finish, Kit};
 use super::mountain_view_parts::{
-    octagon, open_foot, row, skirt, tier, up, weathervane, AXES, BRONZE, EAST, EAST_SIDE, LOUVRE,
-    MIDDLE, NORTH, NORTH_EAST, OFFICES, PINK, SHAKES, SOUTH, TEAL, WEST,
+    arched, octagon, open_foot, row, skirt, tier, up, weathervane, AXES, BRONZE, EAST, EAST_SIDE,
+    LOUVRE, MIDDLE, NORTH, NORTH_EAST, OFFICES, PINK, SHAKES, SOUTH, TEAL, WEST,
 };
-use super::office_walls::{Wall, Walls};
+use super::office_walls::Walls;
 use super::{Landmark, Replace};
 
 pub const CITY_HALL: Landmark = Landmark {
@@ -203,7 +203,7 @@ fn tower(kit: &mut Kit) {
         kit.fine.pane(&sheet, [x, 13.5, z], wall.facing(), PANEL);
         let offsets: &[f64] = if k % 2 == 0 { &[0.0] } else { &[-1.15, 1.15] };
         for &off in offsets {
-            arched(kit, wall, middle + off, 14.3, [1.35, 2.9]);
+            arched(kit, wall, middle + off, 14.3, [1.35, 2.9], [BRONZE, PINK]);
         }
     }
     // The stair's wall runs down to the west round the plaza sides.
@@ -269,21 +269,6 @@ fn tower(kit: &mut Kit) {
     weathervane(&mut kit.signature, 33.5);
 }
 
-/// An arched window from `y` m up, `width` m wide, its arch springing
-/// `spring` m over its sill.
-fn arched(kit: &mut Kit, wall: Wall, along: f64, y: f64, [width, spring]: [f64; 2]) {
-    let facing = wall.facing();
-    for (by, out, finish) in [(0.14, 0.06, BRONZE), (0.0, 0.09, OFFICES)] {
-        let head = width / 2.0 + by;
-        let outline = arch(2.0 * head, [-by, spring], head);
-        let [x, z] = wall.at(along, out);
-        kit.fine.pane(&outline, [x, y, z], facing, finish);
-    }
-    let [x, z] = wall.at(along, 0.11);
-    let transom = [[[-width / 2.0, spring - 0.2], [width / 2.0, spring - 0.2]]];
-    kit.fine.strokes([x, y, z], facing, &transom, 0.25, PINK);
-}
-
 /// City Hall's bay on Castro Street: half an octagon standing out of the
 /// wall, taller than its eave.
 fn castro_bay(kit: &mut Kit) {
@@ -298,6 +283,13 @@ fn castro_bay(kit: &mut Kit) {
         for y in [1.2, 5.3, 9.4] {
             row(kit, wall, 2, y, [1.35, 2.7]);
         }
-        arched(kit, wall, wall.length() / 2.0, 14.6, [1.6, 2.6]);
+        arched(
+            kit,
+            wall,
+            wall.length() / 2.0,
+            14.6,
+            [1.6, 2.6],
+            [BRONZE, PINK],
+        );
     }
 }
