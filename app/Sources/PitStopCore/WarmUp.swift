@@ -1,7 +1,8 @@
 import Foundation
 
 /// When to run the game once out of sight to fill the system's shader cache: the first start of
-/// a new build spends about a minute compiling shaders, which would otherwise open its first break.
+/// a new build, or at a quality it has not run at, spends up to a minute compiling shaders, which
+/// would otherwise open the next break.
 public struct WarmUp {
     /// The dimming is at least this far off, so the warm-up is over before the break's game loads.
     static let clearance: TimeInterval = 3 * 60
@@ -17,13 +18,13 @@ public struct WarmUp {
         self.environment = environment
     }
 
-    /// Names the build of the game at `game`. The system keeps shaders by the program's path, so a
-    /// moved app is a new build too.
-    public static func build(of game: URL) -> String? {
+    /// Names the build of the game at `game` as it runs at `quality`, which has shaders of its own.
+    /// The system keeps them by the program's path, so a moved app is a new build too.
+    public static func build(of game: URL, quality: Quality) -> String? {
         guard let info = try? FileManager.default.attributesOfItem(atPath: game.path),
               let size = info[.size] as? Int, let date = info[.modificationDate] as? Date
         else { return nil }
-        return "\(game.path) \(size) \(date.timeIntervalSince1970)"
+        return "\(game.path) \(size) \(date.timeIntervalSince1970) \(quality.rawValue)"
     }
 
     /// `build` has not been warmed, and no break, nor its dimming or prompt, is near or under way.

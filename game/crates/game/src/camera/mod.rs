@@ -277,7 +277,7 @@ pub(crate) fn follow(
     let shot = if chase {
         let walls = world.walls_near(m.pos.x, m.pos.z, ARM + MARGIN);
         let posts = world.posts_near(m.pos.x, m.pos.z, ARM);
-        let traffic = traffic.as_ref().map_or(&[][..], |t| t.sim.vehicles());
+        let traffic = traffic.as_ref().map_or(&[][..], |t| t.cars());
         let cars = solids(m.pos, traffic, &posts);
         rig.chase(&m, look, &world.ground, &walls, &cars, dt)
     } else {

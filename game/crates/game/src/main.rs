@@ -352,16 +352,19 @@ fn screenshot(
     }
     let now = time.elapsed_secs_f64();
     let (start, frames) = since.get_or_insert((now, 0));
-    if *frames == u32::MAX {
-        return;
-    }
-    *frames += 1;
-    if now - *start >= args.shot_after.unwrap_or(4.0) {
-        info!(
-            "{:.1} frames per second",
-            f64::from(*frames) / (now - *start)
-        );
-        *frames = u32::MAX;
+    // Asked for again after a second, as the engine may lose a capture and the
+    // run ends only with one.
+    let asked = *frames == u32::MAX;
+    let wait = args.shot_after.filter(|_| !asked);
+    *frames = frames.saturating_add(1);
+    if now - *start >= wait.unwrap_or(if asked { 1.0 } else { 4.0 }) {
+        if !asked {
+            info!(
+                "{:.1} frames per second",
+                f64::from(*frames) / (now - *start)
+            );
+        }
+        (*start, *frames) = (now, u32::MAX);
         commands
             .spawn(Screenshot::image(offscreen.0.clone()))
             .observe(save_to_disk(path.clone()))

@@ -57,8 +57,11 @@ impl Plugin for TrafficViewPlugin {
 
 #[derive(Resource)]
 pub struct Traffic {
-    /// Worked out on a thread of its own, which the first look waits for.
+    /// Worked out on a thread of its own, which the first look waits for: not
+    /// before the world has loaded (see `cars`).
     pub sim: LazyLock<TrafficSim, Box<dyn FnOnce() -> TrafficSim + Send>>,
+    /// The level asked for since the last step.
+    level: Option<TrafficLevel>,
     warm: bool,
     /// Time spent stepping since the last report.
     took: std::time::Duration,
@@ -79,8 +82,19 @@ impl Traffic {
         let ready = move || sim.join().expect("the traffic is worked out");
         Self {
             sim: LazyLock::new(Box::new(ready)),
+            level: None,
             warm: false,
             took: Default::default(),
+        }
+    }
+
+    /// The cars about: none until the world has loaded, as there are none
+    /// yet, and looking for them would hold the loading up.
+    pub fn cars(&self) -> &[Vehicle] {
+        if WORLD_LOADED.load(Relaxed) {
+            self.sim.vehicles()
+        } else {
+            &[]
         }
     }
 }
@@ -389,12 +403,12 @@ fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
     hits
 }
 
-/// Takes the traffic level the app's settings ask for. Cars come and go to
-/// match it out of the player's sight.
+/// Takes the traffic level the app's settings ask for, for the next step.
+/// Cars come and go to match it out of the player's sight.
 fn settings(mut received: MessageReader<Received>, mut traffic: ResMut<Traffic>) {
     for Received(message) in received.read() {
         if let ToGame::Settings(s) = message {
-            traffic.sim.set_level(s.traffic);
+            traffic.level = Some(s.traffic);
         }
     }
 }
@@ -421,6 +435,9 @@ fn step(
         return;
     }
     let (dt, t) = (time.delta_secs_f64(), clock.0);
+    if let Some(level) = traffic.level.take() {
+        traffic.sim.set_level(level);
+    }
     traffic.sim.make_room(&player.observe(&switches));
     // A car being put down somewhere else touches nothing on the way.
     let hits = if rescue.busy() {
@@ -633,6 +650,29 @@ mod tests {
         let wanted = (2.8_f64 / 10.0).atan();
         assert!((c.steer - wanted).abs() < 0.02, "{} not {wanted}", c.steer);
         assert!((c.rolled - 20.0).abs() < 0.05, "{}", c.rolled);
+    }
+
+    #[test]
+    fn nothing_waits_for_the_traffic_while_the_world_loads() {
+        use bevy::ecs::{message::Messages, system::RunSystemOnce};
+        use pitstop_core::ipc::GameSettings;
+        let mut world = World::new();
+        world.init_resource::<Messages<Received>>();
+        world.insert_resource(Traffic {
+            sim: LazyLock::new(Box::new(|| panic!("the traffic was waited for"))),
+            level: None,
+            warm: false,
+            took: Default::default(),
+        });
+        world.write_message(Received(ToGame::Settings(GameSettings {
+            traffic: TrafficLevel::Light,
+            ..Default::default()
+        })));
+        world.run_system_once(settings).unwrap();
+        let traffic = world.resource::<Traffic>();
+        assert!(traffic.cars().is_empty());
+        // Kept for the first step.
+        assert_eq!(traffic.level, Some(TrafficLevel::Light));
     }
 
     #[test]

@@ -48,11 +48,21 @@ final class WarmUpTests: XCTestCase {
     func testBuildChangesWithTheProgram() throws {
         let game = FileManager.default.temporaryDirectory.appendingPathComponent("WarmUpTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: game) }
-        XCTAssertNil(WarmUp.build(of: game))
+        XCTAssertNil(WarmUp.build(of: game, quality: .medium))
         try Data("one".utf8).write(to: game)
-        let first = try XCTUnwrap(WarmUp.build(of: game))
-        XCTAssertEqual(WarmUp.build(of: game), first)
+        let first = try XCTUnwrap(WarmUp.build(of: game, quality: .medium))
+        XCTAssertEqual(WarmUp.build(of: game, quality: .medium), first)
         try Data("another".utf8).write(to: game)
-        XCTAssertNotEqual(WarmUp.build(of: game), first)
+        XCTAssertNotEqual(WarmUp.build(of: game, quality: .medium), first)
+    }
+
+    func testWarmsAgainAtAnotherQuality() throws {
+        let game = FileManager.default.temporaryDirectory.appendingPathComponent("WarmUpTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: game) }
+        try Data("one".utf8).write(to: game)
+        let builds = try Quality.allCases.map { try XCTUnwrap(WarmUp.build(of: game, quality: $0)) }
+        warmUp().ended(build: builds[1], status: 0)
+        XCTAssertEqual(
+            builds.map { warmUp().due(build: $0, phase: far, untilDimming: farOff) }, [true, false, true])
     }
 }
