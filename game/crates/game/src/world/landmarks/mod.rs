@@ -220,6 +220,7 @@ mod oakridge;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
+mod old_town;
 mod one_south_market;
 mod opera_house;
 mod park_200;
@@ -400,6 +401,11 @@ const LANDMARKS: &[Landmark] = &[
     fretwell_building::FRETWELL,
     fretwell_building::CREAM_STORE,
     fretwell_building::MONTEZUMA,
+    old_town::HALL,
+    old_town::WING,
+    old_town::PAD,
+    old_town::PEACH,
+    old_town::PINK,
     santa_cruz_avenue::EAST_SIDE,
     santa_cruz_avenue::ARCADE,
     santa_cruz_avenue::NORTH_OF_ELM,
