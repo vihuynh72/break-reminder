@@ -95,6 +95,7 @@
 
 mod administration;
 mod almaden_150;
+mod almaden_boulevard;
 mod arena;
 mod art_building;
 mod athletics_center;
@@ -217,6 +218,7 @@ const LANDMARKS: &[Landmark] = &[
     park_avenue_towers::TOWERS,
     park_avenue_towers::NORTH_TOWER,
     almaden_150::ALMADEN_150,
+    almaden_boulevard::ALMADEN_1,
     park_200::PARK_200,
     riverpark_towers::RIVERPARK_TOWERS,
     riverpark_towers::NORTH_TOWER,
