@@ -16,7 +16,7 @@
 //! west side and the garage's east side are drawn plainly.
 
 use super::kit::{Finish, Kit, Room};
-use super::wall::{Axes, Wall};
+use super::office_walls::{Frame, Wall};
 use super::{Landmark, Replace};
 
 pub const SANTA_CLARA_160: Landmark = Landmark {
@@ -76,7 +76,10 @@ const ROOF: Finish = Finish::Deck(1);
 
 /// u runs along Santa Clara Street toward San Pedro Street, v away from
 /// Santa Clara Street, south-south-east.
-const AXES: Axes = Axes(58.9);
+const AXES: Frame = Frame {
+    origin: [0.0, 0.0],
+    bearing: 58.9,
+};
 /// The tower's sides, twelve bays by nine, and the width of a bay.
 const WEST: f64 = -20.3;
 const EAST: f64 = 25.8;
@@ -154,7 +157,7 @@ fn tower(kit: &mut Kit) {
             for row in rows.clone() {
                 // The garage hides the lowest row at the back and the west
                 // wing the one on that side.
-                let turned = (wall.facing() - AXES.0).rem_euclid(360.0).round();
+                let turned = (wall.facing() - AXES.bearing).rem_euclid(360.0).round();
                 if row == 0 && (turned == 90.0 || turned == 180.0) {
                     continue;
                 }
