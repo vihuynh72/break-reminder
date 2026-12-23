@@ -151,6 +151,7 @@ mod new_century_block;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
+mod one_south_market;
 mod park_200;
 mod park_avenue_towers;
 mod performing_arts;
@@ -187,6 +188,7 @@ mod sweeney_hall;
 mod tech_museum;
 mod technology_services;
 mod ten_almaden;
+mod the_88;
 mod the_axis;
 mod the_fay;
 mod tower;
@@ -343,6 +345,8 @@ const LANDMARKS: &[Landmark] = &[
     residences_360::RESIDENCES_360,
     the_axis::THE_AXIS,
     the_fay::THE_FAY,
+    the_88::THE_88,
+    one_south_market::ONE_SOUTH_MARKET,
 ];
 
 pub struct Landmark {
