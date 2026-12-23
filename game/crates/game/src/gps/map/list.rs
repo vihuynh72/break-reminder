@@ -6,7 +6,7 @@
 use super::super::places::{Kind, Places};
 use super::super::search::{font, key_cap, GREY, SELECTED};
 use super::super::{LANDMARK, ROUTE};
-use super::{dot, Act, FullMap, PIN};
+use super::{dot, plane, Act, FullMap, PIN};
 use crate::street_names::distance;
 use bevy::{math::DVec2, picking::events::PointerClick, prelude::*};
 
@@ -155,10 +155,13 @@ pub(super) fn foot(foot: &mut ChildSpawnerCommands, map: &FullMap) {
     });
 }
 
-/// Where the pin of row `i` is in the frame.
+/// Where the pin of row `i` stands on the map plane, and in the frame.
+fn stands(map: &FullMap, places: &Places, from: DVec2, i: usize) -> Vec2 {
+    plane(places.list[map.rows[i]].nearest(from).0)
+}
+
 fn pinned(map: &FullMap, places: &Places, from: DVec2, i: usize) -> Vec2 {
-    let p = places.list[map.rows[i]].nearest(from).0;
-    map.project(Vec2::new(p.x as f32, -p.y as f32))
+    map.project(stands(map, places, from, i))
 }
 
 /// The row whose pin is at a point of the frame, the last listed first.
@@ -172,7 +175,7 @@ pub(super) fn row_at(map: &FullMap, places: &Places, from: DVec2, at: Vec2) -> O
 pub(super) fn pins(pins: &mut ChildSpawnerCommands, map: &FullMap, places: &Places, from: DVec2) {
     for (i, &k) in map.rows.iter().enumerate() {
         let place = &places.list[k];
-        let at = pinned(map, places, from, i);
+        let on = stands(map, places, from, i);
         let picked = i == map.pick && map.pin.is_none();
         let size = if picked { PIN * PICKED } else { PIN };
         let ring = if picked {
@@ -180,7 +183,7 @@ pub(super) fn pins(pins: &mut ChildSpawnerCommands, map: &FullMap, places: &Plac
         } else {
             Color::srgb(0.05, 0.05, 0.06)
         };
-        let mut pin = pins.spawn(dot(at, size, color_of(place.kind), ring));
+        let mut pin = pins.spawn(dot(map, on, size, color_of(place.kind), ring));
         pin.with_child((
             Pickable::IGNORE,
             Text::new((i + 1).to_string()),
@@ -190,7 +193,7 @@ pub(super) fn pins(pins: &mut ChildSpawnerCommands, map: &FullMap, places: &Plac
         if picked {
             // Its name over the other pins.
             pin.insert(ZIndex(1))
-                .with_child(label(at, size, &place.name));
+                .with_child(label(map.project(on), size, &place.name));
         }
     }
 }
@@ -231,15 +234,14 @@ pub(super) fn pin(pins: &mut ChildSpawnerCommands, map: &FullMap) {
     let Some(pin) = map.pin else {
         return;
     };
-    let on = map.road.as_ref().map_or(pin, |(_, on)| *on);
-    let at = map.project(Vec2::new(on.x as f32, -on.y as f32));
+    let on = plane(map.road.as_ref().map_or(pin, |(_, on)| *on));
     let size = PIN * 1.2;
     let street = map.street();
     // White, as the car's own mark is blue.
     let ring = if street.is_some() { ROUTE } else { GREY };
     let name = street.as_deref().unwrap_or("No road near here");
-    pins.spawn(dot(at, size, Color::WHITE, ring))
-        .with_child(label(at, size, name));
+    pins.spawn(dot(map, on, size, Color::WHITE, ring))
+        .with_child(label(map.project(on), size, name));
 }
 
 /// The list: where the car is bound, if anywhere, and the places, grouped.

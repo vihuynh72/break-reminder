@@ -10,8 +10,9 @@
 #[cfg(test)]
 mod clicks;
 mod list;
+pub(super) mod names;
 
-use super::places::{Kind, Places, Target};
+use super::places::{Places, Target};
 use super::search::font;
 use super::{choose, set_out, Nav, Offer, RoadWays, SearchBox, GOAL, LANDMARK, ROUTE};
 use crate::car::{Lanes, Player};
@@ -58,8 +59,8 @@ const DRAG: f32 = 4.0;
 const ROUTE_WIDTH: f32 = 8.0;
 const CAR: f32 = 30.0;
 pub(super) const PIN: f32 = 26.0;
-/// Streets at least this well known are named on the map.
-const STREET_FAME: f32 = 0.45;
+/// The route's band is drawn again when the map has zoomed by this share.
+const REDRAW_ZOOM: f32 = 0.06;
 /// The small streets show whole on a map this many meters from top to bottom,
 /// and fade to the ground's color, this share of their own, over the second.
 const STREETS: (f32, f32) = (4_500.0, 12_800.0);
@@ -107,10 +108,7 @@ impl FullMap {
     /// the car at `car` and the destination, if any. The roads lie in `area`.
     fn open(&mut self, places: &Places, area: Rect, from: DVec2, car: Vec2, goal: Option<Vec2>) {
         let rows = list::listed(places, from);
-        let at = |k: usize| {
-            let p = places.list[k].nearest(from).0;
-            Vec2::new(p.x as f32, -p.y as f32)
-        };
+        let at = |k: usize| plane(places.list[k].nearest(from).0);
         let points = rows.iter().map(|&k| at(k)).chain(goal);
         let (lo, hi) = points.fold((car, car), |(lo, hi), p| (lo.min(p), hi.max(p)));
         let size = hi - lo;
@@ -189,6 +187,15 @@ impl FullMap {
     }
 }
 
+impl FullMap {
+    /// Moves what lies at the frame's top left corner to a point of the map
+    /// plane, without laying the frame out again.
+    fn place(&self, on: Vec2) -> UiTransform {
+        let at = self.project(on);
+        UiTransform::from_translation(Val2::px(at.x, at.y))
+    }
+}
+
 #[derive(Component)]
 pub(super) struct FullCamera;
 
@@ -197,6 +204,17 @@ pub(super) struct Root;
 
 #[derive(Component)]
 pub(super) struct Pins;
+
+/// What stands on the map: the names, and the pins over them.
+#[derive(Component)]
+pub(super) struct Names;
+
+#[derive(Component)]
+pub(super) struct Marks;
+
+/// Something that stands on a point of the map plane, however the map moves.
+#[derive(Component)]
+pub(super) struct Stands(Vec2);
 
 #[derive(Component)]
 pub(super) struct RouteMark;
@@ -257,11 +275,10 @@ fn fade(span: f32) -> f32 {
 #[derive(Component)]
 pub(super) struct CarMark(f32);
 
-/// For `firsts`: the map, open round the car, once the places are known.
+/// For `firsts`: the map, open round the car.
 pub(super) fn sample(world: &mut World, _: [Entity; 2]) -> bool {
-    let Some(places) = world.resource::<Nav>().places.clone() else {
-        return false;
-    };
+    // Reading a wide map for its places takes longer than all else.
+    let places = world.resource::<Nav>().places.clone().unwrap_or_default();
     let car = world.resource::<Player>().now.pos;
     let from = DVec2::new(car.x, car.z);
     let area = area(&world.resource::<Roads>().0);
@@ -269,6 +286,11 @@ pub(super) fn sample(world: &mut World, _: [Entity; 2]) -> bool {
         .resource_mut::<FullMap>()
         .open(&places, area, from, flat(car), None);
     true
+}
+
+/// A ground point `(x, z)` on the map plane.
+fn plane(p: DVec2) -> Vec2 {
+    Vec2::new(p.x as f32, -p.y as f32)
 }
 
 /// The part of the map plane with roads.
@@ -412,6 +434,17 @@ pub(super) fn spawn(
                             ..default()
                         },
                     ))
+                    .with_children(|map| {
+                        let all = || Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        };
+                        map.spawn((Names, Pickable::IGNORE, all()));
+                        map.spawn(north());
+                        map.spawn((Marks, Pickable::IGNORE, all()));
+                    })
                     .observe(|_: On<PointerPress>, mut map: ResMut<FullMap>| map.dragged = false)
                     .observe(click)
                     .observe(drag)
@@ -500,11 +533,10 @@ pub(super) fn keys(
     }
 }
 
-/// What the map was last drawn from: the route and what is picked, for the
-/// list, too, and the view.
-type Drawn = ((u32, usize, Option<DVec2>), (Vec2, f32));
+/// What the route, the pins and the list were last drawn from.
+type Drawn = (u32, usize, Option<DVec2>);
 
-/// Draws the map while it is open: the view, the car, the route, the names
+/// Draws the map while it is open: the view, the car, the route, the pins
 /// and the places listed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn show(
@@ -519,12 +551,13 @@ pub(super) fn show(
     mut cars: Query<(&CarMark, &mut Transform), Without<FullCamera>>,
     mut line: Single<&mut Mesh2d, With<RouteMark>>,
     mut root: Single<&mut Node, With<Root>>,
-    pins: Single<Entity, With<Pins>>,
-    (rows, foot): (
+    mut standing: Query<(&Stands, &mut UiTransform)>,
+    (marks, rows, foot): (
+        Single<Entity, With<Marks>>,
         Single<Entity, With<list::Rows>>,
         Single<Entity, With<list::Foot>>,
     ),
-    mut drawn: Local<Option<Drawn>>,
+    mut drawn: Local<Option<(Drawn, f32)>>,
 ) {
     let (mut camera, mut view, mut projection, target) = camera.into_inner();
     if !map.open {
@@ -535,9 +568,6 @@ pub(super) fn show(
         }
         return;
     }
-    let Some(places) = &nav.places else {
-        return;
-    };
     if !camera.is_active {
         camera.is_active = true;
         root.display = Display::Flex;
@@ -571,163 +601,62 @@ pub(super) fn show(
         t.rotation = Quat::from_rotation_z(yaw);
         t.scale = Vec3::splat(scale * CAR * per);
     }
-    let picked = (nav.version, map.pick, map.at);
-    let view = (map.middle, map.span);
-    let before = drawn.replace((picked, view));
-    if before == Some((picked, view)) {
+    for (stands, mut at) in &mut standing {
+        at.set_if_neq(map.place(stands.0));
+    }
+
+    let now = (nav.version, map.pick, map.at);
+    let stale = |now: Drawn, drawn: Option<(Drawn, f32)>| match drawn {
+        Some((was, span)) => was.0 != now.0 || (map.span / span - 1.0).abs() > REDRAW_ZOOM,
+        None => true,
+    };
+    let before = *drawn;
+    if stale(now, before) {
+        *drawn = Some((now, map.span));
+        let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
+        let mut shapes = Shapes::default();
+        if let Some(plan) = plan {
+            let mut points = vec![flat(plan.line.at(plan.done))];
+            let ahead = plan.line.s.iter().zip(&plan.line.points);
+            points.extend(
+                ahead
+                    .filter(|(s, _)| **s > plan.done)
+                    .map(|(_, &p)| flat(p)),
+            );
+            let half = ROUTE_WIDTH / 2.0 * per;
+            shapes.band(&points, half + 1.5 * per, 5.0, Color::srgb(0.02, 0.1, 0.25));
+            shapes.band(&points, half, 5.1, ROUTE);
+        }
+        line.0 = shapes
+            .into_mesh()
+            .map_or_else(Handle::default, |m| meshes.add(m));
+    }
+
+    if before.is_some_and(|(was, _)| was == now) {
         return;
     }
-
-    let plan = nav.trip.as_ref().and_then(|t| t.plan.as_ref());
-    let mut shapes = Shapes::default();
-    if let Some(plan) = plan {
-        let mut points = vec![flat(plan.line.at(plan.done))];
-        let ahead = plan.line.s.iter().zip(&plan.line.points);
-        points.extend(
-            ahead
-                .filter(|(s, _)| **s > plan.done)
-                .map(|(_, &p)| flat(p)),
-        );
-        let half = ROUTE_WIDTH / 2.0 * per;
-        shapes.band(&points, half + 1.5 * per, 5.0, Color::srgb(0.02, 0.1, 0.25));
-        shapes.band(&points, half, 5.1, ROUTE);
+    if let Some((was, _)) = &mut *drawn {
+        *was = now;
     }
-    line.0 = shapes
-        .into_mesh()
-        .map_or_else(Handle::default, |m| meshes.add(m));
-
+    let places = nav.places.clone().unwrap_or_default();
     let from = DVec2::new(player.now.pos.x, player.now.pos.z);
-    let px = Val::Px;
     commands
-        .entity(*pins)
+        .entity(*marks)
         .despawn_children()
         .with_children(|pins| {
-            let inside =
-                |at: Vec2| at.cmpge(Vec2::ZERO).all() && at.cmple(Vec2::new(WIDTH, HEIGHT)).all();
-            // The bigger streets' names, each in the middle of the stretch
-            // in view, the best known first, as many as fit apart.
-            let mut streets: Vec<_> = places
-                .list
-                .iter()
-                .filter(|p| p.kind == Kind::Street && p.fame >= STREET_FAME)
-                .collect();
-            streets.sort_by(|a, b| b.fame.total_cmp(&a.fame));
-            let mut taken: Vec<Rect> = Vec::new();
-            for street in streets {
-                let seen: Vec<Vec2> = street
-                    .points
-                    .iter()
-                    .map(|p| map.project(Vec2::new(p.x as f32, -p.y as f32)))
-                    .filter(|&a| inside(a))
-                    .collect();
-                let middle = seen.iter().sum::<Vec2>() / seen.len().max(1) as f32;
-                let Some(&at) = seen
-                    .iter()
-                    .min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)))
-                else {
-                    continue;
-                };
-                // About the width of the name at this size.
-                let half = Vec2::new(street.name.chars().count() as f32 * 3.4 + 6.0, 10.0);
-                let rect = Rect::from_center_half_size(at, half);
-                if taken.iter().any(|r| !r.intersect(rect).is_empty()) {
-                    continue;
-                }
-                taken.push(rect);
-                pins.spawn((
-                    Pickable::IGNORE,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(at.x - half.x),
-                        top: px(at.y - half.y),
-                        padding: UiRect::axes(px(5.0), px(1.0)),
-                        border_radius: BorderRadius::all(px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.07, 0.08, 0.09, 0.8)),
-                    children![(
-                        Pickable::IGNORE,
-                        Text::new(street.name.clone()),
-                        font(13.0, true),
-                        TextColor(Color::srgb(0.85, 0.87, 0.9)),
-                        TextLayout::no_wrap(),
-                    )],
-                ));
-            }
-            // The neighborhoods' names, faint, where no street's name is, and
-            // none past the last street.
-            for place in places.list.iter().filter(|p| p.kind == Kind::Neighborhood) {
-                let p = place.points[0];
-                let p = Vec2::new(p.x as f32, -p.y as f32);
-                let at = map.project(p);
-                let half = Vec2::new(place.name.chars().count() as f32 * 4.6, 9.0);
-                let rect = Rect::from_center_half_size(at, half);
-                if !map.area.contains(p)
-                    || !inside(at)
-                    || taken.iter().any(|r| !r.intersect(rect).is_empty())
-                {
-                    continue;
-                }
-                taken.push(rect);
-                pins.spawn((
-                    Pickable::IGNORE,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(at.x),
-                        top: px(at.y - 9.0),
-                        // Centered on its point: a box no wider than that.
-                        width: px(0.0),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    children![(
-                        Pickable::IGNORE,
-                        Text::new(place.name.to_uppercase()),
-                        font(14.0, true),
-                        TextColor(Color::srgba(0.8, 0.82, 0.9, 0.5)),
-                        TextLayout::no_wrap(),
-                    )],
-                ));
-            }
-            // North is up.
-            pins.spawn((
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(WIDTH / 2.0 - 14.0),
-                    top: px(10.0),
-                    width: px(28.0),
-                    height: px(28.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border_radius: BorderRadius::all(px(14.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.05, 0.05, 0.06, 0.9)),
-                children![(
-                    Pickable::IGNORE,
-                    Text::new("N"),
-                    font(17.0, true),
-                    TextColor(LANDMARK)
-                )],
-            ));
             if let Some(trip) = &nav.trip {
-                let at = map.project(flat(trip.point));
-                pins.spawn(dot(at, PIN * 0.8, GOAL, Color::WHITE));
+                let on = flat(trip.point);
+                pins.spawn(dot(&map, on, PIN * 0.8, GOAL, Color::WHITE));
             }
-            list::pins(pins, &map, places, from);
+            list::pins(pins, &map, &places, from);
             list::pin(pins, &map);
         });
-
-    if before.is_some_and(|(was, _)| was == picked) {
-        return;
-    }
     commands
         .entity(*rows)
         .despawn_children()
         .with_children(|list| {
             let to = nav.trip.as_ref().map(|t| t.name.as_str());
-            list::rows(list, &map, places, from, to);
+            list::rows(list, &map, &places, from, to);
         });
     commands
         .entity(*foot)
@@ -735,14 +664,43 @@ pub(super) fn show(
         .with_children(|foot| list::foot(foot, &map));
 }
 
-/// A round pin `size` points across, centered on `at` in the frame.
-pub(super) fn dot(at: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
+/// North is up.
+fn north() -> impl Bundle {
+    let px = Val::Px;
     (
         Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(at.x - size / 2.0),
-            top: Val::Px(at.y - size / 2.0),
+            left: px(WIDTH / 2.0 - 14.0),
+            top: px(10.0),
+            width: px(28.0),
+            height: px(28.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(14.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.05, 0.05, 0.06, 0.9)),
+        children![(
+            Pickable::IGNORE,
+            Text::new("N"),
+            font(17.0, true),
+            TextColor(LANDMARK)
+        )],
+    )
+}
+
+/// A round pin `size` points across, its middle on the point `on` of the map
+/// plane.
+fn dot(map: &FullMap, on: Vec2, size: f32, fill: Color, ring: Color) -> impl Bundle {
+    (
+        Pickable::IGNORE,
+        Stands(on),
+        map.place(on),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(-size / 2.0),
+            top: Val::Px(-size / 2.0),
             width: Val::Px(size),
             height: Val::Px(size),
             justify_content: JustifyContent::Center,

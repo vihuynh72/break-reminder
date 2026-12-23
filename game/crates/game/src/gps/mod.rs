@@ -125,7 +125,7 @@ impl Plugin for GpsPlugin {
                     search::show,
                     panel::show,
                     prompt::show,
-                    (map::show, map::roads),
+                    (map::show, map::roads, map::names::show),
                     offer::show,
                     beam,
                     road::band,
