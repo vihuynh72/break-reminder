@@ -352,7 +352,8 @@ pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)
             vel: v.velocity(),
             mass: v.kind.mass(),
         };
-        if let Some(impulse) = collide::resolve_box(&mut player.car, &mut other) {
+        if let Some(touch) = collide::resolve_box(&mut player.car, &mut other) {
+            let impulse = -touch.impulse;
             touched = true;
             // About 0.1 m/s for a car.
             if impulse.length() > 150.0 {
