@@ -4,7 +4,7 @@
 //! the newest are sent to the renderer again. They stay as long as a race
 //! may take; the oldest stretch fades before that once there are too many.
 
-use super::{mesh, smoothstep, Corner, Effect, Quad, Tire, JUMP};
+use super::{mesh, smoothstep, Corner, Effect, Kind, Quad, Tire, JUMP};
 use crate::origin::WorldPos;
 use crate::world::sky::Graphics;
 use bevy::{light::NotShadowCaster, math::DVec3, mesh::MeshTag, prelude::*};
@@ -227,8 +227,9 @@ impl Marks {
         let born = stretch.quads[quad][0].look.y;
         let corner = |rib: &Rib, side: f32| Corner {
             at: (rib.at - stretch.corner).as_vec3() + rib.half * side,
+            size: Vec3::ZERO,
             uv: Vec2::new(side, rib.along),
-            look: Vec4::new(0.0, born, rib.straight, rib.rubber),
+            look: Vec4::new(Kind::Mark as u32 as f32, born, rib.straight, rib.rubber),
         };
         stretch.quads[quad] = [
             corner(from, -1.0),

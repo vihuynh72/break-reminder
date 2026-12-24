@@ -1,9 +1,18 @@
-//! What tires leave to see: the marks of a wheel that slides.
+//! What tires leave to see: the marks of a wheel that slides and the smoke
+//! over them.
 //!
 //! Whatever drives a car writes a [`Tire`] for each of its wheels after each
-//! fixed step; from there on nobody asks whose car it is.
-//! All of it is quads in one kind of material (`effects.wesl`).
+//! fixed step; from there on nobody asks whose car it is. All of it is quads
+//! in one kind of material (`effects.wesl`): a mesh for each stretch of marks
+//! (`marks`), and one for all that is in the air (`air`), made afresh each
+//! frame.
+//!
+//! `PITSTOP_SLIP=<m/s>` has the player's rear tires act as if their tread ran
+//! that much faster than the road, standing or driving, to look at the smoke
+//! at its thickest and to time it.
 
+mod air;
+mod cloud;
 mod grain;
 mod marks;
 
@@ -122,31 +131,46 @@ pub struct EffectsPlugin;
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "effects.wesl");
+        let slip = std::env::var("PITSTOP_SLIP").ok();
         app.add_plugins(MaterialPlugin::<Effect>::default())
             .add_message::<Tire>()
+            .insert_resource(Spun(slip.and_then(|s| s.parse().ok())))
             .init_resource::<Grain>()
             .init_resource::<marks::Marks>()
+            .init_resource::<air::Air>()
             .add_sample(Sample {
                 show: sample,
                 hide: nothing_to_hide,
             })
+            .add_systems(Startup, air::setup)
             .add_systems(FixedPostUpdate, player)
-            .add_systems(Update, marks::lay);
+            .add_systems(Update, (marks::lay, air::show).after(crate::camera::follow));
     }
 }
+
+/// The speed `PITSTOP_SLIP` gives, m/s.
+#[derive(Resource)]
+struct Spun(Option<f32>);
 
 /// Tells of the player's car after each step.
 fn player(
     player: Res<Player>,
     world: Res<WorldGround>,
     time: Res<Time>,
+    spun: Res<Spun>,
     mut tires: MessageWriter<Tire>,
 ) {
     if !READY.load(Relaxed) {
         return;
     }
     let (steps, dt) = ([&player.before, &player.now], time.delta_secs_f64());
-    tires.write_batch(self::tires(PLAYER, &player.spec, steps, dt, &Drawn(&world)));
+    let mut wheels = self::tires(PLAYER, &player.spec, steps, dt, &Drawn(&world));
+    if let Some(speed) = spun.0 {
+        for tire in &mut wheels[2..] {
+            (tire.slip, tire.slide) = (10.0, tire.ahead * -speed);
+        }
+    }
+    tires.write_batch(wheels);
 }
 
 /// The one material: what each quad is stands in its corners.
@@ -221,12 +245,25 @@ impl FromWorld for Grain {
     }
 }
 
-/// A corner of a mark, as the shader takes it: its place; which side it is
-/// on, ±1, and how many meters along; and, after a nought, the mark's birth,
-/// s, how straight the wheel slid and how much rubber there is.
+/// What a quad is; the shader has the same numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Mark = 0,
+    Smoke = 2,
+}
+
+/// A corner of a quad, as the shader takes it:
+/// - `at`: a mark's or a shade's own place, else the middle of its bit;
+/// - `size`: a sheet's half width and the height of the ground under it, m,
+///   and how much of the sky's light gets to it;
+/// - `uv`: which corner, ±1 either way, but a mark's y is meters along it;
+/// - `look`: its [`Kind`] and, past the point, a number of its own; then a
+///   mark's birth, s, how straight it slid and how much rubber it is of; a
+///   sheet's age, how much of the sun gets to it and how deep it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Corner {
     at: Vec3,
+    size: Vec3,
     uv: Vec2,
     look: Vec4,
 }
@@ -245,6 +282,7 @@ const CORNERS: [Vec2; 4] = [
 fn mesh(quads: &[Quad]) -> Mesh {
     let corners = || quads.iter().flatten();
     let at: Vec<[f32; 3]> = corners().map(|c| c.at.into()).collect();
+    let size: Vec<[f32; 3]> = corners().map(|c| c.size.into()).collect();
     let uv: Vec<[f32; 2]> = corners().map(|c| c.uv.into()).collect();
     let look: Vec<[f32; 4]> = corners().map(|c| c.look.into()).collect();
     let faces = (0..quads.len() as u16).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| 4 * q + k));
@@ -253,6 +291,7 @@ fn mesh(quads: &[Quad]) -> Mesh {
         RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, size)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, look)
     .with_inserted_indices(Indices::U16(faces.collect()))
@@ -289,6 +328,16 @@ impl Dice {
         self.0 = (self.0.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
         let w = ((self.0 >> ((self.0 >> 28) + 4)) ^ self.0).wrapping_mul(277_803_737);
         ((w >> 22) ^ w) as f32 / u32::MAX as f32
+    }
+
+    /// Between `from` and `to`.
+    fn between(&mut self, from: f32, to: f32) -> f32 {
+        from + (to - from) * self.roll()
+    }
+
+    /// Up to `far` either way along each axis.
+    fn about(&mut self, far: f32) -> Vec3 {
+        Vec3::from_array([(); 3].map(|()| self.between(-far, far)))
     }
 }
 
@@ -379,5 +428,14 @@ mod tests {
         assert_eq!(at(110.0, 100.0), Some((Surface::Asphalt, 0.0)));
         assert_eq!(at(250.0, 100.0), Some((Surface::Grass, 0.0)));
         assert_eq!(at(1940.0, 1600.0), Some((Surface::Asphalt, SLABS)));
+    }
+
+    #[test]
+    fn the_shader_numbers_the_kinds_the_same() {
+        let shader = include_str!("effects.wesl");
+        for (name, kind) in [("MARK", Kind::Mark), ("SMOKE", Kind::Smoke)] {
+            let line = format!("const {name}: u32 = {}u;", kind as u32);
+            assert!(shader.contains(&line), "the shader lacks `{line}`");
+        }
     }
 }
