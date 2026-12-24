@@ -85,6 +85,10 @@ const STANDOFF: f64 = 8.0;
 const BOLD: f64 = 4.0;
 /// Standing this long before the end of such a lane, s, it drives on in it.
 const PATIENCE: f64 = 25.0;
+/// What it minds at the end of a lane that leaves the route, and how long it
+/// stands there, s, where it never comes to look for a gap.
+const LANES_END: &str = "the lane's end";
+const STANDS: f64 = 10.0;
 
 #[derive(Resource, Default)]
 pub struct Autodrive {
@@ -116,6 +120,8 @@ pub struct Autodrive {
     /// The pace for a gap in the next lane, m/s, and seconds waited for one.
     pace: Option<f64>,
     waited: f64,
+    /// Seconds stood before the end of a lane that leaves the route.
+    ended: f64,
     /// Seconds stood before a car, and seconds left to go on past it.
     stood: f64,
     bold: f64,
@@ -268,6 +274,15 @@ impl Autodrive {
             (self.on, self.gave_up) = (back, !back);
             return;
         }
+        // Whatever keeps it from the lane it needs, it does not stand there if
+        // its own leads on.
+        let own = track.steps[track.steps.len() - 1].lane;
+        let leaves = track.end == End::Leaves && !graph.lanes[own as usize].outgoing.is_empty();
+        let ended = leaves && self.minds == LANES_END && me.speed < HELD;
+        self.ended = if ended { self.ended + DT } else { 0.0 };
+        if self.ended > STANDS {
+            return self.leave_route();
+        }
         self.blinker = turning(graph, track, &me);
         // Out from the curb, its blinker has the traffic let it in.
         let (off, right) = (at - track.line.at(me.s), track::right_at(&track.line, me.s));
@@ -369,12 +384,16 @@ impl Autodrive {
         let late = freeway(graph, own) && left < 1.5 * me.speed + TO_CHANGE;
         let stands = me.speed < HELD && (self.waited > PATIENCE || long < SQUEEZED);
         if on && (late || stands) {
-            // On in its own lane, for the route to be planned again.
-            (self.guide, self.waited) = (Guide::default(), 0.0);
-            if let Some(track) = &mut self.track {
-                track.steps.iter_mut().for_each(|step| step.leg = None);
-                track.end = End::On;
-            }
+            self.leave_route();
+        }
+    }
+
+    /// Goes on the way its own lane goes, for the route to be planned again.
+    fn leave_route(&mut self) {
+        (self.guide, self.waited, self.ended) = (Guide::default(), 0.0, 0.0);
+        if let Some(track) = &mut self.track {
+            track.steps.iter_mut().for_each(|step| step.leg = None);
+            track.end = End::On;
         }
     }
 
@@ -641,7 +660,7 @@ impl Autodrive {
     fn safe_speed(&self, track: &Track, nose: f64, reach: f64) -> (f64, &'static str) {
         let end = track.stop(TO_CHANGE, DRAWN.1).map(|s| {
             let room = (s - self.s).max(0.0);
-            ((2.0 * BRAKING * room).sqrt(), "the lane's end")
+            ((2.0 * BRAKING * room).sqrt(), LANES_END)
         });
         let keeps = self.blocks.iter();
         let keeps = keeps.map(|b| (b.keeps(self.s + nose), b.what));
@@ -964,6 +983,62 @@ mod tests {
         assert!(at(59.0).z < 0.4 && at(59.0).x < 95.0, "{}", at(59.0));
         assert!((at(58.0).x - at(59.0).x).abs() < 0.3, "it stands");
         assert!(run[(59.0 / DT) as usize].1.signal_right);
+    }
+
+    #[test]
+    fn drives_on_in_its_lane_when_it_cannot_get_over() {
+        // The middle stretch is a pocket of 7 m behind a junction, come to in
+        // its left lane. The route goes on from the right one.
+        let mut graph = fork();
+        let on = graph.connections[1].clone();
+        graph.connections.push(Connection {
+            from: 2,
+            to: 4,
+            node: 2,
+            ..on
+        });
+        graph.lanes[2].outgoing = vec![graph.connections.len() as ConnId - 1];
+        for lane in 2..6 {
+            let own = &mut graph.lanes[lane];
+            let (from, to) = if lane < 4 {
+                (-100.0, -93.0)
+            } else {
+                (-93.0, 107.0)
+            };
+            (own.path[0].x, own.path[1].x, own.length) = (from, to, (to - from) as f32);
+        }
+        for c in &mut graph.connections {
+            let end = graph.lanes[c.from as usize].path[1];
+            c.path = vec![end, end + DVec3::X * 0.01];
+        }
+        // A freeway's lanes would run on through it.
+        graph
+            .segments
+            .iter_mut()
+            .for_each(|s| s.class = RoadClass::Arterial);
+        graph.nodes[1].segments.push(2);
+        let graph = std::sync::Arc::new(graph);
+        let lanes = LaneIndex::new(&graph);
+        let world = WorldGround::level(graph.clone());
+        let mut player = Player::new(DVec3::X * -290.0, route::yaw_of(DVec3::X));
+        (player.arrived, player.assists.auto_shift) = (true, true);
+        let mut auto = Autodrive::new(true);
+        auto.follow(vec![vec![0], vec![2, 3], vec![5]]);
+        let mut stood = 0.0;
+        for k in 0..60 * 60 {
+            let mut controls = auto.drive(&player, &graph, &lanes);
+            (controls.shift_up, controls.shift_down) = (false, false);
+            player.step(DT, controls, &world, &lanes, &graph);
+            auto.see(&player, &[], &world, &graph, f64::from(k) * DT);
+            let stands = player.now.speed < 0.3 && player.now.pos.x > -200.0;
+            stood += if stands { DT } else { 0.0 };
+            if player.now.pos.x > 0.0 {
+                break;
+            }
+        }
+        assert!(player.now.pos.x > 0.0, "it stands at {}", player.now.pos);
+        // Not at once, which is for the lane changes it does come to look at.
+        assert!((STANDS - 1.0..STANDS + 3.0).contains(&stood), "{stood} s");
     }
 
     #[test]
