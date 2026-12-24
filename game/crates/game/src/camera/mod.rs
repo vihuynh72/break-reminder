@@ -6,12 +6,14 @@
 //! keys turn.
 //!
 //! The chase camera hangs on a springy arm: it swings round after the car,
-//! looks a little into the turn, drops back and widens with speed, and eases
-//! back under power and closer under braking. Looking round circles it about
+//! looks a little into the turn, widens with speed all the way to the
+//! fastest, and eases back under power and closer under braking. In a slide
+//! it goes with the car's way rather than its nose, and it stands still
+//! while the car spins too fast to follow. Looking round circles it about
 //! the car. It stays out of buildings and above the ground. From the seat
 //! the head gives a little to the car's pull and leans into a shoulder
-//! check, the view widens slightly with speed, and the horizon rolls half as
-//! much as the body.
+//! check, the view widens with speed too, and the horizon rolls half as much
+//! as the body.
 
 mod look;
 mod pointer;
@@ -35,32 +37,30 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// The chase camera at rest: this far behind the car's ground point and this
 /// high over it, aimed at a point `AIM` high and `AHEAD` in front of it, m.
-const BACK: f64 = 7.0;
-const HIGH: f64 = 2.3;
+const AFAR: DVec2 = DVec2::new(7.0, 2.3);
 const AIM: f64 = 1.0;
 const AHEAD: f64 = 12.0;
-/// How much further back and higher it hangs at full speed, m.
+/// How much further back and higher it hangs at a road's speed, m.
 const PULL: f64 = 0.6;
 const LIFT: f64 = 0.2;
-/// Between these speeds, m/s, a freeway's, it goes further back again and
-/// lower, m, and widens more, degrees, slowly, rad/s, so that speed shows.
-/// Turned by hand this far, rad, the view has none of it.
-const RUSH: (f64, f64) = (22.0, 31.0);
-const RUSH_BACK: f64 = 0.8;
-const RUSH_LOW: f64 = 0.35;
-const RUSH_FOV: f64 = 5.0;
-const RUSH_EASE: f64 = 1.5;
-const RUSH_LOOK: f64 = 0.3;
+/// From a street's speed to the fastest a car goes, m/s, it comes in and down
+/// again by this share, so that the car keeps its size in a view that widens
+/// and the road runs by near under it; but at full throttle it stays this much
+/// further back, m.
+const FAST: (f64, f64) = (13.4, 90.0);
+const FAST_IN: f64 = 0.25;
+const POWER: f64 = 0.6;
 /// No further from the car than this, whatever it does, m.
-const ARM: f64 = BACK + PULL + RUSH_BACK + MAX_SURGE + HIGH + LIFT;
-/// The speed by which the view has widened and pulled back fully, m/s.
+const ARM: f64 = AFAR.x + PULL + POWER + MAX_SURGE + AFAR.y + LIFT;
+/// The speed by which the view has widened and pulled back fully as far as a
+/// road's speed goes, m/s.
 const FULL: f64 = 32.0;
-/// Vertical field of view at rest and the most speed adds, degrees. From
-/// the seat it is about the 70 degrees across of a racing game's cockpit
-/// view at 16:9, so the windscreen fills the view rather than the roof
-/// lining and the dashboard.
-const CHASE_FOV: (f64, f64) = (56.0, 12.0);
-const DRIVER_FOV: (f64, f64) = (44.0, 6.0);
+/// Vertical field of view at rest, what a road's speed adds and what the
+/// fastest adds to that, degrees. From the seat it is about the 70 degrees
+/// across of a racing game's cockpit view at 16:9, so the windscreen fills
+/// the view rather than the roof lining and the dashboard.
+const CHASE_FOV: [f64; 3] = [56.0, 12.0, 16.0];
+const DRIVER_FOV: [f64; 3] = [44.0, 6.0, 10.0];
 /// Nearest the views draw, m. From the seat the roof lining is a hand's
 /// width above the eye. Trees thin out in the one view with the chase
 /// camera's (see `foliage.wesl`), so no other may have it.
@@ -80,6 +80,27 @@ const MAX_LAG: f64 = 0.2;
 /// by at most `MAX_LEAD`, rad.
 const LEAD: f64 = 0.3;
 const MAX_LEAD: f64 = 0.2;
+/// Past this much slide, rad, more than tires that grip ever show, the chase
+/// view turns from the nose toward the way the car goes: gently over the next
+/// `SOFT` rad, then by nearly all there is, which in a slide of 30 degrees is
+/// 70% of it, and at most about `ASIDE` rad, so that the nose stays in the
+/// picture. From the first angle of `BACKWARD` on, rad, it turns back to the
+/// nose, as it is going backward.
+const GRIPS: f64 = 0.087;
+const SOFT: f64 = 0.07;
+const FOLLOW: f64 = 1.12;
+const ASIDE: f64 = 0.63;
+const BACKWARD: (f64, f64) = (1.05, PI);
+/// Slower than this, m/s, as in parking and when a spin ends, it goes by the
+/// nose, and eases from one to the other at this rate, rad/s.
+const ROLLS: f64 = 3.0;
+const EASE: f64 = 4.0;
+/// It turns no faster than this, rad/s, less as the car spins faster than the
+/// first of these, rad/s, and not at all from the second on. What it left
+/// behind it makes up for at the rate `CATCH`, rad/s.
+const SPIN: f64 = 2.2;
+const WHIRL: (f64, f64) = (1.6, 3.2);
+const CATCH: f64 = 5.0;
 /// Meters the chase camera drops back per m/s² of pull, and the most.
 const SURGE: f64 = 0.06;
 const MAX_SURGE: f64 = 0.5;
@@ -337,9 +358,9 @@ fn wrap(a: f64) -> f64 {
     PI - (PI - a).rem_euclid(TAU)
 }
 
-/// 0 at rest to 1 at `FULL` speed either way, rising fastest at first.
+/// 0 at rest to 1 at `FULL` speed, rising fastest at first.
 fn widen(speed: f64) -> f64 {
-    let s = (speed.abs() / FULL).min(1.0);
+    let s = (speed / FULL).min(1.0);
     s * (2.0 - s)
 }
 
@@ -349,12 +370,21 @@ fn smooth(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// 0 up to a street's speed, on to 1 at the fastest.
+fn fast(speed: f64) -> f64 {
+    smooth((speed - FAST.0) / (FAST.1 - FAST.0))
+}
+
+fn wide([rest, road, top]: [f64; 3], speed: f64) -> f64 {
+    rest + road * widen(speed) + top * fast(speed)
+}
+
 fn chase_fov(speed: f64) -> f64 {
-    CHASE_FOV.0 + CHASE_FOV.1 * widen(speed)
+    wide(CHASE_FOV, speed)
 }
 
 fn driver_fov(speed: f64) -> f64 {
-    DRIVER_FOV.0 + DRIVER_FOV.1 * widen(speed)
+    wide(DRIVER_FOV, speed)
 }
 
 /// How the car moves, from its last step.
@@ -369,6 +399,10 @@ struct Motion {
     sway: f64,
     /// Turn rate, rad/s, positive left.
     turn: f64,
+    /// Leftward speed of the rear axle, m/s: none on tires that grip.
+    side: f64,
+    /// The throttle the engine gets, 0 to 1.
+    throttle: f64,
 }
 
 impl Motion {
@@ -382,18 +416,35 @@ impl Motion {
         let left = DVec3::new(fwd.z, 0.0, -fwd.x);
         let acc = (now.vel - before.vel) / step;
         let yaw = |r: DQuat| route::yaw_of(r * DVec3::NEG_Z);
+        let turn = wrap(yaw(now.rot) - yaw(before.rot)) / step;
         Self {
             pos,
             rot,
             speed: now.vel.dot(fwd),
             surge: acc.dot(fwd),
             sway: acc.dot(left),
-            turn: wrap(yaw(now.rot) - yaw(before.rot)) / step,
+            turn,
+            side: now.vel.dot(left) - turn * player.spec.rear.z,
+            throttle: now.throttle,
         }
     }
 
     fn heading(&self) -> f64 {
         route::yaw_of(self.rot * DVec3::NEG_Z)
+    }
+
+    /// How fast it goes, whichever way it points, m/s.
+    fn pace(&self) -> f64 {
+        self.speed.hypot(self.side)
+    }
+
+    /// How far round from the nose the chase view turns in a slide, rad.
+    fn aside(&self) -> f64 {
+        let slide = self.side.atan2(self.speed);
+        let far = (slide.abs() - GRIPS).max(0.0);
+        let turn = ASIDE * (FOLLOW * far * far / (far + SOFT) / ASIDE).tanh();
+        let backward = (slide.abs() - BACKWARD.0) / (BACKWARD.1 - BACKWARD.0);
+        slide.signum() * turn * (1.0 - smooth(backward))
     }
 }
 
@@ -416,16 +467,24 @@ struct Rig {
     surge: Spring,
     sway: Spring,
     turn: Spring,
+    power: Spring,
     /// Which view the springs below are set for, if any.
     chase: Option<bool>,
     fov: Spring,
+    /// How far aside the slide last turned the chase view, rad, and how much of
+    /// that counts, 0 to 1.
+    aside: f64,
+    rolls: Spring,
+    /// The heading it last wanted, rad, and how far it has stayed behind that.
+    course: f64,
+    behind: Spring,
     /// The chase arm's heading, the share of its length it has out, and how
     /// steeply it looks down over the cars behind.
     arm: Spring,
     reach: f64,
     over: Spring,
-    /// How much of what a freeway's speed adds it has, 0 to 1.
-    rush: Spring,
+    /// How much of what the fastest speeds do to it is done, 0 to 1.
+    fast: Spring,
     /// The driver's view pitch and roll.
     pitch: Spring,
     roll: Spring,
@@ -436,6 +495,7 @@ impl Rig {
         self.surge.step(m.surge.clamp(-12.0, 12.0), FEEL, dt);
         self.sway.step(m.sway.clamp(-12.0, 12.0), FEEL, dt);
         self.turn.step(m.turn.clamp(-3.0, 3.0), FEEL, dt);
+        self.power.step(m.throttle, FEEL, dt);
     }
 
     /// Sets the springs of a view just switched to where they settle.
@@ -447,6 +507,34 @@ impl Rig {
             let (_, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
             (self.pitch, self.roll) = (Spring::at(pitch), Spring::at(roll * ROLL));
         }
+    }
+
+    /// The heading the chase view goes by: the nose's, or in a slide one nearer
+    /// the car's way, turning no faster than the eye follows.
+    fn course(&mut self, m: &Motion, dt: f64) -> f64 {
+        let fresh = self.chase != Some(true);
+        let rolls = f64::from(u8::from(m.pace() > ROLLS));
+        if rolls > 0.0 {
+            self.aside = m.aside();
+        }
+        if fresh {
+            self.rolls = Spring::at(rolls);
+        }
+        let course = m.heading() + self.aside * self.rolls.step(rolls, EASE, dt);
+        if fresh {
+            (self.course, self.behind) = (course, Spring::default());
+        }
+        let turned = wrap(course - std::mem::replace(&mut self.course, course));
+        let calm = 1.0 - smooth((m.turn.abs() - WHIRL.0) / (WHIRL.1 - WHIRL.0));
+        let most = SPIN * calm * dt;
+        self.behind.x = wrap(self.behind.x + turned - turned.clamp(-most, most));
+        let left = self.behind.x;
+        let back = self.behind.step(0.0, CATCH, dt) - left;
+        if back.abs() > most {
+            let back = back.clamp(-most, most);
+            (self.behind.x, self.behind.v) = (left + back, back / dt);
+        }
+        course - self.behind.x
     }
 
     /// `look` turns the camera round the car (yaw, rad, positive left) and
@@ -461,23 +549,23 @@ impl Rig {
         dt: f64,
     ) -> Shot {
         let fresh = self.chase != Some(true);
-        self.cut(true, m, chase_fov(m.speed));
-        let heading = m.heading();
-        // The arm swings round after the car, but never trails it by much.
-        let lag = wrap(self.arm.turn(heading, SWING, dt) - heading);
-        if lag.abs() > MAX_LAG {
-            self.arm = Spring::at(heading + lag.clamp(-MAX_LAG, MAX_LAG));
-        }
-        let rush = smooth((m.speed - RUSH.0) / (RUSH.1 - RUSH.0));
+        let (course, pace) = (self.course(m, dt), m.pace());
+        self.cut(true, m, chase_fov(pace));
         if fresh {
-            self.rush = Spring::at(rush);
+            (self.arm, self.fast) = (Spring::at(course), Spring::at(fast(pace)));
         }
-        let turned = (look.0.abs() + look.1.abs()) / RUSH_LOOK;
-        let rush = self.rush.step(rush, RUSH_EASE, dt) * (1.0 - turned).max(0.0);
-        let w = widen(m.speed);
+        // The arm swings round after the car, but never trails it by much.
+        let lag = wrap(self.arm.turn(course, SWING, dt) - course);
+        if lag.abs() > MAX_LAG {
+            self.arm = Spring::at(course + lag.clamp(-MAX_LAG, MAX_LAG));
+        }
+        let (speed, w) = (self.fast.step(fast(pace), WIDEN, dt), widen(pace));
         let surge = (SURGE * self.surge.x).clamp(-MAX_SURGE, MAX_SURGE);
-        let back = BACK + PULL * w + RUSH_BACK * rush + surge;
-        let high = HIGH + LIFT * w - RUSH_LOW * rush;
+        let share = 1.0 - FAST_IN * speed;
+        let back = (AFAR.x + PULL * w) * share + POWER * speed * self.power.x + surge;
+        let high = (AFAR.y + LIFT * w) * share;
+        // How much lower it hangs than from afar at a road's speed.
+        let lower = AFAR.y + LIFT * w - high;
         let rise = high.atan2(back) - look.1;
         let arm = DQuat::from_rotation_y(self.arm.x + look.0)
             * DVec3::new(0.0, rise.sin(), rise.cos())
@@ -490,7 +578,7 @@ impl Rig {
         let (low, tall): (Vec<Solid>, Vec<Solid>) = cars
             .iter()
             .copied()
-            .partition(|c| c.center.y + c.height + ABOVE < m.pos.y + high + RUSH_LOW * rush);
+            .partition(|c| c.center.y + c.height + ABOVE < m.pos.y + high + lower);
         let free = |to: DVec3, margin| {
             let cars = clear_of(pivot, to, &tall, margin);
             room(pivot, to, walls, margin).min(cars).min(1.0)
@@ -538,10 +626,10 @@ impl Rig {
         let lead = (LEAD * self.turn.x).clamp(-MAX_LEAD, MAX_LEAD);
         // Looking down from above, it aims nearer the car.
         let ahead = AHEAD * (1.0 + look.1.min(0.0) / look::ORBIT.down);
-        let aim = pivot + DQuat::from_rotation_y(heading + lead + look.0) * DVec3::NEG_Z * ahead;
+        let aim = pivot + DQuat::from_rotation_y(course + lead + look.0) * DVec3::NEG_Z * ahead;
         // Drawn in, it sees wider and tilts down to the car's near end, though
         // never so far that the horizon leaves the picture.
-        let fov = chase_fov(m.speed) + RUSH_FOV * rush + CLOSE_FOV * (1.0 - k);
+        let fov = chase_fov(pace) + CLOSE_FOV * (1.0 - k);
         if fresh {
             self.fov = Spring::at(fov);
         }
@@ -572,7 +660,7 @@ impl Rig {
         look: (f64, f64),
         dt: f64,
     ) -> Shot {
-        self.cut(false, m, driver_fov(m.speed));
+        self.cut(false, m, driver_fov(m.pace()));
         let (yaw, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
         // Slopes come through, bumps and body roll only in part.
         let pitch = self.pitch.step(pitch, STEADY, dt);
@@ -591,7 +679,7 @@ impl Rig {
         Shot {
             at: m.pos + m.rot * (eye + head).clamp(room[0], room[1]),
             rot: (car * turn).as_quat(),
-            fov: self.fov.step(driver_fov(m.speed), WIDEN, dt),
+            fov: self.fov.step(driver_fov(m.pace()), WIDEN, dt),
         }
     }
 }
@@ -710,8 +798,10 @@ mod tests {
     use super::*;
     use pitstop_core::ground::{Contact, FlatGround, Surface};
     use pitstop_traffic::Kind;
+    use pitstop_vehicle::{Assists, Controls};
 
     const DT: f64 = 1.0 / 60.0;
+    const MPH: f64 = 0.44704;
     /// An eye and its room, as the car gives them.
     const EYE: DVec3 = DVec3::new(-0.37, 1.07, 0.78);
     const ROOM: [DVec3; 2] = [DVec3::new(-0.52, 1.0, 0.53), DVec3::new(0.25, 1.13, 0.9)];
@@ -789,15 +879,45 @@ mod tests {
         assert!(lags.last().unwrap().abs() < 0.01 * peak);
     }
 
+    /// The chase view once settled behind a car moving so, on level ground.
+    fn settled(m: &Motion) -> Shot {
+        let mut rig = Rig::default();
+        let mut step = |_| {
+            rig.feel(m, DT);
+            rig.chase(m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT)
+        };
+        (0..600).map(&mut step).last().unwrap()
+    }
+
     #[test]
-    fn view_widens_within_bounds() {
-        let mut last = 0.0;
-        for k in 0..=200 {
-            let speed = f64::from(k) * 0.5;
-            let (c, d) = (chase_fov(speed), driver_fov(speed));
-            assert!((56.0..=68.0).contains(&c) && (44.0..=50.0).contains(&d));
-            assert!(c >= last && chase_fov(-speed) == c);
-            last = c;
+    fn view_widens_as_ever_in_town_and_on_to_the_fastest_the_cars_go() {
+        let views = |speed: f64| [chase_fov(speed), driver_fov(speed)];
+        // In town as it always has, seen from behind and from the seat.
+        let town = |mph: f64| views(mph * MPH).map(|fov| (10.0 * fov).round() / 10.0);
+        assert_eq!(
+            [0.0, 25.0, 30.0].map(town),
+            [[56.0, 44.0], [62.9, 47.5], [64.0, 48.0]]
+        );
+        let at = settled(&moving(DVec3::ZERO, 0.0, 25.0 * MPH)).at;
+        assert!(at.distance(DVec3::new(0.0, 2.415, 7.346)) < 0.002, "{at}");
+        // Half of what it does by 70 mph, all of it by the fastest, and more
+        // for every bit of speed between.
+        let share = |speed: f64| {
+            let [chase, seat] = views(speed);
+            ((chase - 56.0) / 28.0, (seat - 44.0) / 16.0)
+        };
+        for (speed, most) in [(70.0 * MPH, 0.5), (170.0 * MPH, 0.95), (90.0, 1.0)] {
+            let (chase, seat) = share(speed);
+            assert!((chase - most).abs() < 0.05 && (seat - most).abs() < 0.05);
+        }
+        for speed in (0..90).map(f64::from) {
+            let (slow, fast) = (share(speed), share(speed + 1.0));
+            assert!(fast.0 > slow.0 && fast.1 > slow.1, "{speed}");
+        }
+        // As wide backward, and sideways as in a spin.
+        let ahead = settled(&moving(DVec3::ZERO, 0.0, 40.0)).fov;
+        for degrees in [90.0, 180.0] {
+            assert!((settled(&sliding(degrees, 40.0)).fov - ahead).abs() < 1e-6);
         }
         // The springs keep it there through any change of speed.
         let mut rig = Rig::default();
@@ -806,9 +926,9 @@ mod tests {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
                 let (f, range) = if k % 2 == 0 {
                     let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
-                    (shot.fov, 56.0..=68.0 + RUSH_FOV)
+                    (shot.fov, 56.0..=84.0)
                 } else {
-                    (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=50.0)
+                    (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=60.0)
                 };
                 assert!(range.contains(&f), "{f}");
             }
@@ -816,26 +936,230 @@ mod tests {
     }
 
     #[test]
-    fn a_freeways_speed_shows_slowly_and_not_in_a_view_turned_by_hand() {
-        let mut rig = Rig::default();
-        let ground = FlatGround(0.0);
-        let mut run = |speed: f64, look: f64, seconds: f64| {
-            let m = moving(DVec3::ZERO, 0.0, speed);
-            let step = |_| rig.chase(&m, (look, 0.0), &ground, &[], &[], DT);
-            (0..(seconds / DT) as usize).map(step).last().unwrap()
+    fn full_power_leaves_the_camera_further_behind_at_speed_but_not_in_town() {
+        let back = |speed: f64, throttle: f64| {
+            let m = Motion {
+                throttle,
+                ..moving(DVec3::ZERO, 0.0, speed)
+            };
+            settled(&m).at.z
         };
-        // Up to 45 mph the view is as it was.
-        let street = run(20.0, 0.0, 6.0);
-        assert!((street.fov - chase_fov(20.0)).abs() < 0.01);
-        // At 65 to 70 it is wider, further back and lower, but not at once.
-        let soon = run(31.0, 0.0, 0.5);
-        let freeway = run(31.0, 0.0, 6.0);
-        let wider = |shot: &Shot| shot.fov - chase_fov(31.0);
-        assert!(wider(&soon) < 0.3 * RUSH_FOV && wider(&freeway) > 0.95 * RUSH_FOV);
-        assert!(freeway.at.z > street.at.z + 0.7 && freeway.at.y < street.at.y - 0.25);
-        // Turned by hand, it is as it was.
-        let turned = run(31.0, 0.5, 6.0);
-        assert!(wider(&turned).abs() < 0.01 && turned.at.y > street.at.y - 0.01);
+        assert_eq!(back(25.0 * MPH, 1.0), back(25.0 * MPH, 0.0));
+        let (off, on) = (back(76.0, 0.0), back(76.0, 1.0));
+        assert!((0.4..1.0).contains(&(on - off)), "{off} {on}");
+        // Off the throttle it is in, so the car keeps much of its size.
+        assert!(off < AFAR.x, "{off}");
+    }
+
+    /// A car heading north that slides so many degrees to the left of its
+    /// nose at `speed`.
+    fn sliding(degrees: f64, speed: f64) -> Motion {
+        let (side, ahead) = degrees.to_radians().sin_cos();
+        Motion {
+            side: side * speed,
+            ..moving(DVec3::ZERO, 0.0, ahead * speed)
+        }
+    }
+
+    /// How far round from the north a shot hangs and looks, degrees, positive
+    /// when it is behind a car going left of north.
+    fn round(shot: &Shot, m: &Motion) -> [f64; 2] {
+        let look = (shot.rot * Vec3::NEG_Z).as_dvec3();
+        [m.pos - shot.at, look].map(|way| route::yaw_of(way.with_y(0.0)).to_degrees())
+    }
+
+    #[test]
+    fn a_slide_is_seen_from_the_way_the_car_goes() {
+        let seen = |degrees: f64, speed: f64| {
+            let m = sliding(degrees, speed);
+            round(&settled(&m), &m)
+        };
+        // In a slide of 30 degrees it hangs and looks about 70% of the way
+        // round, either way, at any speed one happens at.
+        for speed in [8.0, 20.0, 40.0] {
+            for way in [-1.0, 1.0] {
+                let [hangs, looks] = seen(way * 30.0, speed).map(|a| a * way);
+                assert!((19.0..23.0).contains(&hangs), "{speed}: {hangs}");
+                assert!((19.0..23.0).contains(&looks), "{speed}: {looks}");
+            }
+        }
+        // However far the car slides, its nose stays in the picture.
+        for degrees in (30..=180).step_by(5) {
+            let [_, looks] = seen(f64::from(degrees), 20.0);
+            assert!((-0.01..37.0).contains(&looks), "{degrees}: {looks}");
+        }
+        // On tires that grip, at walking pace, standing and backing up it
+        // is behind the car's tail.
+        for (degrees, speed) in [(4.9, 40.0), (40.0, 1.9), (90.0, 0.0), (180.0, 12.0)] {
+            let [hangs, looks] = seen(degrees, speed).map(f64::abs);
+            assert!(hangs < 0.01 && looks < 0.01, "{degrees} at {speed}");
+        }
+    }
+
+    #[test]
+    fn a_handbrake_slide_shows_the_cars_flank_and_turns_the_view_slowly() {
+        // On the keys, with no helper against the slide, from 50 mph.
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        let assists = Assists {
+            auto_shift: true,
+            traction_control: false,
+            stability: false,
+            ..default()
+        };
+        let (mut rig, ground) = (Rig::default(), FlatGround(0.0));
+        let (mut last, mut slid, mut nose, mut view, mut back) =
+            (None, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        let mut since = None;
+        while since < Some(3.0) {
+            let t = *since.get_or_insert(0.0);
+            let there = player.now.speed > 50.0 * MPH || t > 0.0;
+            let keys = Controls {
+                throttle: f64::from(u8::from(!there || t > 0.6)),
+                steer: f64::from(u8::from(there && t < 0.6)),
+                handbrake: there && t < 0.6,
+                ..default()
+            };
+            player.before = player.now;
+            player.car.step(DT, &keys, &assists, &ground);
+            player.now = player.car.telemetry();
+            let m = Motion::of(&player, 1.0, DT);
+            rig.feel(&m, DT);
+            let shot = rig.chase(&m, (0.0, 0.0), &ground, &[], &[], DT);
+            if !there {
+                continue;
+            }
+            since = Some(t + DT);
+            let [hangs, looks] = round(&shot, &m).map(f64::to_radians);
+            let turned = last.replace(looks).map_or(0.0, |l| wrap(looks - l) / DT);
+            (view, back) = (view.max(turned), back.min(turned));
+            nose = nose.max(m.turn);
+            let slide = -m.side.atan2(m.speed);
+            slid = slid.max(slide);
+            // The slide shows: the car's flank by as much or more.
+            if slide > 20f64.to_radians() {
+                assert!(wrap(m.heading() - hangs) > 0.6 * slide, "{t}");
+            }
+        }
+        assert!(slid > 20f64.to_radians(), "{}", slid.to_degrees());
+        assert!(view < 0.8 * nose, "{view} {nose}");
+        assert!(back > -0.05, "{back}");
+    }
+
+    #[test]
+    fn the_view_stands_still_while_the_car_whirls_and_comes_round_once() {
+        let mut rig = Rig::default();
+        let (mut last, mut turns) = (0.0, Vec::new());
+        for step in 0..420 {
+            // North at 20 m/s, struck into a spin of a turn a second for two
+            // and a quarter turns, then off to the west where it points.
+            let t = f64::from(step) * DT;
+            let yaw = (t - 0.5).clamp(0.0, 2.25) * TAU;
+            let whirls = (0.5..2.75).contains(&t);
+            let way = if t > 2.75 { FRAC_PI_2 } else { 0.0 };
+            let (side, ahead) = (way - yaw).sin_cos();
+            let m = Motion {
+                turn: if whirls { TAU } else { 0.0 },
+                side: 20.0 * side,
+                ..moving(DVec3::ZERO, yaw, 20.0 * ahead)
+            };
+            rig.feel(&m, DT);
+            let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
+            let [_, looks] = round(&shot, &m).map(f64::to_radians);
+            let turned = wrap(looks - last);
+            // No faster than it follows and the lead into the turn dies away.
+            assert!(turned.abs() <= (SPIN + 1.0) * DT, "{t}: {}", turned / DT);
+            if (1.5..2.75).contains(&t) {
+                assert!(turned.abs() < 0.1 * DT, "{t}: {}", turned / DT);
+            }
+            last = looks;
+            turns.push(turned);
+        }
+        let (back, on) = turns
+            .iter()
+            .fold((0.0, 0.0), |(b, o), &t| (b + t.min(0.0), o + t.max(0.0)));
+        assert!((last - FRAC_PI_2).abs() < 0.01, "{last}");
+        assert!(on < FRAC_PI_2 + 0.3 && back > -0.3, "{on} {back}");
+    }
+
+    #[test]
+    fn a_slide_that_ends_at_a_standstill_lets_the_view_come_round_gently_once() {
+        // Sideways from 12 m/s to rest in a second and a half, the nose still.
+        let (mut rig, mut last) = (Rig::default(), None::<f64>);
+        for step in 0..300 {
+            let speed = 12.0 - f64::from(step.min(90)) * 12.0 / 90.0;
+            let m = sliding(60.0, speed);
+            rig.feel(&m, DT);
+            let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
+            let [_, looks] = round(&shot, &m);
+            let turned = last.replace(looks).map_or(0.0, |l| (looks - l) / DT);
+            assert!(
+                (-60.0..0.1).contains(&turned),
+                "{step}: {turned} degrees a second"
+            );
+        }
+        assert!(last.unwrap().abs() < 0.1, "{last:?}");
+    }
+
+    #[test]
+    fn put_down_elsewhere_the_view_is_straight_behind_at_once() {
+        // Mid-slide, then stood on the road facing east.
+        let mut rig = Rig::default();
+        let look = |rig: &mut Rig, m: &Motion| {
+            rig.feel(m, DT);
+            rig.chase(m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT)
+        };
+        for _ in 0..60 {
+            look(&mut rig, &sliding(40.0, 20.0));
+        }
+        rig.chase = None;
+        let m = moving(DVec3::X * 300.0, -FRAC_PI_2, 0.0);
+        for _ in 0..30 {
+            let [hangs, looks] = round(&look(&mut rig, &m), &m);
+            assert!((hangs + 90.0).abs() < 0.01, "{hangs}");
+            // All but what the turn it was in still leads the eye.
+            assert!((looks + 90.0).abs() < 8.0, "{looks}");
+        }
+    }
+
+    #[test]
+    fn at_speed_it_stays_clear_of_walls_cars_and_trucks() {
+        let ground = FlatGround(0.0);
+        let wall = Wall::tall(DVec2::new(-20.0, 3.0), DVec2::new(20.0, 3.0));
+        for speed in [25.0, 76.0] {
+            let m = moving(DVec3::ZERO, 0.0, speed);
+            let shot = |walls: &[Wall], cars: &[Solid], look: f64| {
+                let mut rig = Rig::default();
+                rig.chase(&m, (look, 0.0), &ground, walls, cars, DT)
+            };
+            // A building's face 3 m behind.
+            let at = shot(&[wall], &[], 0.0).at;
+            assert!(at.z <= 3.0 - MARGIN + 1e-9, "{speed}: {at}");
+            // A sedan, a van and a truck 1.5 m behind the tail.
+            for kind in [Kind::Sedan, Kind::Van, Kind::Semi] {
+                let [from, to, height] = cabin(kind);
+                let car = Solid {
+                    center: DVec3::new(0.3, 0.0, 2.3 + 1.5 + (from + to) / 2.0),
+                    yaw: 0.0,
+                    half: DVec2::new(1.0, (to - from) / 2.0),
+                    height,
+                };
+                for k in 0..=72 {
+                    let from = shot(&[], &[car], f64::from(k) * 5f64.to_radians()).at;
+                    let tail = DVec3::new(0.0, TAIL.y, TAIL.x);
+                    // Nowhere round the car is it in the other's cabin, and
+                    // from behind nothing stands before the tail.
+                    let way = if k == 0 { tail - from } else { DVec3::ZERO };
+                    let own = Solid {
+                        height: height - ABOVE,
+                        ..car
+                    };
+                    assert!(
+                        meets(from, way, &own, 0.0).is_none(),
+                        "{kind:?} {k} {speed}: {from}"
+                    );
+                }
+            }
+        }
     }
 
     /// Ground rising one in one toward +z from z = 2, and rolling hills along x.
@@ -881,7 +1205,7 @@ mod tests {
         let m = moving(DVec3::ZERO, 0.0, 0.0);
         let shot = rig.chase(&m, (0.0, 0.0), &ground, &[wall], &[], DT);
         let at = shot.at;
-        assert!(at.z <= 3.0 - MARGIN + 1e-9 && at.y > HIGH, "{at}");
+        assert!(at.z <= 3.0 - MARGIN + 1e-9 && at.y > AFAR.y, "{at}");
         // From there it still sees the road ahead, and with the wall 1.5 m
         // further off all of the car too.
         let edges = |shot: &Shot| {
@@ -902,10 +1226,10 @@ mod tests {
             assert!(at.z >= last - 1e-9);
             last = at.z;
         }
-        assert!((last - BACK).abs() < 0.05, "{last}");
+        assert!((last - AFAR.x).abs() < 0.05, "{last}");
         // A wall beside the arm is not in the way.
         let side = Wall::tall(DVec2::new(1.0, -5.0), DVec2::new(1.0, 10.0));
-        let (from, to) = (DVec3::Y * AIM, DVec3::new(0.0, HIGH, BACK));
+        let (from, to) = (DVec3::Y * AIM, DVec3::new(0.0, AFAR.y, AFAR.x));
         assert_eq!(room(from, to, &[side], MARGIN), 1.0);
         // Nor is the barrier a curving ramp puts behind the car, which the
         // arm passes over, nor a deck's high above; one as tall as it is.
@@ -954,11 +1278,11 @@ mod tests {
             // Over the sedan from where it always is, over the van from
             // higher up, and in ahead of the truck.
             if car.height < 1.5 {
-                assert!((from - DVec3::new(0.0, HIGH, BACK)).length() < 1e-9);
+                assert!((from - DVec3::new(0.0, AFAR.y, AFAR.x)).length() < 1e-9);
             } else if car.height < 2.0 {
-                assert!(from.y > HIGH + 0.5 && from.z > BACK - 1.0, "{from}");
+                assert!(from.y > AFAR.y + 0.5 && from.z > AFAR.x - 1.0, "{from}");
             } else {
-                assert!(from.z < 4.0 && from.y > HIGH, "{from}");
+                assert!(from.z < 4.0 && from.y > AFAR.y, "{from}");
             }
             // Sweeping round, it never enters it.
             for k in 0..=72 {
@@ -1035,9 +1359,9 @@ mod tests {
                 .at
                 .y
         };
-        assert!(high(-reach.down) > HIGH + 2.0);
-        assert!(high(reach.up) < HIGH - 0.8);
-        assert!((high(0.0) - HIGH).abs() < 1e-9);
+        assert!(high(-reach.down) > AFAR.y + 2.0);
+        assert!(high(reach.up) < AFAR.y - 0.8);
+        assert!((high(0.0) - AFAR.y).abs() < 1e-9);
     }
 
     #[test]
