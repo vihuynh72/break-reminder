@@ -349,6 +349,17 @@ fn loudness(sound: &[[f32; 2]]) -> Vec<f32> {
         .collect()
 }
 
+/// How loud `car` is, just as it is, dB.
+fn level(car: synth::Car, chase: bool, spec: &CarSpec, voice: &'static EngineVoice) -> f32 {
+    let step = |_| Step {
+        car,
+        ..Step::default()
+    };
+    let steps: Vec<Step> = (0..120).map(step).collect();
+    let levels = &loudness(&render(&steps, chase, spec, voice).0)[1000..];
+    levels.iter().sum::<f32>() / levels.len() as f32
+}
+
 /// Where the WAV files go.
 fn folder() -> std::path::PathBuf {
     let dir = std::env::var_os("PITSTOP_SOUND_OUT").expect("set PITSTOP_SOUND_OUT to a folder");
@@ -718,6 +729,41 @@ fn a_corner_held_on_the_key_only_scrubs() {
                 let under = loud(tires(), axle) - loud(tires(), &slides);
                 assert!(under < -10.0, "{which}: {under} dB under a slide");
             }
+        }
+    }
+}
+
+#[test]
+fn flat_out_the_engine_stays_over_the_wind() {
+    let pulls = |rpm: f32| synth::Car {
+        rpm,
+        throttle: 1.0,
+        ..synth::Car::default()
+    };
+    let rolls = |speed: f32| synth::Car {
+        speed,
+        grounded: 1.0,
+        // The engine itself taken out, but not what it leaves of the wind.
+        ..pulls(0.0)
+    };
+    for entry in catalogue().iter().filter(|e| !e.fixture) {
+        let (spec, voice) = (entry.spec(), engine::voice(&entry.voice));
+        for chase in [false, true] {
+            let level = |car| level(car, chase, &spec, voice);
+            let flat_out = level(synth::Car {
+                boost: f32::from(u8::from(voice.turbo.is_some())),
+                ..pulls(6000.0)
+            });
+            let wind = [20.0, 40.0, 60.0, 80.0].map(|speed| level(rolls(speed)));
+            let over = wind.map(|w| flat_out - w);
+            let which = format!("{} chase {chase}", entry.id);
+            assert!(
+                over.iter().all(|o| *o > 6.0),
+                "{which}: over it by {over:?}"
+            );
+            // Up to 90 mph it grows with the speed, beyond that only in pitch.
+            assert!(wind[1] > wind[0] + 8.0, "{which}: {wind:?}");
+            assert!(wind[3] < wind[1] + 4.0, "{which}: {wind:?}");
         }
     }
 }

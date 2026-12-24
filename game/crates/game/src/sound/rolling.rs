@@ -66,10 +66,13 @@ pub struct Tires {
     tread: [Svf; 2],
     wind: [Svf; 2],
     gust: Wander,
+    /// The air breaking off the car in lumps, at each ear.
+    buffet: [Wander; 2],
     /// Uneven ground.
     bumpy: Wander,
-    /// Levels of the roar, tread and wind for this block.
-    levels: [f32; 3],
+    /// Levels of the roar, tread and wind for this block, the wind at each ear.
+    levels: [f32; 2],
+    blows: [f32; 2],
 }
 
 impl Tires {
@@ -81,8 +84,13 @@ impl Tires {
             tread: [Svf::new(1100.0, 0.8); 2],
             wind: [Svf::new(400.0, 0.5); 2],
             gust: Wander::new(3, 0.6, BLOCK_DT),
+            buffet: [
+                Wander::new(17, 9.0, BLOCK_DT),
+                Wander::new(19, 9.0, BLOCK_DT),
+            ],
             bumpy: Wander::new(7, 7.0, BLOCK_DT),
-            levels: [0.0; 3],
+            levels: [0.0; 2],
+            blows: [0.0; 2],
         }
     }
 
@@ -96,13 +104,21 @@ impl Tires {
             // water hisses.
             let hz = 1000.0 + 450.0 * concrete + 900.0 * grass + 1300.0 * road.wet;
             self.tread[ear].tune(hz, 1.4 - 0.7 * road.wet);
-            self.wind[ear].tune(250.0 + 12.0 * speed, 0.5);
+            self.wind[ear].tune(wind_hz(speed), 0.5);
         }
-        let v = speed / 30.0;
         let bumpy = 1.0 + 0.7 * grass * self.bumpy.next();
-        let gust = 1.0 + 0.3 * self.gust.next();
         // The tires' roar rises slowly with speed and the wind's fast, so it
-        // takes over at about 50 mph.
+        // takes over at about 50 mph. Past `LOUDEST` neither gets louder, or
+        // they would bury the engine: from there on the wind says how fast it
+        // is by its pitch and by how it beats against the car.
+        let v = held(speed) / 30.0;
+        let beats = 0.08 + 0.4 * smoothstep(LOUDEST, 2.0 * LOUDEST, speed);
+        let gust = 1.0 + 0.3 * self.gust.next();
+        // The higher its pitch the louder the same air sounds.
+        let pitch = (wind_hz(held(speed)) / wind_hz(speed)).powf(0.8);
+        let wind = WIND * v * v * v.sqrt() * gust * pitch;
+        self.blows =
+            [0, 1].map(|ear| wind * (1.0 + 2.0 * beats * self.buffet[ear].next()).max(0.2));
         self.levels = [
             ROAR * v * grounded * bumpy * (1.0 + 0.3 * concrete + 0.4 * grass),
             TREAD
@@ -111,7 +127,6 @@ impl Tires {
                 * grounded
                 * (1.0 + 0.9 * concrete - 0.6 * grass)
                 * (1.0 + 2.5 * road.wet),
-            WIND * v * v * v.sqrt() * gust,
         ];
     }
 
@@ -122,10 +137,23 @@ impl Tires {
             Rolling {
                 roar: roar * self.levels[0],
                 tread: self.tread[ear].band(n) * self.levels[1],
-                wind: self.wind[ear].band(self.noise[ear].next()) * self.levels[2],
+                wind: self.wind[ear].band(self.noise[ear].next()) * self.blows[ear],
             }
         })
     }
+}
+
+/// The wind and the road grow louder up to about this speed, m/s: 85 mph.
+const LOUDEST: f32 = 38.0;
+
+/// `speed` as far as it still makes the road and the wind louder, m/s.
+fn held(speed: f32) -> f32 {
+    speed / (1.0 + (speed / LOUDEST).powi(6)).powf(1.0 / 6.0)
+}
+
+/// The pitch of the wind at `speed`, m/s.
+fn wind_hz(speed: f32) -> f32 {
+    250.0 + 12.0 * speed
 }
 
 /// Levels at 30 m/s.
