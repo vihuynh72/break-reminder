@@ -103,7 +103,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let city = lights.ambient_color.rgb;
         pbr.diffuse_occlusion *= mix(vec3(1.0), dot(city, LUMA) / max(city, vec3(1e-3)), dark);
     }
-    pbr.material.emissive += vec4(pbr.material.base_color.rgb * light, 0.0);
+    // Bare metal shows the lamps in what it gives back, and little of their
+    // light beside: lit like paint, wheels would be white at night.
+    let dull = select(1.0 - 0.65 * pbr.material.metallic, 1.0, paint);
+    pbr.material.emissive += vec4(pbr.material.base_color.rgb * light * dull, 0.0);
 
     let rough = pbr.material.perceptual_roughness;
     var given = vec3(0.0);
