@@ -6,12 +6,15 @@
 //! where it could not get over, for the route to be planned again. It keeps
 //! its distance behind traffic, merges, waits at lights and stop signs, lets
 //! by those who go first, and stops for what stands in the road (see
-//! `sight`).
+//! `sight`). With no route it drives about, not down a road that only ends
+//! while there is another; where one ends it turns round (see `turning`), or
+//! hands the car over.
 
 mod sight;
 mod track;
 #[cfg(test)]
 mod trips;
+mod turning;
 
 use crate::car::Player;
 use crate::ground::WorldGround;
@@ -19,7 +22,7 @@ use crate::input::{takes_over, Switches};
 use crate::route;
 use bevy::{math::DVec3, prelude::*};
 use pitstop_map::{
-    graph::{ConnId, Connection, LaneId, RoadClass, RoadGraph, Turn},
+    graph::{ConnId, LaneId, LaneKind, RoadClass, RoadGraph, Turn},
     index::LaneIndex,
 };
 use pitstop_traffic::Vehicle;
@@ -28,6 +31,7 @@ use sight::{Block, Me, Rule, CAR};
 use std::collections::HashSet;
 use std::f64::consts::TAU;
 use track::{class, freeway, Dodge, End, Goes, Guide, Step, Track, SIDEWAYS};
+use turning::Turning;
 
 /// Meters of path kept ahead of the car, and seconds of it at speed.
 const PLAN: (f64, f64) = (120.0, 8.0);
@@ -71,6 +75,10 @@ const ENDS: f64 = 8.0;
 /// a curb, and backs up for so long to have room for it.
 const STUCK: f64 = 3.0;
 const FOR_ROOM: f64 = 5.0;
+/// Its rear axle this near the end of a road, m, the car has come to it; or
+/// this near, if something stands in the way there.
+const AT_END: f64 = 7.0;
+const NEAR_END: f64 = 30.0;
 /// Seconds two cars may stand before each other until this one goes on, and
 /// for how long it then does.
 const STANDOFF: f64 = 8.0;
@@ -89,6 +97,13 @@ pub struct Autodrive {
     led: bool,
     /// Junctions with a choice planned off the route, to vary the turns taken.
     turns: usize,
+    /// The lanes from which there is no way on but back.
+    no_way_out: Vec<bool>,
+    /// Turning round where the road ends.
+    turning: Option<Turning>,
+    /// It has handed the car over where the road ends, until its driver takes
+    /// it.
+    pub gave_up: bool,
     /// Where others go first, on the path.
     rules: Vec<Rule>,
     /// What to stop behind, as seen at the last traffic step.
@@ -104,8 +119,10 @@ pub struct Autodrive {
     /// Seconds stood before a car, and seconds left to go on past it.
     stood: f64,
     bold: f64,
-    /// The blinker on: whether the right one.
+    /// The blinker on: whether the right one; and whether it has the car's
+    /// blinkers to itself.
     blinker: Option<bool>,
+    signals: bool,
     /// Whether the last step asked for a shift.
     shifted: bool,
     /// Seconds something has held the car, and seconds left to back up.
@@ -132,6 +149,14 @@ impl Autodrive {
         Self { on, ..default() }
     }
 
+    /// The driver for `graph`, whose dead ends it knows.
+    pub fn for_map(on: bool, graph: &RoadGraph) -> Self {
+        Self {
+            no_way_out: pitstop_traffic::no_way_out(graph),
+            ..Self::new(on)
+        }
+    }
+
     /// Gives it a route to follow: the lanes of each leg from left to right,
     /// or none to drive about.
     pub fn follow(&mut self, legs: Vec<Vec<LaneId>>) {
@@ -154,10 +179,12 @@ impl Autodrive {
         (along >= 0.0).then_some((track.steps[k].lane, along as f32))
     }
 
-    /// Sets the car's blinkers, and puts them out as it hands over.
-    pub fn signal(&self, switches: &mut Switches) {
-        let on = |right| self.on && self.blinker == Some(right);
-        (switches.signal_left, switches.signal_right) = (on(false), on(true));
+    /// Sets the car's blinkers, and puts them out once it has handed over.
+    pub fn signal(&mut self, switches: &mut Switches) {
+        if std::mem::replace(&mut self.signals, self.on) || self.on {
+            let on = |right| self.on && self.blinker == Some(right);
+            (switches.signal_left, switches.signal_right) = (on(false), on(true));
+        }
     }
 
     /// Looks round: at the traffic, the lights and what stands in the road,
@@ -174,6 +201,15 @@ impl Autodrive {
         self.blocks.clear();
         (self.pace, self.blinker) = (None, None);
         if !self.on {
+            return;
+        }
+        if let Some(turning) = &mut self.turning {
+            self.blinker = Some(false);
+            if let Some(round) = turning.look(player, cars, world) {
+                (self.turning, self.track) = (None, None);
+                self.on = round;
+                self.gave_up = !round;
+            }
             return;
         }
         let Some(track) = &self.track else {
@@ -223,6 +259,15 @@ impl Autodrive {
         let stands = self.wall.is_some() && me.speed < 0.3;
         self.stuck = if stands { self.stuck + DT } else { 0.0 };
         self.blocks.extend(self.wall.map(sight::wall));
+        let end = track.length() - me.s;
+        let ends = track.end == End::Dead && (end < AT_END || stands && end < NEAR_END);
+        if ends && me.speed < 0.3 {
+            // With no lane back there is nothing to turn round for.
+            let back = track.steps.last().is_some_and(|s| lane_back(graph, s.lane));
+            self.turning = back.then(|| Turning::new(player.yaw()));
+            (self.on, self.gave_up) = (back, !back);
+            return;
+        }
         self.blinker = turning(graph, track, &me);
         // Out from the curb, its blinker has the traffic let it in.
         let (off, right) = (at - track.line.at(me.s), track::right_at(&track.line, me.s));
@@ -353,6 +398,10 @@ impl Autodrive {
             .with_y(0.0)
             .normalize_or(DVec3::NEG_Z);
         let speed = t.vel.dot(fwd);
+        if let Some(turning) = &mut self.turning {
+            self.minds = "turning round";
+            return turning.controls(speed, t.gear);
+        }
         // Pure pursuit steers the rear axle along the path.
         let rear = rear(player);
         self.plan(rear, player.yaw(), speed, graph, lanes);
@@ -543,31 +592,46 @@ impl Autodrive {
             let lane = legs[leg].iter().position(|&l| l == last.lane);
             let on = lane.and_then(|i| self.guide.goes(graph, leg)[i].on);
             let c = on.ok_or(End::Leaves)?;
+            if turns_back(graph, c) {
+                return Err(End::Dead);
+            }
             return Ok(Step {
                 lane: graph.connections[c as usize].to,
                 leg: Some(leg + 1),
                 via: Some(c),
             });
         }
-        // Where a road ends the car has no room to turn round.
-        let ends = |c: &&Connection| {
-            let node = &graph.nodes[c.node as usize];
-            c.turn == Turn::UTurn && node.segments.len() == 1
-        };
-        let on = route::next(graph, last.lane, self.turns);
-        let conn = on.filter(|c| !ends(c)).ok_or(End::Dead)?;
-        // Only junctions with a choice of direction count, so the turns
-        // stay varied where the map splits a road without one.
-        if route::next(graph, last.lane, 1) != Some(conn) {
-            self.turns += 1;
-        }
-        let same = |&c: &ConnId| std::ptr::eq(&graph.connections[c as usize], conn);
-        let mut outgoing = graph.lanes[last.lane as usize].outgoing.iter().copied();
+        let c = self.about(graph, last.lane).ok_or(End::Dead)?;
         Ok(Step {
-            lane: conn.to,
+            lane: graph.connections[c as usize].to,
             leg: None,
-            via: outgoing.find(same),
+            via: Some(c),
         })
+    }
+
+    /// The connection to take at the end of `lane` with no route: the way due,
+    /// of those that do not lead only to a road's end, if there are any.
+    fn about(&mut self, graph: &RoadGraph, lane: LaneId) -> Option<ConnId> {
+        let outgoing = &graph.lanes[lane as usize].outgoing;
+        let on = outgoing.iter().copied().filter(|&c| !turns_back(graph, c));
+        let to = |c: ConnId| graph.connections[c as usize].to as usize;
+        let leads_on = |&c: &ConnId| !self.no_way_out.get(to(c)).is_some_and(|&n| n);
+        let mut ways: Vec<ConnId> = on.clone().filter(leads_on).collect();
+        if ways.is_empty() {
+            ways = on.collect();
+        }
+        // Straight on, right and left in turn, where each is to be had.
+        let turn = |c: ConnId| graph.connections[c as usize].turn;
+        let due: Vec<ConnId> = [Turn::Straight, Turn::Right, Turn::Left]
+            .into_iter()
+            .filter_map(|t| ways.iter().copied().find(|&c| turn(c) == t))
+            .collect();
+        let n = due.len();
+        let way = due.get(self.turns % n.max(1)).or(ways.first()).copied();
+        // Only junctions with a choice of direction count, so the turns stay
+        // varied where the map splits a road without one.
+        self.turns += usize::from(n > 1);
+        way
     }
 
     /// The speed to drive at now, and what sets it: the limit, less what lets
@@ -586,6 +650,27 @@ impl Autodrive {
         let least = |a: (f64, _), b: (f64, _)| if b.0 < a.0 { b } else { a };
         keeps.chain(pace).chain(end).fold(road, least)
     }
+}
+
+/// Whether a connection turns a car round on the spot where a road ends, for
+/// which there is no room.
+fn turns_back(graph: &RoadGraph, c: ConnId) -> bool {
+    let conn = &graph.connections[c as usize];
+    let node = &graph.nodes[conn.node as usize];
+    conn.turn == Turn::UTurn && node.segments.len() == 1
+}
+
+/// Whether a lane of the same road runs back the other way.
+fn lane_back(graph: &RoadGraph, lane: LaneId) -> bool {
+    let lane = &graph.lanes[lane as usize];
+    let segment = &graph.segments[lane.segment as usize];
+    let back = if lane.forward {
+        &segment.lanes_back
+    } else {
+        &segment.lanes_fwd
+    };
+    let drive = |&l: &LaneId| graph.lanes[l as usize].kind == LaneKind::Drive;
+    back.iter().any(drive)
 }
 
 /// The blinker for the next turn, or for the way into the traffic at a merge:
@@ -628,29 +713,25 @@ pub fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
     mut auto: ResMut<Autodrive>,
-    mut switches: ResMut<Switches>,
 ) {
-    let was = auto.on;
     if keys.just_pressed(KeyCode::KeyP) {
         auto.on = !auto.on;
+        (auto.gave_up, auto.turning) = (false, None);
     } else if !time.is_paused() && takes_over(&keys) {
-        auto.on = false;
-    }
-    if was && !auto.on {
-        auto.signal(&mut switches);
+        (auto.on, auto.gave_up, auto.turning) = (false, false, None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pitstop_map::graph::Connection;
 
     #[test]
     fn a_key_that_drives_takes_over_but_one_held_or_in_the_menu_does_not() {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Time<Virtual>>()
-            .init_resource::<Switches>()
             .insert_resource(Autodrive::new(false))
             .add_systems(Update, toggle);
         let mut press = |key: KeyCode, paused: bool| {
@@ -899,6 +980,40 @@ mod tests {
         assert!(block(20.0, 10.0).keeps(4.0) < 10.0);
         // It stops behind a car standing right ahead.
         assert_eq!(block(8.0, 0.0).keeps(4.0), 0.0);
+    }
+
+    #[test]
+    fn drives_about_but_not_into_a_road_that_only_ends() {
+        // Every way out of the first junction but the one to the right comes to
+        // where the road ends, and there is nothing for it but to turn back.
+        let mut graph = pitstop_map::fixtures::grid_city(3);
+        let lanes = 0..graph.lanes.len() as LaneId;
+        let turns = |graph: &RoadGraph, l: LaneId, turn: Turn| {
+            let mut ways = graph.lanes[l as usize].outgoing.iter().copied();
+            ways.find(|&c| graph.connections[c as usize].turn == turn)
+        };
+        let all = |&l: &LaneId| {
+            let ways = [Turn::Straight, Turn::Right, Turn::Left];
+            ways.iter().all(|&t| turns(&graph, l, t).is_some())
+        };
+        let lane = { lanes }.find(all).expect("a junction with every way open");
+        let ends = [Turn::Straight, Turn::Left].map(|t| {
+            let way = turns(&graph, lane, t).unwrap();
+            graph.connections[way as usize].to
+        });
+        for l in ends {
+            let first = graph.lanes[l as usize].outgoing[0];
+            graph.connections[first as usize].turn = Turn::UTurn;
+            graph.lanes[l as usize].outgoing = vec![first];
+        }
+        let mut auto = Autodrive::for_map(true, &graph);
+        assert!(ends.iter().all(|&l| auto.no_way_out[l as usize]));
+        assert!(!pitstop_traffic::dead_ends(&graph)[ends[0] as usize]);
+        let right = turns(&graph, lane, Turn::Right);
+        assert!((0..6).all(|_| auto.about(&graph, lane) == right));
+        // Where every way only ends, one of them has to do.
+        auto.no_way_out.fill(true);
+        assert!(auto.about(&graph, lane).is_some());
     }
 
     /// Drives down `fork`, its road `wide`, from its left lane with a house in

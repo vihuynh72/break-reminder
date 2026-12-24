@@ -409,6 +409,15 @@ pub fn dead_ends(g: &RoadGraph) -> Vec<bool> {
     doomed(g, &barred, &into(g, &barred))
 }
 
+/// The same for a driver who cannot turn back where a road ends, as down a
+/// court.
+pub fn no_way_out(g: &RoadGraph) -> Vec<bool> {
+    let turns: Vec<bool> = (g.connections.iter())
+        .map(|c| c.turn == Turn::UTurn)
+        .collect();
+    doomed(g, &turns, &into(g, &turns))
+}
+
 /// Marks the lanes from which every way on ends in a dead end: those with no
 /// way out, then those whose ways out all lead to such lanes. A freeway that
 /// runs on for `FAR_END` meters before it leaves the map is no dead end yet.
