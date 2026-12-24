@@ -3,7 +3,7 @@
 //! with windows laid out in meters (see `facade`).
 
 use super::campus;
-use super::facade::{tag, with_bay, Surface};
+use super::facade::{ordinary, tag, with_bay, Surface};
 use super::fronts::{self, Front};
 use super::landmarks;
 use super::roofs::{self, Flat, Frame, Pitched};
@@ -260,7 +260,7 @@ pub fn build(
                     bottom: low - SINK,
                     base,
                     bay: style.bay,
-                    color: tag(id, hash, surface),
+                    color: ordinary(tag(id, hash, surface)),
                     plain: tag(id, hash, Surface::Plain),
                 };
                 let runs = walls(
@@ -302,7 +302,7 @@ pub fn build(
                     bottom: low - SINK,
                     base,
                     bay: style.bay,
-                    color: tag(id, hash, surface),
+                    color: ordinary(tag(id, hash, surface)),
                     plain: tag(id, hash, Surface::Plain),
                 };
                 let runs = walls(geometry, outline, &wall, |_| top, |_, _| Vec::new());

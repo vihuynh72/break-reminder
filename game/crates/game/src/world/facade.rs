@@ -167,7 +167,8 @@ fn swap(
 pub enum Surface {
     /// A wall with windows. Floors are `floor` meters apart above a ground
     /// floor `ground` meters tall; windows stop `top` meters above the
-    /// ground floor's floor, where the cornice or the gable starts.
+    /// ground floor's floor, where the cornice or the gable starts. See
+    /// [`ordinary`] for how they are laid out.
     Wall { floor: f32, ground: f32, top: f32 },
     /// A pitched roof; uv runs along the eaves and up the slope, in meters.
     Roof,
@@ -263,6 +264,15 @@ pub enum Render {
     Rose = 2,
     /// Terracotta red, as Campus Village 2's ends.
     Terracotta = 3,
+}
+
+/// The tag of an ordinary building's wall, which the shader lays out by what
+/// the building is and how tall, with a base, a middle and a top. Without it
+/// a wall keeps the plain windows landmarks were made with.
+pub fn ordinary(color: Color) -> Color {
+    let mut c = color.to_linear();
+    c.alpha = -c.alpha;
+    Color::LinearRgba(c)
 }
 
 /// The bit a wall's render starts at in its number, over the bay's.
@@ -446,6 +456,9 @@ mod tests {
         };
         let bayed = with_bay(tag(5, 300, wall), 3.3).to_linear();
         assert_eq!(bayed.red, (5 * 256 + 44 + 4096 * 26) as f32);
+        // An ordinary building's top is below zero, its other numbers as before.
+        let laid_out = ordinary(with_bay(tag(5, 300, wall), 3.3)).to_linear();
+        assert_eq!((laid_out.red, laid_out.alpha), (bayed.red, -40.0));
         // A render rides over the bay, which keeps it, all exact in a float.
         let rendered = with_bay(with_render(tag(5, 300, wall), Render::Rose), 3.3);
         let red = rendered.to_linear().red;
