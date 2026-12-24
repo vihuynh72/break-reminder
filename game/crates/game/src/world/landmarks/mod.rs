@@ -204,6 +204,7 @@ mod museum_of_art;
 mod music;
 mod new_century_block;
 mod noyce_building;
+mod oakridge;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
@@ -545,6 +546,7 @@ const LANDMARKS: &[Landmark] = &[
     history_park::HISTORY_PARK,
     history_park::LIGHT_TOWER,
     little_saigon_corner::CORNER,
+    oakridge::OAKRIDGE,
 ];
 
 pub struct Landmark {
