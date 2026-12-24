@@ -54,8 +54,8 @@ pub(crate) struct Net {
     pub siblings: Vec<Vec<(ConnId, f64)>>,
     /// Lanes whose waiting cars each connection's path passes too close to
     /// (see `signals::Brushes`), and the same by lane.
-    pub brushes: Vec<Vec<(LaneId, f64)>>,
-    pub brushed_by: Vec<Vec<(ConnId, f64)>>,
+    pub brushes: Vec<Vec<(LaneId, f64, f64)>>,
+    pub brushed_by: Vec<Vec<(ConnId, f64, f64)>>,
     /// How far before its end a car waits on each lane: clear of every path
     /// that brushes it and of a lane merging alongside, as far as the lane
     /// leaves room.
@@ -109,8 +109,8 @@ impl Net {
         }
         let mut brushed_by = vec![Vec::new(); g.lanes.len()];
         for (k, near) in brushes.iter().enumerate() {
-            for &(lane, depth) in near {
-                brushed_by[lane as usize].push((k as ConnId, depth));
+            for &(lane, depth, past) in near {
+                brushed_by[lane as usize].push((k as ConnId, depth, past));
             }
         }
         let mut node_in = vec![Vec::new(); g.nodes.len()];
@@ -133,7 +133,7 @@ impl Net {
         let zones = crate::signals::zones(&g, &node_in);
         let back = (0..g.lanes.len())
             .map(|l: usize| {
-                let brushed = brushed_by[l].iter().map(|&(_, d)| d).fold(0.0, f64::max);
+                let brushed = brushed_by[l].iter().map(|&(_, d, _)| d).fold(0.0, f64::max);
                 // A short lane must still hold a waiting car.
                 let room = (f64::from(g.lanes[l].length) - crate::signals::STAND).max(0.0);
                 brushed.max(zones[l]).min(room)
@@ -235,6 +235,12 @@ impl Net {
     /// Whether a lane is all of a ramp.
     pub fn lone_ramp(&self, l: LaneId) -> bool {
         self.class(l) == RoadClass::Ramp && self.across(l).1 == 1
+    }
+
+    /// Whether cars may have to wait at the end of a lane.
+    pub fn busy_after(&self, l: LaneId) -> bool {
+        let ways = &self.g.lanes[l as usize].outgoing;
+        ways.iter().any(|&c| self.busy[c as usize])
     }
 
     pub fn to(&self, c: ConnId) -> LaneId {

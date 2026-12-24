@@ -32,8 +32,9 @@ impl TrafficSim {
             .map_or(0.0, |(_, since)| t - since);
         let accept = (d.me.gap_accept - waited / 15.0).max(2.0);
         // Traffic that must stop itself waits its turn instead.
-        let gap =
-            |&p: &ConnId| g.connections[p as usize].stop || self.gap_in(p, c, control, t, accept);
+        let gap = |&p: &ConnId| {
+            g.connections[p as usize].stop || self.gap_in(p, c, i, control, t, accept)
+        };
         if !conn.yields_to.iter().all(gap) || self.player_coming(i, c, accept) {
             return false;
         }
@@ -120,16 +121,18 @@ impl TrafficSim {
     }
 
     /// Whether no car will come through priority connection `p` within
-    /// `accept` seconds, in the way of one taking `c`.
+    /// `accept` seconds, in the way of car `i` taking `c`.
     pub(crate) fn gap_in(
         &self,
         p: ConnId,
         c: ConnId,
+        i: usize,
         control: Control,
         t: f64,
         accept: f64,
     ) -> bool {
-        if self.taken(p, c) {
+        // One wholly past the crossing is not coming, though its tail is near.
+        if self.taken(p, c, i) && self.in_use(p, self.net.len(Edge::Conn(p)), i) {
             return false;
         }
         let signal = match control {

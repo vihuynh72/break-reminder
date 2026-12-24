@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::personality::Personality;
-use crate::vehicle::{Edge, Hold};
+use crate::vehicle::{Cause, Edge, Hold};
 use crate::Kind;
 use pitstop_map::fixtures::grid_city;
 use pitstop_map::graph::{ConnId, Connection, Control, LaneId, Light, Turn};
@@ -151,7 +151,7 @@ fn a_crossing_is_free_once_the_car_on_it_is_past() {
         });
         assert!(leave > len, "let go with its tail on the crossing");
         sim.step(DT, 0.0, HOUR, &player_far());
-        sim.taken(east, south)
+        sim.taken(east, south, 0)
     };
     // The ways cross about 6.4 m along, and a car is 4.7 m long.
     assert!(taken(1.0) && taken(7.0) && taken(12.0));
@@ -179,6 +179,70 @@ fn no_way_to_a_spot_is_shorter_than_the_straight_line() {
         }
     });
     assert!(checked > 1000, "only {checked}");
+}
+
+/// A driver who has stood at a line for 40 s with the way on full takes
+/// another that is open; one who has not waits.
+#[test]
+fn a_driver_takes_another_way_when_its_own_stays_full() {
+    let mut graph = grid_city(2);
+    // No light, so that nothing but the full road holds the car.
+    let node = graph.signals[0].node;
+    graph.nodes[node as usize].control = Control::None;
+    let on = |c: &Connection| c.node == node && c.turn == Turn::Straight;
+    let straight = graph.connections.iter().position(on).unwrap() as ConnId;
+    let (lane, to) = {
+        let c = &graph.connections[straight as usize];
+        (c.from, c.to)
+    };
+    let mut sim = manual(graph);
+    let id = place(&mut sim, lane, 95.0, 5.0, calm(), Some(straight));
+    // Cars that stand for good, right after the crossing.
+    let stands = Personality {
+        speed: 0.0,
+        ..calm()
+    };
+    place(&mut sim, to, 6.0, 0.0, stands, None);
+    let mut left = None;
+    run(&mut sim, 0.0, 60.0, &player_far(), |sim, t| {
+        match car(sim, id).d.edge {
+            Edge::Conn(c) => {
+                assert_ne!(c, straight, "drove into a full road");
+                left = left.or(Some(t));
+            }
+            Edge::Lane(_) => {}
+        }
+        assert_eq!(overlapping(sim.vehicles()), None, "at {t:.1} s");
+    });
+    let left = left.expect("never left");
+    assert!((40.0..50.0).contains(&left), "at {left:.1} s");
+}
+
+/// Two cars do not wait for each other: one that stands behind another is not
+/// in its way, though it already holds the crossing whose path comes near.
+#[test]
+fn a_car_that_waits_for_another_is_not_in_its_way() {
+    let graph = grid_city(2);
+    let conn = graph.signals[0].phases[0].connections[0];
+    let lane = graph.connections[conn as usize].from;
+    let mut sim = manual(graph);
+    let first = place(&mut sim, lane, 60.0, 0.0, calm(), None);
+    place(&mut sim, lane, 40.0, 0.0, calm(), None);
+    let len = sim.net.len(Edge::Conn(conn));
+    let v = &mut sim.vehicles[1];
+    (v.d.edge, v.d.s) = (Edge::Conn(conn), 5.0);
+    v.d.held.push(Hold {
+        conn,
+        enter: 0.0,
+        leave: len + 5.0,
+    });
+    sim.holders[conn as usize] = 1;
+    sim.step(DT, 0.0, HOUR, &player_far());
+    sim.vehicles[1].speed = 0.0;
+    sim.vehicles[1].d.cause = Cause::Nothing;
+    assert!(sim.in_use(conn, len, 0));
+    sim.vehicles[1].d.cause = Cause::Car(first);
+    assert!(!sim.in_use(conn, len, 0));
 }
 
 #[test]
