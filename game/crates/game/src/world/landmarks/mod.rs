@@ -121,6 +121,7 @@ mod campus_village_2;
 mod campus_village_a;
 mod campus_village_b;
 mod campus_village_c;
+mod casino_tower;
 mod cathedral_basilica;
 mod central_classroom;
 mod childrens_museum;
@@ -182,6 +183,7 @@ mod performing_arts;
 mod plaza_hotel;
 mod pruneyard_towers;
 mod rec_center;
+mod relay_tower;
 mod residences_360;
 mod riverpark_towers;
 mod sainte_claire;
@@ -217,6 +219,7 @@ mod stadium_field;
 mod storefront;
 mod student_union;
 mod sweeney_hall;
+mod tank_farm;
 mod tech_museum;
 mod technology_services;
 mod ten_almaden;
@@ -296,6 +299,7 @@ const LANDMARKS: &[Landmark] = &[
     science_building::SCIENCE_BUILDING,
     campus_village_b::CAMPUS_VILLAGE_B,
     rec_center::REC_CENTER,
+    relay_tower::RELAY_TOWER,
     spartan_complex::SPARTAN_COMPLEX,
     clark_hall::CLARK_HALL,
     convention_center::CONVENTION_CENTER,
@@ -304,6 +308,7 @@ const LANDMARKS: &[Landmark] = &[
     convention_wing::CONVENTION_WING,
     duncan_hall::DUNCAN_HALL,
     sweeney_hall::SWEENEY_HALL,
+    tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
     south_garage::SOUTH_GARAGE,
     south_hall::SOUTH_HALL,
@@ -393,6 +398,7 @@ const LANDMARKS: &[Landmark] = &[
     campbell_avenue_north::GATEWAY,
     campbell_avenue_south::SOUTH_SIDE,
     campbell_water_tower::CAMPBELL_WATER_TOWER,
+    casino_tower::CASINO_TOWER,
     sainte_claire::SAINTE_CLAIRE,
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
