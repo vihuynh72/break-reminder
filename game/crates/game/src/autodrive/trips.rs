@@ -328,7 +328,7 @@ impl Map {
         let car = (player.now.pos, player.yaw());
         let trip = job.target.as_ref();
         let mut trip = trip.map(|target| self.trip(&job.to, target, car.0, car.1));
-        let mut auto = Autodrive::new(true);
+        let mut auto = Autodrive::for_map(true, &self.graph);
         let (mut t, mut on) = (WARM_UP, tile_of(job.at.x, job.at.z));
         let mut out = Outcome {
             fault: None,

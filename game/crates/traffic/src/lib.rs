@@ -20,7 +20,7 @@ mod yield_;
 mod tests;
 
 pub use lights::Crossing;
-pub use net::dead_ends;
+pub use net::{dead_ends, no_way_out};
 pub use sim::TrafficSim;
 pub use vehicle::{Blinker, Kind, Vehicle};
 

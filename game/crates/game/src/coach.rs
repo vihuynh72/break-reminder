@@ -345,6 +345,8 @@ enum Line {
     Moved,
     /// The car drives itself.
     Auto,
+    /// It drove itself to where the road ends, and hands over.
+    Ends,
     /// The gearbox just chosen: the automatic or not.
     Gearbox(bool),
 }
@@ -441,7 +443,8 @@ fn teach(
         0.0
     };
     let tells = auto.on && tells(coach.itself, coach.stopped);
-    let news = news(coach.chosen, player.assists.auto_shift, tells);
+    let ends = auto.gave_up.then_some(Line::Ends);
+    let news = ends.or_else(|| news(coach.chosen, player.assists.auto_shift, tells));
     let news = news.filter(|_| drives && !covered);
     let step = step.filter(|_| news.is_none());
     let wants = |voice| step.is_some_and(|s| s.voice() == voice);
@@ -524,7 +527,7 @@ enum Piece {
 
 use Piece::{Blue, Key, Name, Say};
 
-const LINES: [(Line, &[Piece]); 11] = [
+const LINES: [(Line, &[Piece]); 12] = [
     (Line::Step(Step::Go), &[Say("Hold"), Key("W"), Say("to go")]),
     (
         Line::Manual,
@@ -558,6 +561,10 @@ const LINES: [(Line, &[Piece]); 11] = [
     ),
     (Line::Moved, &[Name]),
     (Line::Auto, &[Say("Press any driving key to take over")]),
+    (
+        Line::Ends,
+        &[Say("The road ends here. Your turn to drive.")],
+    ),
     (
         Line::Gearbox(false),
         &[

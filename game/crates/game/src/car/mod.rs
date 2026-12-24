@@ -87,7 +87,7 @@ impl Plugin for CarPlugin {
         }
         let auto = args.autodrive;
         app.insert_resource(player)
-            .insert_resource(Autodrive::new(auto))
+            .insert_resource(Autodrive::for_map(auto, &graph))
             .insert_resource(Lanes(lanes))
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
@@ -505,8 +505,8 @@ pub(crate) fn drive(
     }
     let dt = time.delta_secs_f64();
     let automatic = player.assists.auto_shift;
+    auto.signal(&mut switches);
     let mut controls = if auto.on {
-        auto.signal(&mut switches);
         auto.drive(&player, &roads.0, &lanes.0)
     } else {
         let mut keys = input::controls(&keys);
