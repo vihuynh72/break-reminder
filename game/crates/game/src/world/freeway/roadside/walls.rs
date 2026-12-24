@@ -5,7 +5,7 @@
 
 use super::banks::Bank;
 use super::edges::{Place, STEP};
-use super::{flat, off, Verge, What};
+use super::{flat, off, Past, Verge, What};
 use crate::world::facade::{tag, Pattern, Surface};
 use crate::world::landcover::noise;
 use crate::world::{roads, Geometry};
@@ -14,11 +14,18 @@ use bevy::prelude::Color;
 use pitstop_map::tile::TILE_SIZE;
 use pitstop_vehicle::collide::Wall;
 
-/// How far off the pavement they stand at most, before homes and elsewhere,
-/// and at least, m.
-const BY_HOMES: f64 = 4.0;
-const ELSEWHERE: f64 = 8.0;
-const LEAST: f64 = 2.5;
+/// How far off the pavement they stand, m, and where the ground on the way
+/// there is not level or a post stands before them: a car against one there
+/// has its driven wheels on the pavement still, as it cannot back up a slope
+/// of grass, nor turn beside a post.
+const OFF: f64 = 4.0;
+const CLOSE: f64 = 1.85;
+/// The ground there is level that rises or falls less than this, m, and a
+/// post stands before them this near along the road, m.
+const LEVEL: f64 = 0.4;
+const BESIDE: f64 = 10.0;
+/// They are at least this far off, m.
+const LEAST: f64 = 1.7;
 /// Where the next street is this much higher they stand at the top of the
 /// bank, along its walk, so far off at most, m.
 const HIGHER: f64 = 1.5;
@@ -26,7 +33,7 @@ const TOP: f64 = 24.0;
 /// This far short of what comes next, and clear of a sign's or lamp's post,
 /// m.
 const BEHIND: f64 = 0.5;
-const POSTS: f64 = 0.7;
+const POSTS: f64 = 0.3;
 /// A street this far off has its homes beside the freeway, m.
 const STREET: f64 = 90.0;
 /// How many places either way the line of it is evened out over, twice.
@@ -97,31 +104,37 @@ pub struct End {
 
 impl End {
     pub fn new(verge: &Verge, run: &[Place], banks: &[Option<Bank>]) -> Self {
+        let past = run.iter().map(|place| verge.land.past(place));
+        let past: Vec<Past> = past.collect();
         Self {
-            far: line(verge, run, banks),
-            homes: homes(verge, run),
+            far: line(verge, run, &past, banks),
+            homes: homes(verge, run, &past),
         }
     }
 }
 
 /// How far off each place of `run` the freeway's land ends, if it does.
-fn line(verge: &Verge, run: &[Place], banks: &[Option<Bank>]) -> Vec<Option<f64>> {
-    let most = run.iter().zip(banks).map(|(place, bank)| {
-        if !place.open || place.inner {
-            return None;
-        }
-        let past = verge.land.past(place);
-        let far = match past.road {
-            Some((What::Fast, ..)) => return None,
-            Some((_, x, up)) if up > HIGHER && x < TOP => x,
-            Some((What::Homes, x, _)) if x < STREET => BY_HOMES,
-            _ => ELSEWHERE,
-        };
-        // On top of a wall that holds the bank there.
-        let far = bank.map_or(far, |bank| far.max(bank.back + BEHIND));
-        let far = far.min(past.free - BEHIND);
-        (far > LEAST).then_some(far)
-    });
+fn line(verge: &Verge, run: &[Place], past: &[Past], banks: &[Option<Bank>]) -> Vec<Option<f64>> {
+    let most = run
+        .iter()
+        .zip(past)
+        .zip(banks)
+        .map(|((place, past), bank)| {
+            if !place.open || place.inner {
+                return None;
+            }
+            let far = match past.road {
+                // But on top of a wall, or a car from up there would go behind it.
+                Some((What::Fast, ..)) if bank.is_none() => return None,
+                Some((What::Homes | What::Street, x, up)) if up > HIGHER && x < TOP => x,
+                _ if bank.is_none() && !roomy(verge, place) => CLOSE,
+                _ => OFF,
+            };
+            // On top of a wall that holds the bank there.
+            let far = bank.map_or(far, |bank| far.max(bank.back + BEHIND));
+            let far = far.min(past.free - BEHIND);
+            (far > LEAST).then_some(far)
+        });
     let most: Vec<Option<f64>> = most.collect();
     // The least of those around, then the middle of those: never past one.
     let around = |line: &[Option<f64>], k: usize| {
@@ -142,23 +155,34 @@ fn line(verge: &Verge, run: &[Place], banks: &[Option<Bank>]) -> Vec<Option<f64>
     even.collect()
 }
 
+/// Whether a car has level ground and no post in its way between the pavement
+/// at `place` and a wall `OFF` from it.
+fn roomy(verge: &Verge, place: &Place) -> bool {
+    let at = flat(place.at);
+    let ground = |off: f64| verge.ground(at + place.out * off);
+    let post = verge.posts.iter().any(|post| {
+        let (off, along) = ((post - at).dot(place.out), (post - at).dot(place.way));
+        (0.0..OFF).contains(&off) && along.abs() < BESIDE
+    });
+    (ground(OFF) - ground(0.5)).abs() < LEVEL && !post
+}
+
 /// Whether homes lie close behind each place of `run`, evened out.
-fn homes(verge: &Verge, run: &[Place]) -> Vec<bool> {
+fn homes(verge: &Verge, run: &[Place], past: &[Past]) -> Vec<bool> {
     let lo = DVec2::new(f64::from(verge.tile.tx), f64::from(verge.tile.tz)) * TILE_SIZE;
     let mut homes: Vec<bool> = run
         .iter()
-        .map(|place| {
+        .zip(past)
+        .map(|(place, past)| {
             let p = flat(place.at) + place.out * DEEP;
             // The tile knows its own homes; over its border a street of them
             // has to do.
             let inner = (p - lo)
                 .min_element()
                 .min((lo + TILE_SIZE - p).min_element());
-            let street = || {
-                let past = verge.land.past(place).road;
-                matches!(past, Some((What::Homes, x, _)) if x < STREET)
-            };
-            verge.land.room(p).house < HOMES || (inner < HOMES && street())
+            let street = matches!(past.road, Some((What::Homes, x, _)) if x < STREET);
+            let fast = matches!(past.road, Some((What::Fast, ..)));
+            !fast && (verge.land.room(p).house < HOMES || (inner < HOMES && street))
         })
         .collect();
     even(&mut homes, true, GAP);
