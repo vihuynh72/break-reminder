@@ -1,7 +1,9 @@
 //! Trees where the city lists none. Only San José publishes its street
 //! trees; in the towns round it stand those OpenStreetMap maps and those the
-//! USGS's lidar shows, as tall and as wide as they are.
+//! USGS's lidar shows, as tall and as wide as they are (`lidar_trees.py` reads
+//! them).
 
+mod palms;
 mod site;
 mod sorts;
 mod survey;
@@ -11,6 +13,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use glam::DVec2;
 use pitstop_core::geo::to_local;
@@ -25,6 +28,7 @@ use crate::kinds::tree_kind;
 use crate::roads::Roadway;
 use crate::sources::Tags;
 use crate::Args;
+use palms::PALMS;
 use site::{cell, every, flat, Filed, Site, ASIDE, REACH};
 use sorts::{any, key, roll, OAK};
 use survey::Survey;
@@ -39,6 +43,8 @@ pub struct Wild {
     /// The trees OpenStreetMap maps, one point each, and its rows of trees.
     mapped: Vec<(Vec<DVec2>, Tags)>,
     survey: Survey,
+    /// Where the squares of `REACH` m are written that the survey has yet to read.
+    missing: PathBuf,
 }
 
 impl Wild {
@@ -60,7 +66,12 @@ impl Wild {
             Err(e) if e.kind() == ErrorKind::NotFound => Survey::default(),
             Err(e) => return Err(format!("usgs lidar trees: {}: {e}", read.display())),
         };
-        Ok(Wild { mapped, survey })
+        let missing = dir.join("usgs/tree_squares.txt");
+        Ok(Wild {
+            mapped,
+            survey,
+            missing,
+        })
     }
 }
 
@@ -102,9 +113,23 @@ fn parse_trees(bytes: &[u8]) -> Result<Vec<(Vec<DVec2>, Tags)>, String> {
 }
 
 /// The trees of the towns the city's list does not reach, by the `(tx, tz)` of
-/// their tile.
-pub fn plant(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) -> TileTrees {
-    let planted = all(tiles, &graph.clone().file(), roads, wild);
+/// their tile. Writes down the squares there the survey has yet to read.
+pub fn plant(
+    tiles: &[Tile],
+    graph: &RoadGraph,
+    roads: &Roadway,
+    wild: &Wild,
+) -> Result<TileTrees, String> {
+    let (planted, missing) = all(tiles, &graph.clone().file(), roads, wild);
+    if !missing.is_empty() {
+        let lines: Vec<String> = missing.iter().map(|(x, z)| format!("{x} {z}")).collect();
+        let to = wild.missing.display();
+        fs::write(&wild.missing, lines.join("\n")).map_err(|e| format!("writing {to}: {e}"))?;
+        println!(
+            "{} squares beside roads are planted by rule until lidar_trees.py has read them",
+            missing.len()
+        );
+    }
     let terrain: HashMap<(i32, i32), &HeightGrid> =
         (tiles.iter().map(|t| ((t.tx, t.tz), &t.terrain))).collect();
     let mut trees = TileTrees::new();
@@ -117,11 +142,17 @@ pub fn plant(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) ->
             trees.entry((tx, tz)).or_default().push(tree);
         }
     }
-    trees
+    Ok(trees)
 }
 
-/// The trees to plant, on level ground, the first to come having the place.
-fn all(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) -> Vec<Tree> {
+/// The trees to plant, on level ground, the first to come having the place;
+/// and the squares beside the roads neither the city nor the survey tells of.
+fn all(
+    tiles: &[Tile],
+    graph: &RoadGraph,
+    roads: &Roadway,
+    wild: &Wild,
+) -> (Vec<Tree>, Vec<(i32, i32)>) {
     let along = (0..graph.segments.len() as SegId).flat_map(|id| {
         street::walks(graph, &[id], &[])
             .into_iter()
@@ -140,12 +171,21 @@ fn all(tiles: &[Tile], graph: &RoadGraph, roads: &Roadway, wild: &Wild) -> Vec<T
         told.push(format!("{} {what}", site.out.len() - before));
         before = site.out.len();
     };
+    for [x, z, height, crown] in PALMS {
+        // They stand as close as their crowns let them.
+        if let Some(p) = site.settle(DVec2::new(x, z), crown / 2.0) {
+            site.stand(p, height, crown, Palm);
+        }
+    }
+    tell(&site, "known palms");
     mapped(&mut site, wild);
     tell(&site, "mapped");
     survey::stand(&mut site, &wild.survey);
     tell(&site, "surveyed");
+    let mut missing: Vec<_> = site.seen.difference(&site.listed).copied().collect();
+    missing.sort_unstable();
     println!("trees where the city lists none: {}", told.join(", "));
-    site.out
+    (site.out, missing)
 }
 
 /// Marks the walk round a corner, which is no one street's.

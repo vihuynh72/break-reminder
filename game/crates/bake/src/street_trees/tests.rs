@@ -105,6 +105,7 @@ fn wild(mapped: Vec<(Vec<DVec2>, Tags)>) -> Wild {
     Wild {
         mapped,
         survey: Survey::default(),
+        missing: std::env::temp_dir().join("pitstop-tree-squares.txt"),
     }
 }
 
@@ -115,6 +116,7 @@ fn surveyed_trees_stand_where_they_are_or_just_off_the_road() {
     // The street from the origin east, its south curb at 3.3 m, then its
     // strip to 4.5 m and its walk to 6 m.
     let survey = Survey {
+        squares: (0..6).flat_map(|x| (0..3).map(move |z| (x, z))).collect(),
         trees: vec![
             (60.0, 3.9, 12.0, 8.0, Broadleaf),   // in the strip
             (45.0, 1.5, 11.0, 7.5, Broadleaf),   // over the lane beside it
@@ -128,8 +130,11 @@ fn surveyed_trees_stand_where_they_are_or_just_off_the_road() {
     };
     let mut wild = wild(Vec::new());
     wild.survey = survey;
-    let trees = all(&town(), &graph, &roads, &wild);
+    let (trees, missing) = all(&town(), &graph, &roads, &wild);
+    let read = &wild.survey.squares;
+    assert!(!missing.is_empty() && missing.iter().all(|m| !read.contains(m)));
     let mut here: Vec<(f32, DVec2)> = (trees.iter())
+        .filter(|t| read.contains(&cell(flat(t.pos), REACH)))
         .map(|t| (t.crown, (flat(t.pos) * 100.0).round() / 100.0))
         .collect();
     here.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -170,7 +175,7 @@ fn a_tree_before_shops_stands_in_a_well_by_the_curb() {
     });
     let mut wild = wild(Vec::new());
     wild.survey.trees = vec![(60.0, 5.0, 9.0, 6.0, Broadleaf)];
-    let trees = all(&tiles, &graph, &roads, &wild);
+    let (trees, _) = all(&tiles, &graph, &roads, &wild);
     let at = trees.iter().map(|t| flat(t.pos));
     let near = at.min_by(|a, b| {
         let off = |p: &DVec2| p.distance(DVec2::new(60.0, 5.0));
@@ -195,7 +200,9 @@ fn mapped_trees_come_first_and_keep_their_kind() {
         mapped[0].0[0],
         (ends[0].distance(ends[1]) / ROW) as usize + 1,
     );
-    let trees = all(&town(), &graph, &roads, &wild(mapped));
+    let trees = all(&town(), &graph, &roads, &wild(mapped)).0;
+    // The known palms are all far off.
+    let trees: Vec<&Tree> = trees.iter().filter(|t| t.pos.length() < 1e3).collect();
     assert_eq!((flat(trees[0].pos), trees[0].kind), (there.0, Palm));
     let row = &trees[1..=there.1];
     assert!(row.iter().all(|t| t.kind == Conifer), "{row:?}");

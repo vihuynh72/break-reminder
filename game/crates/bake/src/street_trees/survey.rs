@@ -1,4 +1,6 @@
-//! The real trees, as the lidar shows them.
+//! The real trees: what the lidar shows, and palms known one by one.
+
+use std::collections::HashSet;
 
 use glam::DVec2;
 use pitstop_map::tile::TreeKind;
@@ -6,9 +8,11 @@ use serde::Deserialize;
 
 use super::site::{beside, Site, APART, CLOSE, TALL};
 
-/// Each tree's x and z, height, crown and kind.
+/// What `lidar_trees.py` found: the squares of `REACH` m it read, and each
+/// tree's x and z, height, crown and kind.
 #[derive(Default, Deserialize)]
 pub(super) struct Survey {
+    pub(super) squares: HashSet<(i32, i32)>,
     pub(super) trees: Vec<(f64, f64, f64, f64, TreeKind)>,
 }
 
@@ -30,4 +34,6 @@ pub(super) fn stand(site: &mut Site, survey: &Survey) {
             site.stand(q, height, crown, kind);
         }
     }
+    // Where it read the ground and shows none, there is none.
+    site.listed.extend(&survey.squares);
 }
