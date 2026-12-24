@@ -41,6 +41,13 @@ const ROOFLESS: f64 = 3.0;
 /// deck the car meets it.
 pub const BARRIER: f64 = 1.0;
 const BARRIER_FOOT: f64 = 0.5;
+/// Posts thinner than this break off, and so do those no taller than this from
+/// their footing up, unless they are as wide as this, as a car is, m. The push
+/// that takes, N·s: a knock one hears.
+const THIN: f64 = 0.08;
+const LOW: f64 = 3.6;
+const WIDE: f64 = 0.5;
+const BREAKS: [f64; 2] = [1000.0, 1500.0];
 /// A pole this close to a barrier's line stands at it, m.
 const AT_BARRIER: f64 = 0.4;
 /// Meters between the points a deck edge is tested at.
@@ -105,7 +112,11 @@ impl TileGround {
         let columns = columns.into_iter().map(|(at, r)| column(tile, at, r));
         let own = props::posts(tile).into_iter().filter(|p| !part(p));
         let posts = posts.into_iter().filter(|p| !part(p));
-        let posts = own.chain(columns).chain(posts).collect();
+        let posts = own.chain(columns).chain(posts).map(|p| Post {
+            gives: gives(&p),
+            ..p
+        });
+        let posts = posts.collect();
         let walls = outlines.iter().flat_map(|f| walled(tile, f));
         let walls = walls.chain(barriers).collect();
         let mut solids = Solids::new(walls, posts);
@@ -117,6 +128,22 @@ impl TileGround {
             map,
             solids,
         }
+    }
+}
+
+/// The push, N·s, it costs a car at speed to break off what stands at `post`,
+/// told by its size: what is thin, as the posts of signs and parking meters and
+/// young trees, and what is low and no car, as hydrants, bins and benches.
+/// Grown trees, parked cars, columns and the masts of lamps, signals and wires
+/// hold.
+fn gives(post: &Post) -> Option<f64> {
+    let tall = post.top - post.base;
+    if post.radius < THIN {
+        Some(BREAKS[0])
+    } else if tall < LOW && post.radius < WIDE {
+        Some(BREAKS[1])
+    } else {
+        None
     }
 }
 
@@ -164,6 +191,7 @@ fn column(tile: &Tile, at: DVec2, radius: f64) -> Post {
         radius,
         base,
         top,
+        gives: None,
     }
 }
 
@@ -714,6 +742,73 @@ mod tests {
                 assert_eq!(old.walls_near(x, z, 4.0), new.walls_near(x, z, 4.0));
                 assert_eq!(old.posts_near(x, z, 4.0), new.posts_near(x, z, 4.0));
             }
+        }
+    }
+
+    /// Prints what gives way and what that leaves of a car's speed.
+    #[test]
+    fn thin_and_low_things_break_off_and_masts_and_trees_hold() {
+        use crate::world::{demo, posts, TileIndex, WorldSource};
+        use pitstop_core::ground::FlatGround;
+        use pitstop_vehicle::collide::{resolve_post, SNAPS};
+        use pitstop_vehicle::{coupe90, Assists, Car};
+        const MPH: f64 = 0.44704;
+        // By radius and height, m.
+        let stands = [
+            ("street sign", SIGN_POST.0, SIGN_POST.1, true),
+            ("exit sign", 0.05, 3.6, true),
+            ("parking meter", 0.07, 2.5, true),
+            ("young tree", 0.07, 5.5, true),
+            ("hydrant", 0.18, 2.5, true),
+            ("bench", 0.25, 2.5, true),
+            ("bin, news rack, bus shelter", 0.3, 2.5, true),
+            ("signal cabinet", 0.38, 2.5, true),
+            ("street lamp", props::POLE.into(), 8.0, false),
+            ("signal", SIGNAL_POLE.0, SIGNAL_POLE.1, false),
+            ("freeway lamp", 0.13, 11.0, false),
+            ("utility pole", 0.15, 10.6, false),
+            ("sign over a freeway", 0.28, 7.0, false),
+            ("street tree", 0.12, 9.0, false),
+            ("parked car", 0.9, 1.6, false),
+        ];
+        println!(
+            "gives way from {:.1} mph on; speeds kept, mph:",
+            SNAPS / MPH
+        );
+        for (name, radius, height, breaks) in stands {
+            let post = Post::standing(DVec3::ZERO, radius, height);
+            let gives = gives(&post);
+            assert_eq!(gives.is_some(), breaks, "{name}");
+            let kept = [14.0, 16.0, 30.0, 60.0, 100.0, 150.0].map(|mph| {
+                let from = DVec3::Z * (2.4 + radius);
+                let mut car = Car::new(coupe90(), from, 0.0);
+                let middle = from + DVec3::Y * coupe90().cg_height;
+                car.apply_impulse(DVec3::NEG_Z * mph * MPH * coupe90().mass, middle);
+                let post = Post { gives, ..post };
+                while resolve_post(&mut car, &post).is_none() {
+                    let coast = Controls::default();
+                    car.step(DT, &coast, &Assists::default(), &FlatGround(0.0));
+                }
+                let kept = -car.telemetry().vel.z / MPH;
+                let past = breaks && mph * MPH > SNAPS;
+                assert_eq!(kept > 0.7 * mph, past, "{name} at {mph}: {kept:.0} mph");
+                (mph, kept.round())
+            });
+            let how = if breaks { "gives way" } else { "holds" };
+            println!("{name:<28} {radius:.2} m {height:4.1} m {how:<10} {kept:?}");
+        }
+        // Nothing low stands in a town that is not in the list.
+        let town = demo::DemoWorld::new();
+        let (graph, tile) = (town.graph(), town.tile(0, 0).unwrap());
+        let found = posts(&tile, &graph, &TileIndex::new(&graph));
+        let low = |p: &&Post| p.top - p.base < LOW;
+        assert!(found.iter().filter(low).count() > 20);
+        for p in found.iter().filter(low) {
+            let known = |s: &(&str, f64, f64, bool)| {
+                let car = s.0 == "parked car" && p.radius > WIDE;
+                car || (s.1 - p.radius).abs() < 1e-6
+            };
+            assert!(stands.iter().any(known), "what is this? {p:?}");
         }
     }
 

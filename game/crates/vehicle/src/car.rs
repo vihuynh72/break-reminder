@@ -9,7 +9,7 @@ use crate::gearbox::Gearbox;
 use crate::spec::{AxleSpec, CarSpec, GRAVITY};
 use crate::tire::Tire;
 use crate::{clutch, input, suspension};
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 
 /// Longest inner step, s: the game steps at 60 Hz, the car ten times inside.
@@ -197,6 +197,8 @@ pub struct Car {
     /// Looks at the ground at most 118 times a step instead of up to 550, for
     /// the cars around the player's own.
     pub sparing: bool,
+    /// Where the posts stood that it broke off last: it drives on over them.
+    pub(crate) broken: [DVec2; 8],
 }
 
 impl Car {
@@ -216,6 +218,7 @@ impl Car {
             start: (center, rot),
             took: 0.0,
             sparing: false,
+            broken: [DVec2::NAN; 8],
             body: Body {
                 pos: center,
                 rot,
