@@ -37,7 +37,7 @@ use pitstop_map::{
 };
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
-use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Telemetry};
+use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Level, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Seconds with no wheel on the ground before the car is set back on its
@@ -74,8 +74,7 @@ impl Plugin for CarPlugin {
             || start(&graph, &lanes),
             |s| (DVec3::from_array(s.pos), s.yaw),
         );
-        let mut player = Player::new(pos, yaw);
-        player.assists.auto_shift = true;
+        let mut player = Player::to_drive(pos, yaw);
         if let Some(id) = player.start_in(args.car.as_deref(), saved.as_ref()) {
             error!("there is no car {id} to drive in the catalogue");
         }
@@ -138,6 +137,9 @@ pub struct Player {
     pub now: Telemetry,
     /// The controls of the last step.
     pub controls: Controls,
+    /// How much the car helps, and the helpers that makes with the gearbox
+    /// and the switches the player set.
+    pub level: Level,
     pub assists: Assists,
     /// Meters driven.
     pub odometer: f64,
@@ -158,7 +160,28 @@ pub struct Player {
 }
 
 impl Player {
-    /// The catalogue's first car at rest in neutral at `pos`.
+    /// As [`Player::new`], for the player to drive: an automatic at the first
+    /// level of help.
+    pub fn to_drive(pos: DVec3, yaw: f64) -> Self {
+        let mut player = Self::new(pos, yaw);
+        player.assists.auto_shift = true;
+        player.set_level(Level::default());
+        player
+    }
+
+    /// Changes how much the car helps, on the move too. The gearbox and the
+    /// clutch stay as they are.
+    pub fn set_level(&mut self, level: Level) {
+        self.level = level;
+        self.assists = Assists {
+            auto_clutch: self.assists.auto_clutch,
+            auto_shift: self.assists.auto_shift,
+            ..level.assists()
+        };
+    }
+
+    /// The catalogue's first car at rest in neutral at `pos`, with the calm
+    /// helpers of [`Assists::default`].
     pub fn new(pos: DVec3, yaw: f64) -> Self {
         let entry = cars::first();
         let spec = entry.spec();
@@ -173,6 +196,7 @@ impl Player {
             before: now,
             now,
             controls: Controls::default(),
+            level: Level::default(),
             assists: Assists::default(),
             odometer: 0.0,
             app_car: None,
@@ -440,18 +464,20 @@ pub fn gear_label(player: &Player) -> String {
     }
 }
 
-/// Takes the app's settings: the helpers, the gearbox, and the car it asks
-/// for unless the player already got that one from it.
+/// Takes the app's settings: the helpers it switches off from those of the
+/// player's level, the gearbox, and the car it asks for unless the player
+/// already got that one from it.
 pub fn apply(player: &mut Player, s: &GameSettings) {
     let automatic = s.gearbox == Gearbox::Automatic;
+    let level = player.level.assists();
     player.assists = Assists {
         abs: s.abs,
-        traction_control: s.traction_control,
+        traction_control: s.traction_control && level.traction_control,
         // The automatic works its own clutch.
         auto_clutch: s.auto_clutch || automatic,
         auto_shift: automatic,
         steering: s.steer_assist,
-        ..Assists::default()
+        ..level
     };
     let Some(car) = s
         .car
@@ -521,7 +547,13 @@ pub(crate) fn drive(
         (controls.shift_up, controls.shift_down) = (false, false);
     }
     let was_parked = player.parked();
+    let own = player.assists;
+    if auto.on {
+        // It is written for the calm helpers.
+        player.assists = own.calm();
+    }
     player.step(dt, controls, &world, &lanes.0, &roads.0);
+    player.assists = own;
     if player.parked() && !was_parked {
         save::store(&player);
     }
@@ -834,6 +866,40 @@ mod tests {
         player.now.speed = 5.0;
         assert!(!player.choose("roadster90", 0));
         assert_eq!(id(&player), "coupe90");
+    }
+
+    #[test]
+    fn a_drive_starts_with_the_automatic_at_the_first_level_and_keeps_its_level() {
+        let mut player = Player::to_drive(DVec3::ZERO, 0.0);
+        assert_eq!(player.level, Level::Street);
+        assert_eq!(player.assists, Level::Street.assists());
+        assert!(player.assists.auto_shift && player.assists.auto_clutch);
+        // Settings that change nothing leave the helpers, and others what
+        // they do not name.
+        apply(&mut player, &GameSettings::default());
+        assert_eq!(player.assists, Level::Street.assists());
+        player.set_level(Level::Simulation);
+        let manual = GameSettings {
+            gearbox: Gearbox::Manual,
+            abs: false,
+            ..default()
+        };
+        apply(&mut player, &manual);
+        let expected = Assists {
+            auto_shift: false,
+            abs: false,
+            ..Level::Simulation.assists()
+        };
+        assert_eq!(player.assists, expected);
+        // Another level leaves the gearbox the player's.
+        player.set_level(Level::Sport);
+        assert!(!player.assists.auto_shift && player.assists.abs);
+        // The self-driving car takes only the switches.
+        let calm = Assists {
+            auto_shift: false,
+            ..Assists::default()
+        };
+        assert_eq!(player.assists.calm(), calm);
     }
 
     #[test]
