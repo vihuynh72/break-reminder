@@ -2,10 +2,10 @@
 //! make each one, and how to say them.
 
 use super::places::undirected;
-use crate::route::{self, Line, Route, WayId, Ways};
+use crate::route::{self, Leg, Line, Route, WayId, Ways};
 use crate::street_names::abbreviate;
 use bevy::math::DVec3;
-use pitstop_map::graph::{ConnId, LaneId, RoadGraph, Turn};
+use pitstop_map::graph::{ConnId, LaneId, RoadClass, RoadGraph, Segment, Turn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Move {
@@ -20,10 +20,24 @@ pub enum Move {
     Arrive,
 }
 
+/// What a manoeuvre takes the car onto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Road {
+    Street,
+    /// A ramp up to a freeway.
+    Ramp,
+    /// A ramp off a freeway.
+    Exit,
+    /// One side of a fork between ramps or freeways.
+    Fork,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Maneuver {
     pub act: Move,
-    /// The street it turns onto; empty when it has no name.
+    pub road: Road,
+    /// The street it turns onto, or the freeway or street a ramp leads to;
+    /// empty when it has no name.
     pub onto: String,
     /// Meters along the route's line where it happens.
     pub at: f64,
@@ -72,9 +86,72 @@ pub fn act(graph: &RoadGraph, c: ConnId) -> Move {
     }
 }
 
+/// A numbered route as drivers say it: "I 280 North" is "280 North".
+fn spoken(route: &str) -> &str {
+    let first = route.split(';').next().unwrap_or("");
+    first.trim_start_matches(|c: char| !c.is_ascii_digit())
+}
+
+/// The way a freeway along `line` is signed: 237 west and east, the others
+/// north and south, which 280 is where it runs west and east.
+fn signed_way(number: &str, line: &[DVec3]) -> &'static str {
+    let (north, south, bearing) = match number {
+        "237" => ("West", "East", 270.0_f64),
+        "280" => ("North", "South", 300.0),
+        _ => ("North", "South", 335.0),
+    };
+    let to = line[line.len() - 1] - line[0];
+    let (sin, cos) = bearing.to_radians().sin_cos();
+    // East is x, and north is against z.
+    if to.x * sin - to.z * cos > 0.0 {
+        north
+    } else {
+        south
+    }
+}
+
+/// Where the ramps a route takes from its leg `k` on lead: the freeway and
+/// the way it is signed, such as "280 North", or the street.
+fn leads(segment: impl Fn(&Leg) -> usize, graph: &RoadGraph, legs: &[Leg]) -> String {
+    let of = |l: &Leg| -> &Segment { &graph.segments[segment(l)] };
+    let ramps = || {
+        legs.iter()
+            .map(of)
+            .take_while(|s| s.class == RoadClass::Ramp)
+    };
+    let end = legs.iter().map(of).nth(ramps().count());
+    match end {
+        Some(s) if s.class == RoadClass::Motorway => {
+            let number = spoken(&s.route).split(' ').next().unwrap_or("");
+            let signs = ramps().flat_map(|r| &r.toward).map(|t| spoken(t));
+            let mut signed = signs.filter(|t| t.split(' ').next() == Some(number));
+            match signed.next() {
+                _ if number.is_empty() => abbreviate(&s.name),
+                Some(way) => way.to_string(),
+                None => format!("{number} {}", signed_way(number, &s.centerline)),
+            }
+        }
+        Some(s) if !s.name.is_empty() => abbreviate(&s.name),
+        _ => ramps()
+            .flat_map(|r| &r.places)
+            .next()
+            .map_or(String::new(), |p| abbreviate(p)),
+    }
+}
+
+/// Whether connection `c` leads off to the right of `other`, from the same
+/// road: by where the two are a little way on, as a fork begins with none.
+fn right_of(graph: &RoadGraph, c: ConnId, other: ConnId) -> bool {
+    let conn = |c: ConnId| &graph.connections[c as usize];
+    let dir = heading(graph, conn(c).from, true);
+    let on = |c: ConnId| route::at(&graph.lanes[conn(c).to as usize].path, 40.0).0;
+    (on(c) - on(other)).dot(DVec3::new(-dir.z, 0.0, dir.x)) > 0.0
+}
+
 /// The manoeuvres along a route, ending with the arrival. Going straight on
-/// along the same street, or the only way on, needs no word. `place` is the
-/// point arrived at, for which side it lies on.
+/// along the same street or freeway, or the only way on, needs no word; a
+/// ramp does, however gently it leaves. `place` is the point arrived at, for
+/// which side it lies on.
 pub fn maneuvers(
     graph: &RoadGraph,
     ways: &Ways,
@@ -82,8 +159,11 @@ pub fn maneuvers(
     line: &Line,
     place: Option<DVec3>,
 ) -> Vec<Maneuver> {
-    let name = |w: WayId| abbreviate(&graph.segments[ways.list[w as usize].segment as usize].name);
-    let mut out = Vec::new();
+    let segment = |w: WayId| &graph.segments[ways.list[w as usize].segment as usize];
+    let name = |w: WayId| abbreviate(&segment(w).name);
+    let mut out: Vec<Maneuver> = Vec::new();
+    // The leg each of them leads into.
+    let mut into = Vec::new();
     for k in 1..route.legs.len() {
         let (prev, leg) = (&route.legs[k - 1], &route.legs[k]);
         let Some(c) = leg.via else { continue };
@@ -93,17 +173,70 @@ pub fn maneuvers(
         let others = ways.out[prev.way as usize]
             .iter()
             .filter(|o| o.0 != leg.way);
+        if act == Move::UTurn {
+            // The car can turn before the road's end, so there is no need of
+            // the turns down roads it comes straight back on.
+            let road = |k: usize| ways.list[route.legs[k].way as usize].segment;
+            let most = k.min(route.legs.len() - k);
+            let back = (0..most).take_while(|j| road(k - 1 - j) == road(k + j));
+            let first = k - back.count();
+            while into.pop_if(|k| *k > first).is_some() {
+                out.pop();
+            }
+            into.push(k);
+            out.push(Maneuver {
+                act,
+                road: Road::Street,
+                onto,
+                at: middle(graph, line, c, line.legs[k - 1].1, line.legs[k].0),
+                lanes: Vec::new(),
+                side: "",
+            });
+            continue;
+        }
         // A bend where every other way is a real turn reads as straight on.
         let bend = matches!(act, Move::SlightLeft | Move::SlightRight)
             && others
                 .clone()
                 .all(|o| angle(graph, o.1).abs() > 60f64.to_radians());
         let on = act == Move::Straight || bend;
-        if (on && !renamed) || others.count() == 0 {
+        let road = match (segment(prev.way).class, segment(leg.way).class) {
+            (RoadClass::Motorway, RoadClass::Ramp) => Road::Exit,
+            (RoadClass::Ramp, RoadClass::Ramp) => Road::Fork,
+            (_, RoadClass::Ramp) => Road::Ramp,
+            (RoadClass::Motorway, RoadClass::Motorway) => {
+                // On past an exit is no fork.
+                let forks = |o: &(WayId, ConnId)| segment(o.0).class == RoadClass::Motorway;
+                if !others.clone().any(forks) {
+                    continue;
+                }
+                Road::Fork
+            }
+            _ => Road::Street,
+        };
+        let Some(&(_, other)) = others.clone().next() else {
+            continue;
+        };
+        if road == Road::Street && on && !renamed {
             continue;
         }
+        let (act, onto) = match (road, act) {
+            (Road::Street, _) => (if on { Move::Straight } else { act }, onto),
+            (_, act) => {
+                let of = |l: &Leg| ways.list[l.way as usize].segment as usize;
+                let side = if right_of(graph, c, other) {
+                    Move::SlightRight
+                } else {
+                    Move::SlightLeft
+                };
+                let act = if act == Move::Straight { side } else { act };
+                (act, leads(of, graph, &route.legs[k..]))
+            }
+        };
+        into.push(k);
         out.push(Maneuver {
-            act: if on { Move::Straight } else { act },
+            act,
+            road,
             onto,
             at: middle(graph, line, c, line.legs[k - 1].1, line.legs[k].0),
             lanes: lanes(graph, ways, prev.way, leg.way, act),
@@ -119,6 +252,7 @@ pub fn maneuvers(
     });
     out.push(Maneuver {
         act: Move::Arrive,
+        road: Road::Street,
         onto: String::new(),
         at: line.length(),
         lanes: Vec::new(),
@@ -181,8 +315,51 @@ fn lanes(
     hint
 }
 
+impl Maneuver {
+    /// Which lanes make it, when they are the ones on one side.
+    fn lane(&self) -> Option<String> {
+        let good = self.lanes.iter().filter(|l| l.1).count();
+        let all = |lanes: &[(Move, bool)]| good > 0 && lanes.iter().all(|l| l.1);
+        let side = if all(&self.lanes[self.lanes.len() - good..]) {
+            "right"
+        } else if all(&self.lanes[..good]) {
+            "left"
+        } else {
+            return None;
+        };
+        Some(match good {
+            1 => format!("{side} lane"),
+            n => format!("{side} {n} lanes"),
+        })
+    }
+
+    /// The line under its distance: the street, or for a ramp what to do, and
+    /// from which lane where there is room to say so.
+    pub fn line(&self, place: &str, room: bool) -> String {
+        let said = instruction(self, place);
+        match (self.road, self.lane()) {
+            (Road::Street, _) if self.onto.is_empty() || self.act == Move::UTurn => said,
+            (Road::Street, _) => self.onto.clone(),
+            (_, Some(lane)) if room => format!("{said}, {lane}"),
+            _ => said,
+        }
+    }
+}
+
 /// The manoeuvre in words, as a navigation voice would say it.
 pub fn instruction(m: &Maneuver, place: &str) -> String {
+    let named = |verb: &str, to: &str| match m.onto.as_str() {
+        "" => verb.to_string(),
+        onto => format!("{verb} {to} {onto}"),
+    };
+    let left = matches!(m.act, Move::SlightLeft | Move::Left | Move::SharpLeft);
+    match m.road {
+        Road::Street => {}
+        Road::Ramp => return named("Take the ramp", "to"),
+        Road::Exit => return named("Exit", "onto"),
+        Road::Fork if left => return named("Keep left", "for"),
+        Road::Fork => return named("Keep right", "for"),
+    }
     let onto = |verb: &str| {
         if m.onto.is_empty() {
             verb.to_string()
@@ -198,7 +375,7 @@ pub fn instruction(m: &Maneuver, place: &str) -> String {
         Move::Right => onto("Turn right"),
         Move::SharpLeft => onto("Sharp left"),
         Move::SharpRight => onto("Sharp right"),
-        Move::UTurn => "Make a U-turn".to_string(),
+        Move::UTurn => "Turn around when you can".to_string(),
         Move::Arrive if m.side.is_empty() => format!("Arrive at {place}"),
         Move::Arrive => format!("Arrive at {place}, on the {}", m.side),
     }
@@ -267,6 +444,7 @@ mod tests {
     fn words_for_every_move() {
         let m = |act, onto: &str, side| Maneuver {
             act,
+            road: Road::Street,
             onto: onto.into(),
             at: 0.0,
             lanes: Vec::new(),
@@ -284,13 +462,106 @@ mod tests {
         );
         assert_eq!(say(Move::SharpLeft, "N 1st St"), "Sharp left onto N 1st St");
         assert_eq!(say(Move::Straight, "Park Ave"), "Continue onto Park Ave");
-        assert_eq!(say(Move::UTurn, "N 1st St"), "Make a U-turn");
+        assert_eq!(say(Move::UTurn, "N 1st St"), "Turn around when you can");
         assert_eq!(
             instruction(&m(Move::Arrive, "", "right"), "St. James Park"),
             "Arrive at St. James Park, on the right"
         );
         assert_eq!(minutes(20.0), "1 min");
         assert_eq!(minutes(130.0), "3 min");
+    }
+
+    #[test]
+    fn ramps_are_named_by_where_they_lead_however_straight_they_run() {
+        let (mut graph, _) = named_city();
+        let find = |graph: &RoadGraph, ends| {
+            let on = |s: &Segment| (s.from, s.to) == ends;
+            graph.segments.iter().position(on).unwrap()
+        };
+        // East along Santa Clara: up a ramp at node 5, on a freeway from 6.
+        let [street, ramp, freeway] = [(4, 5), (5, 6), (6, 7)].map(|ends| find(&graph, ends));
+        graph.segments[ramp].class = RoadClass::Ramp;
+        graph.segments[ramp].name = String::new();
+        graph.segments[ramp].toward = vec!["I 680 South".into(), "I 280 North".into()];
+        graph.segments[freeway].class = RoadClass::Motorway;
+        graph.segments[freeway].name = "Sinclair Freeway".into();
+        graph.segments[freeway].route = "I 280".into();
+        let said = |graph: &RoadGraph, to| {
+            let steps = guide(graph, (4, 5), 10.0, to);
+            let said = steps.iter().map(|m| instruction(m, "the park"));
+            said.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said(&graph, (6, 7)),
+            ["Take the ramp to 280 North", "Arrive at the park"]
+        );
+        // With no sign, by the way the freeway runs, here east.
+        graph.segments[ramp].toward.clear();
+        assert_eq!(said(&graph, (6, 7))[0], "Take the ramp to 280 South");
+        graph.segments[freeway].route = "CA 237".into();
+        assert_eq!(said(&graph, (6, 7))[0], "Take the ramp to 237 East");
+        // Off a freeway, down the same ramp to the street at its end.
+        graph.segments[street].class = RoadClass::Motorway;
+        let down = said(&graph, (6, 2));
+        assert_eq!(down[0], "Exit onto S 3rd St");
+        assert_eq!(down[1], "Turn left onto S 3rd St");
+    }
+
+    #[test]
+    fn a_route_that_turns_round_says_so_and_no_turn_before_it() {
+        let (mut graph, _) = named_city();
+        let lane = |graph: &RoadGraph, (a, b)| {
+            let on = |s: &&Segment| (s.from, s.to) == (a, b) || (s.from, s.to) == (b, a);
+            let s = graph.segments.iter().find(on).unwrap();
+            let lanes = if s.from == a {
+                &s.lanes_fwd
+            } else {
+                &s.lanes_back
+            };
+            lanes[0]
+        };
+        // East from node 4 the only way on is to node 6 and back.
+        let [first, second, back] = [(4, 5), (5, 6), (6, 5)].map(|ends| lane(&graph, ends));
+        let on = |graph: &RoadGraph, from: LaneId, to: LaneId| {
+            let mut ways = graph.lanes[from as usize].outgoing.iter().copied();
+            ways.find(|&c| graph.connections[c as usize].to == to)
+                .unwrap()
+        };
+        let straight = on(&graph, first, second);
+        graph.lanes[first as usize].outgoing = vec![straight];
+        let turn = graph.lanes[second as usize].outgoing[0];
+        graph.lanes[second as usize].outgoing = vec![turn];
+        graph.connections[turn as usize].to = back;
+        graph.connections[turn as usize].turn = Turn::UTurn;
+        let other = graph.lanes[second as usize].segment;
+        graph.segments[other as usize].name = "Bayview Court".into();
+        let steps = guide(&graph, (4, 5), 10.0, (4, 8));
+        assert_eq!(steps[0].act, Move::UTurn);
+        assert_eq!(steps[0].line("", true), "Turn around when you can");
+        // After it, the way back is told as ever.
+        let acts: Vec<Move> = steps.iter().map(|m| m.act).collect();
+        assert!(acts.contains(&Move::Left), "{acts:?}");
+        assert_eq!(acts.iter().filter(|a| **a == Move::UTurn).count(), 1);
+    }
+
+    #[test]
+    fn a_ramps_lane_is_told_where_there_is_room() {
+        let lanes = |good: &[bool]| good.iter().map(|&g| (Move::Straight, g)).collect();
+        let m = |road, good: &[bool]| Maneuver {
+            act: Move::SlightRight,
+            road,
+            onto: "S 7th St".into(),
+            at: 0.0,
+            lanes: lanes(good),
+            side: "",
+        };
+        let exit = m(Road::Exit, &[false, false, true]);
+        assert_eq!(exit.line("", true), "Exit onto S 7th St, right lane");
+        assert_eq!(exit.line("", false), "Exit onto S 7th St");
+        let two = m(Road::Fork, &[true, true, false]);
+        assert_eq!(two.line("", true), "Keep right for S 7th St, left 2 lanes");
+        assert_eq!(m(Road::Exit, &[]).line("", true), "Exit onto S 7th St");
+        assert_eq!(m(Road::Street, &[false, true]).line("", true), "S 7th St");
     }
 
     #[test]

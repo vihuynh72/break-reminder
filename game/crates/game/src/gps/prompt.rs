@@ -4,7 +4,7 @@
 //! with a soft chime from the dashboard. It shows early enough to change
 //! lanes and stays out of the way between turns.
 
-use super::guide::{instruction, Move};
+use super::guide::{Move, Road};
 use super::panel::{lane_row, Arrows, LANE};
 use super::{Nav, ROUTE};
 use crate::car::Player;
@@ -18,6 +18,8 @@ use bevy::{math::DVec3, prelude::*};
 /// it at the car's speed when that is further.
 const FROM: f64 = 250.0;
 const FROM_SECONDS: f64 = 14.0;
+/// And this far before an exit, m, as there may be lanes to cross.
+const FROM_EXIT: f64 = 800.0;
 /// The arrow's box and the arrow in it, points.
 const BOX: f32 = 100.0;
 const ARROW: f32 = 76.0;
@@ -184,6 +186,7 @@ pub(super) fn show(
         let left = next.at - p.done;
         let from = match showing.0 {
             Some((v, at, from)) if (v, at) == (nav.version, next.at) => from,
+            _ if next.road == Road::Exit => FROM_EXIT,
             _ => FROM.max(FROM_SECONDS * player.now.speed),
         };
         (left <= from).then_some((next, left, from, p.line.at(next.at)))
@@ -211,8 +214,7 @@ pub(super) fn show(
     let street = match next.act {
         Move::Arrive if next.side.is_empty() => trip.name.clone(),
         Move::Arrive => format!("{}, on the {}", trip.name, next.side),
-        _ if next.onto.is_empty() => instruction(next, &trip.name),
-        _ => next.onto.clone(),
+        _ => next.line(&trip.name, true),
     };
     for (entity, part, mut node, text, image) in &mut parts {
         match part {
