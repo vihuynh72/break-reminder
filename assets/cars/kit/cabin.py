@@ -17,9 +17,9 @@ def yawed(outline, cx, cy, z, yaw):
     return [(cx + a * c - b * s, cy + a * s + b * c, z) for a, b in outline]
 
 
-def lining(ref, M, inside, roof="lining", hard=lambda c: False):
+def lining(ref, M, inside, roof="lining", hard=0.0):
     """Inner skin of the greenhouse, 25 mm inside the body and open at the windows, over the faces
-    whose centres are `inside`: M[roof] with plastic round the openings, and where it is `hard`."""
+    whose centres are `inside`: M[roof] with plastic round the openings, and below the height `hard`."""
     L = copy_object(ref, "lining")
     glass = {i for i, m in enumerate(L.data.materials) if m == M["glass"]}
     bm = bmesh.new()
@@ -40,8 +40,10 @@ def lining(ref, M, inside, roof="lining", hard=lambda c: False):
     bm = bmesh.new()
     bm.from_mesh(L.data)
     bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index == 0], context="FACES")
+    # Cut along that height first: between whole faces the seam would zigzag.
+    bmesh.ops.bisect_plane(bm, geom=[*bm.verts, *bm.edges, *bm.faces], plane_co=(0, 0, hard), plane_no=(0, 0, 1))
     for f in bm.faces:
-        if f.material_index == 1 and hard(f.calc_center_median()):
+        if f.material_index == 1 and f.calc_center_median().z < hard:
             f.material_index = 2
     bm.to_mesh(L.data)
     bm.free()

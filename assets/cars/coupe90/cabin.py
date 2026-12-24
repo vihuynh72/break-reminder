@@ -134,5 +134,5 @@ def build(ref, M):
     side = side_trim(M)
     side += [mirror_x(o, o.name + "_l") for o in side]
     seats = seat(EYE.x, M) + seat(-EYE.x, M) + rear_seat(0.28, M) + rear_seat(-0.28, M)
-    roof = lining(ref, M, lambda c: -2.15 < c.y < 0.45 and c.z > 0.84, hard=lambda c: c.z < 1.12)
+    roof = lining(ref, M, lambda c: -2.15 < c.y < 0.45 and c.z > 0.84, hard=1.12)
     return [roof] + side + floor(M) + cargo(M) + seats

@@ -16,11 +16,10 @@ def hoop_path(y, foot_x, top_x, foot_z, top_z, r, n_arc=8, n_up=6, n_top=16):
     for i in range(n_arc + 1):
         a = math.radians(180 - 90 * i / n_arc)
         pts.append(Vector((-top_x + r + r * math.cos(a), y, top_z - r + r * math.sin(a))))
-    for i in range(1, n_top):
+    for i in range(1, n_top // 2 + 1):
         pts.append(Vector((-top_x + r + 2 * (top_x - r) * i / n_top, y, top_z)))
-    for p in list(reversed(pts)):
-        pts.append(Vector((-p.x, p.y, p.z)))
-    return pts
+    # The right half, from beside the middle point down.
+    return pts + [Vector((-p.x, p.y, p.z)) for p in reversed(pts[:-1])]
 
 
 def wing(M):

@@ -24,10 +24,11 @@ def face_towards(ob, point):
 
 
 def a_pillar(M):
-    """The right A-pillar's trim, a rounded cover from the dash up to the header."""
+    """The right A-pillar's trim, a rounded cover from the dash up to the header and on under the
+    roof's lining, so that no daylight shows where the two meet."""
     secs = []
-    for i in range(17):
-        y = 0.995 - (0.995 - 0.25) * i / 16
+    for i in range(20):
+        y = 0.995 - (0.995 - 0.12) * i / 19
         p9, p10 = shell.point(9, "main", y), shell.point(10, "main", y)
         along = shell.point(9, "main", y + 0.01) - shell.point(9, "main", y - 0.01)
         t = (p10 - p9).normalized()

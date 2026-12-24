@@ -42,7 +42,10 @@ def dash(M):
         # 0 in the cluster's recess, 1 elsewhere: the passenger's side and the driver's end.
         w = max(smoothstep(-0.15, 0.08, x), smoothstep(-0.555, -0.595, x))
         y0 = screen_base_y(x)
-        secs.append([(x, y0 + (1 - w) * a[0] + w * b[0], (1 - w) * a[1] + w * b[1]) for a, b in zip(DRIVER, PASSENGER)])
+        # The windscreen's foot curves back towards the door, the cluster is flat: the recess keeps clear of it.
+        deep = [0.0] + [max(0.0, screen_base_y(EYE.x) - y0)] * (len(DRIVER) - 1)
+        secs.append([(x, y0 + (1 - w) * (a[0] + d) + w * b[0], (1 - w) * a[1] + w * b[1])
+                     for a, b, d in zip(DRIVER, PASSENGER, deep)])
     top = loft("dash", secs, [M["dash"]], closed=False, flip=True, sharp_angle=50)
     defrost = prism(rounded_rect(0.90, 0.030, 0.012, 2), (0, screen_base_y(0) - 0.05, 0.8395), (1, 0, 0), (0, 1, 0),
                     (0, 0, 1), 0.003, "defrost", [M["trim"]])
