@@ -41,6 +41,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr.material.alpha_cutoff,
         pbr.material.base_color,
     );
+    // Where a pass before this one drew the scene's normals the engine takes
+    // those: coarse ones, behind glass those of what is seen through it, and
+    // none for the clear coat, which then veils the car in the sky's light.
+    pbr.N = normalize(pbr.world_normal);
+    pbr.clearcoat_N = pbr.N;
     let drawn = in.world_position.xyz;
 @if(BINDLESS) {
     let own = lamps[mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu];
