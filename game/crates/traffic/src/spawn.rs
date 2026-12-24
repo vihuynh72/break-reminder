@@ -146,14 +146,21 @@ impl TrafficSim {
     /// Takes every car away and fills the roads anew in the next step, with
     /// `density` as for `set_density` and `shut` as for `shut`, so that nobody
     /// is left on a way that is shut now. The same seed puts the same cars in
-    /// the same places when the player and the hour are the same. What they do
-    /// then depends on the lights, and so on the time.
+    /// the same places when the player and the hour are the same. The lights go
+    /// back to their plan, and so to what it shows at the time.
     pub fn refill(&mut self, seed: u64, density: Option<f64>, shut: &[ConnId]) {
         (0..self.vehicles.len()).for_each(|_| self.remove(0));
         self.rng = fastrand::Rng::with_seed(seed);
         self.spawn.last.clear();
+        self.lights.restart(&self.net.g.signals);
         self.set_density(density);
         self.shut(shut);
+    }
+
+    /// Whether the player could see `p` in the last step: anything close, or
+    /// ahead within a few blocks. Cars come and go only where it could not.
+    pub fn visible(&self, p: DVec3) -> bool {
+        visible(&self.player, p, self.spawn.freeway)
     }
 
     /// Whether a racer's car was put where it is since the last step.
@@ -304,7 +311,7 @@ impl TrafficSim {
             };
             let lost = pool == 1 && self.vehicles[i].kind.is_truck();
             let wreck = self.vehicles[i].wrecked();
-            let unseen = !visible(player, p, self.spawn.freeway);
+            let unseen = !self.visible(p);
             if gone || (far || extra[pool] || stuck || lost || wreck) && unseen {
                 extra[pool] = false;
                 count[pool] -= 1;
