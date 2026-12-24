@@ -123,6 +123,7 @@ struct Car {
     now: Pose,
     braking: bool,
     signal: Blinker,
+    hazards: bool,
     /// World time until which the head lamps flash.
     flash: f64,
     /// World time the player last struck it, to sound each hit once.
@@ -169,12 +170,9 @@ impl Car {
         let beat = f64::from(mix(self.id) % 64) / 64.0;
         let blink = (t * 1.5 + beat).fract() < 0.5;
         let flash = self.flash > t && ((self.flash - t) / (FLASH / 2.0)).fract() > 0.4;
-        [
-            flash,
-            self.braking,
-            blink && self.signal == Blinker::Left,
-            blink && self.signal == Blinker::Right,
-        ]
+        let turn = |side| blink && (self.hazards || self.signal == side);
+        let [left, right] = [Blinker::Left, Blinker::Right].map(turn);
+        [flash, self.braking, left, right]
     }
 }
 
@@ -271,6 +269,7 @@ impl Looks {
             now: pose,
             braking: v.braking,
             signal: v.signal,
+            hazards: v.hazards,
             flash: f64::NEG_INFINITY,
             struck: f64::NEG_INFINITY,
             tag,
@@ -350,7 +349,7 @@ pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)
             center: v.pos,
             yaw: v.yaw,
             half_extents: DVec2::new(f64::from(v.width), f64::from(v.length)) / 2.0,
-            vel: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
+            vel: v.velocity(),
             mass: v.kind.mass(),
         };
         if let Some(impulse) = collide::resolve_box(&mut player.car, &mut other) {
@@ -434,6 +433,11 @@ fn step(
     }
     let start = std::time::Instant::now();
     let events = traffic.sim.step(dt, t, real_hour, &me).to_vec();
+    traffic.sim.stop_at_walls(|p, reach| {
+        let walls = world.walls_near(p.x, p.z, reach).into_iter();
+        let met = walls.filter(|w| w.meets(p.y));
+        met.map(|w| [w.a, w.b]).collect()
+    });
     traffic.took += start.elapsed();
     auto.see(&player, traffic.sim.vehicles(), &world, &roads.0, t);
     drawn.stamp += 1;
@@ -459,6 +463,7 @@ fn step(
             car.before = car.now;
             car.now = (v.pos, v.yaw, v.pitch);
             (car.braking, car.signal, car.speed) = (v.braking, v.signal, v.speed);
+            car.hazards = v.hazards;
         }
     }
     for event in events {
@@ -579,6 +584,7 @@ mod tests {
             now: at,
             braking: true,
             signal: Blinker::Left,
+            hazards: false,
             flash: f64::NEG_INFINITY,
             struck: f64::NEG_INFINITY,
             tag: 0,
@@ -663,6 +669,12 @@ mod tests {
             "{on} {flips}"
         );
         assert!(samples.iter().all(|s| s[1] && !s[0] && !s[3]));
+        // With its hazard lights on both sides blink together.
+        car.hazards = true;
+        let both = |k: i32| car.lit(f64::from(k) / 600.0);
+        assert!((0..6000)
+            .zip(&samples)
+            .all(|(k, s)| both(k)[2..] == [s[2]; 2]));
         // A flash lights the head lamps twice, then they stay dark.
         car.flash = 10.0 + FLASH;
         let head: Vec<bool> = (0..120)
@@ -671,6 +683,49 @@ mod tests {
         let pulses = head.windows(2).filter(|w| !w[0] && w[1]).count() + usize::from(head[0]);
         assert_eq!(pulses, 2, "{head:?}");
         assert!(!head[(FLASH * 100.0) as usize + 1..].iter().any(|&h| h));
+    }
+
+    /// One crash is one blow, whichever way the other car was going: knocked
+    /// back or aside, it is not met again as if it still came on.
+    #[test]
+    fn a_struck_car_is_hit_once() {
+        use pitstop_core::ground::FlatGround;
+        use std::f64::consts::{FRAC_PI_2, PI};
+        const DT: f64 = 1.0 / 60.0;
+        for turned in [PI, FRAC_PI_2, 0.0] {
+            let graph = Arc::new(pitstop_map::fixtures::grid_city(3));
+            let mut sim = TrafficSim::new(graph, TrafficConfig::default());
+            let aside = pitstop_traffic::PlayerObs {
+                pos: DVec3::new(60.0, 0.0, 60.0),
+                ..default()
+            };
+            (0..300).for_each(|k| _ = sim.step(DT, f64::from(k) * DT, HOUR, &aside));
+            let v = sim.vehicles().iter().find(|v| v.speed > 6.0).unwrap();
+            let (id, yaw) = (v.id, v.yaw + turned);
+            // The player comes at its middle at 40 m/s.
+            let way = DVec3::new(-yaw.sin(), 0.0, -yaw.cos());
+            let mut player = Player::new(v.pos + v.velocity() * 0.1 - way * 10.0, yaw);
+            let middle = player.now.pos + DVec3::Y * player.spec.cg_height;
+            let mass = player.spec.mass;
+            player.car.apply_impulse(way * 40.0 * mass, middle);
+            let mut blows = Vec::new();
+            for k in 300..330 {
+                let (controls, assists) = (player.controls, player.assists);
+                player.car.step(DT, &controls, &assists, &FlatGround(0.0));
+                player.now = player.car.telemetry();
+                for (id, impulse) in contact(&mut player, sim.vehicles()) {
+                    blows.push((id, impulse.length()));
+                    sim.bump(id, impulse);
+                }
+                sim.step(DT, f64::from(k) * DT, HOUR, &aside);
+            }
+            let first = blows.first().expect("never met").1;
+            let after: f64 = blows[1..].iter().map(|b| b.1).sum();
+            assert!(blows.iter().all(|b| b.0 == id), "{turned}: {blows:?}");
+            assert!(after < 0.1 * first, "{turned}: {blows:?}");
+            let kept = player.now.vel.dot(way);
+            assert!(kept > 8.0, "{turned}: the player keeps {kept:.1} m/s");
+        }
     }
 
     #[test]
