@@ -6,8 +6,12 @@
 //! shadows (see [`LAYER`]). The player's own car is not on that layer, so the
 //! camera sees out through it; seen from the tail instead, a car stopped
 //! behind came out more than twice as large and filled every mirror.
+//! From behind the car nobody looks into them: nothing is drawn then, and
+//! the glass is a plain dark mirror.
 
 use super::model::{self, Cabin};
+use crate::camera::View;
+use crate::ipc::READY;
 use crate::world::sky::{self, Sun};
 use bevy::{
     anti_alias::smaa::Smaa,
@@ -25,6 +29,7 @@ use bevy::{
     },
     world_serialization::WorldInstanceReady,
 };
+use std::sync::atomic::Ordering::Relaxed;
 
 /// The layer the mirrors' camera draws. Every mesh is on it as well as on
 /// the default layer, but the main view's sun is not: the engine draws a
@@ -107,6 +112,25 @@ pub struct MirrorView;
 #[derive(Component)]
 pub struct MirrorSun;
 
+/// A mirror's glass: how it looks from behind the car, and the picture the
+/// driver sees in it.
+#[derive(Component)]
+pub struct Glass {
+    plain: Handle<StandardMaterial>,
+    picture: Handle<StandardMaterial>,
+}
+
+/// The glass as seen from behind the car. The ground in the sky's light that a
+/// plain mirror shows is far brighter than the road, so it is tinted down.
+fn plain_glass() -> StandardMaterial {
+    StandardMaterial {
+        base_color: Color::linear_rgb(0.11, 0.115, 0.12),
+        metallic: 1.0,
+        perceptual_roughness: 0.1,
+        ..default()
+    }
+}
+
 /// The image's size in pixels and the sun copy's shadows for a quality level.
 fn image_size(density: f32) -> Extent3d {
     let height = (FOV.to_degrees() * density).round();
@@ -126,24 +150,46 @@ fn shadows(far: f32) -> CascadeShadowConfig {
     .build()
 }
 
-/// Keeps the mirrors' sharpness, reach and shadows with the quality level,
-/// which the app's settings change after the car is built, and at a level
-/// that halves them, draws them every other frame.
+/// Whether the mirrors' camera draws this frame, given whether anybody looks
+/// into them now, whether they did last frame, and whether it drew then: every
+/// frame, or every other one at a level that halves them, but always the first
+/// one back, so that none ever shows an old picture.
+fn draws(mirror: &Mirror, seen: bool, before: bool, drew: bool) -> bool {
+    seen && !(mirror.halved && before && drew)
+}
+
+/// Draws the mirrors while the driver looks into them, and keeps their
+/// sharpness, reach and shadows with the quality level, which the app's
+/// settings change after the car is built.
+#[allow(clippy::type_complexity)]
 pub fn follow_quality(
-    quality: Res<MirrorQuality>,
+    (quality, view): (Res<MirrorQuality>, Res<View>),
     mut views: Query<(&RenderTarget, &mut Projection, &mut Camera), With<MirrorView>>,
     mut suns: Query<(&mut CascadeShadowConfig, &mut DirectionalLight), With<MirrorSun>>,
     mut images: ResMut<Assets<Image>>,
-    mut odd: Local<bool>,
+    mut glass: Query<(&Glass, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut before: Local<bool>,
 ) {
     let Some(mirror) = settings(*quality) else {
         return;
     };
-    *odd = !*odd;
-    let active = !mirror.halved || *odd;
+    // `firsts` has them drawn while the game loads, from whichever seat.
+    let seen = !view.chase || !READY.load(Relaxed);
+    let before = std::mem::replace(&mut *before, seen);
     for (_, _, mut camera) in &mut views {
+        let active = draws(&mirror, seen, before, camera.is_active);
         if camera.is_active != active {
             camera.is_active = active;
+        }
+    }
+    for (glass, mut material) in &mut glass {
+        let shown = if view.chase {
+            &glass.plain
+        } else {
+            &glass.picture
+        };
+        if material.0 != *shown {
+            material.0 = shown.clone();
         }
     }
     if !quality.is_changed() {
@@ -174,7 +220,7 @@ pub fn check_drawn(
     mut ready_at: Local<Option<f64>>,
     mut checked: Local<bool>,
 ) {
-    if *checked || !crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
+    if *checked || !READY.load(Relaxed) {
         return;
     }
     let now = crate::session::now(&time);
@@ -232,6 +278,7 @@ pub fn fit(
     target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = images.add(target);
     let rear = Transform::from_translation(eye).looking_to(Vec3::Z, Vec3::Y);
+    let plain = materials.add(plain_glass());
     for node in children.iter_descendants(ready.entity) {
         if glass.contains(node) {
             commands.entity(node).insert(RenderLayers::layer(0));
@@ -267,19 +314,22 @@ pub fn fit(
         if lo.min_element() < 0.0 || hi.max_element() > 1.0 {
             warn!("{name} sees past the rear camera's image: {lo} to {hi}");
         }
+        let picture = materials.add(StandardMaterial {
+            base_color_texture: Some(image.clone()),
+            unlit: true,
+            // Left and right swap in a mirror.
+            uv_transform: Affine2::from_scale_angle_translation(
+                Vec2::new(lo.x - hi.x, hi.y - lo.y),
+                0.0,
+                Vec2::new(hi.x, lo.y),
+            ),
+            ..default()
+        });
+        let shown = MeshMaterial3d(picture.clone());
+        let plain = plain.clone();
         commands
             .entity(quad)
-            .insert(MeshMaterial3d(materials.add(StandardMaterial {
-                base_color_texture: Some(image.clone()),
-                unlit: true,
-                // Left and right swap in a mirror.
-                uv_transform: Affine2::from_scale_angle_translation(
-                    Vec2::new(lo.x - hi.x, hi.y - lo.y),
-                    0.0,
-                    Vec2::new(hi.x, lo.y),
-                ),
-                ..default()
-            })));
+            .insert((shown, Glass { plain, picture }));
     }
     let (sun, light) = *sun;
     commands.spawn((
@@ -371,6 +421,7 @@ mod tests {
     fn mirrors_follow_a_quality_change_after_they_are_built() {
         let mut app = App::new();
         app.insert_resource(MirrorQuality::High)
+            .init_resource::<View>()
             .init_resource::<Assets<Image>>()
             .add_systems(Update, follow_quality);
         let size = image_size(settings(MirrorQuality::High).unwrap().density);
@@ -421,6 +472,52 @@ mod tests {
                 .unwrap()
                 .shadow_maps_enabled
         );
+    }
+
+    #[test]
+    fn mirrors_rest_behind_the_car_and_are_drawn_in_the_first_frame_back() {
+        for (quality, every) in [(MirrorQuality::Low, 2), (MirrorQuality::Medium, 1)] {
+            let mirror = settings(quality).unwrap();
+            let (mut before, mut drew) = (false, false);
+            let mut frames = |seen: bool| {
+                [(); 4].map(|()| {
+                    drew = draws(&mirror, seen, before, drew);
+                    before = seen;
+                    drew
+                })
+            };
+            for _ in 0..3 {
+                let drawn = frames(true);
+                assert!(drawn[0], "{quality:?}");
+                assert_eq!(drawn.iter().filter(|&&d| d).count(), 4 / every);
+                assert_eq!(frames(false), [false; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_glass_is_plain_from_behind_the_car() {
+        let mut app = App::new();
+        app.init_resource::<MirrorQuality>()
+            .init_resource::<View>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, follow_quality);
+        let mut materials = Assets::<StandardMaterial>::default();
+        let [plain, picture] = [(); 2].map(|()| materials.add(StandardMaterial::default()));
+        let glass = Glass {
+            plain: plain.clone(),
+            picture: picture.clone(),
+        };
+        let quad = app
+            .world_mut()
+            .spawn((glass, MeshMaterial3d(picture.clone())))
+            .id();
+        for (chase, shown) in [(false, &picture), (true, &plain), (false, &picture)] {
+            app.world_mut().resource_mut::<View>().chase = chase;
+            app.update();
+            let material = app.world().get::<MeshMaterial3d<StandardMaterial>>(quad);
+            assert_eq!(&material.unwrap().0, shown, "{chase}");
+        }
     }
 
     #[test]

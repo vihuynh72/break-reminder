@@ -1,5 +1,6 @@
 //! The map at `PITSTOP_PACK`, downtown and along two freeways: how much of
-//! the time the chase view loses the car or the road ahead, and behind what. It drives the streets in traffic,
+//! the time the chase view loses the car or the road ahead, and behind what,
+//! from afar and close by and as wide as at 170 mph. It drives the streets in traffic,
 //! stands at the curbs, on the walks under the trees and backed up against
 //! walls, and looks from the camera at the car's body through every leaf
 //! card, trunk, post, car and wall there is, as they are drawn.
@@ -38,6 +39,29 @@ const REACH: f64 = 900.0;
 /// How long each drive is, s, and the steps between looks at the car.
 const DRIVE: f64 = 40.0;
 const LOOK: usize = 6;
+/// A chase view: how far in it hangs, and the speed, m/s, it is told if not
+/// the car's own.
+struct How {
+    name: &'static str,
+    near: f64,
+    speed: Option<f64>,
+}
+
+/// What each of `VIEWS` saw.
+type Seen = [Tally; 4];
+
+const fn how(name: &'static str, near: f64, speed: Option<f64>) -> How {
+    How { name, near, speed }
+}
+
+/// From afar and close by, and each as it is at 170 mph, at its widest and
+/// nearest.
+const VIEWS: [How; 4] = [
+    how("from afar", 0.0, None),
+    how("close by", 1.0, None),
+    how("from afar at 170 mph", 0.0, Some(76.0)),
+    how("close by at 170 mph", 1.0, Some(76.0)),
+];
 /// What is nearer the camera than this covers the view, m.
 const CLOSE: f64 = 4.0;
 /// How far from the camera signs and poles may still fill the view, m, and
@@ -322,6 +346,15 @@ fn shape(kind: pitstop_traffic::Kind, pos: DVec3, yaw: f64) -> [Solid; 2] {
         solid(0.0, length, 1.0, 0.62 * height.min(1.9)),
         solid(from, to, 0.8, height),
     ]
+}
+
+impl How {
+    fn rig(&self) -> Rig {
+        Rig {
+            near: Spring::at(self.near),
+            ..default()
+        }
+    }
 }
 
 /// What stands between the camera and the car at one moment.
@@ -708,7 +741,9 @@ impl Tally {
 
 impl City {
     /// The chase view of a car at `m`.
-    fn chase(&self, rig: &mut Rig, m: &Motion, traffic: &[Vehicle]) -> Shot {
+    fn chase(&self, rig: &mut Rig, m: &Motion, traffic: &[Vehicle], view: &How) -> Shot {
+        let speed = view.speed.unwrap_or(m.speed);
+        let m = &Motion { speed, ..*m };
         rig.feel(m, DT);
         let walls = self.world.walls_near(m.pos.x, m.pos.z, ARM + MARGIN);
         let posts = self.world.posts_near(m.pos.x, m.pos.z, ARM);
@@ -716,8 +751,8 @@ impl City {
         rig.chase(m, (0.0, 0.0), &self.world.ground, &walls, &cars, DT)
     }
 
-    /// Down the lanes from `pos` for `DRIVE` s in traffic.
-    fn drive(&self, pos: DVec3, yaw: f64) -> Tally {
+    /// Down the lanes from `pos` for `DRIVE` s in traffic, seen in each view.
+    fn drive(&self, (pos, yaw): (DVec3, f64)) -> Seen {
         let (mut player, mut auto) = (Player::new(pos, yaw), Autodrive::new(true));
         player.arrived = true;
         // The game's own traffic.
@@ -729,7 +764,7 @@ impl City {
                 ..default()
             },
         );
-        let (mut rig, mut tally) = (Rig::default(), Tally::default());
+        let mut eyes = VIEWS.map(|view| (view.rig(), Tally::default()));
         let switches = crate::input::Switches::default();
         for k in 0..900 {
             sim.step(DT, f64::from(k) * DT, 14.0, &player.observe(&switches));
@@ -744,37 +779,44 @@ impl City {
             sim.step(DT, t, 14.0, &player.observe(&switches));
             auto.see(&player, sim.vehicles(), &self.world, &self.graph, t);
             let m = Motion::of(&player, 1.0, DT);
-            let shot = self.chase(&mut rig, &m, sim.vehicles());
             // The game pushes cars that touch apart; here they drive on through
             // the player's, which is nothing to look at.
             let own = |v: &Vehicle| {
                 let apart = m.rot.inverse() * (v.pos - m.pos);
                 apart.x.abs() < 1.8 && apart.z.abs() < 2.3 + f64::from(v.length) / 2.0
             };
-            if sim.vehicles().iter().any(own) {
-                (tally.last, tally.run) = (None, 0);
-                continue;
-            }
-            tally.step(&m, &shot);
-            if k % LOOK == 0 {
-                let scene = Scene::at(self, &m, sim.vehicles());
-                tally.look(&m, &shot, &scene);
+            let touching = sim.vehicles().iter().any(own);
+            let look = !touching && k % LOOK == 0;
+            let scene = look.then(|| Scene::at(self, &m, sim.vehicles()));
+            for (view, (rig, tally)) in VIEWS.iter().zip(&mut eyes) {
+                let shot = self.chase(rig, &m, sim.vehicles(), view);
+                if touching {
+                    (tally.last, tally.run) = (None, 0);
+                    continue;
+                }
+                tally.step(&m, &shot);
+                if let Some(scene) = &scene {
+                    tally.look(&m, &shot, scene);
+                }
             }
         }
-        tally
+        eyes.map(|(_, tally)| tally)
     }
 
-    /// Standing at `spot` once the view has settled.
-    fn stand(&self, spot: Spot) -> Tally {
+    /// Standing at `spot` once each view has settled.
+    fn stand(&self, spot: Spot) -> Seen {
         let m = Motion {
             pos: self.world.settle(spot.pos),
             rot: DQuat::from_rotation_y(spot.yaw),
             ..default()
         };
-        let (mut rig, mut tally) = (Rig::default(), Tally::default());
-        let shot = (0..240).map(|_| self.chase(&mut rig, &m, &[])).last();
-        tally.look(&m, &shot.unwrap(), &Scene::at(self, &m, &[]));
-        tally
+        let scene = Scene::at(self, &m, &[]);
+        VIEWS.map(|view| {
+            let (mut rig, mut tally) = (view.rig(), Tally::default());
+            let shot = (0..240).map(|_| self.chase(&mut rig, &m, &[], &view));
+            tally.look(&m, &shot.last().unwrap(), &scene);
+            tally
+        })
     }
 }
 
@@ -788,11 +830,13 @@ fn spread(list: Vec<(DVec3, f64)>, n: usize) -> Vec<(DVec3, f64)> {
     list.into_iter().step_by(step).collect()
 }
 
-/// Prints all of `tallies` together.
-fn sum(name: &str, tallies: &[Tally]) -> Tally {
-    let all = tallies.iter().fold(Tally::default(), |all, t| all.add(t));
-    all.print(name);
-    all
+/// Prints what each view saw in all of `runs` together.
+fn sum(name: &str, runs: &[Seen]) -> Seen {
+    std::array::from_fn(|k| {
+        let all = runs.iter().fold(Tally::default(), |all, t| all.add(&t[k]));
+        all.print(&format!("{name}, {}", VIEWS[k].name));
+        all
+    })
 }
 
 #[test]
@@ -816,34 +860,6 @@ fn the_chase_view_keeps_the_car_in_sight() {
             .filter(|(p, _)| near(*p))
             .collect()
     };
-    let drive = |name: &str, starts: Vec<(DVec3, f64)>| {
-        let tallies = each(starts.len(), |i| Some(city.drive(starts[i].0, starts[i].1)));
-        sum(name, &tallies)
-    };
-    let streets = drive("streets", spread(lanes(false), 90));
-    let freeways = drive("freeways", spread(lanes(true), 20));
-    let stand = |name: &str, spots: Vec<(DVec3, f64)>| {
-        let tallies = each(spots.len(), |i| {
-            let (pos, yaw) = spots[i];
-            let pos = city.world.settle(pos);
-            let spot = Spot { pos, yaw };
-            fits(&city.world, &spec, spot, false).then(|| (spot, city.stand(spot)))
-        });
-        let mut worst = [0; 8];
-        for (spot, t) in &tallies {
-            for k in 0..8 {
-                if t.hidden[k] > 0 && worst[k] < 3 {
-                    worst[k] += 1;
-                    println!(
-                        "  behind {} at {:.1}, yaw {:.3}",
-                        COVERS[k], spot.pos, spot.yaw
-                    );
-                }
-            }
-        }
-        let tallies: Vec<Tally> = tallies.into_iter().map(|(_, t)| t).collect();
-        sum(name, &tallies)
-    };
     // Where the game parks, all along the streets.
     let curbs = city.graph.lanes.iter().enumerate().filter(|(_, l)| {
         let class = city.graph.segments[l.segment as usize].class;
@@ -855,7 +871,7 @@ fn the_chase_view_keeps_the_car_in_sight() {
         along.map(move |s| (id as u32, s))
     });
     let curbs = curbs.map(|(l, s)| route::curb_spot(&city.graph, l, s, 0.0, spec.half_extents.x));
-    let curb = stand("at the curb", spread(curbs.collect(), 1500));
+    let curbs = spread(curbs.collect(), 1500);
     // Stopped a little past a tree, on the walk or beside it.
     let walks = city.trunks.iter().enumerate().filter_map(|(i, &p)| {
         let (lane, along) = city.lanes.nearest(p, 0.0)?;
@@ -867,10 +883,7 @@ fn the_chase_view_keeps_the_car_in_sight() {
         let yaw = route::yaw_of(d) + ((i % 7) as f64 - 3.0) * 0.1;
         (near(p) && off < 10.0).then_some((p + d * ahead + aside, yaw))
     });
-    let walk = stand("on the walk under trees", spread(walks.collect(), 1500));
-    // At the red light on East Reed Street, where a willow stands by the lane.
-    let light = (DVec3::new(754.5, 30.2, 750.4), 2.096);
-    let light = stand("at a red light by a willow", vec![light]);
+    let walks = spread(walks.collect(), 1500);
     // Backed up to a wall, 40 cm off it.
     let mut backed = Vec::new();
     for x in 0..60 {
@@ -890,24 +903,60 @@ fn the_chase_view_keeps_the_car_in_sight() {
             }
         }
     }
-    let wall = stand("backed up to a wall", backed);
+    // At the red light on East Reed Street, where a willow stands by the lane.
+    let light = [(DVec3::new(754.5, 30.2, 750.4), 2.096)];
+
+    let drive = |name: &str, starts: Vec<(DVec3, f64)>| {
+        sum(name, &each(starts.len(), |i| Some(city.drive(starts[i]))))
+    };
+    let stand = |name: &str, spots: &[(DVec3, f64)]| {
+        let runs = each(spots.len(), |i| {
+            let (pos, yaw) = spots[i];
+            let pos = city.world.settle(pos);
+            let spot = Spot { pos, yaw };
+            fits(&city.world, &spec, spot, false).then(|| (spot, city.stand(spot)))
+        });
+        let mut worst = [[0; 8]; 4];
+        for (spot, seen) in &runs {
+            for (v, k) in (0..4).flat_map(|v| (0..8).map(move |k| (v, k))) {
+                if seen[v].hidden[k] > 0 && worst[v][k] < 3 {
+                    worst[v][k] += 1;
+                    println!(
+                        "  {}: behind {} at {:.1}, yaw {:.3}",
+                        VIEWS[v].name, COVERS[k], spot.pos, spot.yaw
+                    );
+                }
+            }
+        }
+        let runs: Vec<Seen> = runs.into_iter().map(|(_, seen)| seen).collect();
+        sum(name, &runs)
+    };
+    let streets = drive("streets", spread(lanes(false), 90));
+    let freeways = drive("freeways", spread(lanes(true), 20));
+    let curb = stand("at the curb", &curbs);
+    let walk = stand("on the walk under trees", &walks);
+    let light = stand("at a red light by a willow", &light);
+    let wall = stand("backed up to a wall", &backed);
     println!("in {:.0?}", started.elapsed());
-    // On the move, at the curb and under the trees the car is in sight, and
-    // the camera never jumps.
-    for (name, tally) in [("streets", &streets), ("freeways", &freeways)] {
-        assert!(tally.hidden() < 0.002, "{name}");
-        assert!(tally.quickest.0 < 20.0, "{name}: {:?}", tally.quickest);
+    for (k, How { name, .. }) in VIEWS.iter().enumerate() {
+        // On the move, at the curb and under the trees the car is in sight, and
+        // the camera never jumps nor is in another car.
+        for tally in [&streets[k], &freeways[k]] {
+            assert!(tally.hidden() < 0.002, "{name}");
+            assert!(tally.quickest.0 < 20.0, "{name}: {:?}", tally.quickest);
+            assert_eq!(tally.inside.0, 0, "{name}");
+        }
+        assert!(curb[k].hidden() < 0.01 && walk[k].hidden() < 0.02, "{name}");
+        // And from the lanes and the curbs the road ahead is.
+        assert!(light[k].worst.0 < 0.2, "{name}: {:?}", light[k].worst);
+        for tally in [&streets[k], &curb[k]] {
+            assert!((tally.lost as f64) < 0.002 * tally.roads as f64, "{name}");
+        }
+        // That near a wall the car's tail is below the picture, but nothing
+        // stands before the rest.
+        assert!(wall[k].seen > 0.45 * wall[k].looks as f64, "{name}");
+        assert_eq!(wall[k].hidden[..FRAME], [0; FRAME], "{name}");
     }
-    assert!(curb.hidden() < 0.01 && walk.hidden() < 0.02);
-    // And from the lanes and the curbs the road ahead is.
-    assert!(light.worst.0 < 0.2, "{:?}", light.worst);
-    for tally in [&streets, &curb] {
-        assert!((tally.lost as f64) < 0.002 * tally.roads as f64);
-    }
-    // That near a wall the car's tail is below the picture, but nothing
-    // stands before the rest.
-    assert!(wall.seen > 0.45 * wall.looks as f64);
-    assert_eq!(wall.hidden[..FRAME], [0; FRAME]);
 }
 
 #[test]
@@ -930,11 +979,12 @@ fn the_chase_view_stays_clear_on_the_freeways() {
             let city = City::load(&source, flat(place), 3);
             let near = |s: &&(DVec3, f64)| s.0.distance(place) < 500.0;
             let from = spread(starts.iter().filter(near).copied().collect(), 6);
-            all.extend(each(from.len(), |i| Some(city.drive(from[i].0, from[i].1))));
+            all.extend(each(from.len(), |i| Some(city.drive(from[i]))));
         }
-        let all = sum(route, &all);
-        assert_eq!(all.inside.0, 0, "{route}");
-        assert!(all.hidden() < 0.005, "{route}");
-        assert!(all.quickest.0 < 20.0, "{route}: {:?}", all.quickest);
+        for (all, How { name, .. }) in sum(route, &all).iter().zip(&VIEWS) {
+            assert_eq!(all.inside.0, 0, "{route} {name}");
+            assert!(all.hidden() < 0.005, "{route} {name}");
+            assert!(all.quickest.0 < 20.0, "{route} {name}: {:?}", all.quickest);
+        }
     }
 }

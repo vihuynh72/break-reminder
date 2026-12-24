@@ -1,9 +1,10 @@
-//! The view. It chases the car or rides in the driver's seat (V switches,
-//! and the save keeps the choice; `--chase` and `--driver` override it),
-//! and looks round where the pointer turns it (see `look` and `pointer`),
-//! or left, back or right while J, K or L is held. With `--at` it stands still; with `--fly`
-//! it flies: W A S D move, Space and Left Shift rise and sink, the arrow
-//! keys turn.
+//! The view. It chases the car from afar or close by, or rides in the
+//! driver's seat (V goes from one to the next, and the save keeps whether it
+//! is the seat; `--chase` and `--driver` override it), and looks round where
+//! the pointer turns it (see `look` and `pointer`), or left, back or right
+//! while J, K or L is held. With `--at` it stands still; with `--fly` it
+//! flies: W A S D move, Space and Left Shift rise and sink, the arrow keys
+//! turn.
 //!
 //! The chase camera hangs on a springy arm: it swings round after the car,
 //! looks a little into the turn, widens with speed all the way to the
@@ -20,7 +21,7 @@ mod pointer;
 #[cfg(test)]
 mod proof;
 
-use crate::car::Player;
+use crate::car::{mirrors, Player};
 use crate::ground::WorldGround;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::rescue::spot::flat;
@@ -36,8 +37,10 @@ use pitstop_vehicle::collide::{Post, Wall};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// The chase camera at rest: this far behind the car's ground point and this
-/// high over it, aimed at a point `AIM` high and `AHEAD` in front of it, m.
+/// high over it, from afar and close by, aimed at a point `AIM` high and
+/// `AHEAD` in front of it, m.
 const AFAR: DVec2 = DVec2::new(7.0, 2.3);
+const CLOSE: DVec2 = DVec2::new(5.0, 1.75);
 const AIM: f64 = 1.0;
 const AHEAD: f64 = 12.0;
 /// How much further back and higher it hangs at a road's speed, m.
@@ -157,6 +160,8 @@ const ROOF: f64 = 0.03;
 #[derive(Resource, Default)]
 pub struct View {
     pub chase: bool,
+    /// Whether the chase camera hangs close by.
+    pub close: bool,
     rig: Rig,
 }
 
@@ -188,8 +193,10 @@ impl Plugin for CameraPlugin {
             if !shot {
                 pointer::let_go_on_exit();
             }
+            // The mirrors are drawn in the very frame they are looked into again.
+            let view = follow.before(mirrors::follow_quality);
             app.init_resource::<pointer::Pointer>()
-                .add_systems(Update, (pointer::take, follow).chain());
+                .add_systems(Update, (pointer::take, view).chain());
         }
     }
 }
@@ -263,10 +270,13 @@ pub(crate) fn follow(
     mut camera: Single<(&mut WorldPos, &mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     if keys.just_pressed(KeyCode::KeyV) {
-        view.chase ^= true;
+        // From afar, close by, the driver's seat, and round again.
+        let afar = view.chase && !view.close;
+        (view.chase, view.close) = (afar || !view.chase, afar);
         player.cockpit = !view.chase;
         view.rig.gaze = look::Gaze::default();
     }
+    let view = &mut *view;
     let (chase, rig) = (view.chase, &mut view.rig);
     if std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves() {
         // Put down somewhere else: straight behind it, not swinging round.
@@ -309,6 +319,7 @@ pub(crate) fn follow(
         let posts = world.posts_near(m.pos.x, m.pos.z, ARM);
         let traffic = traffic.as_ref().map_or(&[][..], |t| t.cars());
         let cars = solids(m.pos, traffic, &posts);
+        rig.near.step(f64::from(u8::from(view.close)), GLANCE, dt);
         rig.chase(&m, look, &world.ground, &walls, &cars, dt)
     } else {
         let (mut eye, room) = (player.eye(), player.head_room());
@@ -478,6 +489,8 @@ struct Rig {
     /// The heading it last wanted, rad, and how far it has stayed behind that.
     course: f64,
     behind: Spring,
+    /// How far in the chase camera has come to hang close by, 0 to 1.
+    near: Spring,
     /// The chase arm's heading, the share of its length it has out, and how
     /// steeply it looks down over the cars behind.
     arm: Spring,
@@ -561,9 +574,10 @@ impl Rig {
         }
         let (speed, w) = (self.fast.step(fast(pace), WIDEN, dt), widen(pace));
         let surge = (SURGE * self.surge.x).clamp(-MAX_SURGE, MAX_SURGE);
+        let rest = AFAR.lerp(CLOSE, self.near.x);
         let share = 1.0 - FAST_IN * speed;
-        let back = (AFAR.x + PULL * w) * share + POWER * speed * self.power.x + surge;
-        let high = (AFAR.y + LIFT * w) * share;
+        let back = (rest.x + PULL * w) * share + POWER * speed * self.power.x + surge;
+        let high = (rest.y + LIFT * w) * share;
         // How much lower it hangs than from afar at a road's speed.
         let lower = AFAR.y + LIFT * w - high;
         let rise = high.atan2(back) - look.1;
@@ -879,9 +893,13 @@ mod tests {
         assert!(lags.last().unwrap().abs() < 0.01 * peak);
     }
 
-    /// The chase view once settled behind a car moving so, on level ground.
-    fn settled(m: &Motion) -> Shot {
-        let mut rig = Rig::default();
+    /// The chase view, from afar or close by, once settled behind a car moving
+    /// so, on level ground.
+    fn settled(m: &Motion, near: f64) -> Shot {
+        let mut rig = Rig {
+            near: Spring::at(near),
+            ..default()
+        };
         let mut step = |_| {
             rig.feel(m, DT);
             rig.chase(m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT)
@@ -898,7 +916,7 @@ mod tests {
             [0.0, 25.0, 30.0].map(town),
             [[56.0, 44.0], [62.9, 47.5], [64.0, 48.0]]
         );
-        let at = settled(&moving(DVec3::ZERO, 0.0, 25.0 * MPH)).at;
+        let at = settled(&moving(DVec3::ZERO, 0.0, 25.0 * MPH), 0.0).at;
         assert!(at.distance(DVec3::new(0.0, 2.415, 7.346)) < 0.002, "{at}");
         // Half of what it does by 70 mph, all of it by the fastest, and more
         // for every bit of speed between.
@@ -915,9 +933,9 @@ mod tests {
             assert!(fast.0 > slow.0 && fast.1 > slow.1, "{speed}");
         }
         // As wide backward, and sideways as in a spin.
-        let ahead = settled(&moving(DVec3::ZERO, 0.0, 40.0)).fov;
+        let ahead = settled(&moving(DVec3::ZERO, 0.0, 40.0), 0.0).fov;
         for degrees in [90.0, 180.0] {
-            assert!((settled(&sliding(degrees, 40.0)).fov - ahead).abs() < 1e-6);
+            assert!((settled(&sliding(degrees, 40.0), 0.0).fov - ahead).abs() < 1e-6);
         }
         // The springs keep it there through any change of speed.
         let mut rig = Rig::default();
@@ -942,7 +960,7 @@ mod tests {
                 throttle,
                 ..moving(DVec3::ZERO, 0.0, speed)
             };
-            settled(&m).at.z
+            settled(&m, 0.0).at.z
         };
         assert_eq!(back(25.0 * MPH, 1.0), back(25.0 * MPH, 0.0));
         let (off, on) = (back(76.0, 0.0), back(76.0, 1.0));
@@ -970,29 +988,31 @@ mod tests {
 
     #[test]
     fn a_slide_is_seen_from_the_way_the_car_goes() {
-        let seen = |degrees: f64, speed: f64| {
-            let m = sliding(degrees, speed);
-            round(&settled(&m), &m)
-        };
-        // In a slide of 30 degrees it hangs and looks about 70% of the way
-        // round, either way, at any speed one happens at.
-        for speed in [8.0, 20.0, 40.0] {
-            for way in [-1.0, 1.0] {
-                let [hangs, looks] = seen(way * 30.0, speed).map(|a| a * way);
-                assert!((19.0..23.0).contains(&hangs), "{speed}: {hangs}");
-                assert!((19.0..23.0).contains(&looks), "{speed}: {looks}");
+        for near in [0.0, 1.0] {
+            let seen = |degrees: f64, speed: f64| {
+                let m = sliding(degrees, speed);
+                round(&settled(&m, near), &m)
+            };
+            // In a slide of 30 degrees it hangs and looks about 70% of the way
+            // round, either way, at any speed one happens at.
+            for speed in [8.0, 20.0, 40.0] {
+                for way in [-1.0, 1.0] {
+                    let [hangs, looks] = seen(way * 30.0, speed).map(|a| a * way);
+                    assert!((19.0..23.0).contains(&hangs), "{speed}: {hangs}");
+                    assert!((19.0..23.0).contains(&looks), "{speed}: {looks}");
+                }
             }
-        }
-        // However far the car slides, its nose stays in the picture.
-        for degrees in (30..=180).step_by(5) {
-            let [_, looks] = seen(f64::from(degrees), 20.0);
-            assert!((-0.01..37.0).contains(&looks), "{degrees}: {looks}");
-        }
-        // On tires that grip, at walking pace, standing and backing up it
-        // is behind the car's tail.
-        for (degrees, speed) in [(4.9, 40.0), (40.0, 1.9), (90.0, 0.0), (180.0, 12.0)] {
-            let [hangs, looks] = seen(degrees, speed).map(f64::abs);
-            assert!(hangs < 0.01 && looks < 0.01, "{degrees} at {speed}");
+            // However far the car slides, its nose stays in the picture.
+            for degrees in (30..=180).step_by(5) {
+                let [_, looks] = seen(f64::from(degrees), 20.0);
+                assert!((-0.01..37.0).contains(&looks), "{degrees}: {looks}");
+            }
+            // On tires that grip, at walking pace, standing and backing up it
+            // is behind the car's tail.
+            for (degrees, speed) in [(4.9, 40.0), (40.0, 1.9), (90.0, 0.0), (180.0, 12.0)] {
+                let [hangs, looks] = seen(degrees, speed).map(f64::abs);
+                assert!(hangs < 0.01 && looks < 0.01, "{degrees} at {speed}");
+            }
         }
     }
 
@@ -1122,18 +1142,39 @@ mod tests {
     }
 
     #[test]
-    fn at_speed_it_stays_clear_of_walls_cars_and_trucks() {
+    fn close_by_the_camera_hangs_5_m_back_and_moves_there_smoothly() {
+        let m = moving(DVec3::ZERO, 0.0, 0.0);
+        let at = settled(&m, 1.0).at;
+        assert!(
+            (at - DVec3::new(0.0, CLOSE.y, CLOSE.x)).length() < 0.01,
+            "{at}"
+        );
+        let (mut rig, mut last) = (Rig::default(), None::<DVec3>);
+        for step in 0..90 {
+            rig.near.step(f64::from(u8::from(step > 10)), GLANCE, DT);
+            let at = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT).at;
+            let speed = last.replace(at).map_or(0.0, |l| at.distance(l) / DT);
+            assert!(speed < 12.0, "{step}: {speed} m/s");
+        }
+        assert!((last.unwrap().z - CLOSE.x).abs() < 0.01, "{last:?}");
+    }
+
+    #[test]
+    fn close_by_and_at_speed_it_stays_clear_of_walls_cars_and_trucks() {
         let ground = FlatGround(0.0);
         let wall = Wall::tall(DVec2::new(-20.0, 3.0), DVec2::new(20.0, 3.0));
-        for speed in [25.0, 76.0] {
+        for (near, speed) in [(0.0, 76.0), (1.0, 0.0), (1.0, 25.0), (1.0, 76.0)] {
             let m = moving(DVec3::ZERO, 0.0, speed);
             let shot = |walls: &[Wall], cars: &[Solid], look: f64| {
-                let mut rig = Rig::default();
+                let mut rig = Rig {
+                    near: Spring::at(near),
+                    ..default()
+                };
                 rig.chase(&m, (look, 0.0), &ground, walls, cars, DT)
             };
             // A building's face 3 m behind.
             let at = shot(&[wall], &[], 0.0).at;
-            assert!(at.z <= 3.0 - MARGIN + 1e-9, "{speed}: {at}");
+            assert!(at.z <= 3.0 - MARGIN + 1e-9, "{near} {speed}: {at}");
             // A sedan, a van and a truck 1.5 m behind the tail.
             for kind in [Kind::Sedan, Kind::Van, Kind::Semi] {
                 let [from, to, height] = cabin(kind);
@@ -1155,7 +1196,7 @@ mod tests {
                     };
                     assert!(
                         meets(from, way, &own, 0.0).is_none(),
-                        "{kind:?} {k} {speed}: {from}"
+                        "{kind:?} {k} {near} {speed}: {from}"
                     );
                 }
             }
