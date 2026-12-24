@@ -8,10 +8,13 @@
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_functions::{get_local_from_world, get_tag},
+    mesh_functions::{get_local_from_world, get_tag, get_world_from_local},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::{lights, view},
+};
+import pitstop_game::traffic_view::shine::{
+    BASE_REFLECTANCE, BASE_ROUGHNESS, FLAKE, aloft, fill, lamp, rnd, shine, span, street, under_coat,
 };
 import pitstop_game::world::lamplight::{evening, place, shed};
 
@@ -57,17 +60,6 @@ const DRIVEN: u32 = 1u << 5u;
 const AFTERNOON: f32 = 21900.0;
 // How high above a lamp's foot its light still falls on cars, m.
 const REACH: f32 = 8.0;
-
-fn rnd(seed: u32) -> f32 {
-    let s = seed * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
-}
-
-// 1 between `a` and `b`, with edges `w` wide.
-fn span(x: f32, a: f32, b: f32, w: f32) -> f32 {
-    return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
-}
 
 // 1 inside an ellipse about `c`, with an edge `w` wide.
 fn oval(q: vec2<f32>, c: vec2<f32>, r: vec2<f32>, w: f32) -> f32 {
@@ -164,17 +156,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr = pbr_input_from_standard_material(in, is_front);
-    // The engine leaves the coat's normal out where a prepass drew the scene's.
+    // As in lamplit.wesl: the engine's own would be coarse, and the coat's none.
+    pbr.N = normalize(pbr.world_normal);
     pbr.clearcoat_N = pbr.N;
+    let r = reflect(-pbr.V, pbr.N);
     // Derivatives only in uniform control flow, so here.
     let duv = fwidth(in.uv);
+    let soft = length(fwidth(r));
     let what = u32(round(in.color.a));
     let tag = get_tag(in.instance_index);
     let seed = tag >> SEED;
     let drawn = in.world_position.xyz;
     let first = textureLoad(lamp_map, vec2(0), 0);
     let here = textureSampleLevel(lamp_map, lamp_sampler, place(first, drawn), 0.0);
-    let running = select(0.0, step(0.01, evening(first)), (tag & DRIVEN) != 0u);
+    let dark = evening(first);
+    let running = select(0.0, step(0.01, dark), (tag & DRIVEN) != 0u);
     let to_car = get_local_from_world(in.instance_index);
     let p = (to_car * in.world_position).xyz;
     let dp = fwidth(p);
@@ -190,13 +186,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var glow = vec3(0.0);
     if what == PAINT {
         let paint = looks.paints[tag & 15u];
-        color *= paint.rgb * (1.0 - 0.75 * gaps(p, facing, dp, u32(round(in.uv.x))));
-        // The base coat takes none of the fill light's reflection, which is
-        // the same white veil from every side; the sky shows in the clear
-        // coat over it, and flake catches the sun.
-        rough = 0.38;
-        metal = 0.5 * paint.a;
-        refl = 0.1;
+        color *= under_coat(paint.rgb, paint.a) * (1.0 - 0.75 * gaps(p, facing, dp, u32(round(in.uv.x))));
+        rough = BASE_ROUGHNESS;
+        metal = FLAKE * paint.a;
+        refl = BASE_REFLECTANCE;
         coat = 1.0;
     } else if what == METAL {
         rough = 0.16;
@@ -289,15 +282,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let takes = mix(0.12, 1.0, smoothstep(-0.6, 1.0, pbr.N.y));
     glow += color * takes * shed(here, drawn.y, REACH, drawn);
     pbr.material.emissive = vec4(glow, 0.0);
-    // The road hides the sky from what faces down and from what is low.
-    let shade = mix(0.3, 1.0, smoothstep(-0.7, 0.2, up)) * mix(0.55, 1.0, smoothstep(0.15, 0.7, p.y));
-    pbr.diffuse_occlusion *= shade;
-    // What a smooth surface gives back below the skyline is the street, not
-    // the sky.
-    let r = reflect(-pbr.V, pbr.N);
-    pbr.specular_occlusion *= mix(0.12, 1.0, smoothstep(-0.04, 0.22, r.y));
+    // Ambient occlusion is grain on smooth paint.
+    pbr.diffuse_occlusion = select(pbr.diffuse_occlusion, vec3(1.0), what == PAINT) * fill(up, p.y);
+    let high = max(p.y, 0.1);
+    let side = normalize(get_world_from_local(in.instance_index)[0].xz);
+    let wide = max(soft, select(rough * rough, 0.0, coat > 0.0));
+    var seen = street(drawn.xz, high, r, side, wide, dark);
+    let over = textureSampleLevel(lamp_map, lamp_sampler, place(first, aloft(drawn, high, r)), 0.0).r;
+    seen.light += lamp(over, r, dark);
+    let given = shine(&pbr, seen, 1.0);
+    let lit = apply_pbr_lighting(pbr);
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr);
-    out.color = main_pass_post_lighting_processing(pbr, out.color);
+    out.color = main_pass_post_lighting_processing(pbr, vec4(lit.rgb + given, lit.a));
     return out;
 }
