@@ -110,6 +110,29 @@ fn a_wall_stands_before_homes_and_a_fence_where_there_are_none() {
 }
 
 #[test]
+fn a_wall_holds_a_bank_too_steep_to_stand() {
+    let graph = bridges(14.0);
+    let edges = Edges::new(&graph, std::iter::empty());
+    // From 3 m off the pavement on it rises as fast as it goes back, 7 m high.
+    let mut tile = tile(-1);
+    for (k, y) in tile.terrain.heights.iter_mut().enumerate() {
+        let x = (k % 129) as f32 * 4.0 - 512.0;
+        *y = (-20.0 - x).clamp(0.0, 7.0);
+    }
+    let side = plan(&graph, &edges, &[], &tile);
+    // On all the 260 m of road but for a little at its ends.
+    assert!(side.held.len() > 40, "{} panels", side.held.len());
+    for held in &side.held {
+        let (wall, x) = (held.wall(), held.foot[0].x);
+        assert!((-22.0..-17.0 - CLEAR).contains(&x), "at {x}");
+        assert!((4.0..6.0).contains(&wall.top), "up to {}", wall.top);
+    }
+    // What stands along the edge of the land stands above it.
+    let up = |p: &Panel| p.a.y > 4.0 && p.a.x < -23.0;
+    assert!(!side.panels.is_empty() && side.panels.iter().all(up));
+}
+
+#[test]
 fn a_wall_does_not_hide_a_sign() {
     let graph = bridges(14.0);
     let mut edges = Edges::new(&graph, std::iter::empty());
@@ -179,8 +202,8 @@ fn roadside_on_the_map() {
         /// Of the walls, the fences' posts and links, and the ground cover.
         vertices: [u32; 4],
         took: Duration,
-        /// Meters of wall and of fence.
-        long: [f64; 2],
+        /// Meters of wall, of fence and of banks held.
+        long: [f64; 3],
         faults: Vec<String>,
     }
     let pack = std::env::var("PITSTOP_PACK").unwrap();
@@ -208,10 +231,15 @@ fn roadside_on_the_map() {
                 faults.push(format!("{what} {room:.2} m from a road at {p:.0}"));
             }
         };
-        let mut long = [0.0; 2];
+        let mut long = [0.0; 3];
         for panel in &side.panels {
             long[usize::from(panel.top.is_none())] += panel.a.distance(panel.b);
             (0..=10).for_each(|k| check("a wall", panel.a.lerp(panel.b, f64::from(k) / 10.0)));
+        }
+        for held in &side.held {
+            let [a, b] = held.foot;
+            long[2] += a.distance(b);
+            (0..=10).for_each(|k| check("a bank", a.lerp(b, f64::from(k) / 10.0)));
         }
         // What stands on the line from the eyes, all the way.
         let hides = |view: &View| {
@@ -242,7 +270,7 @@ fn roadside_on_the_map() {
     });
     let of = |t: &Of| t.vertices.iter().sum::<u32>();
     tiles.sort_by_key(|t| std::cmp::Reverse(of(t)));
-    println!("tile: vertices of walls, posts, links, cover; plan; m of wall, fence");
+    println!("tile: vertices of walls, posts, links, cover; plan; m of wall, fence, bank");
     for t in tiles.iter().take(8) {
         let long = t.long.map(f64::round);
         println!("{:?}: {:?}; {:.1?}; {long:?}", t.id, t.vertices, t.took);
@@ -250,11 +278,12 @@ fn roadside_on_the_map() {
     let n = tiles.len();
     let slowest = tiles.iter().map(|t| t.took).max().unwrap();
     let all: Duration = tiles.iter().map(|t| t.took).sum();
-    let long = [0, 1].map(|n| tiles.iter().map(|t| t.long[n]).sum::<f64>() / 1000.0);
+    let long = [0, 1, 2].map(|n| tiles.iter().map(|t| t.long[n]).sum::<f64>() / 1000.0);
     println!(
-        "{n} tiles, {:.1} km of wall, {:.1} of fence, {} vertices in the mean",
+        "{n} tiles, {:.1} km of wall, {:.1} of fence and {:.1} of banks, {} vertices in the mean",
         long[0],
         long[1],
+        long[2],
         tiles.iter().map(of).sum::<u32>() / n as u32,
     );
     println!(
