@@ -3,10 +3,8 @@
 //! negative signed area in (x, z).
 
 use super::Geometry;
-use bevy::{
-    math::{DVec2, DVec3},
-    prelude::*,
-};
+use bevy_color::Color;
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::collections::HashMap;
 
 /// Horizontal length of a polyline.

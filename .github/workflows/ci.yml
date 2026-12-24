@@ -23,7 +23,7 @@ jobs:
         with:
           workspaces: game
       - run: cargo fmt --all --check
-      - run: cargo test --workspace --exclude pitstop-game
+      - run: cargo test --workspace --exclude pitstop-game --exclude pitstop-landmarks
 
   game:
     name: Game build
@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: game
-      - run: cargo test --profile ci -p pitstop-game
+      - run: cargo test --profile ci -p pitstop-game -p pitstop-landmarks
 
   app:
     name: Swift app

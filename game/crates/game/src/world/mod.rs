@@ -24,7 +24,6 @@ pub(crate) mod props;
 pub(crate) mod prune;
 mod roads;
 mod roofs;
-mod shape;
 pub mod signals;
 pub mod sky;
 pub mod streaming;
@@ -47,6 +46,8 @@ use bevy::{
 use freeway::lamps::Masts;
 use freeway::roadside::{self, Edges, Roadside};
 use freeway::signs::{self, letters::LETTERS};
+use pitstop_landmarks::shape;
+pub use pitstop_landmarks::{corner, Geometry, Part, TileId};
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId, Segment},
     pack::Pack,
@@ -133,8 +134,6 @@ fn first_pack(dirs: &[PathBuf]) -> Result<(&Path, Pack), String> {
     Err(wrong)
 }
 
-pub type TileId = (i32, i32);
-
 pub struct WorldPlugin(pub Arc<dyn WorldSource>);
 
 impl Plugin for WorldPlugin {
@@ -211,69 +210,20 @@ pub struct Neighborhoods(pub Arc<Vec<Neighborhood>>);
 #[derive(Resource, Default)]
 pub struct Tiles(pub HashMap<TileId, Arc<Tile>>);
 
-/// The materials of each part of a tile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// The ground from every height sample, near the camera.
-    Terrain,
-    /// The ground from fewer samples, further out.
-    FarTerrain,
-    Road,
-    /// Bridge decks, which shade the streets under them.
-    Deck,
-    Marking,
-    /// The guide signs of freeways, with their posts.
-    Sign,
-    /// The street names at the junctions, with their posts.
-    StreetSign,
-    Building,
-    /// A landmark's small parts, drawn only near it.
-    Detail,
-    /// The campus's paving, lawns and paths, drawn where the near terrain is.
-    Campus,
-    /// The campus fences' chain link, seen through, drawn as a landmark's
-    /// small parts are.
-    Mesh,
-}
-
 /// Tiles whose middle is nearer the camera than this draw their near
 /// terrain, so the ground within about 350 m always has every sample.
 const NEAR_TERRAIN: f32 = 700.0;
 /// The same for street signs, which so show from 440 m on at least.
 const STREET_SIGNS: f32 = 800.0;
 
-impl Part {
-    const ALL: [Part; 11] = [
-        Part::Terrain,
-        Part::FarTerrain,
-        Part::Road,
-        Part::Deck,
-        Part::Marking,
-        Part::Sign,
-        Part::StreetSign,
-        Part::Building,
-        Part::Detail,
-        Part::Campus,
-        Part::Mesh,
-    ];
-
-    /// Whether it casts no shadow: flat on the ground, or seen through.
-    fn shadeless(self) -> bool {
-        !matches!(
-            self,
-            Part::Deck | Part::Sign | Part::StreetSign | Part::Building | Part::Detail
-        )
-    }
-
-    /// How far from the camera this part shows, measured to the tile's middle.
-    fn range(self) -> Option<VisibilityRange> {
-        match self {
-            Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
-            Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
-            Part::StreetSign => Some(VisibilityRange::abrupt(0.0, STREET_SIGNS)),
-            Part::Detail | Part::Mesh => Some(landmarks::DETAIL),
-            _ => None,
-        }
+/// How far from the camera a part shows, measured to the tile's middle.
+fn range(part: Part) -> Option<VisibilityRange> {
+    match part {
+        Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
+        Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
+        Part::StreetSign => Some(VisibilityRange::abrupt(0.0, STREET_SIGNS)),
+        Part::Detail | Part::Mesh => Some(landmarks::DETAIL),
+        _ => None,
     }
 }
 
@@ -429,10 +379,6 @@ impl TileIndex {
     }
 }
 
-pub fn corner((tx, tz): TileId) -> DVec3 {
-    DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * TILE_SIZE
-}
-
 /// From a tile's north-west corner to its middle.
 const MIDDLE: DVec3 = DVec3::new(TILE_SIZE / 2.0, 0.0, TILE_SIZE / 2.0);
 
@@ -573,7 +519,7 @@ fn put_up(
         Transform::from_translation(MIDDLE.as_vec3()),
         ChildOf(root),
     ));
-    if let Some(range) = part.range() {
+    if let Some(range) = range(part) {
         entity.insert(range);
     }
     if part.shadeless() {
@@ -628,51 +574,12 @@ fn sample_props(world: &mut World, stands: [Entity; 2]) -> bool {
     true
 }
 
-/// Triangles under construction, stored relative to a point of the tile.
-pub struct Geometry {
-    corner: DVec3,
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
+/// Hands a [`Geometry`] to the engine, unless it is empty.
+pub(crate) trait IntoMesh {
+    fn into_mesh(self) -> Option<Mesh>;
 }
 
-impl Geometry {
-    pub fn new(corner: DVec3) -> Self {
-        Self {
-            corner,
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            colors: Vec::new(),
-            indices: Vec::new(),
-        }
-    }
-
-    /// Adds a vertex at a world position and returns its index.
-    pub fn vertex(&mut self, p: DVec3, normal: Vec3, uv: Vec2, color: Color) -> u32 {
-        self.positions.push((p - self.corner).as_vec3().to_array());
-        self.normals.push(normal.to_array());
-        self.uvs.push(uv.to_array());
-        self.colors.push(color.to_linear().to_f32_array());
-        (self.positions.len() - 1) as u32
-    }
-
-    pub fn vertex_count(&self) -> u32 {
-        self.positions.len() as u32
-    }
-
-    /// The corners go counter-clockwise seen from the front.
-    pub fn triangle(&mut self, a: u32, b: u32, c: u32) {
-        self.indices.extend([a, b, c]);
-    }
-
-    /// Two triangles; the corners go counter-clockwise seen from the front.
-    pub fn quad(&mut self, [a, b, c, d]: [u32; 4]) {
-        self.indices.extend([a, b, c, a, c, d]);
-    }
-
+impl IntoMesh for Geometry {
     fn into_mesh(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
             // Its bounds, worked out here on the loader thread, so the main

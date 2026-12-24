@@ -41,7 +41,7 @@ use crate::world::landmarks::{
     kit::{bearing, dir, rect, Dome, Finish, Kit, Shapes},
 };
 use crate::world::props::{Band, CampusObject};
-use crate::world::{corner, sky::Graphics, Geometry, Palette, Part};
+use crate::world::{corner, sky::Graphics, Geometry, IntoMesh, Palette, Part};
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,

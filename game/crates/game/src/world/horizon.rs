@@ -9,7 +9,7 @@
 //! the camera carries (`sky::view`), and the engine's sky lays the blue of
 //! the miles over it, so the hills follow the sun by themselves.
 
-use super::Geometry;
+use super::{Geometry, IntoMesh};
 use crate::origin::WorldPos;
 use bevy::{
     asset::embedded_asset,
