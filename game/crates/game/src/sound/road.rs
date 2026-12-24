@@ -108,10 +108,10 @@ impl Roadside {
                 .then_some((lane, segment, along, q, dir))
         });
         let bridge = lane.is_some_and(|(_, segment, ..)| segment.bridge);
-        for w in now.wheels.iter().filter(|w| w.contact) {
+        for (i, w) in now.wheels.iter().enumerate().filter(|(_, w)| w.contact) {
             let c = w.center;
             match world.ground.contact(c.x, c.z, p.y).map(|c| c.surface) {
-                Some(Surface::Grass) => road.grass += 0.25,
+                Some(Surface::Grass) => road.grass[i / 2] += 0.5,
                 Some(Surface::Sidewalk) => road.concrete += 0.25,
                 Some(Surface::Asphalt) if bridge => road.concrete += 0.25,
                 _ => {}
@@ -301,7 +301,7 @@ mod tests {
         let (heard, joints) = drive(1.65);
         let road = mid(&heard);
         assert_eq!((road.dots, road.strip), ([0.0; 2], [0.0; 2]));
-        assert!(road.concrete > 0.9 && road.grass == 0.0);
+        assert!(road.concrete > 0.9 && road.grass == [0.0; 2]);
         assert!(road.wall[1] > road.wall[0] && (road.away[1] - 4.0).abs() < 0.5);
         // Its three spans have two joints between them.
         assert_eq!(joints, 2);

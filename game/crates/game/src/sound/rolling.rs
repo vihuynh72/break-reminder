@@ -11,9 +11,10 @@ pub const OPEN: f32 = 14.0;
 /// The road under and around the car; pairs are its left and its right.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Road {
-    /// Shares of the wheels on concrete and on grass; the rest are on asphalt.
+    /// The share of the wheels on concrete, and of the front and the rear
+    /// ones on grass; the rest are on asphalt.
     pub concrete: f32,
-    pub grass: f32,
+    pub grass: [f32; 2],
     /// Shares of each side's wheels on a lane line's dots, and on the strip
     /// cut into the shoulder.
     pub dots: [f32; 2],
@@ -35,7 +36,7 @@ impl Road {
         let pair = |x: [f32; 2], y: [f32; 2]| [m(x[0], y[0]), m(x[1], y[1])];
         Road {
             concrete: m(self.concrete, b.concrete),
-            grass: m(self.grass, b.grass),
+            grass: pair(self.grass, b.grass),
             dots: pair(self.dots, b.dots),
             strip: pair(self.strip, b.strip),
             wall: pair(self.wall, b.wall),
@@ -88,7 +89,7 @@ impl Tires {
     /// Called once per block with the car's speed, m/s, and the share of its
     /// wheels on the ground.
     pub fn retune(&mut self, speed: f32, grounded: f32, road: &Road) {
-        let (concrete, grass) = (road.concrete, road.grass);
+        let (concrete, grass) = (road.concrete, (road.grass[0] + road.grass[1]) / 2.0);
         for ear in 0..2 {
             self.roar[ear].tune((100.0 + 3.0 * speed) * (1.0 - 0.35 * grass), 0.6);
             // Concrete sings higher than asphalt, grass only swishes, and

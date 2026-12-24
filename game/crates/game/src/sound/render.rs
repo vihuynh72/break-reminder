@@ -4,6 +4,7 @@
 
 use super::engine::{EngineVoice, VOICES};
 use super::rolling::Road;
+use super::rubber::{Axle, Rubber};
 use super::*;
 use crate::autodrive::Autodrive;
 use crate::car::Player;
@@ -247,20 +248,21 @@ fn write_wav(path: &std::path::Path, samples: &[[f32; 2]]) {
 /// The frames as a table, for marking up the pictures.
 fn write_csv(path: &std::path::Path, steps: &[Step]) {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    writeln!(f, "t,rpm,throttle,boost,speed,cut,squeal,gear,cues").unwrap();
+    writeln!(f, "t,rpm,throttle,boost,speed,cut,front,rear,gear,cues").unwrap();
     for (i, s) in steps.iter().enumerate() {
         let r = &s.car;
         let cues = s.cues.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
         writeln!(
             f,
-            "{:.4},{:.0},{:.2},{:.2},{:.2},{:.0},{:.3},{},{}",
+            "{:.4},{:.0},{:.2},{:.2},{:.2},{:.0},{:.2},{:.2},{},{}",
             i as f64 * STEP,
             r.rpm,
             r.throttle,
             r.boost,
             r.speed,
             r.cut,
-            r.squeal,
+            r.axles[0].slip,
+            r.axles[1].slip,
             s.gear,
             cues.join(" ")
         )
@@ -316,6 +318,16 @@ fn tapped(spec: &CarSpec) -> Vec<Step> {
         }
     })
 }
+
+/// Both tires of an axle sliding past their grip.
+const SLIDE: Axle = Axle {
+    slip: 1.4,
+    slide: 5.0,
+    load: 1.0,
+    grass: 0.0,
+    side: 0.0,
+    locked: 0.0,
+};
 
 /// How loud a sound is over the 20 ms from each millisecond on, dB.
 fn loudness(sound: &[[f32; 2]]) -> Vec<f32> {
@@ -440,7 +452,11 @@ fn drives() {
             throttle: if i < 120 { 1.0 } else { 0.3 },
             boost: if i < 120 { 1.0 } else { 0.2 },
             speed: 20.0,
-            squeal: if i < 120 { 0.0 } else { 1.0 },
+            axles: if i < 120 {
+                [Axle::default(); 2]
+            } else {
+                [SLIDE; 2]
+            },
             grounded: 1.0,
             ..synth::Car::default()
         },
@@ -656,6 +672,46 @@ fn an_upshift_with_the_foot_down_leaves_no_hole() {
                     k > 1 || (-6.0..-2.0).contains(&dip),
                     "{which}: dips {dip} dB"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_corner_held_on_the_key_only_scrubs() {
+    // How loud an axle is, just as it is, dB.
+    let loud = |mut tires: Rubber, axle: &Axle| {
+        let sound: Vec<[f32; 2]> = (0..dsp::RATE as u32)
+            .map(|i| {
+                if i.is_multiple_of(dsp::BLOCK) {
+                    tires.retune(axle);
+                }
+                [tires.next(); 2]
+            })
+            .collect();
+        let levels = &loudness(&sound)[500..];
+        levels.iter().sum::<f32>() / levels.len() as f32
+    };
+    let auto = Level::Street.assists();
+    for entry in catalogue().iter().filter(|e| !e.fixture) {
+        for speed in [13.0, 27.0] {
+            let steps = record(&entry.spec(), 30.0, auto, |t, c| Controls {
+                throttle: f64::from(u8::from(c.speed < speed)),
+                steer: f64::from(u8::from(t > 27.0)),
+                ..Default::default()
+            });
+            let held = steps[steps.len() - 1].car.axles;
+            let which = format!("{} at {speed} m/s: {held:?}", entry.id);
+            assert!(held[0].slip > 0.75, "{which}");
+            for (k, axle) in held.iter().enumerate() {
+                let tires = || Rubber::pair().into_iter().nth(k).unwrap();
+                let slides = Axle {
+                    slip: 1.5,
+                    slide: 1.5 * axle.slide / axle.slip,
+                    ..*axle
+                };
+                let under = loud(tires(), axle) - loud(tires(), &slides);
+                assert!(under < -10.0, "{which}: {under} dB under a slide");
             }
         }
     }
@@ -952,7 +1008,7 @@ fn cost() {
             boost: 1.0,
             speed: 30.0,
             cut: 0.0,
-            squeal: 0.8,
+            axles: [SLIDE; 2],
             grounded: 1.0,
             road: Road {
                 strip: [1.0; 2],

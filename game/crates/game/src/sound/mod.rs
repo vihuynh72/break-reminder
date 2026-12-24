@@ -16,6 +16,7 @@ mod playhead;
 mod render;
 mod road;
 mod rolling;
+mod rubber;
 mod street;
 mod synth;
 mod tap;

@@ -4,6 +4,7 @@
 use super::dsp::smoothstep;
 use super::knock::Struck;
 use super::rolling::Road;
+use super::rubber::Axle;
 use super::synth::{Car, Cue};
 use bevy::math::DVec3;
 use pitstop_vehicle::{CarSpec, Telemetry};
@@ -21,23 +22,40 @@ const CURB_FULL: f64 = 8.0;
 const DRIVES: f64 = 0.5;
 const LONGEST: f64 = 0.5;
 
-/// How hard the tires squeal.
-fn squeal(spec: &CarSpec, now: &Telemetry) -> f32 {
-    let mut squeal = 0.0;
-    for (i, w) in now.wheels.iter().enumerate().filter(|(_, w)| w.contact) {
-        let tire = if i < 2 {
-            &spec.front.tire
-        } else {
-            &spec.rear.tire
-        };
-        let sideways = w.slip_angle.tan() / tire.peak_angle;
-        let combined = sideways.hypot(w.slip_ratio / tire.peak_slip) as f32;
+/// How hard the axle whose left wheel is `left` works, a share `grass` of it
+/// on grass: each of its wheels counts by the weight on it.
+fn axle(spec: &CarSpec, now: &Telemetry, left: usize, grass: f32) -> Axle {
+    let tire = if left == 0 {
+        &spec.front.tire
+    } else {
+        &spec.rear.tire
+    };
+    let (mut slip, mut slide, mut turns, mut side, mut all) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for (w, to) in now.wheels[left..].iter().zip([-1.0, 1.0]) {
+        if !w.contact {
+            continue;
+        }
         let along = now.speed * w.slip_angle.cos();
-        let slide = (w.omega * tire.radius - along).hypot(now.speed * w.slip_angle.sin()) as f32;
-        let load = (w.load / tire.nominal_load).min(1.5) as f32;
-        squeal += smoothstep(0.8, 1.8, combined) * smoothstep(0.8, 4.0, slide) * load / 2.0;
+        let tread = w.omega * tire.radius;
+        slip += w.load * w.slip;
+        slide += w.load * (tread - along).hypot(now.speed * w.slip_angle.sin());
+        turns += w.load * (tread / along.max(1.0)).clamp(0.0, 1.0);
+        side += w.load * to;
+        all += w.load;
     }
-    squeal
+    if all <= 0.0 {
+        return Axle::default();
+    }
+    let load = (all / (2.0 * tire.nominal_load)) as f32;
+    let rolls = (turns / all) as f32;
+    Axle {
+        slip: (slip / all) as f32,
+        slide: (slide / all) as f32,
+        load: load * (1.0 - grass),
+        grass: load * grass,
+        side: (side / all) as f32,
+        locked: 1.0 - smoothstep(0.1, 0.5, rolls),
+    }
 }
 
 /// Finds gear changes, curb strikes and hits in the car's steps.
@@ -80,7 +98,10 @@ impl Watch {
             boost: if full > 0.0 { now.boost / full } else { 0.0 } as f32,
             speed: now.speed as f32,
             cut: f32::from(u8::from(self.flat.is_some())),
-            squeal: squeal(spec, now),
+            axles: [
+                axle(spec, now, 0, road.grass[0]),
+                axle(spec, now, 2, road.grass[1]),
+            ],
             grounded,
             road,
         }

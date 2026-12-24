@@ -9,6 +9,7 @@ use super::knock::{Knock, Struck};
 use super::outdoors::{Air, Outdoors};
 use super::playhead::Playhead;
 use super::rolling::{Bumps, Echo, Road, Rolling, Tires};
+use super::rubber::{Axle, Rubber};
 use super::traffic::{Passer, Wash, VOICES};
 use crate::car::lights::FLASHES;
 use std::f32::consts::{FRAC_PI_4, SQRT_2, TAU};
@@ -49,8 +50,8 @@ pub struct Car {
     pub speed: f32,
     /// An upshift with the foot down is cutting the spark, 0 or 1.
     pub cut: f32,
-    /// Tire squeal, 0 for none and about 1 for a hard slide.
-    pub squeal: f32,
+    /// How hard the front tires work, and the rear ones.
+    pub axles: [Axle; 2],
     /// Share of the wheels on the ground.
     pub grounded: f32,
     pub road: Road,
@@ -66,7 +67,7 @@ impl Car {
             boost: m(self.boost, b.boost),
             speed: m(self.speed, b.speed),
             cut: m(self.cut, b.cut),
-            squeal: m(self.squeal, b.squeal),
+            axles: std::array::from_fn(|i| self.axles[i].lerp(&b.axles[i], s)),
             grounded: m(self.grounded, b.grounded),
             road: self.road.lerp(&b.road, s),
         }
@@ -176,7 +177,6 @@ pub struct Synth {
     boost: f32,
     speed: f32,
     cut: f32,
-    squeal: f32,
     horn: f32,
     view: f32,
     gain: f32,
@@ -187,7 +187,8 @@ pub struct Synth {
     tires: Tires,
     bumps: Bumps,
     echo: Echo,
-    squealer: Squeal,
+    rubber: [Rubber; 2],
+    grip: [[f32; 3]; 2],
     horns: Horns,
     knocks: [Knock; KNOCKS],
     washes: [Wash; VOICES],
@@ -221,7 +222,6 @@ impl Synth {
             boost: 0.0,
             speed: 0.0,
             cut: 0.0,
-            squeal: 0.0,
             horn: 0.0,
             view: 0.0,
             gain: 0.0,
@@ -231,7 +231,8 @@ impl Synth {
             tires: Tires::new(),
             bumps: Bumps::new(),
             echo: Echo::new(),
-            squealer: Squeal::new(),
+            rubber: Rubber::pair(),
+            grip: [[0.15, 0.03, 0.17], [0.16, 0.03, 0.22]],
             horns: Horns::new(),
             knocks: Default::default(),
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
@@ -384,12 +385,6 @@ impl Synth {
         ease(&mut self.view, f32::from(u8::from(f.chase)), pole(0.12));
         ease(&mut self.gain, f.gain, pole(0.03));
         ease(&mut self.cut, c.cut, pole(0.005));
-        let k = if c.squeal > self.squeal {
-            pole(0.03)
-        } else {
-            pole(0.09)
-        };
-        ease(&mut self.squeal, c.squeal, k);
         ease(&mut self.horn, f32::from(u8::from(f.horn)), pole(0.008));
         let drive = Drive {
             rpm: self.rpm,
@@ -404,7 +399,6 @@ impl Synth {
         self.count = self.count.wrapping_add(1);
 
         let engine = self.engine.next(&drive);
-        let squeal = self.squealer.next(self.squeal);
         let rolling = self.tires.next();
         let bumps = self.bumps.next(self.speed, &c.road);
         let (horn, other, other_at) = self.horns.next(self.horn);
@@ -416,6 +410,12 @@ impl Synth {
             out[ear] += 0.6 * tread + 0.4 * wind;
             inside[ear] += roar;
             chase[ear] += 0.4 * roar + tread + 0.2 * wind;
+        }
+        for (rubber, [body, floor, behind]) in self.rubber.iter_mut().zip(self.grip) {
+            let x = rubber.next();
+            add(&mut out, body * x, rubber.at);
+            add(&mut inside, floor * x, rubber.at);
+            add(&mut chase, behind * x, rubber.at);
         }
         for (side, bump) in [-WHEELS, WHEELS].into_iter().zip(bumps) {
             add(&mut inside, bump, place(side));
@@ -430,8 +430,6 @@ impl Synth {
             bay,
         );
         add(&mut chase, 0.45 * engine.intake + 0.8 * engine.turbo, bay);
-        add(&mut out, 0.55 * squeal, [1.0; 2]);
-        add(&mut chase, squeal, [1.0; 2]);
         add(&mut out, 0.7 * horn, bay);
         add(&mut chase, horn, bay);
         add(&mut out, 0.7 * other, other_at);
@@ -480,7 +478,9 @@ impl Synth {
 
     fn retune(&mut self, d: &Drive) {
         self.engine.retune(d);
-        self.squealer.retune(self.squeal);
+        for (rubber, axle) in self.rubber.iter_mut().zip(&self.car.axles) {
+            rubber.retune(axle);
+        }
         self.tires
             .retune(self.speed, self.car.grounded, &self.car.road);
         self.echo.retune(&self.car.road);
@@ -505,67 +505,6 @@ impl Synth {
                 pole(0.3 / BLOCK as f32),
             );
         }
-    }
-}
-
-/// Rubber squealing as it slides: noise ringing three of the tire's own
-/// modes, unrelated in pitch, which climb with the slip and wander as the
-/// tread sticks and lets go, over a broad scrub on a heavy slide.
-struct Squeal {
-    hz: f32,
-    level: f32,
-    scrub_level: f32,
-    modes: [Svf; 3],
-    scrub: Svf,
-    drift: [Wander; 2],
-    chatter: Wander,
-    noise: Noise,
-}
-
-/// The modes' pitches against the lowest, and how much each sings.
-const MODES: [(f32, f32, f32); 3] = [(1.0, 30.0, 1.0), (1.52, 25.0, 0.55), (2.27, 20.0, 0.3)];
-
-impl Squeal {
-    fn new() -> Self {
-        Self {
-            hz: 800.0,
-            level: 0.0,
-            scrub_level: 0.0,
-            modes: MODES.map(|(ratio, q, _)| Svf::new(800.0 * ratio, q)),
-            scrub: Svf::new(900.0, 0.7),
-            drift: [
-                Wander::new(41, 3.0, BLOCK_DT),
-                Wander::new(43, 12.0, BLOCK_DT),
-            ],
-            chatter: Wander::new(47, 17.0, DT),
-            noise: Noise::new(53),
-        }
-    }
-
-    fn retune(&mut self, squeal: f32) {
-        let squeal = squeal.max(0.0);
-        let drift = 1.0 + 0.06 * self.drift[0].next() + 0.015 * self.drift[1].next();
-        self.hz = (600.0 + 450.0 * squeal.min(1.3)) * drift;
-        for (mode, (ratio, q, _)) in self.modes.iter_mut().zip(MODES) {
-            mode.tune(self.hz * ratio, q);
-        }
-        self.level = squeal * squeal.sqrt() * 5.0;
-        self.scrub_level = 0.15 * (squeal - 0.6).max(0.0);
-    }
-
-    fn next(&mut self, squeal: f32) -> f32 {
-        if squeal < 1e-4 {
-            return 0.0;
-        }
-        let n = self.noise.next();
-        let sing: f32 = self
-            .modes
-            .iter_mut()
-            .zip(MODES)
-            .map(|(mode, (_, _, gain))| gain * mode.band(n))
-            .sum();
-        let chatter = 0.65 + 0.35 * self.chatter.next();
-        (sing * self.level + self.scrub.band(n) * self.scrub_level) * chatter
     }
 }
 
@@ -677,7 +616,12 @@ mod tests {
             throttle: 1.0,
             boost: 1.0,
             speed: 60.0,
-            squeal: 1.5,
+            axles: [Axle {
+                slip: 1.4,
+                slide: 8.0,
+                load: 1.5,
+                ..Axle::default()
+            }; 2],
             ..cruising()
         };
         let loud = Frame {
