@@ -226,6 +226,7 @@ mod ring_garages;
 mod ring_neighbors;
 mod ring_office;
 mod riverpark_towers;
+mod rosicrucian_museum;
 mod sainte_claire;
 mod sainte_claire_building;
 mod san_fernando_50;
@@ -390,6 +391,7 @@ const LANDMARKS: &[Landmark] = &[
     sweeney_hall::SWEENEY_HALL,
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
+    rosicrucian_museum::MUSEUM,
     santana_row::ROW_SIDE,
     santana_row::SANTANA_ROW,
     santana_row_corner::CORNER,
