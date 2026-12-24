@@ -27,6 +27,10 @@ const PATIENCE: f64 = 40.0;
 /// green is shorter than that, s.
 const UNUSED: f64 = 3.0;
 pub(crate) const LEAST: f64 = 6.0;
+/// A car that has stood at its line through so much of its green, s, waits for
+/// a gap that may never come, and goes only once the light turns yellow: with
+/// nobody waiting elsewhere the green ends for it.
+const GAPLESS: f64 = 20.0;
 /// The longest anybody waits for a green, s, where this many lanes or fewer
 /// arrive, and this many or more.
 const WAIT: [f64; 2] = [60.0, 90.0];
@@ -122,7 +126,9 @@ struct Run {
     /// The phases somebody waits for, and since when.
     calls: Set,
     waits: Vec<f64>,
-    /// The phases that would let the player on who has stood for long.
+    /// The stages in which cars have waited too long for a gap.
+    gapless: Set,
+    /// The stages that would let the player on who has stood for long.
     owed: Set,
 }
 
@@ -364,16 +370,19 @@ impl Junction {
             })
             .unwrap_or(0);
 
-        // The lanes with a line of their own here.
-        let all = signals.iter().flat_map(|&s| &g.signals[s as usize].phases);
-        let all = all.flat_map(|p| &p.connections);
-        let own = all.filter(|&&c| !net.inner[c as usize]);
-        let mut lines: Vec<LaneId> = own.map(|&c| g.connections[c as usize].from).collect();
+        // The lanes that end at a light here. Traffic waits for none of them on
+        // a stretch too short for that, but the player does.
+        let all = signals
+            .iter()
+            .flat_map(|&s| &g.signals[s as usize].phases)
+            .flat_map(|p| &p.connections);
+        let from = |&c: &ConnId| (g.connections[c as usize].from, net.inner[c as usize]);
+        let mut lines: Vec<(LaneId, bool)> = all.map(from).collect();
         lines.sort_unstable();
         lines.dedup();
 
         // Back from each line to where a queue for it may end.
-        let on = |&lane: &LaneId| {
+        let on = |&(lane, _): &(LaneId, bool)| {
             let ways = g.lanes[lane as usize].outgoing.iter();
             let set = ways.fold(0, |set, &c| set | lit[c as usize]);
             (lane, 0.0, set)
@@ -396,7 +405,8 @@ impl Junction {
 
         // The most a green may last so that nobody waits too long for the
         // others, all shorter by one share of what they have to spare.
-        let big = (lines.len() as f64 - LANES[0]) / (LANES[1] - LANES[0]);
+        let own = lines.iter().filter(|l| !l.1).count() as f64;
+        let big = (own - LANES[0]) / (LANES[1] - LANES[0]);
         let wait = WAIT[0] + (WAIT[1] - WAIT[0]) * big.clamp(0.0, 1.0);
         let own = |s: &&Stage| s.planned.is_some();
         let clear: f64 = stages.iter().filter(own).map(|s| s.clear).sum();
@@ -461,6 +471,7 @@ impl Junction {
             least: LEAST,
             calls: 0,
             waits: vec![f64::INFINITY; self.stages.len()],
+            gapless: 0,
             owed: 0,
             now,
         });
@@ -545,10 +556,14 @@ impl Junction {
         if let Some(j) = (0..n).find(theirs) {
             return (Some(j), t);
         }
+        // A stage whose coming shows yellow to those who found no gap.
+        let mut others = (1..n).map(|d| (k + d) % n);
+        let yellow = others.find(|j| run.gapless != 0 && run.gapless & 1 << j == 0);
         let Some((w, from, to)) = self.wave(t).filter(|_| busy) else {
             return match called.next() {
                 Some(j) => (Some(j), if unused <= t { t } else { latest }),
                 None if k != self.main && unused <= t => (Some(self.main), t),
+                None if yellow.is_some() => (yellow, t),
                 None => (None, f64::INFINITY),
             };
         };
@@ -577,7 +592,10 @@ impl Junction {
             return (other, t);
         }
         if k == w {
-            return (None, f64::INFINITY);
+            return match yellow.filter(fits) {
+                Some(j) => (Some(j), t),
+                None => (None, f64::INFINITY),
+            };
         }
         let until = latest.min(from - here.clear);
         (other.or(Some(w)), if unused <= t { t } else { until })
@@ -637,7 +655,7 @@ impl TrafficSim {
                 j.show(signals);
             }
             if let Some(run) = &mut j.run {
-                (run.calls, run.owed) = (0, 0);
+                (run.calls, run.owed, run.gapless) = (0, 0, 0);
             }
         }
         // Everyone within sight of a line uses its green or waits for one.
@@ -659,6 +677,17 @@ impl TrafficSim {
         }
         if let Some((line, _)) = queued.filter(|q| q.1 < NOTICED) {
             notice(line, true);
+        }
+        for v in self.vehicles.iter().filter(|v| v.speed < 0.5) {
+            let line = v.d.stopped_at;
+            let line = line.and_then(|(c, at)| Some((self.lights.lit(net, c)?, at)));
+            let Some(((j, set), at)) = line else { continue };
+            if let Some(run) = &mut lights[j].run {
+                let green = !run.ending && set & 1 << run.now.phase != 0;
+                if green && t - at.max(run.since) > GAPLESS {
+                    run.gapless |= set;
+                }
+            }
         }
         if let (Some((j, since)), Some(((_, set), _))) = (stood, queued) {
             if let Some(run) = lights[j].run.as_mut().filter(|_| t - since > PATIENCE) {
@@ -826,6 +855,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_green_ends_for_a_turn_that_finds_no_gap() {
+        let (net, mut j) = one(RoadClass::Collector, [20.0; 3]);
+        j.start(net.g.signals[0].planned(0.0), 0.0);
+        let mut yellow = 0;
+        for k in 0..600 {
+            let t = f64::from(k) * TICK;
+            let run = j.run.as_mut().unwrap();
+            // Nobody waits elsewhere, and the main street is always in use.
+            let stuck = run.now.phase == MAIN && t - run.since > GAPLESS;
+            (run.used, run.gapless) = (t, if stuck { 1 << MAIN } else { 0 });
+            j.go(t, false, &[]);
+            let run = j.run.as_ref().unwrap();
+            yellow += u32::from(run.ending && run.now.phase == MAIN && run.now.until == t);
+        }
+        assert!(yellow >= 1, "the green never ended");
+    }
+
+    #[test]
     fn at_busy_hours_a_big_street_is_green_whenever_its_plan_says_so() {
         let (net, mut j) = one(RoadClass::Arterial, [25.0, 8.0, 12.0]);
         let mut rng = fastrand::Rng::with_seed(3);
@@ -849,10 +896,10 @@ pub(crate) mod tests {
         assert!(others > 1000, "the others hardly had a turn: {others}");
     }
 
-    /// Two signals of one plan 25 m apart: cars come east through the first in
+    /// Two signals of one plan, `between` meters of road between them: cars come east through the first in
     /// phase 0, stop before the second, where a street crosses in that phase,
     /// and go on in phase 1.
-    fn two_in_a_row() -> Net {
+    fn two_in_a_row(between: f64) -> Net {
         let mut g = RoadGraph::default();
         let mut lane = |from: [f64; 2], to: [f64; 2]| {
             let path = [from, to]
@@ -877,13 +924,18 @@ pub(crate) mod tests {
             id
         };
         let into = lane([-60.0, 0.0], [-10.0, 0.0]);
-        let between = lane([0.0, 0.0], [15.0, 0.0]);
-        let away = lane([25.0, 0.0], [90.0, 0.0]);
-        let (north, south) = (
-            lane([20.0, 60.0], [20.0, 5.0]),
-            lane([20.0, -5.0], [20.0, -60.0]),
-        );
-        for (from, to, node) in [(into, between, 0), (between, away, 1), (north, south, 1)] {
+        let x = between + 5.0;
+        let between = lane([0.0, 0.0], [between, 0.0]);
+        let away = lane([x + 5.0, 0.0], [90.0, 0.0]);
+        let mut across = |x: f64| (lane([x, 60.0], [x, 5.0]), lane([x, -5.0], [x, -60.0]));
+        let (north, south) = across(x);
+        let (north_0, south_0) = across(-5.0);
+        for (from, to, node) in [
+            (into, between, 0),
+            (between, away, 1),
+            (north, south, 1),
+            (north_0, south_0, 0),
+        ] {
             let id = g.connections.len() as ConnId;
             let path = vec![g.lanes[from as usize].path[1], g.lanes[to as usize].path[0]];
             g.lanes[from as usize].outgoing.push(id);
@@ -900,7 +952,7 @@ pub(crate) mod tests {
         }
         for (x, control) in [
             (-5.0, Control::Signal(0)),
-            (20.0, Control::Signal(1)),
+            (x, Control::Signal(1)),
             (0.0, Control::None),
         ] {
             g.nodes.push(pitstop_map::graph::Node {
@@ -910,7 +962,7 @@ pub(crate) mod tests {
                 segments: Vec::new(),
             });
         }
-        for (node, phases) in [(0, [vec![0], vec![]]), (1, [vec![2], vec![1]])] {
+        for (node, phases) in [(0, [vec![0], vec![3]]), (1, [vec![2], vec![1]])] {
             let phase = |connections| Phase {
                 green: 30.0,
                 yellow: 3.0,
@@ -928,7 +980,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cars_that_stop_between_two_signals_are_let_through_both() {
-        let net = two_in_a_row();
+        let net = two_in_a_row(15.0);
         let mut lights = Lights::new(&net);
         let onward = lights.stages[1];
         assert_eq!(lights.junctions.len(), 1);
@@ -948,6 +1000,23 @@ pub(crate) mod tests {
         );
         assert!(both > 100, "both lines open for {both} looks");
         assert_eq!(clashes(&net), []);
+    }
+
+    /// Traffic does not wait on a stretch shorter than a car, and nothing lets
+    /// it out, but the player's car stops there at a red light.
+    #[test]
+    fn the_player_is_let_out_of_the_shortest_stretch() {
+        let net = two_in_a_row(7.0);
+        assert!(net.inner[1], "traffic waits there");
+        let lights = Lights::new(&net);
+        let player = PlayerObs {
+            pos: glam::DVec3::new(4.0, 0.0, 0.0),
+            yaw: -std::f64::consts::FRAC_PI_2,
+            half_extents: glam::DVec3::new(0.9, 0.7, 2.3),
+            ..PlayerObs::default()
+        };
+        let line = lights.players(&net, &player);
+        assert_eq!(line.map(|l| l.0), Some((0, lights.stages[1])));
     }
 
     #[test]
