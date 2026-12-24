@@ -1,13 +1,17 @@
 //! What tires leave to see: the marks of a wheel that slides.
 //!
+//! Whatever drives a car writes a [`Tire`] for each of its wheels after each
+//! fixed step; from there on nobody asks whose car it is.
 //! All of it is quads in one kind of material (`effects.wesl`).
 
 mod grain;
+mod marks;
 
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::world::lamps::LampMap;
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
+    math::DVec3,
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -16,6 +20,39 @@ use bevy::{
     },
     shader::ShaderRef,
 };
+use pitstop_core::ground::Surface;
+
+/// One wheel of a car after a fixed step.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub struct Tire {
+    /// The car's number and the wheel's, the same from step to step.
+    pub of: (u32, u8),
+    /// The middle of the patch that is on the ground, and the ground's normal.
+    pub at: DVec3,
+    pub up: Vec3,
+    /// The way the wheel points, how it travels, and how its tread moves over
+    /// the ground: not at all where it rolls, and as the wheel does where it
+    /// is locked, m/s.
+    pub ahead: Vec3,
+    pub vel: Vec3,
+    pub slide: Vec3,
+    /// Its slip as a share of what grips the most, and its load as a share of
+    /// what the tire is made for.
+    pub slip: f32,
+    pub load: f32,
+    /// What it stands on; none in the air.
+    pub on: Option<Surface>,
+}
+
+impl Tire {
+    /// Whether it is where rubber stays on the ground and burns.
+    fn paved(&self) -> bool {
+        matches!(self.on, Some(Surface::Asphalt | Surface::Sidewalk))
+    }
+}
+
+/// A wheel that goes further in a step, m, was put down somewhere else.
+const JUMP: f64 = 4.0;
 
 pub struct EffectsPlugin;
 
@@ -23,11 +60,14 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "effects.wesl");
         app.add_plugins(MaterialPlugin::<Effect>::default())
+            .add_message::<Tire>()
             .init_resource::<Grain>()
+            .init_resource::<marks::Marks>()
             .add_sample(Sample {
                 show: sample,
                 hide: nothing_to_hide,
-            });
+            })
+            .add_systems(Update, marks::lay);
     }
 }
 
@@ -154,6 +194,12 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
         world.spawn((quad, ChildOf(stand)));
     }
     true
+}
+
+/// 0 up to `from` and 1 from `to` on, with no corner at either.
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Numbers in [0, 1] that look random and come out the same every run.
