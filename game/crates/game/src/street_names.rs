@@ -559,7 +559,7 @@ pub(crate) mod signs {
                 pole,
                 ahead,
                 right,
-                reach,
+                free: reach,
                 ..
             }) = mast(graph, id, s, decks).filter(|m| !m.pierces(decks))
             else {
@@ -569,7 +569,7 @@ pub(crate) mod signs {
                 continue;
             };
             let reach = reach as f32;
-            // Clear of the pole and of the signal head at the arm's end.
+            // Clear of the pole and of the signal head nearest it.
             let (from, to) = (0.45, reach - 0.4);
             if to - from < 1.5 {
                 continue;
