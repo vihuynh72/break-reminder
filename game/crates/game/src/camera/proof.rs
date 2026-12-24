@@ -150,8 +150,9 @@ impl City {
             .collect();
         let tiles: Vec<(Tile, TileGround)> = each(ids.len(), |i| {
             let tile = source.tile(ids[i].0, ids[i].1)?;
+            let beside = index.roadside(&graph, &tile).solids();
             let posts = posts(&tile, &graph, &index);
-            let part = TileGround::build(planner.part(&tile), &graph, &tile, posts);
+            let part = TileGround::build(planner.part(&tile), &graph, &tile, posts, beside);
             Some((tile, part))
         });
         let mut world = WorldGround::new(graph.clone());

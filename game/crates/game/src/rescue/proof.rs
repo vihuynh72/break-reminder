@@ -83,8 +83,9 @@ fn map() -> Map {
     let tiles = each(ids.len(), |i| {
         let (x, z) = ids[i];
         let tile = source.tile(x, z)?;
+        let beside = index.roadside(&graph, &tile).solids();
         let posts = posts(&tile, &graph, &index);
-        let part = TileGround::build(planner.part(&tile), &graph, &tile, posts);
+        let part = TileGround::build(planner.part(&tile), &graph, &tile, posts, beside);
         Some((DVec2::new(f64::from(x), f64::from(z)) * 512.0, part))
     });
     let mut world = WorldGround::new(graph.clone());

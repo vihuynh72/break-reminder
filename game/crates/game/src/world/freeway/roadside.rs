@@ -1,21 +1,26 @@
-//! The land beside freeways and ramps. `Edges` has the edges of all their
-//! pavement, worked out once for a map. `Land` says what lies past them in one
-//! tile.
+//! What stands on the land beside freeways and ramps. `Edges` has the edges
+//! of all their pavement, worked out once for a map. `Verge` says for one
+//! tile where along them there is land and what lies past it, for the files
+//! under `roadside/` to say what stands there. `plan` puts that together
+//! once a tile, for drawing it and for the car to meet.
 
 mod edges;
 #[cfg(test)]
 mod proof;
+mod walls;
 
 use super::rail::flat;
-use crate::world::{corner, roads};
+use crate::world::{corner, roads, Geometry, TileId};
 use bevy::math::{DVec2, DVec3};
 pub use edges::Edges;
 use edges::Place;
 use pitstop_map::{
     graph::{NodeId, RoadClass, RoadGraph},
-    tile::{inside, AreaKind, BuildingKind, Tile, TILE_SIZE},
+    tile::{inside, tile_of, AreaKind, BuildingKind, Tile, TILE_SIZE},
 };
+use pitstop_vehicle::collide::Wall;
 use std::collections::HashMap;
+use walls::Panel;
 
 /// How far past a tile its edges are followed, m: what stands at one place
 /// depends on those this near.
@@ -26,6 +31,8 @@ const FAR: f64 = 160.0;
 /// measures, m.
 const CELL: f64 = 32.0;
 const SEE: f64 = 40.0;
+/// How far off an edge the land beside it is taken to lie, m.
+const LAND: f64 = 6.0;
 
 /// What there is beside a road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +212,10 @@ impl Land {
         (room, street)
     }
 
+    fn room(&self, p: DVec2) -> Room {
+        self.look(p).0
+    }
+
     /// What comes first straight off the edge at `place`, within `FAR`.
     fn past(&self, place: &Place) -> Past {
         let (mut x, mut free) = (1.0, FAR);
@@ -233,5 +244,81 @@ impl Land {
             x += next.max(0.3);
         }
         Past { road: None, free }
+    }
+}
+
+/// The edges of the freeways and ramps in and near a tile, the land past
+/// them, and what stands there that keeps its place.
+struct Verge<'a> {
+    tile: &'a Tile,
+    land: Land,
+    /// Places in a row along each edge.
+    runs: Vec<Vec<Place>>,
+    posts: &'a [DVec2],
+}
+
+impl Verge<'_> {
+    /// The height of the ground at `p`.
+    fn ground(&self, p: DVec2) -> f64 {
+        let corner = corner(self.id());
+        let terrain = &self.tile.terrain;
+        terrain.sample(p.x - corner.x, p.y - corner.z)
+    }
+
+    fn id(&self) -> TileId {
+        (self.tile.tx, self.tile.tz)
+    }
+
+    /// Whether what stands beside the way on from `place` is this tile's: the
+    /// tile where the land there lies has it, as its ground is known there.
+    fn owns(&self, place: &Place) -> bool {
+        let land = flat(place.at) + place.out * LAND;
+        tile_of(land.x, land.y) == self.id()
+    }
+
+    /// How far off `p` the nearest post of a sign or lamp is, m.
+    fn post(&self, p: DVec2) -> f64 {
+        let far = self.posts.iter().map(|q| q.distance(p));
+        far.fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// What stands beside the freeways in one tile.
+#[derive(Default)]
+pub struct Roadside {
+    panels: Vec<Panel>,
+}
+
+/// Works out what stands beside the freeways in `tile`, clear of `posts`:
+/// where those of the signs and lamps in it stand.
+pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> Roadside {
+    let id = (tile.tx, tile.tz);
+    let lo = flat(corner(id));
+    let runs = edges.runs(graph, lo - PAST, lo + TILE_SIZE + PAST);
+    if runs.is_empty() {
+        return Roadside::default();
+    }
+    let verge = Verge {
+        land: Land::new(graph, tile),
+        tile,
+        runs,
+        posts,
+    };
+    Roadside {
+        panels: walls::walls(&verge),
+    }
+}
+
+impl Roadside {
+    /// What the car meets of it.
+    pub fn solids(&self) -> Vec<Wall> {
+        self.panels.iter().map(Panel::wall).collect()
+    }
+
+    /// Draws it: the posts of the fences and their chain link.
+    pub fn build(&self, posts: &mut Geometry, links: &mut Geometry) {
+        for panel in &self.panels {
+            panel.build(posts, links);
+        }
     }
 }
