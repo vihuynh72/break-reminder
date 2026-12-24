@@ -77,12 +77,15 @@ pub struct Assists {
     /// peak.
     pub wanted: Option<f64>,
     /// With no key pressed the front wheels trail behind the car in a slide,
-    /// as a real car's do with no hands on the wheel, and against a slide a key
-    /// steers further by as much as it is past the tires' peak. For a driver
+    /// as a real car's do with no hands on the wheel, and against a slide well
+    /// past the tires' peak a key steers further by all of it. For a driver
     /// who does without `counter_steer`.
     pub trail: bool,
     /// Sideways acceleration the steering lock aims for in town, m/s².
     pub town: f64,
+    /// How much further the lock opens with the brake down, for a car that
+    /// turns in on the brake, as a share of the front tires' peak slip angle.
+    pub brake_opens: f64,
     /// Time a held key takes to steer to the lock in town and on the
     /// highway, s.
     pub steer_time: [f64; 2],
@@ -119,6 +122,7 @@ impl Assists {
         wanted: None,
         trail: false,
         town: 3.0,
+        brake_opens: 0.0,
         steer_time: [0.3, 0.4],
     };
 
@@ -131,6 +135,7 @@ impl Assists {
             slide: [10.0_f64.to_radians(), 20.0_f64.to_radians()],
             wanted: Some(0.4),
             town: 6.0,
+            brake_opens: 0.25,
             ..Self::CALM
         };
         let sport = Self {

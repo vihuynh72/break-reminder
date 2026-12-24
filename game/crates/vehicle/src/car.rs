@@ -295,13 +295,13 @@ impl Car {
         self.allowed = assists.allowed(rear.abs(), peak, side, ahead.abs(), asked);
         let most = self.spec.steering.max_angle;
         self.steer = if assists.steering {
-            c.steer * input::lock_in(&self.spec, ahead, assists.town)
+            c.steer * input::lock_in(&self.spec, ahead, assists, c.brake)
         } else {
             c.steer.clamp(-1.0, 1.0) * most
         };
         if assists.trail && ahead > SLIDE_SPEED {
             if c.steer * rear > 0.0 {
-                self.steer += c.steer * (rear.abs() - peak).max(0.0);
+                self.steer += c.steer * input::catch(rear.abs(), peak);
             }
             let trails = input::follow(self.travel(self.spec.front.z), peak);
             self.steer = (self.steer + (1.0 - c.steer.abs()) * trails).clamp(-most, most);
