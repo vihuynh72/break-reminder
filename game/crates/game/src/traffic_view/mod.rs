@@ -414,7 +414,7 @@ fn step(
     }
     traffic.sim.make_room(&player.observe(&switches));
     // A car being put down somewhere else touches nothing on the way.
-    let hits = if rescue.busy() {
+    let hits = if rescue.away() {
         Vec::new()
     } else {
         contact(&mut player, traffic.sim.vehicles())

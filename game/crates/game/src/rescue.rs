@@ -108,7 +108,7 @@ pub struct Rescue {
 enum Stage {
     #[default]
     Idle,
-    /// Fading to black, the car held still.
+    /// Fading to black while the car rolls on.
     Out,
     Search(Search),
     /// Put down, still black, for this long and this many frames.
@@ -238,6 +238,12 @@ impl Rescue {
     /// move asked for is not begun.
     pub fn busy(&self) -> bool {
         self.ask.is_some() || !matches!(self.stage, Stage::Idle | Stage::In)
+    }
+
+    /// Whether the picture is black and the car on its way: it neither
+    /// drives nor touches anything. Until then it rolls on.
+    pub fn away(&self) -> bool {
+        matches!(self.stage, Stage::Search(_) | Stage::Black(..))
     }
 
     /// How dark the picture is, 0 to 1.
