@@ -4588,7 +4588,9 @@ version = "0.1.0"
 dependencies = [
  "bevy_color",
  "glam",
+ "pitstop-core",
  "pitstop-map",
+ "tracing",
 ]
 
 [[package]]
