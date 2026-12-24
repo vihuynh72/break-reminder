@@ -6,6 +6,7 @@ use crate::signals::{room_for, seg_dist};
 use crate::sim::TrafficSim;
 use crate::soon::Soon;
 use crate::vehicle::{Cause, Edge, Vehicle};
+use crate::{PlayerObs, Racer};
 use glam::{DVec2, DVec3};
 use pitstop_map::graph::{ConnId, Control, LaneId, Light};
 
@@ -41,17 +42,17 @@ impl TrafficSim {
         let gap = |&p: &ConnId| {
             g.connections[p as usize].stop || self.gap_in(p, c, i, control, t, accept)
         };
-        if !conn.yields_to.iter().all(gap) || self.player_coming(i, c, accept) {
+        let racer = |r: &Racer| self.racer_coming(i, c, &r.car, accept);
+        if !conn.yields_to.iter().all(gap) || self.racers.iter().any(racer) {
             return false;
         }
         !conn.stop || (self.first_to_stop(i, c) && self.net.conflicts[c as usize].iter().all(gap))
     }
 
-    /// Whether the player's car, holding its course and speed, comes within
+    /// Whether racer `p`'s car, holding its course and speed, comes within
     /// reach of connection `c` in the next `within` seconds, unless it is
     /// following car `i` in. A driver leaves it the same gap as a car.
-    fn player_coming(&self, i: usize, c: ConnId, within: f64) -> bool {
-        let p = &self.player;
+    fn racer_coming(&self, i: usize, c: ConnId, p: &PlayerObs, within: f64) -> bool {
         let (at, vel) = (flat(p.pos), flat(p.vel));
         let speed = vel.length();
         if speed < 1.0 {
@@ -73,7 +74,7 @@ impl TrafficSim {
         level.abs() < LEVEL && path.windows(2).any(near)
     }
 
-    /// Whether the player comes through the `k`th connection on car `i`'s
+    /// Whether a racer comes through the `k`th connection on car `i`'s
     /// route, `dist` meters ahead, much too fast, before the car can be across
     /// it and those after it where it has no room to stop.
     pub(crate) fn cut_off(&self, i: usize, k: usize, dist: f64) -> bool {

@@ -11,7 +11,7 @@ use crate::soon::Soon;
 use crate::spawn::Spawner;
 use crate::tracks::Tracks;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
-use crate::{Event, PlayerObs, TrafficConfig};
+use crate::{Event, PlayerObs, Racer, TrafficConfig};
 use glam::DVec3;
 use pitstop_core::ipc::TrafficLevel;
 use pitstop_map::graph::{ConnId, LaneId, RoadClass, RoadGraph};
@@ -106,12 +106,14 @@ pub struct TrafficSim {
     /// The player's car as of this step, the time and how much of a rush
     /// there is.
     pub(crate) player: PlayerObs,
-    /// What is on the road besides the cars in their lanes: the player's car,
+    /// It and the other racers.
+    pub(crate) racers: Vec<Racer>,
+    /// What is on the road besides the cars in their lanes: the racers' cars,
     /// then those knocked out of theirs.
     pub(crate) things: Vec<PlayerObs>,
-    /// The lanes the player's car will be on soon.
+    /// The lanes the racers' cars will be on soon.
     pub(crate) soon: Vec<Soon<LaneId>>,
-    /// The connections it will rush through soon, much too fast.
+    /// The connections they will rush through soon, much too fast.
     pub(crate) rush: Vec<Soon<ConnId>>,
     now: f64,
     pub(crate) busy: f64,
@@ -143,6 +145,7 @@ impl TrafficSim {
             tracks: Tracks::new(graph.lanes.len()),
             spawn: Spawner::default(),
             player: PlayerObs::default(),
+            racers: Vec::new(),
             things: Vec::new(),
             soon: Vec::new(),
             rush: Vec::new(),
@@ -169,29 +172,40 @@ impl TrafficSim {
         &self.vehicles
     }
 
+    /// Moves the traffic `dt` seconds on around the player alone.
+    pub fn step(&mut self, dt: f64, t: f64, real_hour: f32, player: &PlayerObs) -> &[Event] {
+        let player = Racer {
+            who: 0,
+            car: *player,
+        };
+        self.step_for(dt, t, real_hour, &[player])
+    }
+
     /// Moves the traffic `dt` seconds on. `t` is the world time that drives the
     /// signals. `real_hour` is the time of day on the city's clocks, whatever
-    /// hour the light shows: it says how busy real traffic is.
-    pub fn step(&mut self, dt: f64, t: f64, real_hour: f32, player: &PlayerObs) -> &[Event] {
+    /// hour the light shows: it says how busy real traffic is. Drivers look out
+    /// for all the `racers`, in any order. Cars come and go around the player,
+    /// who must be one of them, and out of its sight.
+    pub fn step_for(&mut self, dt: f64, t: f64, real_hour: f32, racers: &[Racer]) -> &[Event] {
         self.events.clear();
+        let put = self.take_in(racers);
+        let player = self.player;
         self.steps += 1;
-        self.player = *player;
         // The evening's queues are a part of real traffic alone.
         let real = self.cfg.level == TrafficLevel::Real;
         (self.now, self.busy) = (t, if real { busy(real_hour) } else { 0.0 });
-        let put = self.was_put(player);
-        self.maintain(player, real_hour);
+        self.maintain(&player, real_hour);
         self.plan();
-        if put {
-            self.clear_way(player);
+        for p in put {
+            self.clear_way(&p);
         }
         self.things.clear();
-        self.things.push(*player);
+        self.things.extend(self.racers.iter().map(|r| r.car));
         let astray = self.vehicles.iter().filter_map(Vehicle::astray);
         self.things.extend(astray);
         self.look_ahead();
         self.build_index();
-        self.run_lights(t, real_hour, player, self.steps);
+        self.run_lights(t, real_hour, &player, self.steps);
         for i in 0..self.vehicles.len() {
             if self.due(i) {
                 self.decide(i, t);
@@ -203,7 +217,7 @@ impl TrafficSim {
         &self.events
     }
 
-    /// Whether car `i` looks around in this step: each step near the player
+    /// Whether car `i` looks around in this step: each step near a racer
     /// or where there are lines to stop at, and every `SELDOM` steps further
     /// off on a motorway, where nobody can tell.
     fn due(&self, i: usize) -> bool {
@@ -211,7 +225,8 @@ impl TrafficSim {
         let turn = (self.steps + u64::from(v.id)).is_multiple_of(SELDOM);
         let motorway =
             matches!(v.d.edge, Edge::Lane(l) if self.net.class(l) == RoadClass::Motorway);
-        turn || !motorway || v.d.odo == 0.0 || flat_dist(v.pos, self.player.pos) < CLOSE
+        let close = |r: &Racer| flat_dist(v.pos, r.car.pos) < CLOSE;
+        turn || !motorway || v.d.odo == 0.0 || self.racers.iter().any(close)
     }
 
     /// Puts a new car on a lane with its front `s` meters along it.
