@@ -329,16 +329,10 @@ fn junction_held(radius: f64) -> Held {
 /// A 90 degree left turn of `radius` m at a junction, driven on the keys at
 /// the speed traffic takes it by a player who looks ahead to the line, holds
 /// the key while the car turns too little to meet it there and lets go once
-/// it turns enough, reacting 0.2 s late and holding a key at least 0.1 s.
-#[derive(Debug)]
-struct ByKeys {
-    /// The farthest the car strays from the line, m, and how many times a
-    /// key goes down.
-    off: f64,
-    presses: usize,
-}
-
-fn junction_by_keys(radius: f64) -> ByKeys {
+/// it turns enough, reacting 0.2 s late and holding a key at least 0.1 s: the
+/// farthest the car strays from the line, m, and how many times a key goes
+/// down.
+fn junction_by_keys(radius: f64) -> (f64, usize) {
     const REACT: usize = 12;
     const MIN_HOLD: usize = 6;
     // The line, a point every 0.1 m in (ahead, left): 10 m straight, the
@@ -394,7 +388,7 @@ fn junction_by_keys(radius: f64) -> ByKeys {
         seen.push(s);
         off = off.max(nearest(&s).1);
     }
-    ByKeys { off, presses }
+    (off, presses)
 }
 
 #[derive(Debug)]
