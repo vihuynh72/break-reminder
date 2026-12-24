@@ -46,6 +46,10 @@ pub(crate) struct Sight {
 const CLOSE: f64 = 150.0;
 const SELDOM: u64 = 4;
 
+/// Every so many steps the racers' next seconds are worked out anew: in that
+/// time one at 170 mph goes 8 m.
+const AHEAD: u64 = 6;
+
 /// A car knocked askew has turned most of the way back after so far, m.
 const STRAIGHTEN: f64 = 3.0;
 
@@ -248,7 +252,9 @@ impl TrafficSim {
         self.things.extend(self.racers.iter().map(|r| r.car));
         let astray = self.vehicles.iter().filter_map(Vehicle::astray);
         self.things.extend(astray);
-        self.look_ahead();
+        if self.steps % AHEAD == 1 {
+            self.look_ahead();
+        }
         self.build_index();
         self.run_lights(t, real_hour, &player, self.steps);
         for i in 0..self.vehicles.len() {
