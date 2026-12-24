@@ -88,7 +88,7 @@ fn why(sim: &TrafficSim, i: usize, c: ConnId, t: f64) -> String {
 }
 
 /// Where the queue car `i` waits in comes from, and why it waits there.
-fn root(sim: &TrafficSim, i: usize, t: f64) -> (String, String) {
+pub(super) fn root(sim: &TrafficSim, i: usize, t: f64) -> (String, String) {
     let cars = sim.vehicles();
     let by_id: HashMap<u32, usize> = cars.iter().enumerate().map(|(k, v)| (v.id, k)).collect();
     let mut seen = vec![i];
@@ -132,6 +132,8 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str, hour: f32) -> usi
         ..config(TrafficLevel::Real)
     };
     let mut sim = TrafficSim::new(g.clone(), cfg);
+    // `PITSTOP_PLAN` keeps the lights to their plan.
+    sim.lights.fixed = std::env::var("PITSTOP_PLAN").is_ok();
     let (mut overlaps, mut stopped, mut seen, mut took) = (0, 0, 0, Duration::ZERO);
     let mut long = 0;
     let mut since: HashMap<u32, f64> = HashMap::new();
