@@ -9,8 +9,8 @@
 //! the front, more when the rear wheels slip.
 
 use crate::spec::{
-    AxleSpec, CarSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec, TireSpec, TurboSpec,
-    GRAVITY,
+    AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
+    TireSpec, TurboSpec, GRAVITY,
 };
 use glam::{DVec2, DVec3};
 
@@ -101,8 +101,14 @@ pub fn spec() -> CarSpec {
             spool_rpm: [2400.0, 4000.0],
             spool_up: 0.5,
             spool_down: 1.0,
+            holds: false,
         },
-        clutch_torque: 700.0,
+        clutch: ClutchSpec {
+            torque: 700.0,
+            slipping: 0.85,
+            close_time: 0.10,
+            launch_rpm: 2057.0,
+        },
         gearbox: GearboxSpec {
             ratios: vec![3.827, 2.360, 1.685, 1.312, 1.000, 0.793],
             reverse: 3.280,

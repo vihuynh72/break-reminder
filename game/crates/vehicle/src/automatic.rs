@@ -255,7 +255,7 @@ fn torque_band(spec: &CarSpec) -> (f64, f64, f64) {
 
 /// The share of the clutch's torque the converter carries at rest.
 pub fn creep(spec: &CarSpec) -> f64 {
-    CREEP * Engine::full_torque(&spec.engine, spec.engine.idle_rpm, 0.0) / spec.clutch_torque
+    CREEP * Engine::full_torque(&spec.engine, spec.engine.idle_rpm, 0.0) / spec.clutch.torque
 }
 
 #[cfg(test)]

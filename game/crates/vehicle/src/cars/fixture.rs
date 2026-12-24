@@ -3,8 +3,8 @@
 //! everything the spec can.
 
 use crate::spec::{
-    AxleSpec, CarSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec, TireSpec, TurboSpec,
-    GRAVITY,
+    AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
+    TireSpec, TurboSpec, GRAVITY,
 };
 use glam::{DVec2, DVec3};
 
@@ -82,8 +82,14 @@ pub fn spec() -> CarSpec {
             spool_rpm: [1000.0, 2000.0],
             spool_up: 1.0,
             spool_down: 1.0,
+            holds: false,
         },
-        clutch_torque: 300.0,
+        clutch: ClutchSpec {
+            torque: 300.0,
+            slipping: 0.85,
+            close_time: 0.10,
+            launch_rpm: 2438.0,
+        },
         gearbox: GearboxSpec {
             ratios: vec![3.25, 1.95, 1.36, 1.03, 0.82],
             reverse: 3.15,
