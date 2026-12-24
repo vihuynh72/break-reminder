@@ -233,7 +233,7 @@ impl Map {
     }
 
     /// Whether a red light or a car stands right before the player's.
-    fn waits(&self, player: &Player, cars: &[Vehicle], t: f64) -> bool {
+    fn waits(&self, graph: &RoadGraph, player: &Player, cars: &[Vehicle], t: f64) -> bool {
         let (fwd, at) = (player.now.rot * DVec3::NEG_Z, player.now.pos);
         let queue = cars.iter().any(|v| {
             let to = v.pos - at;
@@ -248,7 +248,7 @@ impl Map {
                 && ways.any(|&c| {
                     let node = self.graph.connections[c as usize].node;
                     matches!(self.graph.nodes[node as usize].control, Control::Signal(s)
-                        if self.graph.signals[s as usize].light(c, t) != Light::Green)
+                        if graph.signals[s as usize].light(c, t) != Light::Green)
                 })
         });
         queue || red
@@ -269,8 +269,10 @@ impl Map {
         job: &Job,
         (world, tiles): (&mut WorldGround, &mut Vec<(i32, i32)>),
     ) -> Outcome {
+        // The lights of a graph belong to one simulation.
+        let graph = Arc::new((*self.graph).clone().file());
         let mut sim = TrafficSim::new(
-            self.graph.clone(),
+            graph.clone(),
             TrafficConfig {
                 radius_m: 400.0,
                 max_vehicles: 250,
@@ -317,7 +319,7 @@ impl Map {
                 out.knocks += usize::from(impulse.length() > 1_000.0);
             }
             sim.step(DT, t, HOUR, &player.observe(&switches));
-            auto.see(&player, sim.vehicles(), world, &self.graph, t);
+            auto.see(&player, sim.vehicles(), world, &graph, t);
             auto.signal(&mut switches);
             t += DT;
             out.seconds += DT;
@@ -342,7 +344,7 @@ impl Map {
             count(&mut stood, stands);
             count(
                 &mut still,
-                stands && !self.waits(&player, sim.vehicles(), t),
+                stands && !self.waits(&graph, &player, sim.vehicles(), t),
             );
             let fault = if player.stray || (player.now.rot * DVec3::Y).y < 0.7 {
                 "thrown off the road"
@@ -360,7 +362,7 @@ impl Map {
                 continue;
             };
             (out.fault, out.minds) = (Some((fault, at)), auto.minds);
-            let queue = self.head(&player, sim.vehicles(), t);
+            let queue = self.head(&graph, &player, sim.vehicles(), t);
             out.about = format!("{} | {queue}", about(&player, sim.vehicles()));
         }
         out
@@ -387,7 +389,7 @@ fn about(player: &Player, cars: &[Vehicle]) -> String {
 impl Map {
     /// The first car of the queue the player's stands in, how many cars there
     /// are, and the ways on from its lane with their lights.
-    fn head(&self, player: &Player, cars: &[Vehicle], t: f64) -> String {
+    fn head(&self, graph: &RoadGraph, player: &Player, cars: &[Vehicle], t: f64) -> String {
         let (mut at, mut yaw, mut n) = (player.now.pos, player.yaw(), 0);
         let mut speed = player.now.speed;
         while let Some(v) = cars.iter().find(|v| {
@@ -409,7 +411,7 @@ impl Map {
             let conn = &self.graph.connections[c as usize];
             let light = match self.graph.nodes[conn.node as usize].control {
                 Control::Signal(s) => {
-                    format!("{:?}", self.graph.signals[s as usize].light(c, t))
+                    format!("{:?}", graph.signals[s as usize].light(c, t))
                 }
                 other => format!("{other:?}"),
             };
