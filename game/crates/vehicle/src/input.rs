@@ -22,7 +22,8 @@
 //!   so a held key corners at the limit instead of scrubbing the fronts: the
 //!   speed-based steering reduction of open-world driving games, and the
 //!   "understeer reduction" helpers and steering mods of soft-body simulators
-//!   that aim the front tires at their peak slip angle.
+//!   that aim the front tires at their peak slip angle. Driven hard it opens
+//!   a little further on the brake, so the car turns in on it.
 //! - When the tail slides past the rear tires' peak, the wheels turn toward
 //!   the direction of travel by themselves, and a key pressed against the
 //!   slide steers past it: the automatic counter-steer of open-world driving
@@ -110,19 +111,27 @@ fn toward(from: f64, to: f64, step: f64) -> f64 {
 /// junctions in town, and at the front tires' grip once faster, plus the slip
 /// that takes, and never more than full lock.
 pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
-    lock_in(spec, speed, Assists::default().town)
+    lock_in(spec, speed, &Assists::default(), 0.0)
 }
 
-/// As [`lock`], cornering at `town` m/s² in town.
-pub fn lock_in(spec: &CarSpec, speed: f64, town: f64) -> f64 {
+/// As [`lock`], with these helpers and the `brake` down this far, 0 to 1.
+pub fn lock_in(spec: &CarSpec, speed: f64, assists: &Assists, brake: f64) -> f64 {
     let tire = &spec.front.tire;
     let grip = AIM * tire.mu_y * GRAVITY;
     let open = ((speed.abs() - TOWN_SPEED[0]) / (TOWN_SPEED[1] - TOWN_SPEED[0])).clamp(0.0, 1.0);
-    let town = town.min(grip);
+    let town = assists.town.min(grip);
     let pull = town + open * (grip - town);
     let turn = spec.steering.wheelbase * pull / speed.powi(2).max(1e-6);
-    let slip = MARGIN * pull / grip * tire.peak_angle.atan();
+    let slip = (MARGIN + assists.brake_opens * brake) * pull / grip * tire.peak_angle.atan();
     (turn.atan() + slip).min(spec.steering.max_angle)
+}
+
+/// How much further than the lock a key steers against a slide of `angle` rad
+/// where no helper does, on tires that grip best at `peak` rad: nothing in one
+/// that small, as when the car changes direction, and all of it from `WHOLE`
+/// times that.
+pub fn catch(angle: f64, peak: f64) -> f64 {
+    angle * ((angle / peak - 1.0) / (WHOLE - 1.0)).clamp(0.0, 1.0)
 }
 
 /// Road wheel angle to add while the rear slides, rad. `rear` is the rear

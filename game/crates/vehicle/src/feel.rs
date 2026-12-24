@@ -425,6 +425,26 @@ fn upset(spec: &CarSpec, help: Assists, mph: f64, brake: f64) -> f64 {
     most - before
 }
 
+/// Full brake and the left key from 60 mph, 1.2 s: degrees turned, mph left,
+/// and the most slide.
+fn turn_in(spec: &CarSpec, help: Assists) -> (f64, f64, f64) {
+    let mut run = Run::rolling(spec, help, 60.0);
+    run.keys(0.4, |_| Keys {
+        brake: 1.0,
+        ..Keys::default()
+    });
+    let from = run.turned;
+    let mut most = 0.0_f64;
+    run.keys(1.2, |r| {
+        most = most.max(r.slide().abs());
+        left(Keys {
+            brake: 1.0,
+            ..Keys::default()
+        })
+    });
+    (run.turned - from, run.mph(), most)
+}
+
 /// A slide, and how it ends.
 #[derive(Debug, Default, Clone, Copy)]
 struct Slide {
@@ -526,6 +546,54 @@ fn drift(spec: &CarSpec, help: Assists, mph: f64, hand: f64, aim: [f64; 2]) -> f
         }
     });
     longest
+}
+
+/// A handbrake slide at `mph` caught on the keys by a driver who sees the car
+/// 0.18 s late and holds the key against it: seconds from letting the
+/// handbrake go until it runs straight, and the most slide, degrees.
+fn catch(spec: &CarSpec, help: Assists, mph: f64, hand: f64) -> (f64, f64) {
+    const LATE: usize = 11;
+    let mut run = Run::rolling(spec, help, mph);
+    let mut seen = Vec::new();
+    run.keys(hand, |r| {
+        seen.push(r.slide());
+        Keys {
+            steer: 1.0,
+            hand: true,
+            ..Keys::default()
+        }
+    });
+    let (mut t, mut straight, mut most) = (0.0, 0.0, 0.0_f64);
+    run.keys(5.0, |r| {
+        let slide = r.slide();
+        seen.push(slide);
+        most = most.max(slide.abs());
+        t += DT;
+        if !r.straight() {
+            straight = t;
+        }
+        let then = seen[seen.len().saturating_sub(LATE + 1)];
+        let on = |b: bool| f64::from(u8::from(b));
+        Keys {
+            steer: on(then < -5.0) - on(then > 5.0),
+            gas: on(r.mph() < mph - 15.0),
+            ..Keys::default()
+        }
+    });
+    (straight, most)
+}
+
+/// The median time of [`catch`] over 25 handbrake slides, and how many spin.
+fn catches(spec: &CarSpec, help: Assists) -> (f64, usize) {
+    let ways: Vec<(f64, f64)> = [35.0, 45.0, 55.0, 65.0, 75.0]
+        .into_iter()
+        .flat_map(|mph| [0.4, 0.6, 0.8, 1.0, 1.2].map(|hand| (mph, hand)))
+        .map(|(mph, hand)| catch(spec, help, mph, hand))
+        .collect();
+    (
+        median(ways.iter().map(|w| w.0).collect()),
+        ways.iter().filter(|w| w.1 > 90.0).count(),
+    )
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -867,6 +935,30 @@ fn the_brake_or_a_lift_alone_starts_no_slide() {
 }
 
 #[test]
+fn the_brake_down_the_car_turns_in_further_and_does_not_slide() {
+    each(|who, spec, level| {
+        let help = Assists::at(level);
+        let shut = Assists {
+            brake_opens: 0.0,
+            ..help
+        };
+        let ((turned, _, slide), (before, ..)) = (turn_in(spec, help), turn_in(spec, shut));
+        assert!(
+            turned > before + 1.0 && slide < 7.0,
+            "{who}: {turned} degrees, {before} with the lock shut, slides {slide}"
+        );
+    });
+}
+
+#[test]
+fn a_slide_is_caught_on_the_key_against_it() {
+    each(|who, spec, level| {
+        let (t, _) = catches(spec, Assists::at(level));
+        assert!(t < by(level, [1.4, 1.4, 1.6]), "{who}: caught in {t} s");
+    });
+}
+
+#[test]
 fn a_handbrake_slide_ends_by_itself_and_goes_the_same_way_each_time() {
     each(|who, spec, level| {
         let slide = |mph: f64, s: f64| handbrake(spec, Assists::at(level), 45.0 + mph, 0.6 + s);
@@ -1049,6 +1141,10 @@ fn figures(spec: &CarSpec, help: Assists) -> Vec<(&'static str, String)> {
         ("  slide, deg", format!("{flicked:.0}")),
         ("tap at 60, m", format!("{:.2}", tap(spec, help, 60.0))),
         (
+            "brake and turn, deg",
+            format!("{:.0}", turn_in(spec, help).0),
+        ),
+        (
             "brake in a bend, +deg",
             format!("{:.0}", upset(spec, help, 40.0, 1.0)),
         ),
@@ -1073,7 +1169,10 @@ fn figures(spec: &CarSpec, help: Assists) -> Vec<(&'static str, String)> {
     }
     let gas = spread(|mph, s| power_out(spec, help, 25.0 + mph, 2.0 + s, true));
     let pull = spread(|mph, s| handbrake(spec, help, 45.0 + mph, 0.6 + s));
+    let (caught, spins) = catches(spec, help);
     all.extend([
+        ("caught on the key, s", format!("{caught:.2}")),
+        ("  spins of 25", spins.to_string()),
         (
             "gas held 3 s: slide",
             format!("{:.0}", power_out(spec, help, 25.0, 3.0, true).most),
