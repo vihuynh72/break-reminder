@@ -15,6 +15,13 @@ RIM_R = 14 * 0.0254 / 2
 TIRE_F = dict(half_track=0.7025, width=0.185, radius=RIM_R + 0.185 * 0.60, rim=RIM_R, disc=0.1175)
 TIRE_R = dict(half_track=0.710, width=0.185, radius=RIM_R + 0.185 * 0.60, rim=RIM_R, disc=0.1155)
 
+WHEELS = dict(front=TIRE_F, rear=TIRE_R, axle_f=AXLE_F, axle_r=AXLE_R, design="club", nuts=4)
+ARCH = (0.335, 0.335)          # radius of the wheel arches, front and rear
+# For the lighter versions: the doors' front and rear lines along the car, and the trunk's gap: half
+# its width, its foot and its top.
+DOORS = (0.66, -0.48)
+GATE = (0.58, 0.466, 0.87)
+
 Y_NOSE, Y_TAIL = 1.9375, -2.0125
 HALF_WIDTH = 0.8375
 

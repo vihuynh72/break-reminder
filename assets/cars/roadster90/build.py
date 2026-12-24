@@ -30,7 +30,7 @@ def build():
     scene.start()
     M = lamp_materials(wheels.materials(layout.materials(), "#c6c8ca", caliper="#6f7174"))
     body, ref = shape.build(M)
-    rims, calipers = wheels.fit(M, layout.TIRE_F, layout.TIRE_R, layout.AXLE_F, layout.AXLE_R, "club", nuts=4)
+    rims, calipers = wheels.fit(M, **layout.WHEELS)
     lamp_nodes, units, covers, wells = lamps.build(body, ref, M)
     plate = parts.plate(body, ref, 0.60, "SORAMI", M)
     exhaust = parts.exhaust(body, ref, 0.42, 0.352, 0.034, M, both=False)

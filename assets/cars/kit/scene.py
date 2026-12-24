@@ -25,6 +25,6 @@ def export(path):
                               export_apply=True, export_texcoords=True, export_normals=True,
                               export_materials="EXPORT", export_cameras=False, export_lights=False,
                               export_extras=True, export_vertex_color="ACTIVE")
-    tris = sum(common.tri_count(o) for o in bpy.data.objects if o.type == "MESH")
-    print(f"exported {path}: {tris} triangles")
-    print("nodes:", " ".join(sorted(o.name for o in bpy.data.objects)))
+    drawn = bpy.context.scene.objects
+    print(f"exported {path}: {sum(common.tri_count(o) for o in drawn if o.type == 'MESH')} triangles")
+    print("nodes:", " ".join(sorted(o.name for o in drawn)))

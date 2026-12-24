@@ -32,9 +32,7 @@ def build():
     M = lamp_materials(wheels.materials(common.materials(), "#6a6c6f", caliper="#a8741e"))
     M["gap"] = common.mat("shut_gap", "#070707", rough=0.8)
     body, ref = shell.build(M, front.cutters(M))
-    front_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_F, disc=0.162)
-    rear_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_R, disc=0.150)
-    rims, calipers = wheels.fit(M, front_size, rear_size, layout.AXLE_F, layout.AXLE_R, "twin")
+    rims, calipers = wheels.fit(M, **layout.WHEELS)
     # Everything is cut into the shell while it is whole, windows and all.
     lamp_nodes, units, covers = lamps.build(body, ref, M)
     plate = parts.plate(body, ref, 0.545, "RAIJIN", M)

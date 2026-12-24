@@ -17,7 +17,7 @@ import numpy as np
 from mathutils import Vector
 
 from kit.common import apply_modifiers, catmull, circle, copy_object, mat, mesh_object, prism, shade
-from layout import (AXLE_F, AXLE_R, HALF_WIDTH, TIRE_F, X_DOOR, Y_NOSE, Y_OPEN_REAR, Y_SCREEN,
+from layout import (ARCH, AXLE_F, AXLE_R, HALF_WIDTH, TIRE_F, X_DOOR, Y_NOSE, Y_OPEN_REAR, Y_SCREEN,
                     Y_TAIL)
 
 # ---- the three drawings ----------------------------------------------------
@@ -250,9 +250,6 @@ def shell(M, field, spacing=0.04):
 
 # ---- openings ------------------------------------------------------------------
 
-ARCH_R = 0.335
-
-
 def plan_outline(x, y0, y1, r0, r1, n=8):
     """Counter-clockwise outline in plan, |x| <= x from y0 (rear, corner radius r0) to y1 (front, r1)."""
     pts = []
@@ -292,7 +289,7 @@ def openings(ob, M):
     dash, and the shelf behind the seats the folded top sits on."""
     for y in (AXLE_F, AXLE_R):
         for side in (1, -1):
-            cut(ob, circle(ARCH_R, 72), (side * 0.85, y, TIRE_F["radius"]), Y, Z, X, 0.30, M["trim"])
+            cut(ob, circle(ARCH[0], 72), (side * 0.85, y, TIRE_F["radius"]), Y, Z, X, 0.30, M["trim"])
     cut(ob, superellipse(0.50, 0.105, 2.6), (0.0, Y_NOSE, 0.285), X, Z, Y, 0.16, M["trim"])
     wall = mat(COCKPIT)
     for outline, z0, z1 in ((plan_outline(X_DOOR, -0.79, Y_SCREEN, 0.10, 0.05), 0.20, 1.6),

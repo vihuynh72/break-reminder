@@ -30,7 +30,7 @@ def build():
     scene.start()
     M = lamp_materials(wheels.materials(common.materials(), "#b2b5b9"))
     shell, ref = body.build(M)
-    rims, calipers = wheels.fit(M, layout.TIRE_F, layout.TIRE_R, layout.AXLE_F, layout.AXLE_R, "star")
+    rims, calipers = wheels.fit(M, **layout.WHEELS)
     # Everything is cut into the shell while it is whole, windows and all.
     lamp_nodes, units, covers = lamps.build(shell, ref, M)
     wing, solid, lying = details.build(shell, ref, M)

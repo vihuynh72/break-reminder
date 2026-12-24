@@ -58,7 +58,7 @@ def shade_car():
     """A whole car. What lies a millimetre over the paint (the object `skin`) and in its pockets
     (`lamp_units`, the lenses) would shade it in blotches, so the body is baked without them, then
     they are, and joined to it. The object `ref`, the skin before anything was cut into it, lends
-    the body its normals and goes."""
+    the body its normals and leaves the scene."""
     have = bpy.data.objects
     lying = [o.name for o in have if o.name in ("skin", "lamp_units") or o.name.startswith("lights_")]
     _rays(lying + ["ref"], False)
@@ -71,5 +71,6 @@ def shade_car():
     bake(["lamp_units"] + [n for n in ("popup_left", "popup_right") if n in have], distance=0.04, floor=0.45)
     join("body", [have["body"], have["skin"], have["lamp_units"]])
     borrow_normals(have["body"], have["ref"])
-    have.remove(have["ref"])
+    # Out of the scene, so not exported, but at hand for the lighter versions.
+    bpy.context.scene.collection.objects.unlink(have["ref"])
     bake(["interior", "steering_wheel"], distance=10.0, floor=0.22)
