@@ -58,7 +58,9 @@ fn rubber(tire: &Tire) -> f32 {
     let slips = ((tire.slip - SLIP[0]) / (SLIP[1] - SLIP[0])).clamp(0.0, 1.0);
     let slides = smoothstep(SLIDE[0], SLIDE[1], tire.slide.length());
     let slow = 1.0 + smoothstep(FAST[0], FAST[1], tire.vel.length());
-    let much = (slips * slides * tire.load.sqrt() * slow).min(1.0);
+    // Braking or spinning lays twice what a corner taken as hard does.
+    let straight = 1.0 + tire.slide.normalize_or_zero().dot(tire.ahead).abs();
+    let much = (slips * slides * tire.load.sqrt() * slow * straight).min(1.0);
     // Too little to see is none, or a car driven hard would lay strips all
     // along the road.
     if much > 0.1 {
