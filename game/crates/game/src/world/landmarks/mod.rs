@@ -147,6 +147,7 @@ mod first_church;
 mod first_street;
 mod first_street_675;
 mod first_unitarian;
+mod five_wounds_church;
 mod football_stadium;
 mod gillis_hall;
 mod hammer_theatre;
@@ -466,6 +467,7 @@ const LANDMARKS: &[Landmark] = &[
     lick_1375::LICK_1375,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
+    five_wounds_church::FIVE_WOUNDS_CHURCH,
 ];
 
 pub struct Landmark {
