@@ -7,6 +7,7 @@
 
 mod dsp;
 pub(crate) mod engine;
+mod jet;
 mod knock;
 mod playhead;
 #[cfg(test)]
@@ -27,14 +28,18 @@ use crate::menu::Menu;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
 use crate::traffic_view::Traffic;
+use crate::world::aircraft::Plane;
 use crate::Args;
 use bevy::{
     math::{DVec2, DVec3},
     prelude::*,
     window::PrimaryWindow,
 };
+use jet::Jet;
 use knock::Struck;
 use pitstop_core::ipc::ToGame;
+use pitstop_map::graph::RoadGraph;
+use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{CarSpec, Controls, Telemetry};
 use road::Roadside;
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
@@ -134,10 +139,69 @@ struct Feed {
     flasher: Option<f32>,
     /// Plays out of sight, for the tap.
     tapping: bool,
+    around: Around,
+}
+
+/// What is heard around the car, kept from frame to frame.
+struct Around {
     /// The traffic car each voice follows.
     voices: [Option<u32>; traffic::VOICES],
     /// What the car drives on and beside.
     roadside: Roadside,
+    /// Where the planes last were and how they moved, m/s.
+    planes: [(DVec3, DVec3); 2],
+}
+
+impl Around {
+    fn new(graph: &RoadGraph) -> Self {
+        Self {
+            voices: [None; traffic::VOICES],
+            roadside: Roadside::new(graph),
+            planes: Default::default(),
+        }
+    }
+
+    /// What `ear` hears besides the car itself, which moves at `vel`, `dt`
+    /// seconds after it last listened.
+    fn hear(
+        &mut self,
+        ear: &Ear,
+        vel: DVec3,
+        cars: &[Vehicle],
+        planes: impl Iterator<Item = DVec3>,
+        dt: f64,
+    ) -> Frame {
+        let others = cars.iter().map(|v| traffic::Other {
+            id: v.id,
+            pos: v.pos,
+            ahead: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()),
+            speed: v.speed,
+            length: v.kind.size().0.into(),
+        });
+        let (traffic, mut bed) = traffic::hear(ear.at, ear.right, vel, others, &mut self.voices);
+        if let Some((level, way)) = self.roadside.freeway() {
+            let at = synth::place(way.dot(ear.right) as f32);
+            for (bed, at) in bed.iter_mut().zip(at) {
+                *bed += 0.2 * level * at;
+            }
+        }
+        let mut loudest = Jet::default();
+        for ((was, vel), at) in self.planes.iter_mut().zip(planes) {
+            if dt > 0.0 {
+                (*vel, *was) = ((at - *was) / dt, at);
+            }
+            let jet = jet::hear(ear.at, ear.right, *was, *vel);
+            if jet.gain > loudest.gain {
+                loudest = jet;
+            }
+        }
+        Frame {
+            traffic,
+            bed,
+            jet: loudest,
+            ..Frame::default()
+        }
+    }
 }
 
 /// Opens the sound device and starts the stream on it. Runs drawn off
@@ -172,7 +236,7 @@ fn start(world: &mut World) {
     };
     device.log_on_drop(false);
     device.mixer().add(voice);
-    let roadside = Roadside::new(world.resource::<WorldGround>().ground.graph());
+    let around = Around::new(world.resource::<WorldGround>().ground.graph());
     // The device plays for as long as it is held.
     world.insert_non_send(device);
     world.insert_resource(Feed {
@@ -186,8 +250,7 @@ fn start(world: &mut World) {
         handbrake: false,
         flasher: None,
         tapping,
-        voices: [None; traffic::VOICES],
-        roadside,
+        around,
     });
 }
 
@@ -234,6 +297,7 @@ fn feed(
     (view, switches, session, menu): (Res<View>, Res<Switches>, Res<Session>, Res<Menu>),
     (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
     lamps: Res<Time>,
+    planes: Query<&WorldPos, With<Plane>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Option<Single<(&WorldPos, &Transform), With<OriginFocus>>>,
     mut received: MessageReader<Received>,
@@ -279,31 +343,22 @@ fn feed(
         feed.flasher = None;
         None
     };
-    let mut frame = Frame {
+    // The planes fly by the game's own clock, as the lamps flash.
+    let around = feed.around.hear(
+        &ear,
+        p.now.vel,
+        cars.as_ref().map_or(&[][..], |cars| cars.cars()),
+        planes.iter().map(|p| p.0),
+        lamps.delta_secs_f64(),
+    );
+    let frame = Frame {
         flasher,
         horn: switches.horn,
         chase: view.chase,
         pan: [ear.pan(bay), ear.pan(pipes)],
         gain: feed.volume * f32::from(u8::from(shown)) * fade as f32,
-        ..Frame::default()
+        ..around
     };
-    if let Some(cars) = cars {
-        let others = cars.cars().iter().map(|v| traffic::Other {
-            id: v.id,
-            pos: v.pos,
-            ahead: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()),
-            speed: v.speed,
-            length: v.kind.size().0.into(),
-        });
-        (frame.traffic, frame.bed) =
-            traffic::hear(ear.at, ear.right, p.now.vel, others, &mut feed.voices);
-    }
-    if let Some((level, way)) = feed.roadside.freeway() {
-        let at = synth::place(way.dot(ear.right) as f32);
-        for (bed, at) in frame.bed.iter_mut().zip(at) {
-            *bed += 0.2 * level * at;
-        }
-    }
     // A full queue means the audio is not playing; nothing is lost by dropping.
     let tx = feed.tx.clone();
     let _ = tx.try_send(Packet::Frame(frame));
@@ -311,6 +366,7 @@ fn feed(
     for (t, before, now, controls) in stepped.0.drain(..) {
         let step = (&p.spec, &now, dt);
         let (road, joint) = feed
+            .around
             .roadside
             .read(step, &world, &lanes.0, world.ground.graph());
         let _ = tx.try_send(Packet::Step(t, watch::car(&p.spec, &now, road)));
@@ -516,8 +572,7 @@ mod tests {
             handbrake: false,
             flasher: None,
             tapping: false,
-            voices: [None; traffic::VOICES],
-            roadside: Roadside::new(&pitstop_map::graph::RoadGraph::default()),
+            around: Around::new(&RoadGraph::default()),
         };
         feed.follow(&player);
         assert!(rx.try_recv().is_err(), "revoiced for the same car");

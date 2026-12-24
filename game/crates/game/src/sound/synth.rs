@@ -4,6 +4,7 @@
 
 use super::dsp::*;
 use super::engine::{Drive, Engine, EngineVoice};
+use super::jet::{Engines, Jet};
 use super::knock::{Knock, Struck};
 use super::playhead::Playhead;
 use super::rolling::{Bumps, Echo, Road, Rolling, Tires};
@@ -80,6 +81,8 @@ pub struct Frame {
     /// traffic and of a freeway some way off, at each ear.
     pub traffic: [Passer; VOICES],
     pub bed: [f32; 2],
+    /// A plane coming in to land.
+    pub jet: Jet,
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
     /// Seconds since the turn signals or hazards came on, by the lamps' own
@@ -185,6 +188,7 @@ pub struct Synth {
     /// The traffic beyond those: its level at each ear.
     bed: [f32; 2],
     crowd: [Svf; 2],
+    jet: Engines,
     noise: Noise,
     bay: Svf,
     /// From the seat, other cars come in through the side windows.
@@ -225,6 +229,7 @@ impl Synth {
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
             bed: [0.0; 2],
             crowd: [Svf::new(420.0, 0.5); 2],
+            jet: Engines::new(),
             noise: Noise::new(83),
             bay: Svf::new(1700.0, 0.7),
             window: [Svf::new(2500.0, 0.6); 2],
@@ -438,6 +443,9 @@ impl Synth {
             window[ear] += 0.6 * bed + 1.3 * back[ear];
             chase[ear] += 0.6 * bed + 1.6 * back[ear];
         }
+        let jet = self.jet.next();
+        add(&mut window, 0.5 * jet, self.jet.at);
+        add(&mut chase, jet, self.jet.at);
         for (wash, car) in self.washes.iter_mut().zip(&f.traffic) {
             let heard = wash.next(car);
             add(&mut window, heard * (0.2 + 0.35 * wash.pan.abs()), wash.at);
@@ -460,6 +468,7 @@ impl Synth {
         self.tires
             .retune(self.speed, self.car.grounded, &self.car.road);
         self.echo.retune(&self.car.road);
+        self.jet.retune(&self.frame.jet);
         for (wash, car) in self.washes.iter_mut().zip(&self.frame.traffic) {
             wash.retune(car);
         }
