@@ -36,9 +36,10 @@ struct Lamps {
 
 // How high above a lamp's foot its light still falls on them, m.
 const REACH: f32 = 8.0;
-// The bit in the tag that says a mesh is the player's car's, as in paint.rs;
-// below it is how high the part's own origin is over the car's, mm.
-const OWN: u32 = 1u << 16u;
+// The bit in the tag that says a mesh is on the outside of the player's car,
+// as in paint.rs; below it is how high the part's own origin is over the
+// car's, mm.
+const OUTSIDE: u32 = 1u << 16u;
 // The light on the player's car after dark even between two lamps, beside the
 // 1.8 right under one, so that it is never lost.
 const KEY: f32 = 0.25;
@@ -63,7 +64,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let drawn = in.world_position.xyz;
     let car = get_world_from_local(in.instance_index);
     let tag = get_tag(in.instance_index);
-    let high = max(drawn.y - car[3].y + 0.001 * f32(tag & (OWN - 1u)), 0.1);
+    let outside = (tag & OUTSIDE) != 0u;
+    let high = max(drawn.y - car[3].y + 0.001 * f32(tag & (OUTSIDE - 1u)), 0.1);
     let r = reflect(-pbr.V, pbr.N);
     // Derivatives only in uniform control flow, so here.
     let soft = length(fwidth(r));
@@ -94,7 +96,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let takes = mix(0.12, 1.0, smoothstep(-0.6, 1.0, pbr.N.y));
     var light = takes * shed(here, drawn.y, REACH, drawn);
     let dark = evening(first);
-    if (tag & OWN) != 0u {
+    if outside {
         // The player's car keeps its own color under every lamp: white light
         // falls on it, as much as theirs, which shows in what it gives back.
         light = vec3(dot(light, LUMA) + KEY * takes * dark);
@@ -105,7 +107,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let rough = pbr.material.perceptual_roughness;
     var given = vec3(0.0);
-    if paint || rough < MATTE.y {
+    // The roof keeps the street and its lamps from the cabin.
+    if outside && (paint || rough < MATTE.y) {
         // The shade baked into the vertices, which bare metal's own color has.
         var bare = 1.0;
 @if(VERTEX_COLORS)
