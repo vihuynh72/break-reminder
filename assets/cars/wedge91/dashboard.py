@@ -103,7 +103,8 @@ def dash(M):
     keep = [i for i, x in enumerate(xs) if x > .13 or x < -.63]
     for run in (keep[:next(i for i in range(1, len(keep)) if keep[i] - keep[i - 1] > 1)], keep[next(i for i in range(1, len(keep)) if keep[i] - keep[i - 1] > 1):]):
         for side in (-.0045, .0045):
-            parts.append(stitches([line[i] for i in run], [up[i] for i in run], M["leather"], side=side))
+            # Quiet, for they show through the rear window too, as specks.
+            parts.append(tint(stitches([line[i] for i in run], [up[i] for i in run], M["leather"], side=side), .6))
     # The glovebox: its lid's line and a catch in it.
     tree = BVHTree.FromObject(top, bpy.context.evaluated_depsgraph_get())
     on = lambda x, z: tree.ray_cast(Vector((x, -.5, z)), Vector((0, 1, 0)))

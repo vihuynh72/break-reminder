@@ -108,8 +108,8 @@ def windows(shape, ref, M):
         points, normals = shape.wrap(("side", SIDE + SIDE[:1]), s=s, closed=True, step=.05)
         across = frame(points, normals, True)
         parts.append(edge(points, normals, M, inside=side_of(points, across), roll=.005, turn=.012, wall="trim"))
-        parts += gap(shape, *shape.wrap(*ROOF_LINE, s=s), M, width=.005)
-        parts += gap(shape, *shape.wrap(*PILLAR, s=s), M, width=.004, roll=.003)
+        parts += gap(shape, *shape.wrap(*ROOF_LINE, s=s), M, width=.014)
+        parts += gap(shape, *shape.wrap(*PILLAR, s=s), M, width=.008)
     return screens, sides, parts, bare
 
 

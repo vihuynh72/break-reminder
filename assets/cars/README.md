@@ -66,7 +66,7 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 | `cage` | A body drawn as one closed cage of quads along smooth curves, and its subdivision into a skin. |
 | `panels` | That skin cut into panels: gaps with rolled edges, openings with walls and lips, insets, all with the uncut skin's normals. |
 | `ao` | The bake of ambient occlusion into vertex colors; `shade_car` does a whole car. |
-| `glazing` | The windows, taken out of the body, with their black band and heater lines. |
+| `glazing` | The windows, taken out of the body, with their black band and heater bars. |
 | `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
 | `gauges` | Dials with ticks and numerals, and their needles. |
 | `cabin` | The roof's lining, seat sections, the six-speed gear lever, and the driver of the lighter versions. |
@@ -163,10 +163,10 @@ Principled BSDF only; colors as in `kit/common.py`.
   facing the driver, or a box of glass, looks wrong from both sides.
   A lamp's cover wears it too: its vertex colors' alpha thins the tint.
 - `frit` and `heater_line`: the black band round the windscreen and the
-  rear window, and the heater lines across the rear window, just inside
+  rear window, and the two bars that feed the rear window's heater, just inside
   the glass and seen from outside only. `glazing.marks(glass)` in `kit/glazing.py` makes them
   from the glass; join its object into the body. Every car has the band,
-  and a car with a rear window its lines.
+  and a car with a rear window its bars.
 - `mirror_glass`: the mirror quads (the game replaces it).
 
 ### Look and cost

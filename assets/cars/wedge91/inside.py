@@ -236,7 +236,7 @@ def engine_bay(M):
         parts.append(tint(loft("cam_cover", [[(s * .345 + x * k, y, .690 + z * k) for x, z in rounded_rect(.130, .080, .025, 3)] for y, k in ((-1.20, .9), (-1.19, 1), (-.80, 1), (-.79, .9))],
                                [M["metal"]], caps=True, sharp_angle=50), .30))
     brace = [Vector((x, -.735 - .05 * abs(x / .62) ** 2, .845 - .030 * abs(x / .62) ** 4)) for x in (-.62, -.4, -.2, 0, .2, .4, .62)]
-    parts.append(tint(loft("brace", [[p + Vector((0, a, b)) for a, b in rounded_rect(.030, .018, .007, 2)] for p in brace], [M["metal"]], caps=True, sharp_angle=50), .8))
+    parts.append(tint(loft("brace", [[p + Vector((0, a, b)) for a, b in rounded_rect(.030, .018, .007, 2)] for p in brace], [M["plastic"]], caps=True, sharp_angle=50), .3))
     return parts
 
 

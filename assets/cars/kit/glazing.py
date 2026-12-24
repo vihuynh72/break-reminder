@@ -1,5 +1,5 @@
 """The windows, and what tells bonded glass from a hole when seen from outside: a black ceramic band
-round the windscreen and the rear window, and heater lines across the rear window.
+round the windscreen and the rear window, and the bars of the rear window's heater.
 
     glass(body, M) -> the windows, taken out of the body
     marks(glass) -> object to join into the body
@@ -8,9 +8,8 @@ A pane that faces up, forward or back rather than across the car is the windscre
 window, by which way it leans; side glass gets neither. Both marks are laid just inside the pane
 at a fixed width whatever its mesh, and with no sheen of their own: from outside they show under
 the glass's reflection, as a print on the glass does. They are seen from outside only. In a real
-car the cabin's trim hides most of the band and the lines are a hair wide; drawn from the seat at
-a width that shows from outside, the band walled in the view out and the lines barred the view
-back and the mirror.
+car the cabin's trim hides most of the band; drawn from the seat at a width that shows from outside,
+it walled in the view out.
 """
 import bmesh
 from mathutils import Vector
@@ -19,12 +18,11 @@ from mathutils.bvhtree import BVHTree
 from kit.common import mat, mesh_object, split_by_material
 
 BAND = 0.07        # the band's width, m
-LINE = 0.005       # a heater line's width
-GAP = 0.045        # from one heater line to the next
-CLEAR = 0.025      # the lines end this far inside the band
+BAR = 0.012        # a heater bar's width
+CLEAR = 0.004      # and how far inside the band it lies
 LIFT = 0.0015      # inside the glass
 SIDEWAYS = 0.3     # side glass faces further across the car than this
-STEP = 0.02        # along a heater line, between points laid on the glass
+STEP = 0.02        # along a heater bar, between points laid on the glass
 
 
 def glass(body, M):
@@ -132,7 +130,9 @@ def band(tree, ring):
 
 
 def heater(tree, pane, ring):
-    """Lines across the rear window, inside the band, laid on the glass."""
+    """The two bars that feed the rear window's heater, up its sides along the band. The wires between
+    them are a hair wide: any that could be drawn would lie over the window in broken dashes when
+    seen from behind the car."""
     area = sum(f.calc_area() for f in pane)
     n = sum((f.normal * f.calc_area() for f in pane), Vector()) / area
     n.normalize()
@@ -141,43 +141,40 @@ def heater(tree, pane, ring):
     across = up.cross(n).normalized()
     edges = [(ring[i].co, ring[(i + 1) % len(ring)].co) for i in range(len(ring))]
 
-    def to_edge(p):
-        best = 1e9
+    def inside(h, x):
+        """The place on the glass, and its normal, or None on the band or off the pane."""
+        hit, normal, _, _ = tree.ray_cast(centre + up * h + across * x + n * 0.3, -n, 0.6)
+        if hit is None:
+            return None
         for a, b in edges:
             ab = b - a
-            t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, 1e-12)))
-            best = min(best, (a + ab * t - p).length)
-        return best
+            t = max(0.0, min(1.0, (hit - a).dot(ab) / max(ab.length_squared, 1e-12)))
+            if (a + ab * t - hit).length < BAND + CLEAR:
+                return None
+        return hit - normal * LIFT, normal
 
     heights = [(v.co - centre).dot(up) for f in pane for v in f.verts]
-    widths = [(v.co - centre).dot(across) for f in pane for v in f.verts]
-    lo, hi = min(heights) + BAND + CLEAR, max(heights) - BAND - CLEAR
+    wide = max(abs((v.co - centre).dot(across)) for f in pane for v in f.verts)
     verts, faces = [], []
-    h = lo + GAP / 2
-    while h < hi:
-        x = min(widths)
-        run = []
-        while x <= max(widths) + STEP:
-            p = centre + up * h + across * x
-            hit, normal, _, _ = tree.ray_cast(p + n * 0.3, -n, 0.6)
-            inside = hit is not None and to_edge(hit) > BAND + CLEAR
-            if inside:
-                run.append((hit - normal * LIFT, normal))
-            if (not inside or x + STEP > max(widths) + STEP) and len(run) > 1:
-                pts = [p - up * (LINE / 2) for p, _ in run]
-                v, f = ribbon(pts, [m for _, m in run], up * LINE)
-                base = len(verts)
-                verts += v
-                faces += [tuple(k + base for k in q) for q in f]
-            if not inside:
-                run = []
-            x += STEP
-        h += GAP
+    for side in (1, -1):
+        run, h = [], min(heights)
+        while h < max(heights):
+            if inside(h, 0.0):
+                near, far = 0.0, wide            # the last place inside, going out from the middle
+                for _ in range(12):
+                    x = (near + far) / 2
+                    near, far = (x, far) if inside(h, side * x) else (near, x)
+                run.append(inside(h, side * near))
+            h += STEP
+        v, f = ribbon([p for p, _ in run], [m for _, m in run], across * -side * BAR)
+        base = len(verts)
+        verts += v
+        faces += [tuple(k + base for k in q) for q in f]
     return verts, faces
 
 
 def marks(glass):
-    """The band and the heater lines for the car's `glass` object, as one object."""
+    """The band and the heater bars for the car's `glass` object, as one object."""
     frit = mat("frit", "#060606", rough=0.6, specular=0.0)
     frit.use_backface_culling = True
     lines = mat("heater_line", "#24170f", rough=0.6, specular=0.0)
