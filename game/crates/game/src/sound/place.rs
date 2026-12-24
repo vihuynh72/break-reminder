@@ -130,6 +130,7 @@ impl Place {
             tune,
             wind: quiet * (high * (0.5 + 0.5 * breeze) + 0.06 * breeze),
             leaves: quiet * self.green * breeze,
+            ..Air::default()
         }
     }
 }

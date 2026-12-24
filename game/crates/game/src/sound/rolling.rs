@@ -24,6 +24,8 @@ pub struct Road {
     pub wall: [f32; 2],
     pub roof: f32,
     pub away: [f32; 3],
+    /// How wet the road is, 0 to 1.
+    pub wet: f32,
 }
 
 impl Road {
@@ -39,6 +41,7 @@ impl Road {
             wall: pair(self.wall, b.wall),
             roof: m(self.roof, b.roof),
             away: std::array::from_fn(|i| m(self.away[i], b.away[i])),
+            wet: m(self.wet, b.wet),
         }
     }
 }
@@ -88,8 +91,10 @@ impl Tires {
         let (concrete, grass) = (road.concrete, road.grass);
         for ear in 0..2 {
             self.roar[ear].tune((100.0 + 3.0 * speed) * (1.0 - 0.35 * grass), 0.6);
-            // Concrete sings higher than asphalt, and grass only swishes.
-            self.tread[ear].tune(1000.0 + 450.0 * concrete + 900.0 * grass, 1.4);
+            // Concrete sings higher than asphalt, grass only swishes, and
+            // water hisses.
+            let hz = 1000.0 + 450.0 * concrete + 900.0 * grass + 1300.0 * road.wet;
+            self.tread[ear].tune(hz, 1.4 - 0.7 * road.wet);
             self.wind[ear].tune(250.0 + 12.0 * speed, 0.5);
         }
         let v = speed / 30.0;
@@ -99,7 +104,12 @@ impl Tires {
         // takes over at about 50 mph.
         self.levels = [
             ROAR * v * grounded * bumpy * (1.0 + 0.3 * concrete + 0.4 * grass),
-            TREAD * v * v.sqrt() * grounded * (1.0 + 0.9 * concrete - 0.6 * grass),
+            TREAD
+                * v
+                * v.sqrt()
+                * grounded
+                * (1.0 + 0.9 * concrete - 0.6 * grass)
+                * (1.0 + 2.5 * road.wet),
             WIND * v * v * v.sqrt() * gust,
         ];
     }

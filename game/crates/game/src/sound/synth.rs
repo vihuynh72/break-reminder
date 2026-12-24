@@ -441,14 +441,14 @@ impl Synth {
         // tires', which goes out to the sides, and less of the rest.
         let rest = 0.5 * (chase[0] + chase[1]) - rolling;
         let back = self.echo.next(rolling + 0.2 * rest);
-        let around = self.outdoors.next();
+        let (around, roof) = self.outdoors.next();
         let mut window = [0.0; 2];
         for ear in 0..2 {
             let bed = self.crowd[ear].low(self.noise.next()) * self.bed[ear];
             window[ear] += 0.6 * bed + 1.3 * back[ear] + 0.4 * around[ear];
             chase[ear] += 0.6 * bed + 1.6 * back[ear] + around[ear];
             // The high notes come in by the vents.
-            inside[ear] += 0.35 * around[ear];
+            inside[ear] += roof[ear] + 0.35 * around[ear];
         }
         let jet = self.jet.next();
         add(&mut window, 0.5 * jet, self.jet.at);
@@ -475,7 +475,8 @@ impl Synth {
         self.tires
             .retune(self.speed, self.car.grounded, &self.car.road);
         self.echo.retune(&self.car.road);
-        self.outdoors.retune(&self.frame.air);
+        self.outdoors
+            .retune(&self.frame.air, self.car.road.roof > 0.0);
         self.jet.retune(&self.frame.jet);
         for (wash, car) in self.washes.iter_mut().zip(&self.frame.traffic) {
             wash.retune(car);
