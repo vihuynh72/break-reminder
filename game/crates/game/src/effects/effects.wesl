@@ -1,7 +1,9 @@
-// What tires leave to see (see effects/mod.rs, which says what the corners of
-// each quad hold). Marks lie on the ground; smoke is balls of billows on
-// sheets turned to the eye. A pixel says how much it takes of the light
-// behind it and what light it adds.
+// What tires and bodywork leave to see (see effects/mod.rs, which says what
+// the corners of each quad hold). Marks and shadows lie on the ground; smoke
+// and dust are balls of billows on sheets turned to the eye; scraps and
+// sparks are streaks along their way. A pixel says how much it takes of the
+// light behind it and what light it adds: a shadow only takes and a spark
+// only adds, so one blending does for all.
 
 import bevy_pbr::render::{
     clustered_forward::{get_clusterable_object_id, unpack_clusterable_object_index_ranges, view_fragment_cluster_index},
@@ -41,6 +43,9 @@ struct Effect {
 const MARK: u32 = 0u;
 const SHADE: u32 = 1u;
 const SMOKE: u32 = 2u;
+const DUST: u32 = 3u;
+const SCRAP: u32 = 4u;
+const SPARK: u32 = 5u;
 
 // How long a mark lasts and fades, s, as marks.rs has them, and after how
 // long the clock starts over.
@@ -50,9 +55,14 @@ const CLOCK: f32 = 3600.0;
 // What lies on the ground is drawn this share of its distance nearer the eye,
 // where it looks the same but wins from the ground, paint and all.
 const TOWARD: f32 = 0.004;
-// What rubber and smoke give back of the light.
+// A streak is at least this wide, as a share of its distance: a pixel.
+const THIN: f32 = 0.0006;
+// What rubber, smoke, dust, grass and soil give back of the light.
 const RUBBER: f32 = 0.028;
 const WHITE: vec3<f32> = vec3(0.64, 0.65, 0.66);
+const EARTH: vec3<f32> = vec3(0.40, 0.32, 0.23);
+const GRASS: vec3<f32> = vec3(0.10, 0.12, 0.035);
+const SOIL: vec3<f32> = vec3(0.09, 0.065, 0.04);
 const PI: f32 = 3.14159265;
 
 struct Seen {
@@ -76,6 +86,7 @@ struct Seen {
 fn vertex(v: Vertex) -> Seen {
     let model = mesh_functions::get_world_from_local(v.instance_index);
     let to_eye = view.world_position - model[3].xyz - v.position;
+    let far = max(length(to_eye), 0.01);
     let kind = u32(v.color.r);
     var at = v.position;
     var out: Seen;
@@ -93,7 +104,7 @@ fn vertex(v: Vertex) -> Seen {
             let left = f32(tag - 1u) / 16.0 - globals.time;
             out.left = saturate(select(left, left + CLOCK, left < -0.5 * CLOCK) / FADE);
         }
-    } else {
+    } else if kind <= DUST {
         // The mirrors, whose view is narrow, would be filled by them many
         // times over: they show a third of them, each deeper.
         if view.clip_from_view[1][1] > 4.0 {
@@ -104,6 +115,9 @@ fn vertex(v: Vertex) -> Seen {
             }
         }
         at += (view.world_from_view[0].xyz * v.uv.x + view.world_from_view[1].xyz * v.uv.y) * v.normal.x;
+    } else {
+        let side = normalize(cross(v.normal, to_eye) + vec3(1e-6, 0.0, 0.0));
+        at += v.normal * v.uv.y + side * v.uv.x * max(v.color.b, far * THIN);
     }
     let world = at + model[3].xyz;
     out.world = vec4(world, at.y - v.normal.y);
@@ -266,7 +280,27 @@ fn sheet(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
         let glow = effect.body.w * smoothstep(-0.4, 0.3, tail.z) / (0.12 + 4.0 * dot(tail, tail));
         falls += vec3(1.0, 0.03, 0.012) * glow;
     }
-    return vec4(WHITE * falls * covers, covers);
+    let color = select(WHITE, EARTH, in.kind == DUST);
+    return vec4(color * falls * covers, covers);
+}
+
+// Sparks glow, white hot and then red; scraps of grass and soil tumble.
+fn streak(in: Seen, far: f32) -> vec4<f32> {
+    let across = in.uv.x * in.uv.x;
+    if in.kind == SPARK {
+        // Brightest at its head, and cooling.
+        let hot = 1.0 - in.look.y;
+        let along = 0.5 * in.uv.y + 0.5;
+        let color = mix(vec3(2.6, 0.45, 0.04), vec3(9.0, 5.2, 2.0), hot * hot);
+        // As wide as a pixel it is as faint as it is thin.
+        let thin = saturate(in.look.z / (far * THIN));
+        return vec4(color * exp(-3.0 * across) * along * along * smoothstep(0.0, 0.25, hot) * thin, 0.0);
+    }
+    let covers = in.look.w * (1.0 - smoothstep(0.5, 1.0, across)) * smoothstep(0.0, 0.2, 1.0 - in.look.y)
+        * saturate(in.look.z / (far * THIN));
+    let lit = light(in, far);
+    let falls = 0.6 * lit.sun + lit.sky + in.lamps + beams(in, far, false);
+    return vec4(mix(GRASS, SOIL, step(0.45, in.look.x)) * falls * covers, covers);
 }
 
 @fragment
@@ -281,5 +315,8 @@ fn fragment(in: Seen) -> @location(0) vec4<f32> {
     if in.kind == SHADE {
         return shade(in, far);
     }
-    return sheet(in, far, dx, dy);
+    if in.kind <= DUST {
+        return sheet(in, far, dx, dy);
+    }
+    return streak(in, far);
 }

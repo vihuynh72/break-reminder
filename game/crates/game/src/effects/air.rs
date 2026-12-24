@@ -1,16 +1,17 @@
-//! What is in the air: the smoke of tires that burn, as soft sheets that turn
-//! to the eye (see `cloud`). Every frame they fly on, and what the main
-//! camera sees of them goes into one mesh.
+//! What is in the air: the smoke of tires that burn and the dust they raise
+//! off the road, as soft sheets that turn to the eye (see `cloud`), and
+//! scraps of grass and sparks, as streaks. Every frame they fly on, and what
+//! the main camera sees of them goes into one mesh.
 
 use super::cloud::{self, Eye};
-use super::{mesh, smoothstep, Corner, Dice, Effect, Kind, Tire, JUMP};
+use super::{mesh, smoothstep, Corner, Dice, Effect, Kind, Quad, Scrape, Tire, CORNERS, JUMP};
 use crate::car::Player;
 use crate::clock::Daytime;
 use crate::input::Switches;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::world::sky::Graphics;
 use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, math::DVec3, prelude::*};
-use pitstop_core::ipc::Quality;
+use pitstop_core::{ground::Surface, ipc::Quality};
 use std::collections::HashMap;
 
 /// Slip, as a share of what grips the most, from which a tire's work turns to
@@ -38,15 +39,19 @@ const DEEP: f32 = 1.7;
 const DRAG: f32 = 2.4;
 const WIND: Vec3 = Vec3::new(0.35, 0.0, 0.2);
 const RISES: f32 = 0.55;
+/// A streak is as long as it flies in this time, s, but at least this, m.
+const SHUTTER: f32 = 0.02;
+const SHORT: f32 = 0.025;
 /// How much later all this is drawn than all else that is seen through, and
 /// than marks, m.
 const AFTER: f32 = 20_000.0;
 
-/// What a quality level shows: how many sheets at most, how many times over
-/// they may cover the picture, and how many there are and how large beside
-/// Medium's.
+/// What a quality level shows: how many sheets and streaks at most, how many
+/// times over the sheets may cover the picture, and how many there are and
+/// how large beside Medium's.
 struct Level {
     sheets: usize,
+    streaks: usize,
     covers: f32,
     made: f32,
     large: f32,
@@ -54,13 +59,14 @@ struct Level {
 
 impl Level {
     fn of(quality: Quality) -> Self {
-        let (sheets, covers, made, large) = match quality {
-            Quality::Low => (120, 0.9, 0.6, 0.8),
-            Quality::Medium => (400, 3.0, 1.0, 1.0),
-            Quality::High => (600, 5.0, 1.4, 1.0),
+        let (sheets, streaks, covers, made, large) = match quality {
+            Quality::Low => (120, 70, 0.9, 0.6, 0.8),
+            Quality::Medium => (400, 200, 3.0, 1.0, 1.0),
+            Quality::High => (600, 200, 5.0, 1.4, 1.0),
         };
         Self {
             sheets,
+            streaks,
             covers,
             made,
             large,
@@ -68,9 +74,10 @@ impl Level {
     }
 }
 
-/// One puff.
+/// One puff, scrap or spark.
 #[derive(Clone, Copy, Debug)]
 pub struct Bit {
+    kind: Kind,
     pub at: DVec3,
     vel: Vec3,
     /// The ground under where it was born: its height, m, and its normal.
@@ -81,7 +88,7 @@ pub struct Bit {
     pub life: f32,
     /// Half its width when it was born, m.
     size: f32,
-    /// How deep it is when it is born.
+    /// How deep a sheet is when it is born, or how much there is of a streak.
     deep: f32,
     /// A number of its own.
     pub seed: f32,
@@ -90,34 +97,58 @@ pub struct Bit {
 impl Bit {
     /// One that `tire` throws up from `at`, `strength` of what a tire can do
     /// and so `large` beside Medium's.
-    fn thrown(at: DVec3, strength: f32, large: f32, tire: &Tire, dice: &mut Dice) -> Self {
+    fn thrown(
+        kind: Kind,
+        at: DVec3,
+        strength: f32,
+        large: f32,
+        tire: &Tire,
+        dice: &mut Dice,
+    ) -> Self {
         // It goes the way the tread throws it, some of it with the wheel.
         let thrown = THROWN[0] * tire.slide + THROWN[1] * tire.vel;
-        let vel = thrown.clamp_length_max(5.0) + dice.about(0.7);
+        let (vel, size, deep, life) = if kind == Kind::Scrap {
+            let vel = 2.5 * thrown + dice.about(1.2) + Vec3::Y * dice.between(1.5, 4.0);
+            let size = dice.between(0.004, 0.012);
+            let life = dice.between(0.5, 1.1);
+            (vel.clamp_length_max(14.0), size, 1.0, life)
+        } else {
+            let vel = thrown.clamp_length_max(5.0) + dice.about(0.7);
+            let life = LASTS[0] + LASTS[1] * strength * dice.between(0.6, 1.4);
+            let deep = strength * if kind == Kind::Smoke { DEEP } else { 0.9 };
+            let size = PUFF * large * dice.between(0.8, 1.3);
+            (vel + Vec3::Y * dice.between(0.3, 1.0), size, deep, life)
+        };
         Self {
+            kind,
             at: at + (tire.up * 0.1 + dice.about(0.08)).as_dvec3(),
-            vel: vel + Vec3::Y * dice.between(0.3, 1.0),
+            vel,
             floor: at.y,
             up: tire.up,
             age: 0.0,
-            life: LASTS[0] + LASTS[1] * strength * dice.between(0.6, 1.4),
-            size: PUFF * large * dice.between(0.8, 1.3),
-            deep: strength * DEEP,
+            life,
+            size,
+            deep,
             seed: dice.roll(),
         }
     }
 
     /// What the shader takes for its kind and its number.
     pub fn look(&self) -> f32 {
-        Kind::Smoke as u32 as f32 + 0.99 * self.seed
+        self.kind as u32 as f32 + 0.99 * self.seed
     }
 
-    /// Half its width now, m.
+    /// Whether it is a soft one, that turns to the eye.
+    pub fn sheet(&self) -> bool {
+        matches!(self.kind, Kind::Smoke | Kind::Dust)
+    }
+
+    /// Half a sheet's width now, m.
     pub fn radius(&self) -> f32 {
         self.size + self.size / PUFF * SPREADS * self.age.sqrt()
     }
 
-    /// How deep it is now: what there is of it spreads thin.
+    /// How deep a sheet is now: what there is of it spreads thin.
     pub fn depth(&self) -> f32 {
         let old = self.age / self.life;
         let spread = (self.size / self.radius()).powf(1.25);
@@ -126,16 +157,25 @@ impl Bit {
 
     fn fly(&mut self, dt: f32) {
         self.age += dt;
-        // Each is carried by an eddy of its own.
-        let turn = self.seed * 40.0 + self.age * 1.7;
-        let eddy = Vec3::new(turn.sin(), 0.0, (0.8 * turn).cos()) * 0.35;
-        let air = WIND + eddy + Vec3::Y * RISES;
-        self.vel = air + (self.vel - air) * (-DRAG * dt).exp();
+        let sheet = self.sheet();
+        if sheet {
+            // Each is carried by an eddy of its own.
+            let turn = self.seed * 40.0 + self.age * 1.7;
+            let eddy = Vec3::new(turn.sin(), 0.0, (0.8 * turn).cos()) * 0.35;
+            let rises = if self.kind == Kind::Smoke { RISES } else { 0.1 };
+            let air = WIND + eddy + Vec3::Y * rises;
+            self.vel = air + (self.vel - air) * (-DRAG * dt).exp();
+        } else {
+            self.vel.y -= 9.81 * dt;
+        }
         self.at += (self.vel * dt).as_dvec3();
-        let low = self.floor + f64::from(0.3 * self.radius());
+        let low = self.floor + f64::from(if sheet { 0.3 * self.radius() } else { 0.01 });
         if self.at.y < low {
             self.at.y = low;
-            self.vel.y = 0.0;
+            self.vel.y = self.vel.y.abs() * if sheet { 0.0 } else { 0.4 };
+            if !sheet {
+                self.vel *= Vec3::new(0.6, 1.0, 0.6);
+            }
         }
     }
 }
@@ -146,8 +186,8 @@ struct Wheel {
     /// them, so what it gives off comes from the way to the first.
     path: [DVec3; 2],
     heat: f32,
-    /// A share of a puff still to come.
-    owed: f32,
+    /// Shares of a puff of smoke, one of dust and a scrap still to come.
+    owed: [f32; 3],
     /// Seconds since it was last heard of.
     quiet: f32,
 }
@@ -181,7 +221,7 @@ impl Air {
         let new = || Wheel {
             path: [tire.at; 2],
             heat: 0.0,
-            owed: 0.0,
+            owed: [0.0; 3],
             quiet: 0.0,
         };
         let (wheels, bits, dice) = (&mut self.wheels, &mut self.bits, &mut self.dice);
@@ -200,34 +240,103 @@ impl Air {
         };
         wheel.heat += (work - wheel.heat / COOLS) * dt;
         let burns = smoothstep(HOT[0], HOT[1], wheel.heat) * (work / 3.0).min(1.0);
+        let load = tire.load.min(1.5);
+        let [drives, digs] = if tire.on == Some(Surface::Grass) {
+            [smoothstep(4.0, 22.0, speed), smoothstep(1.0, 9.0, slide)].map(|v| v * load)
+        } else {
+            [0.0; 2]
+        };
         let puffs = (PUFFS[0] + PUFFS[1] * speed).min(PUFFS[2]);
-        wheel.owed += puffs * burns.sqrt() * level.made * dt;
-        while wheel.owed >= 1.0 {
-            wheel.owed -= 1.0;
-            let at = from.lerp(to, f64::from(dice.roll()));
-            bits.push(Bit::thrown(at, burns, level.large, tire, dice));
+        let dust = (0.3 * drives + digs).min(1.0);
+        let gives = [
+            (Kind::Smoke, puffs * burns.sqrt(), burns),
+            (Kind::Dust, 0.8 * puffs * dust.sqrt(), dust),
+            (Kind::Scrap, 40.0 * digs + 4.0 * drives, 1.0),
+        ];
+        for (owed, (kind, rate, strength)) in wheel.owed.iter_mut().zip(gives) {
+            *owed += rate * level.made * dt;
+            while *owed >= 1.0 {
+                *owed -= 1.0;
+                let at = from.lerp(to, f64::from(dice.roll()));
+                bits.push(Bit::thrown(kind, at, strength, level.large, tire, dice));
+            }
+        }
+    }
+
+    /// The sparks of a body's touch over a step of `dt` s.
+    fn scrape(&mut self, scrape: &Scrape, level: &Level, dt: f32) {
+        let speed = scrape.along.length();
+        let many = 10.0 * (speed - 2.0).max(0.0) * dt + 8.0 * scrape.knock;
+        let many = many * level.made + self.dice.roll();
+        for _ in 0..many as usize {
+            let dice = &mut self.dice;
+            let vel = scrape.along * dice.between(0.3, 0.95)
+                + scrape.off * dice.between(0.3, 1.5 + 0.12 * speed + 0.5 * scrape.knock)
+                + Vec3::Y * dice.between(-0.5, 2.5)
+                + dice.about(0.6);
+            let [from, to] = scrape.at;
+            self.bits.push(Bit {
+                kind: Kind::Spark,
+                at: from.lerp(to, f64::from(dice.roll())) + dice.about(0.05).as_dvec3(),
+                vel,
+                floor: scrape.floor,
+                up: Vec3::Y,
+                age: 0.0,
+                life: dice.between(0.2, 0.75),
+                size: dice.between(0.002, 0.005),
+                deep: 1.0,
+                seed: dice.roll(),
+            });
         }
     }
 
     /// Everything flies on for `dt` s. The nearer there are too many sheets,
     /// the faster they age, so none has to go at once.
     fn fly(&mut self, level: &Level, dt: f32) {
-        let most = level.sheets;
-        let full = self.bits.len() as f32 / most as f32;
+        let count = |bits: &[Bit]| {
+            let sheets = bits.iter().filter(|b| b.sheet()).count();
+            [sheets, bits.len() - sheets]
+        };
+        let full = count(&self.bits)[0] as f32 / level.sheets as f32;
         let hurry = 3.0 * smoothstep(0.7, 1.0, full);
         for bit in &mut self.bits {
             bit.fly(dt);
-            bit.age += hurry * dt;
+            if bit.sheet() {
+                bit.age += hurry * dt;
+            }
         }
         self.bits.retain(|b| b.age < b.life);
-        // Past the most, the oldest go: they are first.
-        let over = self.bits.len().saturating_sub(most);
-        self.bits.drain(..over);
         self.wheels.retain(|_, wheel| {
             wheel.quiet += dt;
             wheel.quiet < 1.0
         });
+        // Past the most, the oldest go: they are first.
+        let [sheets, streaks] = count(&self.bits);
+        let mut over = [
+            sheets.saturating_sub(level.sheets),
+            streaks.saturating_sub(level.streaks),
+        ];
+        self.bits.retain(|b| {
+            let over = &mut over[usize::from(!b.sheet())];
+            let goes = *over > 0;
+            *over -= usize::from(goes);
+            !goes
+        });
     }
+}
+
+/// The quads of the scraps and sparks among `bits`, measured from `eye`.
+fn streaks(bits: &[Bit], eye: DVec3) -> impl Iterator<Item = Quad> + '_ {
+    let streaks = bits.iter().filter(|b| !b.sheet());
+    streaks.map(move |bit| {
+        let long = (bit.vel.length() * SHUTTER / 2.0).max(SHORT / 2.0);
+        CORNERS.map(|uv| Corner {
+            at: (bit.at - eye).as_vec3(),
+            size: bit.vel.normalize_or(Vec3::Y) * long,
+            uv,
+            look: Vec4::new(bit.look(), bit.age / bit.life, bit.size, bit.deep),
+        })
+    })
 }
 
 /// The one thing all that is in the air is drawn by.
@@ -252,7 +361,7 @@ pub fn setup(mut commands: Commands, air: Res<Air>, mut meshes: ResMut<Assets<Me
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     mut air: ResMut<Air>,
-    mut tires: MessageReader<Tire>,
+    (mut tires, mut scrapes): (MessageReader<Tire>, MessageReader<Scrape>),
     (time, fixed): (Res<Time>, Res<Time<Fixed>>),
     (graphics, daytime): (Res<Graphics>, Res<Daytime>),
     (player, switches): (Res<Player>, Res<Switches>),
@@ -266,6 +375,9 @@ pub fn show(
     for tire in tires.read() {
         air.roll(tire, &level, step);
     }
+    for scrape in scrapes.read() {
+        air.scrape(scrape, &level, step);
+    }
     air.fly(&level, time.delta_secs());
     let (aloft, at, visibility) = &mut *aloft;
     let shown = camera.filter(|_| !air.bits.is_empty()).and_then(|camera| {
@@ -278,7 +390,8 @@ pub fn show(
             turned: transform.rotation,
             sees: Vec2::new(high * lens.aspect_ratio, high),
         };
-        let quads = cloud::quads(&air.bits, &eye, daytime.sun, level.covers);
+        let mut quads = cloud::quads(&air.bits, &eye, daytime.sun, level.covers);
+        quads.extend(streaks(&air.bits, eye.at));
         (!quads.is_empty()).then_some((eye, quads))
     });
     let Some((eye, quads)) = shown else {
@@ -306,7 +419,6 @@ pub fn show(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use pitstop_core::ground::Surface;
 
     const DT: f32 = 1.0 / 60.0;
 
@@ -335,14 +447,15 @@ pub(crate) mod tests {
         air.bits
     }
 
-    /// How much smoke there is.
-    fn there(bits: &[Bit]) -> f32 {
-        bits.iter().map(|b| b.deep).sum()
+    /// How much there is of one kind.
+    fn there(bits: &[Bit], kind: Kind) -> f32 {
+        let bits = bits.iter().filter(|b| b.kind == kind);
+        bits.map(|b| b.deep).sum()
     }
 
     #[test]
     fn a_chirp_hardly_smokes_and_a_burnout_makes_a_cloud() {
-        let asphalt = |seconds| there(&spun(seconds, Surface::Asphalt));
+        let asphalt = |seconds| there(&spun(seconds, Surface::Asphalt), Kind::Smoke);
         let (chirp, burnout) = (asphalt(0.1), asphalt(2.0));
         assert!(chirp < 0.02 * burnout, "{chirp} {burnout}");
         assert!(burnout > 10.0, "{burnout}");
@@ -359,21 +472,65 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn there_are_never_more_than_may_be() {
-        let (mut air, level) = (Air::new(default()), Level::of(Quality::Low));
-        for _ in 0..20 {
+    fn off_the_road_a_tire_digs_and_does_not_burn() {
+        let bits = spun(1.0, Surface::Grass);
+        let [smoke, dust, scraps] = [Kind::Smoke, Kind::Dust, Kind::Scrap].map(|k| there(&bits, k));
+        assert!(
+            smoke == 0.0 && dust > 2.0 && scraps > 10.0,
+            "{smoke} {dust} {scraps}"
+        );
+        assert!(bits.iter().all(|b| b.at.y >= 26.0), "under the ground");
+    }
+
+    #[test]
+    fn there_are_never_more_than_a_level_keeps() {
+        let level = Level::of(Quality::Low);
+        let mut air = Air::new(default());
+        for _ in 0..4 {
             air.bits.extend(spun(4.0, Surface::Asphalt));
+            air.bits.extend(spun(1.0, Surface::Grass));
         }
         air.fly(&level, DT);
-        assert_eq!(air.bits.len(), level.sheets);
+        let sheets = air.bits.iter().filter(|b| b.sheet()).count();
+        assert_eq!(sheets, level.sheets);
+        assert_eq!(air.bits.len() - sheets, level.streaks);
     }
 
     #[test]
     fn each_lower_level_shows_less() {
         let [low, medium, high] = [Quality::Low, Quality::Medium, Quality::High].map(Level::of);
         for (a, b) in [(&low, &medium), (&medium, &high)] {
-            assert!(a.sheets < b.sheets);
+            assert!(a.sheets < b.sheets && a.streaks <= b.streaks);
             assert!(a.covers < b.covers && a.made < b.made && a.large <= b.large);
         }
+    }
+
+    #[test]
+    fn sparks_fly_on_from_where_a_body_scrapes() {
+        let (mut air, level) = (Air::new(default()), Level::of(Quality::Medium));
+        let scrape = |along: Vec3| Scrape {
+            at: [DVec3::new(0.9, 26.5, -2.0); 2],
+            floor: 26.0,
+            off: Vec3::NEG_X,
+            along,
+            knock: 0.0,
+        };
+        for _ in 0..60 {
+            air.scrape(&scrape(Vec3::NEG_Z * 20.0), &level, DT);
+            air.fly(&level, DT);
+        }
+        let sparks: Vec<&Bit> = air.bits.iter().collect();
+        assert!((40..=200).contains(&sparks.len()), "{}", sparks.len());
+        assert!(sparks
+            .iter()
+            .all(|s| s.kind == Kind::Spark && s.at.y >= 26.0));
+        let mean = sparks.iter().map(|s| s.at.z).sum::<f64>() / sparks.len() as f64;
+        assert!(mean < -3.0, "{mean}");
+        // Creeping along a wall makes none.
+        let mut air = Air::new(default());
+        for _ in 0..60 {
+            air.scrape(&scrape(Vec3::NEG_Z * 1.5), &level, DT);
+        }
+        assert!(air.bits.is_empty());
     }
 }
