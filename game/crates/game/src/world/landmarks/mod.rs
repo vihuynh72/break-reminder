@@ -263,6 +263,7 @@ mod stadium_ends;
 mod stadium_field;
 mod storefront;
 mod student_union;
+mod sunnyvale_city_hall;
 mod sunnyvale_station;
 mod sweeney_hall;
 mod swig_hall;
@@ -425,6 +426,7 @@ const LANDMARKS: &[Landmark] = &[
     east_buildings::SERVICE_BUILDING,
     east_buildings::PLANT_SHED,
     student_union::STUDENT_UNION_WEST,
+    sunnyvale_city_hall::CITY_HALL,
     sunnyvale_station::STATION,
     south_campus_garage::SOUTH_CAMPUS_GARAGE,
     gillis_hall::GILLIS_HALL,
