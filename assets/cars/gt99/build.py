@@ -20,21 +20,22 @@ import dash  # noqa: E402
 import front  # noqa: E402
 import lamps  # noqa: E402
 import layout  # noqa: E402
-import rims  # noqa: E402
 import seats  # noqa: E402
 import shell  # noqa: E402
 import trim  # noqa: E402
 import views  # noqa: E402
 import wing  # noqa: E402
-from kit import ao, common, glazing, scene  # noqa: E402
+from kit import ao, common, glazing, scene, wheels  # noqa: E402
 
 
 def build():
     scene.start()
-    M = common.materials()
+    M = wheels.materials(common.materials(), "#6a6c6f", caliper="#a8741e")
     M["gap"] = common.mat("shut_gap", "#070707", rough=0.8)
     body, ref = shell.build(M, front.cutters(M))
-    wheels, calipers = rims.build(M)
+    front_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_F, disc=0.162)
+    rear_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_R, disc=0.150)
+    rims, calipers = wheels.fit(M, front_size, rear_size, layout.AXLE_F, layout.AXLE_R, "twin")
     glass, lamp_nodes, lamp_parts = lamps.build(body, ref, M)
     rear_wing, exhaust = wing.build(M)
     quads, mirror_out, mirror_in = views.build(ref, M)

@@ -68,6 +68,7 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 | `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
 | `gauges` | Dials with ticks and numerals, and their needles. |
 | `cabin` | The roof's lining, seat sections, the six-speed gear lever. |
+| `wheels` | One tire, five rims, hub, disc and caliper; `fit` makes a car's four wheel nodes and its calipers. Its own shade is baked into each wheel. |
 
 The same scripts build the same file every time: walk Blender's faces and
 edges in the mesh's own order, never in that of a Python set.
@@ -92,7 +93,7 @@ custom properties below), the active vertex colors on.
 
 | Node | Required | What it is |
 |---|---|---|
-| `wheel_fl` `wheel_fr` `wheel_rl` `wheel_rr` | yes | Tire, rim, hub and disc. Origin at the wheel's center, at x = ±`half_track`, y = tire radius, z = the axle's place. No rotation and a scale of 1: the game turns it about its y to steer and about its x to roll. Left wheels are mirrored in the mesh, not by a negative scale. Calipers do not turn, so they belong to the body. |
+| `wheel_fl` `wheel_fr` `wheel_rl` `wheel_rr` | yes | Tire, rim, hub and disc, from `kit/wheels.py`. Origin at the wheel's center, at x = ±`half_track`, y = tire radius, z = the axle's place. No rotation and a scale of 1: the game turns it about its y to steer and about its x to roll. Left wheels are mirrored in the mesh, not by a negative scale. Calipers do not turn, so they belong to the body. All of the rim wears `rim` or `rim_lip`, the rest `rubber` and `brake_disc`. |
 | `driver_eye` | yes | An empty at the seated driver's eyes, left seat. The view from the seat and the mirrors' camera start here. |
 | `head_room` | yes | An empty drawn as a cube: its location is the middle of the box the driver's eye can move in, its scale the box's half sizes. Every vertex of the car must be at least 5 cm outside the box, so the view never cuts into the trim; the eye must be inside it. |
 | `steering_wheel` | yes | Origin at the wheel's center on the column axis, local +z along the column towards the driver. The game turns it about local z by the road wheels' angle times the steering ratio, from the rotation it has in the model. |
@@ -104,6 +105,15 @@ custom properties below), the active vertex colors on.
 
 Every other node is drawn as it is; name them as you like (`body`,
 `interior`, `glass`, ...).
+
+### Rims on their own
+
+`kit/rims/<design>.glb` is each design of `kit/wheels.py` by itself: one node
+`rim`, for the right side, its outside at +x, its origin at the wheel's
+center. It takes the place of the `rim` and `rim_lip` pieces of any car's
+wheel. The node and the cars' wheel nodes have the custom properties
+`rim_radius` and `rim_width`: scale the rim along x by the widths' ratio and
+across by the radii's, and on the left turn it half round about y.
 
 ### Materials the game reads
 

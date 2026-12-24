@@ -47,17 +47,13 @@ def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, co
 
 
 def materials():
-    """Every material the car uses, by short name."""
+    """What most cars are made of, by short name; the wheels bring their own (see wheels.py)."""
     return dict(
         paint=mat("paint", "#8a0a0a", rough=0.3, coat=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
         glass=mat("glass", "#0d1418", rough=0.03, alpha=0.45),
-        rubber=mat("rubber", "#141414", rough=0.85),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
-        alloy=mat("alloy", "#b9bcc0", metallic=1.0, rough=0.28),
-        brake=mat("brake_disc", "#5d5f62", metallic=1.0, rough=0.45),
-        caliper=mat("caliper", "#8a1010", rough=0.4),
         head=mat("lamp_head", "#d9dde2", metallic=0.6, rough=0.12),
         tail=mat("lamp_tail", "#5a0606", rough=0.15),
         brake_lamp=mat("lamp_brake", "#7a0808", rough=0.15),
@@ -106,6 +102,16 @@ def shade(ob, sharp_angle=None):
     ob.data.shade_smooth()
     if sharp_angle is not None:
         ob.data.set_sharp_from_angle(angle=math.radians(sharp_angle))
+
+
+def tint(ob, shades):
+    """How much of its color each vertex of ob keeps, 0 to 1: one number for all or a list. The
+    bake of the shade multiplies it in (see ao.py), so whatever carries tints must all be joined
+    from parts that do."""
+    a = ob.data.attributes.new("tint", "FLOAT", "POINT")
+    n = len(ob.data.vertices)
+    a.data.foreach_set("value", [shades] * n if isinstance(shades, float) else shades)
+    return ob
 
 
 def join(name, obs):
@@ -327,10 +333,12 @@ def loft(name, sections, mats, closed=True, caps=False, flip=False, face_mats=No
 
 
 def text_mesh(name, body, size, mats):
-    """Flat text, centred on the origin, in the x-z plane facing -y."""
+    """Flat text, centred on the origin, in the x-z plane facing -y. Its curves are coarse: it is
+    for numerals a few millimetres high, whose curves at the default cost a tenth of a car."""
     cu = bpy.data.curves.new(name, "FONT")
     cu.body = body
     cu.size = size
+    cu.resolution_u = 2
     cu.align_x = "CENTER"
     cu.align_y = "CENTER"
     tmp = link(bpy.data.objects.new(name + "_tmp", cu))
@@ -424,11 +432,12 @@ def catmull(p0, p1, p2, p3, n):
     return out
 
 
-def lathe(name, profile, segments, mats, face_mats=None, axis="X", smooth=True, sharp_angle=None):
+def lathe(name, profile, segments, mats, face_mats=None, axis="X", smooth=True, sharp_angle=None, tints=None):
     """Revolve a (radius, axial) profile around an axis through the origin.
 
     The outside of the surface is on the left of the profile's direction in
-    the (axial, radius) plane. face_mats gives a material index per interval.
+    the (axial, radius) plane. face_mats gives a material index per interval,
+    tints a shade per point of the profile (see `tint`).
     """
     def put(r, a, c, s):
         return {"X": (a, r * c, r * s), "Y": (r * s, a, r * c), "Z": (r * c, r * s, a)}[axis]
@@ -455,6 +464,8 @@ def lathe(name, profile, segments, mats, face_mats=None, axis="X", smooth=True, 
             faces.append(f if got.dot(want) >= 0 else f[::-1])
             fm.append(face_mats[i] if face_mats else 0)
     ob = mesh_object(name, verts, faces, mats, fm, smooth=False)
+    if tints:
+        tint(ob, list(tints) * segments)
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
