@@ -5,6 +5,7 @@ use crate::gearbox::Gearbox;
 use crate::{coupe90, Assists, Car, Controls, Telemetry};
 use glam::DVec3;
 use pitstop_core::ground::{Contact, FlatGround, Ground, Surface};
+use std::cell::Cell;
 
 pub const DT: f64 = 1.0 / 60.0;
 pub const GROUND: FlatGround = FlatGround(0.0);
@@ -281,6 +282,34 @@ fn missed_shift_with_manual_clutch() {
         );
     }
     assert_eq!(car.telemetry().gear, 3);
+}
+
+/// Counts how often a car looks at `ground`.
+struct Counted<'a> {
+    ground: &'a dyn Ground,
+    looks: Cell<usize>,
+}
+
+impl Ground for Counted<'_> {
+    fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
+        self.looks.set(self.looks.get() + 1);
+        self.ground.contact(x, z, near_y)
+    }
+}
+
+#[test]
+fn the_game_steps_the_car_as_these_tests_do() {
+    // Its step is a whole number of nanoseconds.
+    for dt in [DT, 0.016_666_667] {
+        let ground = Counted {
+            ground: &GROUND,
+            looks: Cell::new(0),
+        };
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        car.step(dt, &Controls::default(), &Assists::default(), &ground);
+        // Ten times, four wheels, four looks each.
+        assert_eq!(ground.looks.get(), 160, "{dt} s");
+    }
 }
 
 /// Level ground but for two pits, under the front right and the rear left

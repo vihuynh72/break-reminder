@@ -13,7 +13,9 @@ use glam::{DQuat, DVec3};
 use pitstop_core::ground::{Ground, Surface};
 
 /// Longest inner step, s: the game steps at 60 Hz, the car ten times inside.
-const MAX_SUBSTEP: f64 = 1.0 / 600.0;
+/// A step of the game is a whole number of nanoseconds, a hair over a
+/// sixtieth, and must not take an eleventh.
+const MAX_SUBSTEP: f64 = 1.0 / 600.0 + 1e-8;
 const AIR_DENSITY: f64 = 1.225;
 /// Helpers read slip speed over at least this road speed, m/s, so that
 /// pulling away allows some slip, as real wheel speed systems do.
