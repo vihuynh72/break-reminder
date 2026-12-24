@@ -38,6 +38,23 @@ pub enum Gearbox {
     Manual,
 }
 
+/// How much the car helps its driver. The car itself is the same at each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// The tail steps out when asked and the car brings it back.
+    #[default]
+    Street,
+    /// More of the same: quicker hands, longer slides.
+    Sport,
+    /// ABS, and steering that suits keys. The rest is up to the driver.
+    Simulation,
+}
+
+impl Level {
+    pub const ALL: [Self; 3] = [Self::Street, Self::Sport, Self::Simulation];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub traffic: TrafficLevel,

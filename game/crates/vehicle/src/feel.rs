@@ -484,7 +484,7 @@ fn helps() -> [(&'static str, Assists); 4] {
         auto_shift: true,
         ..Assists::default()
     };
-    let [street, sport, simulation] = Level::ALL.map(Level::assists);
+    let [street, sport, simulation] = Level::ALL.map(Assists::at);
     [
         ("today", today),
         ("Street", street),
@@ -524,7 +524,7 @@ fn by<T: Copy>(level: Level, limits: [T; 3]) -> T {
 #[test]
 fn out_of_a_corner_the_engine_pulls_at_once_and_keeps_its_gear() {
     each(|who, spec, level| {
-        let e = exit(spec, level.assists());
+        let e = exit(spec, Assists::at(level));
         assert!(e.pulls <= 0.12 && e.kept >= 1.0, "{who}: {e:?}");
         assert!(e.revs < 0.8, "{who} screams on the brake: {e:?}");
     });
@@ -534,7 +534,7 @@ fn out_of_a_corner_the_engine_pulls_at_once_and_keeps_its_gear() {
 fn cruising_stays_calm_and_the_throttle_key_wakes_it() {
     each(|who, spec, level| {
         let (gear, rpm, slow) = passing(spec, helps()[0].1);
-        let (now, revs, quick) = passing(spec, level.assists());
+        let (now, revs, quick) = passing(spec, Assists::at(level));
         assert!(now == gear && (revs - rpm).abs() < 50.0, "{who}: {revs}");
         assert!(quick < 0.85 * slow, "{who}: 65 to 85 mph in {quick} s");
     });
@@ -543,7 +543,7 @@ fn cruising_stays_calm_and_the_throttle_key_wakes_it() {
 #[test]
 fn a_held_key_corners_at_the_limit_and_no_further() {
     each(|who, spec, level| {
-        let help = level.assists();
+        let help = Assists::at(level);
         let h = held(spec, help, 60.0, 3.0);
         let share = h.side / best_side(spec, help, 60.0);
         assert!(share > by(level, [0.95, 0.95, 0.9]), "{who}: {share}");
@@ -563,7 +563,7 @@ fn a_corner_ends_when_the_key_is_let_go() {
         // Without traction control the driver has to lift for it as well.
         let gas = level != Level::Simulation;
         for mph in [27.0, 45.0] {
-            let s = power_out(spec, level.assists(), mph, 1.0, gas);
+            let s = power_out(spec, Assists::at(level), mph, 1.0, gas);
             assert!(
                 s.most < by(level, [25.0, 30.0, 60.0])
                     && s.straight < by(level, [1.2, 1.3, 1.5])
@@ -578,7 +578,7 @@ fn a_corner_ends_when_the_key_is_let_go() {
 fn letting_go_of_a_bend_does_not_throw_the_car_the_other_way() {
     each(|who, spec, level| {
         for (mph, most) in [(30.0, 0.05), (45.0, 0.1), (60.0, 0.2), (80.0, 0.3)] {
-            let (t, back) = let_go(spec, level.assists(), mph);
+            let (t, back) = let_go(spec, Assists::at(level), mph);
             let most = most * by(level, [1.0, 1.0, 3.0]);
             assert!(
                 t < 0.8 && back < most,
@@ -591,12 +591,12 @@ fn letting_go_of_a_bend_does_not_throw_the_car_the_other_way() {
 #[test]
 fn flicks_and_taps_stay_in_hand() {
     each(|who, spec, level| {
-        let (t, slide) = flick(spec, level.assists(), 70.0);
+        let (t, slide) = flick(spec, Assists::at(level), 70.0);
         assert!(
             t < 0.76 && slide < by(level, [10.0, 10.0, 45.0]),
             "{who}: right to left in {t} s, {slide} degrees"
         );
-        let across = tap(spec, level.assists(), 60.0);
+        let across = tap(spec, Assists::at(level), 60.0);
         assert!((0.03..0.25).contains(&across), "{who}: a tap, {across} m");
     });
 }
@@ -605,7 +605,7 @@ fn flicks_and_taps_stay_in_hand() {
 fn the_brake_or_a_lift_alone_starts_no_slide() {
     each(|who, spec, level| {
         for brake in [0.0, 1.0] {
-            let more = upset(spec, level.assists(), 40.0, brake);
+            let more = upset(spec, Assists::at(level), 40.0, brake);
             let most = by(level, [3.0, 6.0, 12.0]);
             assert!(more < most, "{who}, brake {brake}: {more} degrees");
         }
@@ -615,7 +615,7 @@ fn the_brake_or_a_lift_alone_starts_no_slide() {
 #[test]
 fn a_handbrake_slide_ends_by_itself_and_goes_the_same_way_each_time() {
     each(|who, spec, level| {
-        let slide = |mph: f64, s: f64| handbrake(spec, level.assists(), 45.0 + mph, 0.6 + s);
+        let slide = |mph: f64, s: f64| handbrake(spec, Assists::at(level), 45.0 + mph, 0.6 + s);
         let s = slide(0.0, 0.0);
         assert!(s.most > 10.0 && s.straight < 2.2, "{who}: {s:?}");
         assert!(spread(slide) < 6.0, "{who}: {}", spread(slide));
@@ -626,11 +626,11 @@ fn a_handbrake_slide_ends_by_itself_and_goes_the_same_way_each_time() {
 fn rear_drive_cars_hold_a_drift_on_the_keys() {
     each(|who, spec, level| {
         if spec.drive.split()[0] == 0.0 {
-            let t = drifts(spec, level.assists());
+            let t = drifts(spec, Assists::at(level));
             assert!(t > by(level, [4.5, 5.0, 2.0]), "{who}: {t} s of 6");
         }
         // Both keys held on for good: far out, but no spin.
-        let s = power_out(spec, level.assists(), 25.0, 3.0, true);
+        let s = power_out(spec, Assists::at(level), 25.0, 3.0, true);
         assert!(s.most < by(level, [55.0, 60.0, 90.0]), "{who}: {s:?}");
     });
 }
@@ -638,7 +638,7 @@ fn rear_drive_cars_hold_a_drift_on_the_keys() {
 #[test]
 fn the_telemetry_tells_the_slip_the_slide_and_the_cut() {
     each(|who, spec, level| {
-        let mut run = Run::rolling(spec, level.assists(), 45.0);
+        let mut run = Run::rolling(spec, Assists::at(level), 45.0);
         let slips = |r: &Run, i: usize| r.now.wheels[i].slip.max(r.now.wheels[i + 1].slip);
         assert!(slips(&run, 0).max(slips(&run, 2)) < 0.5, "{who}: rolling");
         assert!(run.now.slide.abs() < 0.01 && run.now.cut < 0.01, "{who}");
@@ -653,7 +653,7 @@ fn the_telemetry_tells_the_slip_the_slide_and_the_cut() {
         assert!(t.slide < -0.1 && slips(&run, 2) > 3.0, "{who}: {t:?}");
         // At rest there is none, and from rest traction control takes some of
         // the throttle, if any helper may.
-        let mut run = Run::at_rest(spec, level.assists());
+        let mut run = Run::at_rest(spec, Assists::at(level));
         assert!(
             run.now.slide.abs() < 0.01,
             "{who}: {} at rest",
@@ -703,7 +703,7 @@ fn a_curb_and_a_crest_at_speed_leave_it_on_its_wheels() {
                     throttle: 0.5,
                     ..Default::default()
                 };
-                car.step(DT, &c, &level.assists(), &Rough);
+                car.step(DT, &c, &Assists::at(level), &Rough);
                 upright = upright.min((car.telemetry().rot * DVec3::Y).y);
             }
             let t = car.telemetry();
