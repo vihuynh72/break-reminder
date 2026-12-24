@@ -336,7 +336,7 @@ pub(crate) fn follow(
         let posts = world.posts_near(m.pos.x, m.pos.z, ARM);
         let traffic = traffic.as_ref().map_or(&[][..], |t| t.cars());
         let cars = solids(m.pos, traffic, &posts);
-        rig.near.step(f64::from(u8::from(view.close)), GLANCE, dt);
+        rig.hang(view.close, dt);
         rig.chase(&m, look, &world.ground, &walls, &cars, dt)
     } else {
         let (mut eye, room) = (player.eye(), player.head_room());
@@ -542,6 +542,16 @@ impl Rig {
             let (_, pitch, roll) = m.rot.to_euler(EulerRot::YXZ);
             (self.pitch, self.roll) = (Spring::at(pitch), Spring::at(roll * ROLL));
         }
+    }
+
+    /// Has the chase camera hang close by or afar: from one to the other in a
+    /// moment, from the seat at once.
+    fn hang(&mut self, close: bool, dt: f64) {
+        let near = f64::from(u8::from(close));
+        if self.chase != Some(true) {
+            self.near = Spring::at(near);
+        }
+        self.near.step(near, GLANCE, dt);
     }
 
     /// The heading the chase view goes by: the nose's, or in a slide one nearer
@@ -1173,12 +1183,17 @@ mod tests {
         );
         let (mut rig, mut last) = (Rig::default(), None::<DVec3>);
         for step in 0..90 {
-            rig.near.step(f64::from(u8::from(step > 10)), GLANCE, DT);
+            rig.hang(step > 10, DT);
             let at = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT).at;
             let speed = last.replace(at).map_or(0.0, |l| at.distance(l) / DT);
             assert!(speed < 12.0, "{step}: {speed} m/s");
         }
         assert!((last.unwrap().z - CLOSE.x).abs() < 0.01, "{last:?}");
+        // From there to the seat, and back to the view from afar at once.
+        rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT);
+        rig.hang(false, DT);
+        let back = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
+        assert!((back.at.z - AFAR.x).abs() < 0.01, "{}", back.at);
     }
 
     #[test]
