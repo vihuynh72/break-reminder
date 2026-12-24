@@ -90,3 +90,29 @@ fn a_wreck_stays_until_nobody_sees_it() {
     assert!(!gone(60.0) && !gone(-200.0));
     assert!(gone(200.0));
 }
+
+/// A car knocked across the road stops at the wall there, whichever way round
+/// the wall is given, and stays on its side of it.
+#[test]
+fn a_sliding_car_stops_at_a_wall() {
+    let wall = [DVec2::new(-50.0, 6.0), DVec2::new(400.0, 6.0)];
+    for wall in [wall, [wall[1], wall[0]]] {
+        for push in [DVec3::Z * 15.0, DVec3::new(20.0, 0.0, 12.0)] {
+            let (mut sim, id) = struck(10.0, push, [-1.0, -2.0]);
+            for k in 0..600 {
+                sim.step(DT, f64::from(k) * DT, HOUR, &player_far());
+                sim.stop_at_walls(|_, _| vec![wall]);
+                let v = car(&sim, id);
+                let half = f64::from(v.length) / 2.0 * v.yaw.cos().abs()
+                    + f64::from(v.width) / 2.0 * v.yaw.sin().abs();
+                assert!(
+                    v.pos.z + half < 6.05,
+                    "{:.2} m through",
+                    v.pos.z + half - 6.0
+                );
+            }
+            let v = car(&sim, id);
+            assert_eq!(v.speed, 0.0);
+        }
+    }
+}
