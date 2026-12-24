@@ -357,6 +357,7 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             yaw,
             half_extents: DVec2::new(0.9, 2.3),
             vel: ahead * mph * MPH,
+            spin: 0.0,
             mass: spec.mass,
         })
     };
@@ -452,10 +453,12 @@ impl Run<'_> {
         resolve_posts(&mut self.car, &self.m.posts);
         if let Some(other) = &mut self.other {
             other.center += other.vel * DT;
+            other.yaw += other.spin * DT;
             let hit = resolve_box(&mut self.car, other).is_some();
             if hit || self.m.other.is_some_and(|o| o.vel != other.vel) {
                 let v = other.vel.length();
                 other.vel *= (v - 6.0 * DT).max(0.0) / v.max(1e-9);
+                other.spin -= other.spin.clamp(-4.0 * DT, 4.0 * DT);
             }
         }
         self.t += DT;

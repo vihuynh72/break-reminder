@@ -29,7 +29,7 @@ use finish::FinishPlugin;
 use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
 use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
-use pitstop_vehicle::collide::{self, OtherBox};
+use pitstop_vehicle::collide::{self, OtherBox, Touch};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
@@ -331,10 +331,11 @@ pub fn cabin(kind: Kind) -> [f64; 3] {
 }
 
 /// Pushes the player's car out of every traffic car it overlaps and returns
-/// the push each of those cars takes, by id. A touch too light to change a
-/// car's speed is left out, so a car merely brushed keeps driving. Cars on
-/// another level, over or under the player's, are passed by.
-pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
+/// how it touched each of them, by id: that car takes the push the other way.
+/// A touch too light to change a car's speed is left out, so a car merely
+/// brushed keeps driving. Cars on another level, over or under the player's,
+/// are passed by.
+pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, Touch)> {
     let at = player.now.pos;
     let near = cars
         .iter()
@@ -350,14 +351,14 @@ pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)
             yaw: v.yaw,
             half_extents: DVec2::new(f64::from(v.width), f64::from(v.length)) / 2.0,
             vel: v.velocity(),
+            spin: v.spin(),
             mass: v.kind.mass(),
         };
         if let Some(touch) = collide::resolve_box(&mut player.car, &mut other) {
-            let impulse = -touch.impulse;
             touched = true;
             // About 0.1 m/s for a car.
-            if impulse.length() > 150.0 {
-                hits.push((v.id, impulse));
+            if touch.impulse.length() > 150.0 {
+                hits.push((v.id, touch));
             }
         }
     }
@@ -409,8 +410,8 @@ fn step(
     } else {
         contact(&mut player, traffic.sim.vehicles())
     };
-    for (id, impulse) in hits {
-        traffic.sim.bump(id, impulse);
+    for (id, touch) in hits {
+        traffic.sim.bump_at(id, -touch.impulse, touch.middle());
         let car = drawn.cars.get(&id).and_then(|&(e, _)| cars.get_mut(e).ok());
         if let Some(mut car) = car.filter(|c| t - c.struck > 0.5) {
             car.struck = t;
@@ -418,7 +419,7 @@ fn step(
                 at: player.now.pos,
                 kind: CueKind::Hit,
                 // A hard knock at walking pace is about 3,000 N·s.
-                strength: (impulse.length() / 10_000.0).clamp(0.1, 1.0) as f32,
+                strength: (touch.impulse.length() / 10_000.0).clamp(0.1, 1.0) as f32,
             });
         }
     }
@@ -714,9 +715,9 @@ mod tests {
                 let (controls, assists) = (player.controls, player.assists);
                 player.car.step(DT, &controls, &assists, &FlatGround(0.0));
                 player.now = player.car.telemetry();
-                for (id, impulse) in contact(&mut player, sim.vehicles()) {
-                    blows.push((id, impulse.length()));
-                    sim.bump(id, impulse);
+                for (id, touch) in contact(&mut player, sim.vehicles()) {
+                    blows.push((id, touch.impulse.length()));
+                    sim.bump_at(id, -touch.impulse, touch.middle());
                 }
                 sim.step(DT, f64::from(k) * DT, HOUR, &aside);
             }
@@ -753,13 +754,17 @@ mod tests {
         let mut player = Player::new(start, v.yaw);
         let hits = contact(&mut player, sim.vehicles());
         assert_eq!(hits.len(), 1);
-        let (id, impulse) = hits[0];
-        assert!(id == v.id && impulse.dot(fwd) < -150.0, "{impulse}");
+        let (id, touch) = hits[0];
+        assert!(
+            id == v.id && touch.impulse.dot(fwd) > 150.0,
+            "{}",
+            touch.impulse
+        );
         assert!(
             (player.now.pos - start).dot(fwd) > 0.0,
             "the player was not pushed on"
         );
-        sim.bump(id, impulse);
+        sim.bump_at(id, -touch.impulse, touch.middle());
         sim.step(1.0 / 60.0, f64::from(steps) / 60.0, HOUR, &aside);
         let after = sim.vehicles().iter().find(|c| c.id == id).unwrap();
         assert!(

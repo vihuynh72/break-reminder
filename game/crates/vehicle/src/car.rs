@@ -186,8 +186,10 @@ pub struct Car {
     pulling_away: bool,
     /// Stability control's share for this step, and the wheel it brakes.
     stability: (f64, usize),
-    /// Center of mass when the last step began, for telling which side of a wall the car came from.
-    pub(crate) start: DVec3,
+    /// Center of mass and rotation when the last step began, and how long it
+    /// took, s, for telling where on its way the car met something.
+    pub(crate) start: (DVec3, DQuat),
+    pub(crate) took: f64,
 }
 
 impl Car {
@@ -202,11 +204,13 @@ impl Car {
         let front = wheel(&spec.front, front_share);
         let rear = wheel(&spec.rear, 1.0 - front_share);
         let center = pos + DVec3::Y * spec.cg_height;
+        let rot = DQuat::from_rotation_y(yaw);
         Self {
-            start: center,
+            start: (center, rot),
+            took: 0.0,
             body: Body {
                 pos: center,
-                rot: DQuat::from_rotation_y(yaw),
+                rot,
                 vel: DVec3::ZERO,
                 spin: DVec3::ZERO,
                 mass: spec.mass,
@@ -233,7 +237,7 @@ impl Car {
         if dt <= 0.0 {
             return;
         }
-        self.start = self.body.pos;
+        (self.start, self.took) = ((self.body.pos, self.body.rot), dt);
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
         let eased = input::ease(*controls, &self.smoothed, ahead, dt, assists);
         let mut c = *controls;
