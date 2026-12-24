@@ -227,6 +227,7 @@ mod ring_neighbors;
 mod ring_office;
 mod riverpark_towers;
 mod rosicrucian_museum;
+mod rosicrucian_park;
 mod sainte_claire;
 mod sainte_claire_building;
 mod san_fernando_50;
@@ -392,6 +393,8 @@ const LANDMARKS: &[Landmark] = &[
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
     rosicrucian_museum::MUSEUM,
+    rosicrucian_park::HALLS,
+    rosicrucian_park::PLANETARIUM,
     santana_row::ROW_SIDE,
     santana_row::SANTANA_ROW,
     santana_row_corner::CORNER,
