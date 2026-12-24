@@ -1,5 +1,7 @@
 //! How every car answers the keys at every level of help, the automatic
-//! gearbox on.
+//! gearbox on. `today` in the table is [`Assists::default`]. Print one table
+//! per car with
+//! `cargo test -p pitstop-vehicle -- --ignored feel_table --nocapture`.
 
 use crate::cars::catalogue;
 use crate::gearbox::Gearbox;
@@ -39,6 +41,8 @@ struct Run {
     /// Along the nose and to the left over the last step, g.
     pull: f64,
     side: f64,
+    /// Turned since the start, degrees, positive left.
+    turned: f64,
 }
 
 impl Run {
@@ -51,6 +55,7 @@ impl Run {
             help,
             pull: 0.0,
             side: 0.0,
+            turned: 0.0,
         };
         run.keys(0.5, |_| Keys::default());
         run
@@ -84,6 +89,7 @@ impl Run {
         let push = (self.now.vel - before) / DT / G;
         self.pull = push.dot(self.now.rot * DVec3::NEG_Z);
         self.side = push.dot(self.now.rot * DVec3::NEG_X);
+        self.turned += self.yaw_rate() * DT;
     }
 
     fn keys(&mut self, seconds: f64, mut keys: impl FnMut(&Self) -> Keys) {
@@ -116,6 +122,21 @@ impl Run {
         let v = self.now.rot.inverse() * self.now.vel;
         v.x.atan2(-v.z).to_degrees()
     }
+
+    fn straight(&self) -> bool {
+        self.slide().abs() < 3.0 && self.yaw_rate().abs() < 5.0 || self.now.speed < 1.0
+    }
+}
+
+/// The throttle key down from rest: seconds to 60 mph.
+fn zero_to_sixty(spec: &CarSpec, help: Assists) -> f64 {
+    let mut run = Run::at_rest(spec, help);
+    let mut t = 0.0;
+    while run.mph() < 60.0 {
+        run.step(GAS);
+        t += DT;
+    }
+    t
 }
 
 /// The left key held at a speed held on the throttle key.
@@ -297,6 +318,147 @@ fn upset(spec: &CarSpec, help: Assists, mph: f64, brake: f64) -> f64 {
     most - before
 }
 
+/// A slide, and how it ends.
+#[derive(Debug, Default, Clone, Copy)]
+struct Slide {
+    /// The most, degrees; past 90 the car has spun.
+    most: f64,
+    /// Once the steering key is let go: seconds until the car runs straight
+    /// for good, and how far it turns on meanwhile, degrees.
+    straight: f64,
+    turns_on: f64,
+    /// Speed two seconds after that, mph.
+    mph: f64,
+}
+
+impl Slide {
+    /// Lets go of the left key in `run`, `k` still held.
+    fn let_go(mut self, mut run: Run, k: Keys) -> Self {
+        let from = run.turned;
+        for i in 1..=300 {
+            run.step(k);
+            self.most = self.most.max(run.slide().abs());
+            if !run.straight() {
+                self.straight = f64::from(i) * DT;
+            }
+            if i == 120 {
+                self.mph = run.mph();
+            }
+        }
+        self.turns_on = run.turned - from;
+        self
+    }
+
+    fn during(&mut self, run: &mut Run, seconds: f64, k: Keys) {
+        run.keys(seconds, |r| {
+            if r.now.speed > 3.0 {
+                self.most = self.most.max(r.slide().abs());
+            }
+            k
+        });
+    }
+}
+
+/// The handbrake and the left key for `seconds` at `mph`, then no key.
+fn handbrake(spec: &CarSpec, help: Assists, mph: f64, seconds: f64) -> Slide {
+    let mut run = Run::rolling(spec, help, mph);
+    let mut out = Slide::default();
+    let hand = Keys {
+        hand: true,
+        ..Keys::default()
+    };
+    out.during(&mut run, seconds, left(hand));
+    out.let_go(run, Keys::default())
+}
+
+/// The left key into a corner at `mph`, the throttle key with it for
+/// `seconds`, then the throttle alone.
+fn power_out(spec: &CarSpec, help: Assists, mph: f64, seconds: f64) -> Slide {
+    let mut run = Run::rolling(spec, help, mph);
+    let mut out = Slide::default();
+    out.during(&mut run, 0.7, left(Keys::default()));
+    out.during(&mut run, seconds, left(GAS));
+    out.let_go(run, GAS)
+}
+
+/// A drift to the left on the keys for six seconds after `hand` seconds of
+/// handbrake at `mph`, by a driver who sees the car 0.18 s late, steers in
+/// under `aim[0]` degrees and out over `aim[1]`: the longest time between 15
+/// and 55 degrees.
+fn drift(spec: &CarSpec, help: Assists, mph: f64, hand: f64, aim: [f64; 2]) -> f64 {
+    const LATE: usize = 11;
+    let mut run = Run::rolling(spec, help, mph);
+    let mut seen = Vec::new();
+    run.keys(hand, |r| {
+        seen.push(r.slide());
+        Keys {
+            steer: 1.0,
+            hand: true,
+            ..Keys::default()
+        }
+    });
+    let (mut key, mut since, mut on, mut longest) = (0.0, 9, 0.0, 0.0_f64);
+    run.keys(6.0, |r| {
+        let slide = r.slide();
+        seen.push(slide);
+        let there = (15.0..55.0).contains(&slide) && r.now.speed > 6.0;
+        on = if there { on + DT } else { 0.0 };
+        longest = longest.max(on);
+        let k = seen.len().saturating_sub(LATE + 1);
+        let swing = (seen[k] - seen[k.saturating_sub(3)]) / (3.0 * DT);
+        let soon = seen[k] + 0.22 * swing;
+        let want = f64::from(u8::from(soon < aim[0])) - f64::from(u8::from(soon > aim[1]));
+        if want != key && since >= 5 {
+            (key, since) = (want, 0);
+        }
+        since += 1;
+        Keys {
+            steer: key,
+            gas: f64::from(u8::from(soon < 48.0)),
+            ..Keys::default()
+        }
+    });
+    longest
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+}
+
+/// The median time held over sixteen ways into a drift, by a driver who has
+/// learned whether this car wants the key let go early, late or hardly.
+fn drifts(spec: &CarSpec, help: Assists) -> f64 {
+    let ways = || {
+        [30.0, 40.0, 50.0, 60.0]
+            .into_iter()
+            .flat_map(|mph| [0.3, 0.45, 0.6, 0.8].map(|hand| (mph, hand)))
+    };
+    [[24.0, 36.0], [30.0, 40.0], [36.0, 44.0]]
+        .map(|aim| {
+            median(
+                ways()
+                    .map(|(mph, hand)| drift(spec, help, mph, hand, aim))
+                    .collect(),
+            )
+        })
+        .into_iter()
+        .fold(0.0, f64::max)
+}
+
+/// How differently one slide goes when the driver is not quite as quick or as
+/// fast each time: the spread of its most, degrees, between the 2nd and the
+/// 8th of nine.
+fn spread(slide: impl Fn(f64, f64) -> Slide) -> f64 {
+    let mut v: Vec<f64> = [-2.0, 0.0, 2.0]
+        .into_iter()
+        .flat_map(|mph| [-0.05, 0.0, 0.05].map(|s| (mph, s)))
+        .map(|(mph, s)| slide(mph, s).most)
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v[7] - v[1]
+}
+
 /// The helpers of today and of each level, the automatic gearbox on.
 fn helps() -> [(&'static str, Assists); 4] {
     let today = Assists {
@@ -377,6 +539,21 @@ fn a_held_key_corners_at_the_limit_and_no_further() {
 }
 
 #[test]
+fn a_corner_ends_when_the_key_is_let_go() {
+    each(|who, spec, level| {
+        for mph in [27.0, 45.0] {
+            let s = power_out(spec, level.assists(), mph, 1.0);
+            assert!(
+                s.most < by(level, [25.0, 30.0, 60.0])
+                    && s.straight < by(level, [1.2, 1.3, 2.5])
+                    && s.turns_on < 8.0,
+                "{who}, {mph} mph: {s:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn flicks_and_taps_stay_in_hand() {
     each(|who, spec, level| {
         let (t, slide) = flick(spec, level.assists(), 70.0);
@@ -397,6 +574,29 @@ fn the_brake_or_a_lift_alone_starts_no_slide() {
             let most = by(level, [3.0, 6.0, 12.0]);
             assert!(more < most, "{who}, brake {brake}: {more} degrees");
         }
+    });
+}
+
+#[test]
+fn a_handbrake_slide_ends_by_itself_and_goes_the_same_way_each_time() {
+    each(|who, spec, level| {
+        let slide = |mph: f64, s: f64| handbrake(spec, level.assists(), 45.0 + mph, 0.6 + s);
+        let s = slide(0.0, 0.0);
+        assert!(s.most > 10.0 && s.straight < 2.2, "{who}: {s:?}");
+        assert!(spread(slide) < 6.0, "{who}: {}", spread(slide));
+    });
+}
+
+#[test]
+fn rear_drive_cars_hold_a_drift_on_the_keys() {
+    each(|who, spec, level| {
+        if spec.drive.split()[0] == 0.0 {
+            let t = drifts(spec, level.assists());
+            assert!(t > by(level, [4.5, 5.0, 2.0]), "{who}: {t} s of 6");
+        }
+        // Both keys held on for good: far out, but no spin.
+        let s = power_out(spec, level.assists(), 25.0, 3.0);
+        assert!(s.most < by(level, [55.0, 60.0, 90.0]), "{who}: {s:?}");
     });
 }
 
@@ -443,4 +643,101 @@ fn a_curb_and_a_crest_at_speed_leave_it_on_its_wheels() {
             );
         }
     });
+}
+
+#[test]
+#[ignore]
+fn feel_table() {
+    let tables: Vec<String> = std::thread::scope(|s| {
+        let runs: Vec<_> = cars()
+            .into_iter()
+            .map(|(id, spec)| s.spawn(move || format!("\n{id}\n{}", table(&spec))))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    eprintln!("{}", tables.join("\n"));
+}
+
+fn table(spec: &CarSpec) -> String {
+    let columns = helps().map(|(level, help)| {
+        let mut c = vec![("", level.to_string())];
+        c.extend(figures(spec, help));
+        c
+    });
+    let line = |k: usize| {
+        let cells: String = columns.iter().map(|c| format!("{:>8}", c[k].1)).collect();
+        format!("{:<22}{cells}", columns[0][k].0)
+    };
+    let lines: Vec<String> = (0..columns[0].len()).map(line).collect();
+    lines.join("\n")
+}
+
+fn figures(spec: &CarSpec, help: Assists) -> Vec<(&'static str, String)> {
+    let e = exit(spec, help);
+    let (gear, rpm, passes) = passing(spec, help);
+    let h = held(spec, help, 60.0, 3.0);
+    let (flicks, flicked) = flick(spec, help, 70.0);
+    let hand = handbrake(spec, help, 45.0, 0.6);
+    let mut all = vec![
+        ("0-60 mph, s", format!("{:.2}", zero_to_sixty(spec, help))),
+        ("corner exit 0.2 g, s", format!("{:.2}", e.pulls)),
+        ("  to 60 mph, s", format!("{:.2}", e.sixty)),
+        ("  gear, kept s", format!("{}/{:.1}", e.gear, e.kept)),
+        ("  revs braking, %", format!("{:.0}", 100.0 * e.revs)),
+        ("cruise 65: gear", gear.to_string()),
+        ("  rpm", format!("{rpm:.0}")),
+        ("65 to 85 mph, s", format!("{passes:.2}")),
+        ("key at 60: turns, s", format!("{:.2}", h.answer)),
+        ("  too fast by, %", format!("{:.0}", 100.0 * h.over)),
+        ("  g", format!("{:.2}", h.side)),
+        (
+            "  share of the best",
+            format!("{:.2}", h.side / best_side(spec, help, 60.0)),
+        ),
+        ("  slide, deg", format!("{:.0}", h.slide)),
+        (
+            "key at 17: radius, m",
+            format!("{:.1}", held(spec, help, 17.0, 4.0).radius),
+        ),
+        (
+            "key at 130: slide",
+            format!("{:.0}", held(spec, help, 130.0, 2.0).slide),
+        ),
+        ("right-left at 70, s", format!("{flicks:.2}")),
+        ("  slide, deg", format!("{flicked:.0}")),
+        ("tap at 60, m", format!("{:.2}", tap(spec, help, 60.0))),
+        (
+            "brake in a bend, +deg",
+            format!("{:.0}", upset(spec, help, 40.0, 1.0)),
+        ),
+        (
+            "lift in a bend, +deg",
+            format!("{:.0}", upset(spec, help, 40.0, 0.0)),
+        ),
+        ("handbrake: slide, deg", format!("{:.0}", hand.most)),
+        ("  straight in, s", format!("{:.2}", hand.straight)),
+    ];
+    for (name, mph) in [
+        ("gas out at 27: slide", 27.0),
+        ("gas out at 45: slide", 45.0),
+    ] {
+        let s = power_out(spec, help, mph, 1.0);
+        all.extend([
+            (name, format!("{:.0}", s.most)),
+            ("  straight in, s", format!("{:.2}", s.straight)),
+            ("  turns on, deg", format!("{:.0}", s.turns_on)),
+            ("  mph after 2 s", format!("{:.0}", s.mph)),
+        ]);
+    }
+    let gas = spread(|mph, s| power_out(spec, help, 25.0 + mph, 2.0 + s));
+    let pull = spread(|mph, s| handbrake(spec, help, 45.0 + mph, 0.6 + s));
+    all.extend([
+        (
+            "gas held 3 s: slide",
+            format!("{:.0}", power_out(spec, help, 25.0, 3.0).most),
+        ),
+        ("drift held, s of 6", format!("{:.1}", drifts(spec, help))),
+        ("spread gas, hand, deg", format!("{gas:.0}/{pull:.0}")),
+    ]);
+    all
 }
