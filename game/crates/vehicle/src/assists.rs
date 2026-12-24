@@ -52,6 +52,9 @@ pub struct Assists {
     pub stability: bool,
     /// The throttle and brake keys ramp their pedals.
     pub pedals: bool,
+    /// The automatic keeps the engine ready to pull: the lowest gear of use
+    /// while braking and a moment after, and with the throttle held down.
+    pub race_shift: bool,
 }
 
 impl Assists {
@@ -65,6 +68,7 @@ impl Assists {
         counter_steer: false,
         stability: false,
         pedals: false,
+        race_shift: false,
     };
 }
 
@@ -80,6 +84,7 @@ impl Default for Assists {
             counter_steer: true,
             stability: true,
             pedals: true,
+            race_shift: false,
         }
     }
 }

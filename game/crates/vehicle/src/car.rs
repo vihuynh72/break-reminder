@@ -236,7 +236,9 @@ impl Car {
         }
         let asked = Asked {
             throttle: c.throttle,
+            brake: c.brake,
             lateral: self.rear_travel().1 * ahead,
+            race: assists.race_shift,
         };
         let next = self
             .drivetrain

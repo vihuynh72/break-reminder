@@ -14,10 +14,15 @@
 //! and otherwise only once the key has been held well past such a press, and
 //! not again while the key keeps coming back down. It holds its gear through
 //! a corner and a moment after.
+//!
+//! Driven hard ([`Asked::race`]) it keeps the engine ready as well: while the
+//! brake is down and a moment after, and once the throttle key has been down
+//! longer than a tap, it goes straight to the lowest gear with a good pull
+//! left in it before the redline. At a cruise it is the same gearbox.
 
-use crate::engine::Engine;
+use crate::engine::{Engine, RPM};
 use crate::gearbox::Gearbox;
-use crate::spec::CarSpec;
+use crate::spec::{CarSpec, GRAVITY};
 
 /// After a shift the gear is held this long, s, unless the engine would run
 /// past its redline or below idle.
@@ -41,6 +46,17 @@ const CORNER_HOLD: f64 = 1.5;
 /// Share of the engine's torque at idle that the converter puts through at
 /// rest, which creeps the car along at a walk.
 const CREEP: f64 = 0.2;
+/// Driven hard: the brake key down this long, s, is more than a dab, and the
+/// engine is kept ready for `READY` after it; the throttle key down this long
+/// is more than a tap; and a gear is kept at least `BETWEEN`.
+const DAB: f64 = 0.25;
+const READY: f64 = 1.5;
+const TAP: f64 = 0.25;
+const BETWEEN: f64 = 0.25;
+/// The lowest gear of use still pulls flat out this long before the redline,
+/// s, with `CARRIED` of the car on two driven tires.
+const PULL: f64 = 1.0;
+const CARRIED: f64 = 0.7;
 
 #[derive(Debug, Clone, Default)]
 pub struct Automatic {
@@ -56,15 +72,22 @@ pub struct Automatic {
     held: f64,
     /// Time since the car last cornered hard, s.
     straight: f64,
+    /// How long the brake has been down, s, and for how much longer the
+    /// engine is kept ready.
+    braked: f64,
+    ready: f64,
 }
 
 /// What the automatic reads of the driver and the road in a step.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Asked {
-    /// 0 to 1.
+    /// The pedals, 0 to 1.
     pub throttle: f64,
+    pub brake: f64,
     /// Cornering, m/s².
     pub lateral: f64,
+    /// Whether the car is driven hard ([`crate::Assists::race_shift`]).
+    pub race: bool,
 }
 
 impl Automatic {
@@ -110,6 +133,16 @@ impl Automatic {
         } else {
             self.straight + dt
         };
+        self.braked = if asked.brake > 0.5 {
+            self.braked + dt
+        } else {
+            0.0
+        };
+        self.ready = if self.braked > DAB {
+            READY
+        } else {
+            self.ready - dt
+        };
         let top = spec.gearbox.ratios.len() as i8;
         if gear < 1 {
             return None;
@@ -128,7 +161,15 @@ impl Automatic {
             let lower = (1..gear).rev().find(|&g| rpm_in(g) > idle + 300.0);
             return Some(lower.unwrap_or(1));
         }
-        let (peak, useful) = torque_band(spec);
+        let pressed = self.floored > TAP;
+        if asked.race && (pressed || self.ready > 0.0) {
+            if pressed {
+                self.kicked = 1.0;
+            }
+            let lowest = || (1..gear).find(|&g| pulls_on(spec, g, rpm_in(g)));
+            return (self.held > BETWEEN).then(lowest).flatten();
+        }
+        let (peak, useful, _) = torque_band(spec);
         let lugging = self.pressed_at < useful;
         let wait = if lugging { KICKDOWN } else { LONG };
         if self.floored > wait
@@ -174,9 +215,26 @@ impl Automatic {
     }
 }
 
-/// The engine speed of its most torque, and the lowest at which it makes
-/// `USEFUL` of that, rpm.
-fn torque_band(spec: &CarSpec) -> (f64, f64) {
+/// Whether `gear`, turning the engine at `rpm`, still pulls for `PULL` s flat
+/// out before the redline, by the engine's most torque or as much of it as
+/// the driven tires take.
+fn pulls_on(spec: &CarSpec, gear: i8, rpm: f64) -> bool {
+    let ratio = Gearbox::ratio_of(&spec.gearbox, gear);
+    let tire = &spec.driven_axle().tire;
+    let (_, _, torque) = torque_band(spec);
+    let engine = torque * spec.gearbox.efficiency * ratio / tire.radius / spec.mass;
+    let carried = if spec.drive.split().contains(&0.0) {
+        CARRIED
+    } else {
+        1.0
+    };
+    let pull = engine.min(carried * tire.mu_x * GRAVITY);
+    rpm + PULL * pull / tire.radius * ratio / RPM < spec.engine.redline_rpm
+}
+
+/// The engine speed of its most torque, the lowest at which it makes
+/// `USEFUL` of that, rpm, and that torque, N·m.
+fn torque_band(spec: &CarSpec) -> (f64, f64, f64) {
     let curve = &spec.engine.torque_curve;
     let (peak, most) = curve
         .iter()
@@ -188,7 +246,7 @@ fn torque_band(spec: &CarSpec) -> (f64, f64) {
         let ((r0, t0), (r1, t1)) = (w[0], w[1]);
         r0 + (r1 - r0) * ((want - t0) / (t1 - t0)).clamp(0.0, 1.0)
     });
-    (peak, useful)
+    (peak, useful, most)
 }
 
 /// The share of the clutch's torque the converter carries at rest.
@@ -227,6 +285,55 @@ mod tests {
                 (t, side.dot(t.rot * DVec3::X))
             })
             .collect()
+    }
+
+    #[test]
+    fn driven_hard_every_car_is_in_the_gear_it_pulls_in() {
+        let hard = Assists {
+            auto_shift: true,
+            race_shift: true,
+            ..Assists::default()
+        };
+        for entry in catalogue().iter().filter(|e| !e.fixture) {
+            let (id, spec) = (&entry.id, entry.spec());
+            let red = spec.engine.redline_rpm;
+            let mut car = Car::new(spec, DVec3::ZERO, 0.0);
+            let mut step = |c: Controls| {
+                car.step(DT, &c, &hard, &GROUND);
+                car.telemetry()
+            };
+            // Cruising the engine turns slowly, and a dab of the brake or a
+            // tap of the throttle does not wake it.
+            let mut t = step(pedals(1.0, 0.0));
+            for _ in 0..2400 {
+                t = step(pedals(cruise(&t, 65.0 * MPH), 0.0));
+            }
+            let calm = t.gear;
+            assert!(t.rpm < 0.5 * red, "{id}: {} rpm at 65 mph", t.rpm);
+            for c in [pedals(0.0, 1.0), pedals(1.0, 0.0)] {
+                for _ in 0..12 {
+                    t = step(c);
+                }
+                assert_eq!(t.gear, calm, "{id}");
+            }
+            // On the brake to 30 mph, a second of nothing, and the throttle:
+            // it pulls at once in the gear it is in, and holds it a while.
+            while t.speed > 30.0 * MPH {
+                t = step(pedals(0.0, 1.0));
+                assert!(t.rpm < 0.8 * red, "{id}: {} rpm braking", t.rpm);
+            }
+            for _ in 0..60 {
+                t = step(pedals(0.0, 0.0));
+            }
+            let (gear, slow) = (t.gear, t.speed);
+            for _ in 0..30 {
+                t = step(pedals(1.0, 0.0));
+            }
+            assert_eq!(t.gear, gear, "{id} shifts on the way out");
+            // Half a second on the throttle, pedal and boost included.
+            let pull = (t.speed - slow) / 0.5 / 9.81;
+            assert!(pull > 0.18, "{id}: {pull} g out of the corner in {gear}");
+        }
     }
 
     /// The gears in the order they were engaged.
@@ -300,7 +407,7 @@ mod tests {
     fn every_car_kicks_down_at_once_from_below_its_useful_revs() {
         for entry in catalogue() {
             let id = &entry.id;
-            let (_, useful) = torque_band(&entry.spec());
+            let (_, useful, _) = torque_band(&entry.spec());
             let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
             drive(&mut car, 30.0, |t| pedals(cruise(t, 40.0 * MPH), 0.0));
             // Coasting until the engine is well below its useful revs.
