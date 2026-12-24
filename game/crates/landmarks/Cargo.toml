@@ -1,0 +1,12 @@
+[package]
+name = "pitstop-landmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pitstop-map.workspace = true
+glam.workspace = true
+# The engine's colors, without the engine.
+bevy_color.workspace = true

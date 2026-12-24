@@ -3,7 +3,7 @@
 //! of the sun. Nothing here lights anything: the light on the ground is
 //! `lamps`' and the car's own headlights'.
 
-use super::{roads::hash, Geometry};
+use super::{roads::hash, Geometry, IntoMesh};
 use crate::clock::Daytime;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use bevy::{

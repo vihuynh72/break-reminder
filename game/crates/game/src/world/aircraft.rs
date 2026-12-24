@@ -13,7 +13,7 @@
 
 mod airframe;
 
-use super::roads::hash;
+use super::{roads::hash, IntoMesh};
 use crate::clock::{Daytime, WorldClock};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::{OriginFocus, WorldPos};
