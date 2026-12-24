@@ -126,6 +126,9 @@ pub struct Post {
     pub radius: f64,
     pub base: f64,
     pub top: f64,
+    /// The push a car takes that breaks it off, N·s, as one does that runs
+    /// into it faster than [`SNAPS`]; none where it holds whatever hits it.
+    pub gives: Option<f64>,
 }
 
 impl Post {
@@ -137,6 +140,7 @@ impl Post {
             radius,
             base: foot.y - FOOTING,
             top: foot.y + height,
+            gives: None,
         }
     }
 
@@ -196,6 +200,9 @@ const ROOF: f64 = 1.4;
 /// in one it may be left, m.
 const PASSES: usize = 12;
 const STUCK: f64 = 0.05;
+/// What gives way breaks off when a car runs into it faster than this, m/s:
+/// 15 mph.
+pub const SNAPS: f64 = 6.7;
 /// How far a post reaches into the ground, m.
 const FOOTING: f64 = 1.0;
 
@@ -542,7 +549,8 @@ fn turn_out(car: &mut Car, met: &Met) {
 }
 
 /// Pushes the car off each post it overlaps, out the side it came in by,
-/// and takes away the speed into it. One wholly above or below the car is
+/// and takes away the speed into it. One that gives way only knocks a fast
+/// car, which then drives on over it. One wholly above or below the car is
 /// passed by. Call after each `Car::step` with the posts near the car. Tells
 /// of the one it hit hardest.
 pub fn resolve_posts(car: &mut Car, posts: &[Post]) -> Option<(Post, Touch)> {
@@ -562,13 +570,24 @@ pub fn resolve_posts(car: &mut Car, posts: &[Post]) -> Option<(Post, Touch)> {
 /// As [`resolve_posts`], for one post.
 pub fn resolve_post(car: &mut Car, post: &Post) -> Option<Touch> {
     let ground = level(car);
-    if !post.meets(ground) {
+    if !post.meets(ground) || car.broken.contains(&post.at) {
         return None;
     }
     let stands = [Footprint::of_post(post.at, post.radius); 2];
     let met = meet(&Footprint::way_of(car), &stands, xz(car.body.vel))?;
+    let (vel, spin) = (car.body.vel, car.body.spin);
     let mut touch = strike(car, None, &met, touched(post.base, post.top, ground));
-    step_off(car, &mut touch, met.room());
+    if let Some(gives) = post.gives.filter(|_| touch.into > SNAPS) {
+        // It takes that much of the car's speed and is out of its way.
+        let share = (gives / touch.impulse.length()).min(1.0);
+        car.body.vel = vel.lerp(car.body.vel, share);
+        car.body.spin = spin.lerp(car.body.spin, share);
+        (touch.impulse, touch.broke) = (touch.impulse * share, true);
+        car.broken.rotate_right(1);
+        car.broken[0] = post.at;
+    } else {
+        step_off(car, &mut touch, met.room());
+    }
     Some(touch)
 }
 
@@ -1127,6 +1146,44 @@ mod tests {
                     ahead.iter().all(|a| (keeps[0]..keeps[1]).contains(a)),
                     "{mph} mph, {over} m of it: keeps {ahead:.2?} of its speed"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn what_gives_way_breaks_off_and_lets_the_car_by() {
+        // Three in a row, 3 m apart, 0.5 m right of its middle.
+        let meters = [0.0, 3.0, 6.0].map(|z| Post {
+            gives: Some(800.0),
+            ..Post::standing(DVec3::new(0.5, 0.0, -20.0 - z), 0.07, 2.5)
+        });
+        for (speed, breaks) in [(5.0, false), (10.0, true), (27.0, true), (76.0, true)] {
+            let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+            car.roll(speed, (speed / 9.0).ceil().clamp(1.0, 5.0) as i8);
+            let coast = Controls {
+                clutch: 1.0,
+                ..Default::default()
+            };
+            let mut broke = Vec::new();
+            for _ in 0..(30.0 / speed / DT) as usize {
+                car.step(DT, &coast, &Assists::OFF, &GROUND);
+                for post in &meters {
+                    let touch = resolve_post(&mut car, post);
+                    if let Some(touch) = touch.filter(|t| t.broke) {
+                        assert!(touch.impulse.length() < 800.1, "{touch:?}");
+                        broke.push(post.at.y);
+                    }
+                }
+            }
+            let t = car.telemetry();
+            if breaks {
+                // Each once, and the car goes on nearly as fast.
+                assert_eq!(broke, [-20.0, -23.0, -26.0], "at {speed} m/s");
+                assert!(t.speed > speed - 2.5, "{speed} m/s: slowed to {}", t.speed);
+                assert!(t.pos.z < -24.0, "{speed} m/s: at {}", t.pos);
+            } else {
+                // Slowly it is as solid as a pole.
+                assert!(broke.is_empty() && t.pos.z > -20.0, "at {}", t.pos);
             }
         }
     }
