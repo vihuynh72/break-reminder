@@ -24,6 +24,6 @@ mod mishaps;
 #[cfg(test)]
 mod tests;
 
-pub use assists::Assists;
+pub use assists::{Assists, Level};
 pub use car::{Car, Controls, Telemetry, WheelTelemetry};
 pub use spec::{coupe90, CarSpec};

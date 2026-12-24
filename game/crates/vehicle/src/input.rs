@@ -27,6 +27,8 @@
 //!   the direction of travel by themselves, and a key pressed against the
 //!   slide steers past it: the automatic counter-steer of open-world driving
 //!   games, and a countersteer limit of "slide angle plus a few degrees".
+//!   Driven hard they follow a slide all the way once the key that asked for
+//!   it is let go, so a corner ends when the driver says so.
 //! - A stability helper damps yaw once the nose turns faster than the grip
 //!   can turn the path, which is when the slide must grow: it brakes the
 //!   outside front wheel and eases the throttle and the other brakes, as the
@@ -42,11 +44,10 @@
 //!   turn, as arcade games make the throttle and handbrake keys just work.
 
 use crate::spec::{CarSpec, GRAVITY};
-use crate::Controls;
+use crate::{Assists, Controls};
 
-/// Time for a held key to take the steering to its lock in town and on the
-/// highway, s, and the speeds between which it goes from one to the other, m/s.
-const STEER_TIME: [f64; 2] = [0.3, 0.4];
+/// The speeds between which the time a held key takes to steer to the lock
+/// goes from town's to the highway's, m/s.
 const STEER_SPEED: [f64; 2] = [15.0, 30.0];
 /// Letting go brings the steering back from the lock over `SLOW_RETURN` s
 /// at junction speed, and `CENTERING` times faster than it went out at road
@@ -60,10 +61,9 @@ const THROTTLE_TIME: [f64; 2] = [0.08, 0.15];
 const BRAKE_TIME: f64 = 0.06;
 /// Cornering the lock aims for, as a share of the front tires' grip.
 const AIM: f64 = 0.9;
-/// Sideways acceleration the lock aims for in town, m/s²: what traffic
-/// takes junction turns at, so a key held through a turn follows it. It
-/// rises to `AIM` of the grip between these speeds, m/s.
-const TOWN: f64 = 3.0;
+/// In town the lock aims for less ([`Assists::town`]), as calmly as traffic
+/// takes junction turns, so a key held through a turn follows it. It rises to
+/// `AIM` of the grip between these speeds, m/s.
 const TOWN_SPEED: [f64; 2] = [7.5, 10.0];
 /// Front slip the lock allows beyond the turning angle, as a share of the
 /// tires' peak slip angle: the rear tires slip too, so this is about the
@@ -72,17 +72,14 @@ const MARGIN: f64 = 0.25;
 
 /// Moves the steering (as a share of the lock) and the pedals from `last`
 /// toward the keys in `raw` at rates a hand and foot could manage, the
-/// steering slower at `speed` (m/s). Buttons pass through.
-pub fn smooth(raw: Controls, last: &Controls, speed: f64, dt: f64) -> Controls {
-    ease(raw, last, speed, dt, true)
-}
-
-/// As [`smooth`], bringing the steering back faster when `centering`.
-pub fn ease(raw: Controls, last: &Controls, speed: f64, dt: f64, centering: bool) -> Controls {
+/// steering slower at `speed` (m/s), and bringing it back faster when
+/// `assists` say so. Buttons pass through.
+pub fn ease(raw: Controls, last: &Controls, speed: f64, dt: f64, assists: &Assists) -> Controls {
     let fast = ((speed.abs() - STEER_SPEED[0]) / (STEER_SPEED[1] - STEER_SPEED[0])).clamp(0.0, 1.0);
-    let mut time = STEER_TIME[0] + fast * (STEER_TIME[1] - STEER_TIME[0]);
+    let [town, highway] = assists.steer_time;
+    let mut time = town + fast * (highway - town);
     let steer = raw.steer.clamp(-1.0, 1.0);
-    if centering && (steer.abs() < last.steer.abs() || steer * last.steer < 0.0) {
+    if assists.self_centering && (steer.abs() < last.steer.abs() || steer * last.steer < 0.0) {
         let road =
             ((speed.abs() - RETURN_SPEED[0]) / (RETURN_SPEED[1] - RETURN_SPEED[0])).clamp(0.0, 1.0);
         time = SLOW_RETURN + road * (time / CENTERING - SLOW_RETURN);
@@ -101,15 +98,21 @@ fn toward(from: f64, to: f64, step: f64) -> f64 {
     from + (to - from).clamp(-step, step)
 }
 
-/// Road wheel angle a held key steers to at `speed` (m/s), rad: the angle
-/// that turns the car as traffic turns at junctions in town, and at the
-/// front tires' grip once faster, plus the slip that takes, and never more
-/// than full lock.
+/// Road wheel angle a held key steers to at `speed` (m/s) with the helpers of
+/// [`Assists::default`], rad: the angle that turns the car as traffic turns at
+/// junctions in town, and at the front tires' grip once faster, plus the slip
+/// that takes, and never more than full lock.
 pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
+    lock_in(spec, speed, Assists::default().town)
+}
+
+/// As [`lock`], cornering at `town` m/s² in town.
+pub fn lock_in(spec: &CarSpec, speed: f64, town: f64) -> f64 {
     let tire = &spec.front.tire;
     let grip = AIM * tire.mu_y * GRAVITY;
     let open = ((speed.abs() - TOWN_SPEED[0]) / (TOWN_SPEED[1] - TOWN_SPEED[0])).clamp(0.0, 1.0);
-    let pull = TOWN + open * (grip - TOWN);
+    let town = town.min(grip);
+    let pull = town + open * (grip - town);
     let turn = spec.steering.wheelbase * pull / speed.powi(2).max(1e-6);
     let slip = MARGIN * pull / grip * tire.peak_angle.atan();
     (turn.atan() + slip).min(spec.steering.max_angle)
@@ -117,9 +120,11 @@ pub fn lock(spec: &CarSpec, speed: f64) -> f64 {
 
 /// Road wheel angle to add while the rear slides, rad. `rear` is the rear
 /// axle's direction of travel against the nose, rad, positive left: past
-/// the rear tires' peak the wheels follow it toward where the car is going.
-pub fn counter_steer(spec: &CarSpec, rear: f64) -> f64 {
-    let peak = spec.rear.tire.peak_angle.atan();
+/// the rear tires' peak the wheels follow it toward where the car is going,
+/// and from less the less the slide is `wanted`, 0 to 1. One not wanted at
+/// all they follow all the way, which straightens the car.
+pub fn counter_steer(spec: &CarSpec, rear: f64, wanted: f64) -> f64 {
+    let peak = spec.rear.tire.peak_angle.atan() * wanted;
     rear - rear.clamp(-peak, peak)
 }
 
@@ -127,6 +132,10 @@ pub fn counter_steer(spec: &CarSpec, rear: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::coupe90;
+
+    fn eased(raw: Controls, last: &Controls, speed: f64) -> Controls {
+        ease(raw, last, speed, 1.0 / 60.0, &Assists::default())
+    }
 
     fn hold(steer: f64, speed: f64, seconds: f64) -> Vec<f64> {
         let mut last = Controls::default();
@@ -136,7 +145,7 @@ mod tests {
         };
         (0..(seconds * 60.0) as usize)
             .map(|_| {
-                last = smooth(raw, &last, speed, 1.0 / 60.0);
+                last = eased(raw, &last, speed);
                 last.steer
             })
             .collect()
@@ -168,7 +177,7 @@ mod tests {
             };
             (1..60)
                 .find(|_| {
-                    last = smooth(Controls::default(), &last, speed, 1.0 / 60.0);
+                    last = eased(Controls::default(), &last, speed);
                     last.steer == 0.0
                 })
                 .map_or(1.0, |k| f64::from(k) / 60.0)
@@ -194,9 +203,11 @@ mod tests {
     fn counter_steers_only_past_the_rear_tires_peak() {
         let spec = coupe90();
         let peak = spec.rear.tire.peak_angle.atan();
-        assert_eq!(counter_steer(&spec, -0.9 * peak), 0.0);
-        assert!((counter_steer(&spec, -peak - 0.2) + 0.2).abs() < 1e-12);
-        assert!((counter_steer(&spec, peak + 0.1) - 0.1).abs() < 1e-12);
+        assert_eq!(counter_steer(&spec, -0.9 * peak, 1.0), 0.0);
+        assert!((counter_steer(&spec, -peak - 0.2, 1.0) + 0.2).abs() < 1e-12);
+        assert!((counter_steer(&spec, peak + 0.1, 1.0) - 0.1).abs() < 1e-12);
+        // One the driver has let go of is followed from the start.
+        assert_eq!(counter_steer(&spec, 0.1, 0.0), 0.1);
     }
 
     #[test]
@@ -210,14 +221,14 @@ mod tests {
             brake: 1.0,
             ..Default::default()
         };
-        last = smooth(raw, &last, 10.0, 1.0 / 60.0);
+        last = eased(raw, &last, 10.0);
         assert!(
             last.throttle > 0.1 && last.throttle < 0.3,
             "{}",
             last.throttle
         );
         for _ in 0..10 {
-            last = smooth(raw, &last, 10.0, 1.0 / 60.0);
+            last = eased(raw, &last, 10.0);
         }
         assert_eq!(last.steer, 0.0);
         assert_eq!((last.throttle, last.brake), (1.0, 1.0));
