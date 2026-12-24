@@ -374,6 +374,65 @@ fn a_stop_sign_waits_for_the_player_on_the_major_road() {
     );
 }
 
+/// Somebody running a crossing at 170 mph hits nobody: a driver coming to it
+/// from anywhere, patient or not, lets that one by and goes on.
+#[test]
+fn cars_let_somebody_through_a_crossing_at_170_mph() {
+    let far = (1..20).map(|k| 4.0 * f64::from(k));
+    let all = far.flat_map(|back| {
+        [(true, calm()), (true, aggressive()), (false, calm())].map(|c| (back, c))
+    });
+    // Where one that does not wait would be on the crossing just then.
+    let tight = (0..32).map(|k| (40.0 + 0.5 * f64::from(k), (false, aggressive())));
+    let mut hits = Vec::new();
+    for (back, (stop, me)) in all.chain(tight) {
+        let mut g = grid_city(8);
+        let node = 40;
+        g.nodes[node].control = if stop {
+            Control::AllWayStop
+        } else {
+            Control::None
+        };
+        for c in g.connections.iter_mut().filter(|c| c.node as usize == node) {
+            c.stop = stop;
+        }
+        let mut sim = manual(g);
+        let g = sim.net.g.clone();
+        let toward = |way: DVec2| {
+            let with = |l: &&LaneId| {
+                let p = &g.lanes[**l as usize].path;
+                flat(p[1] - p[0]).normalize().dot(way) > 0.9
+            };
+            *sim.net.node_in[node].iter().find(with).unwrap()
+        };
+        let (east, south) = (toward(DVec2::X), toward(DVec2::Y));
+        let on = |c: &&ConnId| g.connections[**c as usize].turn == Turn::Straight;
+        let c = *g.lanes[south as usize].outgoing.iter().find(on).unwrap();
+        let s = sim.net.len(Edge::Lane(south)) - back;
+        let id = place(
+            &mut sim,
+            south,
+            s,
+            if back < 20.0 { 5.0 } else { 11.0 },
+            me,
+            Some(c),
+        );
+        let z = sim.net.at(Edge::Lane(east), 0.0).0.z;
+        let mut player = player_east(-440.0, z, 76.0);
+        for k in 0..1500 {
+            sim.step(DT, f64::from(k) * DT, HOUR, &player);
+            player.pos += player.vel * DT;
+            if boxes_overlap(body(car(&sim, id)), player_box(&player)) {
+                hits.push((stop, back));
+                break;
+            }
+        }
+        let across = car(&sim, id).pos.z > 0.0 || !hits.is_empty();
+        assert!(across, "never crossed from {back} m, stop {stop}");
+    }
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
 /// A car driving to the end of the two-lane road, a dead end, with the
 /// player facing west at `x`. Returns, for each second, whether the car is
 /// still there and how far it is from the end.

@@ -2,10 +2,11 @@
 //! traffic that has priority.
 
 use crate::net::{flat, LEVEL};
-use crate::signals::room_for;
+use crate::signals::{room_for, seg_dist};
 use crate::sim::TrafficSim;
+use crate::soon::Soon;
 use crate::vehicle::{Cause, Edge, Vehicle};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use pitstop_map::graph::{ConnId, Control, LaneId, Light};
 
 /// Cars further than this from their line are not about to cross it.
@@ -15,6 +16,11 @@ const NEAR: f64 = 80.0;
 /// the car's half length.
 const LOOK_AHEAD: f64 = 8.0;
 const REACH: f64 = 2.0;
+/// Drivers keep off a crossing that somebody much too fast comes through until
+/// there is time to get across, at this acceleration, m/s², and so much to
+/// spare, s.
+const PICK_UP: f64 = 1.5;
+const SPARE: f64 = 1.0;
 
 impl TrafficSim {
     /// Whether other drivers' right of way lets car `i` take connection `c`
@@ -57,21 +63,37 @@ impl TrafficSim {
         if rel.dot(fwd) < 0.0 && rel.perp_dot(fwd).abs() < 2.5 && vel.dot(fwd) > 0.85 * speed {
             return false;
         }
-        let conn = &self.net.g.connections[c as usize];
-        let path: Vec<DVec2> = conn.path.iter().map(|&q| flat(q)).collect();
-        let level = conn.path[0].y;
+        let path = &self.net.g.connections[c as usize].path;
+        let there = at + vel * within.min(LOOK_AHEAD);
         let reach = p.half_extents.z + REACH;
-        let near = |q: DVec2| {
-            path.windows(2).any(|w| {
-                let d = w[1] - w[0];
-                let k = ((q - w[0]).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-                q.distance(w[0] + d * k) < reach
-            })
-        };
-        (0..=(within.min(LOOK_AHEAD) / 0.25) as usize).any(|k| {
-            let t = k as f64 * 0.25;
-            (p.pos.y + p.vel.y * t - level).abs() < LEVEL && near(at + vel * t)
-        })
+        // How high it will be where it passes.
+        let t = (flat(path[0]) - at).dot(vel) / (speed * speed);
+        let level = p.pos.y + p.vel.y * t.clamp(0.0, LOOK_AHEAD) - path[0].y;
+        let near = |w: &[DVec3]| seg_dist(at, there, flat(w[0]), flat(w[1])) < reach;
+        level.abs() < LEVEL && path.windows(2).any(near)
+    }
+
+    /// Whether the player comes through the `k`th connection on car `i`'s
+    /// route, `dist` meters ahead, much too fast, before the car can be across
+    /// it and those after it where it has no room to stop.
+    pub(crate) fn cut_off(&self, i: usize, k: usize, dist: f64) -> bool {
+        let v = &self.vehicles[i];
+        let mut far = dist;
+        for (n, &c) in v.d.route.iter().skip(k).enumerate() {
+            if self.rush.is_empty() || n > 0 && !self.net.inner[c as usize] {
+                break;
+            }
+            let across = far + self.net.leave[c as usize] + f64::from(v.length);
+            let gained = (v.speed * v.speed + 2.0 * PICK_UP * across).sqrt() - v.speed;
+            let time = gained / PICK_UP + SPARE;
+            let touches = |p| self.net.conflicts[c as usize].binary_search(&p).is_ok();
+            let comes = |x: &Soon<ConnId>| x.far < x.speed * time && touches(x.on);
+            if self.rush.iter().any(comes) {
+                return true;
+            }
+            far += self.net.len(Edge::Conn(c)) + self.net.len(Edge::Lane(self.net.to(c)));
+        }
+        false
     }
 
     /// Among cars stopped at a node, one that stopped earlier and is free to

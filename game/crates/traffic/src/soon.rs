@@ -1,6 +1,7 @@
 //! Where the player goes next: the lanes its car will be on in the coming
-//! seconds if it keeps its road and its speed. Drivers look for it along the
-//! road and by time, so they see somebody very fast from far away.
+//! seconds, and the crossings it will rush, if it keeps its road and its speed.
+//! Drivers look for it along the road and by time, so they see somebody very
+//! fast from far away.
 
 use crate::net::{apart, flat};
 use crate::sim::TrafficSim;
@@ -15,6 +16,9 @@ const BESIDE: f64 = 5.5;
 /// In a junction, where no lane is, the next ones are looked for this much
 /// further on at a time, m.
 const STRIDE: f64 = 12.0;
+/// Faster than any street allows, m/s: too fast to slow down for a car on a
+/// crossing.
+const RUSH: f64 = 22.0;
 
 /// Something the player will be on soon.
 pub(crate) struct Soon<T> {
@@ -31,6 +35,7 @@ impl TrafficSim {
         let (net, p) = (&self.net, self.player);
         let speed = flat(p.vel).length();
         self.soon.clear();
+        self.rush.clear();
         if speed < 1.0 {
             return;
         }
@@ -59,6 +64,10 @@ impl TrafficSim {
             let ahead = |c: &ConnId| net.g.connections[*c as usize].turn == Turn::Straight;
             let bend = !ways.iter().any(ahead);
             for &c in ways.iter().filter(|c| bend || ahead(c)) {
+                if speed > RUSH {
+                    let (on, far) = (c, end);
+                    self.rush.push(Soon { on, far, speed });
+                }
                 todo.push((net.to(c), end + net.len(Edge::Conn(c))));
             }
         }

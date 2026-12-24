@@ -111,6 +111,8 @@ pub struct TrafficSim {
     pub(crate) things: Vec<PlayerObs>,
     /// The lanes the player's car will be on soon.
     pub(crate) soon: Vec<Soon<LaneId>>,
+    /// The connections it will rush through soon, much too fast.
+    pub(crate) rush: Vec<Soon<ConnId>>,
     now: f64,
     pub(crate) busy: f64,
     steps: u64,
@@ -143,6 +145,7 @@ impl TrafficSim {
             player: PlayerObs::default(),
             things: Vec::new(),
             soon: Vec::new(),
+            rush: Vec::new(),
             steps: 0,
             now: 0.0,
             busy: 0.0,
