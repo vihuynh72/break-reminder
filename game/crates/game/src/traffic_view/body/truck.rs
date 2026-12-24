@@ -9,6 +9,7 @@ const PANELS: [Skin; 2] = [
     Skin(Surface::Trim, [0.79, 0.79, 0.78]),
 ];
 const RAIL: Skin = Skin(Surface::Trim, [0.5, 0.51, 0.52]);
+const AMBER: Skin = Skin(Surface::Trim, [0.75, 0.38, 0.05]);
 /// How wide a panel is, m.
 const PANEL: f32 = 1.22;
 
@@ -53,7 +54,7 @@ const BOX_TRUCK: Truck = Truck {
     half: [0.96, 1.02],
     window: [1.75, 2.65, 1.45, 2.15],
     cargo: [2.95, 0.95, 3.45],
-    wheel: 0.41,
+    wheel: 0.43,
     axles: &[0.98, 5.55],
     head: 0.92,
 };
@@ -101,15 +102,20 @@ pub fn top(style: Style) -> f32 {
 }
 
 /// What the shader draws on it by its place (see [`super::plan`]): one row
-/// of seats before a wall.
+/// of seats before a wall, and a door either side.
 pub fn plan(style: Style) -> [Vec4; 4] {
     let t = truck(style);
     let front = t.kind.size().0 / 2.0;
-    let [_, back, sill, head] = t.window;
+    let [door, back, sill, head] = t.window.map(|s| s - front);
     [
-        Vec4::new(t.cab[0].0 - front, t.cab[4].0 - front, sill, head),
-        Vec4::new(t.half[1], back - 0.15 - front, NO_ROW, 1.0),
-        Vec4::splat(NO_ROW),
+        Vec4::new(
+            t.cab[0].0 - front,
+            t.cab[4].0 - front,
+            sill + front,
+            head + front,
+        ),
+        Vec4::new(t.half[1], back - 0.15, NO_ROW, 1.0),
+        Vec4::new(door - 0.35, back + 0.05, NO_ROW, NO_ROW),
         Vec4::ZERO,
     ]
 }
@@ -212,6 +218,13 @@ pub fn build(style: Style, near: bool) -> Body {
     };
     slab(BLACK, 0.45, [r, floor.min(1.05)], [t.axles[0], tractor]);
     slab(CHROME, t.half[0] + 0.14, [0.4, 0.68], [0.0, 0.16]);
+    // The beam the rear lamps are set in, and the bar under it.
+    slab(
+        RAIL,
+        side - 0.01,
+        [floor - 0.24, floor],
+        [end - 0.1, end - 0.005],
+    );
     slab(BLACK, side - 0.1, [0.5, 0.62], [end - 0.16, end - 0.02]);
     if t.axles.len() > 2 {
         slab(BLACK, 0.5, [r, floor], [t.axles[3] - 0.6, last + 0.6]);
@@ -332,6 +345,14 @@ pub fn build(style: Style, near: bool) -> Body {
                 [t.axles[2] + 1.3, t.axles[2] + 1.42],
             );
         }
+        // A post of the bar at the back.
+        part(
+            BLACK,
+            side - 0.62,
+            side - 0.52,
+            [0.6, floor - 0.2],
+            [end - 0.13, end - 0.05],
+        );
         part(
             BLACK,
             0.55,
@@ -353,25 +374,86 @@ pub fn build(style: Style, near: bool) -> Body {
             [grille[0] - 0.05, grille[1] + 0.05],
             [nose - 0.01, nose + 0.1],
         );
-        slab(DARK, [-0.5, 0.5], grille, [nose - 0.03, nose + 0.1]);
+        slab(GRILLE, [-0.5, 0.5], grille, [nose - 0.03, nose + 0.1]);
         slab(
             PLATE,
             [-0.15, 0.15],
             [0.63, 0.78],
             [end - 0.02, end + 0.005],
         );
+        // The visor over the windshield, and the lamps on the roof's edge.
+        let ((foot, low, _), (brow, high, _)) = (t.cab[1], t.cab[2]);
+        let (z, y) = (foot.lerp(brow, 0.92), low.lerp(high, 0.92));
         slab(
-            DARK,
-            [-0.01, 0.01],
-            [floor, top - 0.08],
-            [end - 0.02, end + 0.004],
+            BLACK,
+            [-t.half[1], t.half[1]],
+            [y, y + 0.03],
+            [z - 0.22, z + 0.02],
         );
-        for x in [-0.75, -0.3, 0.3, 0.75] {
+        for x in [-0.85, -0.22, 0.0, 0.22, 0.85] {
+            slab(
+                AMBER,
+                [x - 0.05, x + 0.05],
+                [high, high + 0.05],
+                [brow + 0.02, brow + 0.12],
+            );
+        }
+        if t.axles.len() > 2 {
+            // Two doors, each with its bars.
+            slab(
+                DARK,
+                [-0.01, 0.01],
+                [floor, top - 0.08],
+                [end - 0.02, end + 0.012],
+            );
+            for x in [-0.75, -0.3, 0.3, 0.75] {
+                let y = [floor, top - 0.1];
+                slab(RAIL, [x - 0.02, x + 0.02], y, [end - 0.02, end + 0.018]);
+            }
+        } else {
+            // A door that rolls up, in a frame.
+            for x in [-1.0, 1.0f32] {
+                let (a, b) = (x * (side - 0.13), x * side);
+                slab(
+                    RAIL,
+                    [a.min(b), a.max(b)],
+                    [floor, top],
+                    [end - 0.02, end + 0.02],
+                );
+            }
             slab(
                 RAIL,
-                [x - 0.02, x + 0.02],
-                [floor, top - 0.1],
-                [end - 0.02, end + 0.018],
+                [-side, side],
+                [top - 0.22, top],
+                [end - 0.02, end + 0.02],
+            );
+            for k in 1..6 {
+                let y = floor + (top - 0.22 - floor) * k as f32 / 6.0;
+                slab(
+                    RAIL,
+                    [0.13 - side, side - 0.13],
+                    [y - 0.022, y + 0.022],
+                    [end - 0.02, end + 0.012],
+                );
+            }
+        }
+        // Marker lamps over the doors, and striped tape along the sill.
+        for x in [-0.92 * side, -0.25, 0.0, 0.25, 0.92 * side] {
+            slab(
+                RED,
+                [x - 0.06, x + 0.06],
+                [top - 0.09, top - 0.05],
+                [end, end + 0.035],
+            );
+        }
+        for k in 0..8 {
+            let x = side * (k as f32 / 4.0 - 1.0);
+            let skin = if k % 2 == 0 { RED } else { CLEAR };
+            slab(
+                skin,
+                [x, x + side / 4.0],
+                [floor, floor + 0.05],
+                [end, end + 0.025],
             );
         }
     }

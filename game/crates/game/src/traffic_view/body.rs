@@ -51,41 +51,58 @@ pub enum Surface {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
+    /// The small sedan.
+    Compact,
     Sedan,
     Hatchback,
+    Crossover,
+    /// The large one, on a truck's frame.
     Suv,
     Pickup,
+    Minivan,
+    /// The delivery van.
     Van,
     BoxTruck,
     Semi,
 }
 
 /// The cars and vans; the two trucks come after them.
-pub const STYLES: [Style; 5] = [
+pub const STYLES: [Style; 8] = [
+    Style::Compact,
     Style::Sedan,
     Style::Hatchback,
+    Style::Crossover,
     Style::Suv,
     Style::Pickup,
+    Style::Minivan,
     Style::Van,
 ];
 
 impl Style {
-    pub const ALL: [Style; 7] = [
+    pub const ALL: [Style; 10] = [
+        Style::Compact,
         Style::Sedan,
         Style::Hatchback,
+        Style::Crossover,
         Style::Suv,
         Style::Pickup,
+        Style::Minivan,
         Style::Van,
         Style::BoxTruck,
         Style::Semi,
     ];
 
-    pub fn of(kind: Kind) -> Self {
+    /// The body of a vehicle of `kind`, for a roll below 100, by how common
+    /// each is.
+    pub fn of(kind: Kind, roll: u32) -> Self {
         match kind {
+            Kind::Sedan if roll < 45 => Style::Compact,
             Kind::Sedan => Style::Sedan,
             Kind::Hatchback => Style::Hatchback,
+            Kind::Suv if roll < 70 => Style::Crossover,
             Kind::Suv => Style::Suv,
             Kind::Pickup => Style::Pickup,
+            Kind::Van if roll < 60 => Style::Minivan,
             Kind::Van => Style::Van,
             Kind::BoxTruck => Style::BoxTruck,
             Kind::Semi => Style::Semi,
@@ -112,10 +129,13 @@ impl Style {
     /// What a car's body is lofted from; trucks are built their own way.
     fn shape(self) -> Option<&'static Shape> {
         match self {
+            Style::Compact => Some(&shapes::COMPACT),
             Style::Sedan => Some(&shapes::SEDAN),
             Style::Hatchback => Some(&shapes::HATCHBACK),
+            Style::Crossover => Some(&shapes::CROSSOVER),
             Style::Suv => Some(&shapes::SUV),
             Style::Pickup => Some(&shapes::PICKUP),
+            Style::Minivan => Some(&shapes::MINIVAN),
             Style::Van => Some(&shapes::VAN),
             Style::BoxTruck | Style::Semi => None,
         }
@@ -133,20 +153,20 @@ pub fn mix(id: u32) -> u32 {
 /// browns and greens, and a rare bright one. Last, how much metal flake is in
 /// each, 0 to 1.
 pub const PAINTS: [(u32, [f32; 3], f32); 16] = [
-    (17, [0.86, 0.86, 0.85], 0.0),
-    (6, [0.76, 0.75, 0.71], 0.3),
-    (19, [0.022, 0.022, 0.026], 0.1),
-    (10, [0.15, 0.16, 0.17], 0.8),
-    (8, [0.33, 0.34, 0.36], 0.9),
+    (22, [0.86, 0.86, 0.85], 0.0),
+    (5, [0.76, 0.75, 0.71], 0.3),
+    (21, [0.022, 0.022, 0.026], 0.1),
+    (11, [0.15, 0.16, 0.17], 0.8),
+    (9, [0.33, 0.34, 0.36], 0.9),
     (10, [0.58, 0.59, 0.61], 1.0),
-    (6, [0.035, 0.06, 0.16], 0.6),
+    (5, [0.035, 0.06, 0.16], 0.6),
     (3, [0.11, 0.24, 0.47], 0.7),
-    (2, [0.27, 0.47, 0.57], 0.8),
-    (7, [0.5, 0.035, 0.04], 0.2),
-    (3, [0.24, 0.025, 0.04], 0.6),
-    (3, [0.55, 0.49, 0.39], 0.8),
-    (2, [0.23, 0.15, 0.09], 0.7),
-    (2, [0.06, 0.15, 0.1], 0.6),
+    (1, [0.27, 0.47, 0.57], 0.8),
+    (5, [0.5, 0.035, 0.04], 0.2),
+    (2, [0.24, 0.025, 0.04], 0.6),
+    (2, [0.55, 0.49, 0.39], 0.8),
+    (1, [0.23, 0.15, 0.09], 0.7),
+    (1, [0.06, 0.15, 0.1], 0.6),
     (1, [0.86, 0.64, 0.06], 0.0),
     (1, [0.78, 0.28, 0.05], 0.5),
 ];
@@ -1103,6 +1123,8 @@ fn wheel(body: &mut Body, r: f32, side: f32, n: usize, at: Vec3) {
                 .collect()
         })
         .collect();
+    // A truck's tires are deeper: it stands on small rims.
+    let rim = if r > 0.425 { 1.2 } else { 1.0 };
     let first = body.positions.len();
     let shown = |j: usize| fine || (2 * j + 1).abs_diff(n) < n / 2;
     body.surface(&rows, &[3], true, at, |j, _| shown(j).then_some(WHEEL));
@@ -1114,7 +1136,7 @@ fn wheel(body: &mut Body, r: f32, side: f32, n: usize, at: Vec3) {
     }
     for k in first..body.positions.len() {
         let p = Vec3::from(body.positions[k]) - at;
-        body.uvs[k] = [p.z / r, p.y / r];
+        body.uvs[k] = [p.z / r * rim, p.y / r * rim];
     }
 }
 

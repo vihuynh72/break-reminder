@@ -193,11 +193,15 @@ impl Parked {
         let r = hash(seed ^ 0x5a1e);
         // Pickups and vans are commoner where people live.
         let style = match (r, residential) {
+            (r, _) if r < 0.15 => Style::Compact,
             (r, _) if r < 0.33 => Style::Sedan,
-            (r, _) if r < 0.48 => Style::Hatchback,
-            (r, _) if r < 0.74 => Style::Suv,
-            (_, true) if r < 0.9 => Style::Pickup,
+            (r, _) if r < 0.46 => Style::Hatchback,
+            (r, _) if r < 0.67 => Style::Crossover,
+            (r, _) if r < 0.76 => Style::Suv,
+            (r, true) if r < 0.89 => Style::Pickup,
+            (r, true) if r < 0.97 => Style::Minivan,
             (r, false) if r < 0.85 => Style::Pickup,
+            (r, false) if r < 0.93 => Style::Minivan,
             _ => Style::Van,
         };
         Self {

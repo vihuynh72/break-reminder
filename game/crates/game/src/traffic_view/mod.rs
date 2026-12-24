@@ -216,7 +216,7 @@ impl Looks {
 
     fn spawn(&self, commands: &mut Commands, kit: &CarKit, v: &Vehicle) -> Entity {
         // Fixed by its id.
-        let style = Style::of(v.kind);
+        let style = Style::of(v.kind, mix(v.id.wrapping_add(3)) % 100);
         let paint = body::paint(style, mix(v.id.wrapping_add(7)) % 100);
         let near = VisibilityRange::abrupt(0.0, NEAR);
         let root = commands
@@ -319,11 +319,16 @@ fn right_lens(body: &Mesh, lens: Surface) -> (Vec3, Vec3) {
 }
 
 /// Where a car's cabin starts and ends, back from the front of its box, and
-/// the top of its roof, as drawn, m. It starts some way up the windshield,
-/// whose foot is no higher than the hood.
+/// the top of its roof, as drawn, m: room for any of the kind's bodies. It
+/// starts some way up the windshield, whose foot is no higher than the hood.
 pub fn cabin(kind: Kind) -> [f64; 3] {
-    let [from, to, top] = Style::of(kind).cabin().map(f64::from);
-    [from + 0.3, to, top]
+    let cabins = Style::ALL
+        .into_iter()
+        .filter(|s| s.kind() == kind)
+        .map(|s| s.cabin().map(f64::from))
+        .map(|[from, to, top]| [from + 0.3, to, top]);
+    let any = [f64::INFINITY, 0.0, 0.0];
+    cabins.fold(any, |a, c| [a[0].min(c[0]), a[1].max(c[1]), a[2].max(c[2])])
 }
 
 /// Pushes the player's car out of every traffic car it overlaps and returns
