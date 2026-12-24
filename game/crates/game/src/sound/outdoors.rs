@@ -1,8 +1,9 @@
 //! What lives and moves around the car, a sample at a time: birds, crickets,
-//! the wind and leaves. Every note and gust is drawn as it comes, so nothing
-//! goes round again.
+//! the wind and leaves, and the street (see `street`). Every note and
+//! gust is drawn as it comes, so nothing goes round again.
 
 use super::dsp::*;
+use super::street::Street;
 use super::synth::place;
 use std::f32::consts::{PI, TAU};
 
@@ -11,6 +12,12 @@ use std::f32::consts::{PI, TAU};
 pub struct Air {
     pub birds: f32,
     pub crickets: f32,
+    pub voices: f32,
+    pub music: f32,
+    /// Where the music's door is, from -1 at the left ear to 1 at the right,
+    /// and which tune is played behind it.
+    pub door: f32,
+    pub tune: u32,
     pub wind: f32,
     pub leaves: f32,
 }
@@ -21,10 +28,10 @@ const CRICKETS: f32 = 0.024;
 const WIND: f32 = 0.24;
 const LEAVES: f32 = 0.055;
 /// Below this one is silent, and costs nothing.
-const STILL: f32 = 1e-3;
+pub const STILL: f32 = 1e-3;
 
 /// A number between the two of `range`.
-fn draw(dice: &mut Noise, range: [f32; 2]) -> f32 {
+pub fn draw(dice: &mut Noise, range: [f32; 2]) -> f32 {
     range[0] + (range[1] - range[0]) * (0.5 + 0.5 * dice.next())
 }
 
@@ -196,6 +203,7 @@ pub struct Outdoors {
     field: [Svf; 2],
     beat: f32,
     beats: f32,
+    street: Street,
     gust: Wander,
     gusts: [Wander; 2],
     /// Levels of the wind and the leaves in it for this block.
@@ -224,6 +232,7 @@ impl Outdoors {
             field: [Svf::new(4300.0, 7.0); 2],
             beat: 0.0,
             beats: 0.0,
+            street: Street::new(),
             gust: Wander::new(503, 0.22, BLOCK_DT),
             gusts: [
                 Wander::new(509, 0.9, BLOCK_DT),
@@ -244,6 +253,7 @@ impl Outdoors {
         to(&mut self.air.crickets, air.crickets);
         to(&mut self.air.wind, air.wind);
         to(&mut self.air.leaves, air.leaves);
+        self.street.retune(air);
 
         for cricket in &mut self.crickets {
             let mood = cricket.mood.next();
@@ -266,7 +276,7 @@ impl Outdoors {
 
     pub fn next(&mut self) -> [f32; 2] {
         let a = self.air;
-        let mut out = [0.0; 2];
+        let mut out = self.street.next();
         let mut add = |x: f32, at: [f32; 2]| {
             out[0] += x * at[0];
             out[1] += x * at[1];
@@ -332,6 +342,8 @@ mod tests {
         for (what, air) in [
             ("birds", one(|a| a.birds = 1.0)),
             ("crickets", one(|a| a.crickets = 1.0)),
+            ("voices", one(|a| a.voices = 1.0)),
+            ("music", one(|a| (a.music, a.tune) = (1.0, 9))),
             ("wind", one(|a| a.wind = 1.0)),
             ("leaves", one(|a| a.leaves = 1.0)),
         ] {
