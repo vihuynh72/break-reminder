@@ -372,7 +372,7 @@ pub fn cabin(kind: Kind) -> [f64; 3] {
 /// the push each of those cars takes, by id. A touch too light to change a
 /// car's speed is left out, so a car merely brushed keeps driving. Cars on
 /// another level, over or under the player's, are passed by.
-fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
+pub(crate) fn contact(player: &mut Player, cars: &[Vehicle]) -> Vec<(u32, DVec3)> {
     let at = player.now.pos;
     let near = cars
         .iter()

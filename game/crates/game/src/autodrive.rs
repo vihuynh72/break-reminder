@@ -10,6 +10,8 @@
 
 mod sight;
 mod track;
+#[cfg(test)]
+mod trips;
 
 use crate::car::Player;
 use crate::ground::WorldGround;
