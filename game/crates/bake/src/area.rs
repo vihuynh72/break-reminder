@@ -1,7 +1,8 @@
 //! The land of a pack wider than one box: what lies near the freeways and what
-//! they ring. The boxes kept in full keep every road and all that stands
-//! there. Elsewhere the bigger roads run everywhere, small streets only near
-//! the freeways, and only what stands beside a road or is high is kept.
+//! they ring, and the towns there. The boxes kept in full keep every road and
+//! all that stands there. Elsewhere the bigger roads run everywhere, small streets only near
+//! the freeways and in the middle of a town, and only what stands beside a road
+//! or is high or big is kept.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -11,6 +12,7 @@ use pitstop_map::pack::SKYLINE;
 use pitstop_map::tile::{tile_of, TILE_SIZE};
 
 use crate::sources::{Building, Osm, OsmNode, OsmShape, OsmWay, Tags, DEM_SPACING};
+use crate::tiles::outline;
 use crate::{Bbox, Raw};
 
 /// Tiles as `(tz, tx)`, so they come row by row from the north-west.
@@ -18,11 +20,26 @@ pub type TileSet = BTreeSet<(i32, i32)>;
 
 /// Land this near a freeway is in the area, m.
 const LAND: f64 = 1000.0;
+/// Where the main streets of the towns outside the full box meet, latitude and
+/// longitude, and how near that everything is in the area, m.
+const TOWNS: [(f64, f64); 8] = [
+    (37.3493, -121.9429), // Santa Clara
+    (37.3760, -122.0304), // Sunnyvale
+    (37.3883, -122.0823), // Mountain View
+    (37.3229, -122.0323), // Cupertino
+    (37.2871, -121.9436), // Campbell
+    (37.2638, -122.0230), // Saratoga
+    (37.2225, -121.9839), // Los Gatos
+    (37.4283, -121.9065), // Milpitas
+];
+const TOWN: f64 = 700.0;
 /// Small streets this near a freeway are in it, with every street they reach
 /// without crossing a bigger road, so none ends in the middle of the map, m.
 const STREETS: f64 = 400.0;
 /// What stands this near a road is in it, m.
 const BESIDE: f64 = 100.0;
+/// A building this big is in it wherever it stands, m2.
+const BIG: f64 = 1500.0;
 /// Ground cover this wide each way is in it wherever it lies, m.
 const WIDE: f64 = 100.0;
 /// Roads are closed this far inside the last tiles, so there is land past the
@@ -94,6 +111,52 @@ pub fn ring(freeways: &[Vec<DVec2>], b: &Bbox) -> TileSet {
         }
     }
     &all - &outside
+}
+
+fn towns() -> impl Iterator<Item = DVec2> {
+    TOWNS.iter().map(|&(lat, lon)| to_local(lat, lon))
+}
+
+fn big(b: &Building) -> bool {
+    (b.rings.first().and_then(|r| outline(r))).is_some_and(|(_, _, area)| area > BIG)
+}
+
+/// `tiles`, those in the middle of a town and those the big `buildings` in them
+/// reach into, with no hole and no notch or gap one tile wide left in them.
+pub fn filled(mut tiles: TileSet, buildings: &[Building]) -> TileSet {
+    for p in towns() {
+        let around = tiles_from(p - TOWN, p + TOWN).filter(|&(tz, tx)| {
+            let corner = DVec2::new(f64::from(tx), f64::from(tz)) * TILE_SIZE;
+            p.clamp(corner, corner + TILE_SIZE).distance(p) <= TOWN
+        });
+        tiles.extend(around);
+    }
+    for b in buildings.iter().filter(|b| big(b)) {
+        let under = b.rings[0].iter().map(|p| tile_of(p.x, p.y));
+        let under: Vec<(i32, i32)> = under.map(|(tx, tz)| (tz, tx)).collect();
+        // Not one that only reaches in from outside.
+        let inside = under.iter().filter(|t| tiles.contains(t)).count();
+        if 2 * inside >= under.len() {
+            tiles.extend(under);
+        }
+    }
+    loop {
+        let beside = |t: &(i32, i32)| {
+            let (tz, tx) = *t;
+            [(tz, tx - 1), (tz, tx + 1), (tz - 1, tx), (tz + 1, tx)]
+        };
+        let gaps: Vec<(i32, i32)> = (tiles.iter().flat_map(beside))
+            .filter(|t| !tiles.contains(t))
+            .filter(|t| {
+                let [w, e, n, s] = beside(t).map(|t| tiles.contains(&t));
+                w && e || n && s
+            })
+            .collect();
+        if gaps.is_empty() {
+            return tiles;
+        }
+        tiles.extend(gaps);
+    }
 }
 
 /// Points at most `step` apart along a line.
@@ -199,7 +262,10 @@ pub fn thin(raw: &mut Raw, tiles: &TileSet, freeways: &[Vec<DVec2>], full: &Bbox
     let mut near = Near::new(STREETS);
     freeways.iter().for_each(|line| near.add(line));
     raw.osm.ways.retain(|w| w.tags["highway"] != "service");
-    let gone = streets(&mut raw.osm, |p| contains(full, p) || near.has(p));
+    let town = |p: DVec2| towns().any(|t| t.distance(p) <= TOWN);
+    let gone = streets(&mut raw.osm, |p| {
+        contains(full, p) || near.has(p) || town(p)
+    });
     close(&mut raw.osm, tiles);
     stubs(&mut raw.osm, &gone, full);
     connected(&mut raw.osm, full);
@@ -222,9 +288,12 @@ pub fn thin(raw: &mut Raw, tiles: &TileSet, freeways: &[Vec<DVec2>], full: &Bbox
     });
 }
 
-/// Whether a building has a corner where things are `kept`, or is seen from afar.
+/// Whether a building has a corner where things are `kept`, or is seen from
+/// afar, or is as big as a mall behind its car park.
 fn shown(b: &Building, kept: impl Fn(DVec2) -> bool) -> bool {
-    b.height.is_some_and(|h| h >= f64::from(SKYLINE)) || b.rings.iter().flatten().any(|&p| kept(p))
+    b.height.is_some_and(|h| h >= f64::from(SKYLINE))
+        || b.rings.iter().flatten().any(|&p| kept(p))
+        || big(b)
 }
 
 fn wide(s: &OsmShape) -> bool {
@@ -460,6 +529,36 @@ mod tests {
     }
 
     #[test]
+    fn towns_are_whole_and_no_gap_one_tile_wide_is_left() {
+        // Two blocks of land beside a town, a tile apart, one with a hole and
+        // a notch three tiles deep in it.
+        let p = to_local(TOWNS[2].0, TOWNS[2].1);
+        let (tx, tz) = tile_of(p.x, p.y);
+        let mut land: TileSet = (0..20)
+            .flat_map(|z| (0..9).map(move |x| (tz + z, tx + x)))
+            .collect();
+        let missing = [(15, 3), (0, 5), (1, 5), (2, 5), (9, 4)];
+        let missing = missing.map(|(z, x)| (tz + z, tx + x));
+        land.retain(|t| !missing.contains(t) && t.0 != tz + 12);
+        // And a big building half out of the second block's west side.
+        let corner = DVec2::new(f64::from(tx), f64::from(tz + 16)) * TILE_SIZE + 100.0;
+        let hall = [(-150.0, 0.0), (50.0, 0.0), (50.0, 60.0), (-150.0, 60.0)];
+        let hall = Building {
+            id: 1,
+            rings: vec![hall.map(|(x, z)| corner + DVec2::new(x, z)).to_vec()],
+            base: None,
+            roof: None,
+            height: None,
+        };
+        let all = filled(land.clone(), &[hall]);
+        assert!(all.contains(&(tz + 16, tx - 1)) && !all.contains(&(tz + 18, tx - 1)));
+        assert!(missing.iter().all(|t| all.contains(t)));
+        assert!((0..9).all(|x| all.contains(&(tz + 12, tx + x))));
+        let town = tiles_from(p - 490.0, p + 490.0).all(|t| all.contains(&t));
+        assert!(town && !all.contains(&(tz + 5, tx + 9)));
+    }
+
+    #[test]
     fn elevation_of_a_box_inside_another_stands_where_it_was() {
         let inner = bbox(DVec2::new(31.3, -8.9), DVec2::new(61.3, 11.1));
         let outer = aligned(&bbox(DVec2::splat(-50.0), DVec2::splat(99.0)), &inner);
@@ -541,17 +640,19 @@ mod tests {
     }
 
     #[test]
-    fn a_building_shows_by_any_corner_and_by_its_height() {
-        let building = |height| Building {
+    fn a_building_shows_by_any_corner_its_height_and_its_size() {
+        let building = |height, deep| Building {
             id: 1,
-            rings: vec![vec![DVec2::ZERO, DVec2::X * 200.0, DVec2::Y * 200.0]],
+            rings: vec![vec![DVec2::ZERO, DVec2::X * 200.0, DVec2::Y * deep]],
             base: None,
+            roof: None,
             height,
         };
         let beside = |x: f64| move |p: DVec2| p.x > x;
-        assert!(shown(&building(None), beside(150.0)));
-        assert!(!shown(&building(Some(17.0)), beside(250.0)));
-        assert!(shown(&building(Some(18.0)), beside(250.0)));
+        assert!(shown(&building(None, 10.0), beside(150.0)));
+        assert!(!shown(&building(Some(17.0), 10.0), beside(250.0)));
+        assert!(shown(&building(Some(18.0), 10.0), beside(250.0)));
+        assert!(shown(&building(Some(9.0), 20.0), beside(250.0)));
     }
 
     #[test]

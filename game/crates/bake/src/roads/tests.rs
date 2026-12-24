@@ -1811,6 +1811,7 @@ fn shoulders_are_full_where_they_fit_and_narrow_where_not() {
             .map(DVec2::from)
             .to_vec()],
         base: None,
+        roof: None,
         height: None,
     });
     let g = build_graph(&raw);

@@ -61,6 +61,14 @@ pub const RING: Bbox = Bbox {
     e: -121.7393,
 };
 
+/// San José between the freeways of the ring and the hills to the east.
+pub const EAST: Bbox = Bbox {
+    s: 37.2945,
+    w: -121.845,
+    n: 37.375,
+    e: -121.767,
+};
+
 impl std::str::FromStr for Bbox {
     type Err = String;
     fn from_str(text: &str) -> Result<Bbox, String> {
@@ -194,13 +202,23 @@ fn fetch_all(f: &Fetcher, b: &Bbox, wanted: Wanted) -> Result<Raw, String> {
 /// Every source of the area `args` names, and the tiles it covers: a whole
 /// box, or the ring of freeways with downtown in full.
 pub fn load_area(args: &Args) -> Result<(Raw, TileSet), String> {
-    if args.area != "ring" {
-        return Ok((load(args)?, area::whole(&args.bbox)));
-    }
+    let (mut raw, tiles) = match args.area.as_str() {
+        "ring" => load_ring(args)?,
+        _ => (load(args)?, area::whole(&args.bbox)),
+    };
+    terrain::fill_pits(&mut raw.dem);
+    let roofs = args.cache.join(&args.area).join("usgs/roofs.json");
+    sources::roofs(&roofs, &mut raw.buildings)?;
+    Ok((raw, tiles))
+}
+
+fn load_ring(args: &Args) -> Result<(Raw, TileSet), String> {
     let f = Fetcher::new(args.cache.join("ring"), args.offline);
     let b = area::aligned(&args.bbox, &DOWNTOWN);
     let freeways = sources::freeways(&f, &b)?;
-    let tiles = &area::ring(&freeways, &b) | &area::whole(&DOWNTOWN);
+    let boxes = &area::whole(&DOWNTOWN) | &area::whole(&EAST);
+    let buildings = sources::buildings(&f, &b)?;
+    let tiles = area::filled(&area::ring(&freeways, &b) | &boxes, &buildings);
     let mut rest = fetch_all(&f, &b, &|b| area::touches(&tiles, b))?;
     let f = Fetcher::new(args.cache.join(DOWNTOWN.to_string()), args.offline);
     let full = fetch_all(&f, &DOWNTOWN, &|_| true)?;

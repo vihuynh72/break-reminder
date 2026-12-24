@@ -21,6 +21,11 @@ const MIN_BUILDING_AREA: f64 = 4.0;
 /// Heights in meters where the sources have none.
 const BUILDING_HEIGHT: f64 = 6.0;
 const TREE_HEIGHT: f64 = 8.0;
+/// No roof comes lower than this over the ground at the middle, m, and none
+/// stays that is higher than the lidar's by more than this share. A lower one
+/// does: trees stand over the smallest.
+const LOWEST: f64 = 2.5;
+const WRONG: f64 = 1.0 / 3.0;
 /// Crown diameter of a palm the city gives no spread for.
 const PALM_CROWN: f64 = 4.0;
 /// The city records no pole heights.
@@ -70,11 +75,16 @@ pub fn build(
             continue;
         };
         if let Some((tile, y)) = ground(&mut tiles, centroid) {
-            let height = b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT);
-            let (kind, source, name) = kinds.kind(centroid, area, height);
             let corner = DVec2::new(f64::from(tile.tx), f64::from(tile.tz)) * TILE_SIZE;
             let ground = |p: &DVec2| tile.terrain.sample(p.x - corner.x, p.y - corner.y);
             let low = footprint.iter().map(ground).fold(y, f64::min);
+            let told = b.height.filter(|h| *h > 0.0).unwrap_or(BUILDING_HEIGHT);
+            // The county counts from the lowest corner, a tile from the middle.
+            let mut height = (told - (y - low)).max(told.min(LOWEST));
+            if let Some(roof) = b.roof.filter(|r| height > r * (1.0 + WRONG)) {
+                height = roof;
+            }
+            let (kind, source, name) = kinds.kind(centroid, area, height);
             let parts = driven.cut(footprint, low, y + height);
             for (i, footprint) in parts.into_iter().enumerate() {
                 *counts.entry((kind, source)).or_default() += 1;
@@ -142,7 +152,7 @@ fn ground(tiles: &mut Tiles, p: DVec2) -> Option<(&mut Tile, f64)> {
 
 /// The ring without its repeated closing point, its centroid and its area;
 /// `None` when it has under three points or encloses under `MIN_BUILDING_AREA`.
-fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2, f64)> {
+pub(crate) fn outline(ring: &[DVec2]) -> Option<(Vec<DVec2>, DVec2, f64)> {
     let mut ring = ring.to_vec();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
@@ -193,6 +203,7 @@ mod tests {
             id: 0,
             rings: vec![ring],
             base: None,
+            roof: None,
             height,
         }
     }
@@ -274,21 +285,36 @@ mod tests {
 
     #[test]
     fn buildings_sit_on_terrain() {
-        let (raw, bbox) = fixture();
-        let tiles = build_here(&raw, &bbox);
-        let buildings: Vec<&Building> = tiles.iter().flat_map(|t| &t.buildings).collect();
+        let (mut raw, bbox) = fixture();
+        let built = |raw: &Raw| -> Vec<Building> {
+            let tiles = build_here(raw, &bbox);
+            tiles.into_iter().flat_map(|t| t.buildings).collect()
+        };
         // The triangle's tile comes first, from the north-west.
-        assert_eq!(
-            buildings
-                .iter()
-                .map(|b| (b.footprint.len(), b.height))
-                .collect::<Vec<_>>(),
-            [(3, 6.0), (4, 12.0)]
-        );
-        for b in buildings {
+        let buildings = built(&raw);
+        let corners: Vec<usize> = buildings.iter().map(|b| b.footprint.len()).collect();
+        assert_eq!(corners, [3, 4]);
+        for (b, told) in buildings.iter().zip([6.0, 12.0]) {
             // For a triangle and a square the centroid is the mean of the corners.
             let centroid = b.footprint.iter().sum::<DVec2>() / b.footprint.len() as f64;
             assert!((f64::from(b.base_y) - truth(centroid)).abs() < 0.5);
+            // Its height counts from its lowest corner.
+            let low = b
+                .footprint
+                .iter()
+                .map(|&p| truth(p))
+                .fold(f64::MAX, f64::min);
+            let roof = f64::from(b.base_y + b.height);
+            assert!((roof - low - told).abs() < 0.1, "a roof at {roof}");
+        }
+        // The lidar's roof stands where the county's is far higher.
+        for (roof, height) in [
+            (5.0, 5.0),
+            (10.0, buildings[1].height),
+            (20.0, buildings[1].height),
+        ] {
+            raw.buildings[0].roof = Some(roof);
+            assert_eq!(built(&raw)[1].height, height, "with a roof at {roof} m");
         }
     }
 

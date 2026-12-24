@@ -2,6 +2,7 @@
 //! Positions come out in local meters, lengths in meters, speeds in m/s.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use glam::DVec2;
 use pitstop_core::geo::{to_latlon, to_local};
@@ -372,6 +373,9 @@ pub struct Building {
     pub base: Option<f64>,
     /// From the base to the top.
     pub height: Option<f64>,
+    /// From the ground at its middle to the top as the lidar has it, for one
+    /// whose height the county may have wrong.
+    pub roof: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -549,9 +553,32 @@ pub fn buildings(f: &Fetcher, b: &Bbox) -> Result<Vec<Building>, String> {
                 rings: local_lines(ft.geometry?.rings),
                 base: a.base.map(|v| v * FOOT),
                 height: a.height.map(|v| v * FOOT),
+                roof: None,
             })
         })
         .collect())
+}
+
+/// Tells `buildings` the roofs that were measured in the USGS's lidar, if the
+/// file of them is there.
+pub fn roofs(file: &Path, buildings: &mut [Building]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Roof {
+        id: i64,
+        top: f64,
+    }
+    let wrong = |e: &dyn std::fmt::Display| format!("usgs lidar roofs: {}: {e}", file.display());
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(wrong(&e)),
+    };
+    let read: Vec<Roof> = serde_json::from_slice(&bytes).map_err(|e| wrong(&e))?;
+    let tops: HashMap<i64, f64> = read.into_iter().map(|r| (r.id, r.top)).collect();
+    for b in buildings {
+        b.roof = tops.get(&b.id).copied();
+    }
+    Ok(())
 }
 
 /// A General Plan 2040 land-use area.
