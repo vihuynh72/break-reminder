@@ -158,7 +158,7 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             round: 0.32,
         })
     };
-    for mph in [5.0, 15.0, 30.0, 45.0] {
+    for mph in [5.0, 15.0, 30.0, 45.0, 100.0, 170.0] {
         // From square on: straight, and clipped at 20 degrees to its line.
         for (deg, how) in [(0.0, "straight"), (20.0, "20 deg off"), (70.0, "clipped")] {
             let name = format!("curb {mph} mph {how}");
@@ -167,8 +167,8 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
     }
     let half = spec.half_extents;
     for (what, out, speeds) in [
-        ("rail", 0.0, &[10.0, 30.0, 65.0][..]),
-        ("rail 4 cm out of line", 0.04, &[30.0, 65.0][..]),
+        ("rail", 0.0, &[10.0, 30.0, 65.0, 100.0, 130.0, 170.0][..]),
+        ("rail 4 cm out of line", 0.04, &[30.0, 65.0, 130.0, 170.0]),
     ] {
         for &mph in speeds {
             for (deg, keeps) in [(5.0_f64, 0.85), (15.0, 0.7), (45.0, 0.0)] {
@@ -179,7 +179,16 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
                 m.at = DVec3::new(-20.0, 0.0, -reach - 0.3);
                 m.yaw = EAST - deg.to_radians();
                 m.walls = rail(out);
-                (m.light, m.keeps) = (deg < 20.0, keeps);
+                // As hard as straight into a wall at 20 mph is no light touch,
+                // and past its top speed the air slows it as well.
+                let less = if deg > 10.0 && mph > 65.0 {
+                    0.1
+                } else if mph * MPH > spec.speed_limit {
+                    0.05
+                } else {
+                    0.0
+                };
+                (m.light, m.keeps) = (mph * s < 20.0, keeps - less);
                 all.push(m);
             }
         }
@@ -191,7 +200,7 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
         ("capped beside", 200.0, 0.0),
         ("past", -2.0, -0.9),
     ] {
-        for (mph, (deg, keeps)) in [30.0, 65.0]
+        for (mph, (deg, keeps)) in [30.0, 65.0, 130.0, 170.0]
             .into_iter()
             .flat_map(|mph| [(5.0_f64, 0.7), (15.0, 0.6)].map(|d| (mph, d)))
         {
@@ -214,18 +223,21 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
                 let (a, b) = (DVec2::new(0.0, -0.5), DVec2::new(0.0, 0.3));
                 m.walls.push(Wall { a, b, ..m.walls[0] });
             }
-            (m.light, m.keeps) = (true, keeps);
+            let less = if mph > 65.0 { 0.1 } else { 0.0 };
+            (m.light, m.keeps) = (mph * s < 20.0, keeps - less);
             all.push(m);
         }
     }
-    for mph in [30.0, 65.0] {
+    for mph in [30.0, 65.0, 100.0] {
         let mut m = Mishap::new(format!("rail round a bend {mph} mph"), level(), mph);
         (m.at, m.walls) = (DVec3::ZERO, bend());
-        (m.seconds, m.keeps, m.light) = (3.5, 0.7, true);
+        // At 100 mph it leans on the rail all the way round.
+        let keeps = if mph > 65.0 { 0.6 } else { 0.7 };
+        (m.seconds, m.keeps, m.light) = (3.5, keeps, true);
         all.push(m);
     }
     for deg in [15.0, 30.0, 60.0, 90.0_f64] {
-        for mph in [10.0, 30.0, 65.0] {
+        for mph in [10.0, 30.0, 65.0, 100.0, 130.0, 170.0] {
             // Two walls meet ahead, `deg` apart, the nose not quite between.
             let mut m = Mishap::new(format!("corner {deg} deg {mph} mph"), level(), mph);
             let tip = DVec2::new(5.0, 0.3);
@@ -250,6 +262,20 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
         )];
         (m.at, m.keys) = (DVec3::new(-3.0, 0.0, -0.4), Keys::Go);
         all.push(m);
+    }
+    // A car parked in its way, as the map has one: posts down its length.
+    for (z, how) in [
+        (0.0, "square on"),
+        (1.2, "with a third of its nose"),
+        (1.75, "by a hair"),
+    ] {
+        for mph in [30.0, 65.0, 130.0, 170.0] {
+            let mut m = Mishap::new(format!("parked car {how} {mph} mph"), level(), mph);
+            m.posts = [-1.45, -0.48, 0.48, 1.45]
+                .map(|x| Post::standing(DVec3::new(3.0 + x, 0.0, z), 0.9, 1.6))
+                .to_vec();
+            all.push(m);
+        }
     }
     let track = spec.front.half_track;
     let (front, rear) = (-spec.front.z, -spec.rear.z);
@@ -314,19 +340,22 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             all.push(m);
         }
     }
-    let mut m = Mishap::new("full brake and steering 65 mph", level(), 65.0);
-    (m.keys, m.seconds) = (Keys::Panic, 5.0);
-    all.push(m);
-    for h in [0.05, 0.1, 0.2] {
-        let cm = h * 100.0;
-        let up = |x: f64, _: f64| x > 0.0;
-        let side = |x: f64, z: f64| x > 0.0 && z > 0.0;
-        let name = format!("step up {cm} cm 65 mph");
-        all.push(Mishap::new(name, block(h, up), 65.0));
-        let name = format!("step up {cm} cm one side 65 mph");
-        all.push(Mishap::new(name, block(h, side), 65.0));
-        let name = format!("step down {cm} cm 65 mph");
-        all.push(Mishap::new(name, block(-h, up), 65.0));
+    for mph in [65.0, 130.0, 170.0] {
+        let name = format!("full brake and steering {mph} mph");
+        let mut m = Mishap::new(name, level(), mph);
+        (m.keys, m.seconds) = (Keys::Panic, 5.0);
+        all.push(m);
+        for h in [0.05, 0.1, 0.2] {
+            let cm = h * 100.0;
+            let up = |x: f64, _: f64| x > 0.0;
+            let side = |x: f64, z: f64| x > 0.0 && z > 0.0;
+            let name = format!("step up {cm} cm {mph} mph");
+            all.push(Mishap::new(name, block(h, up), mph));
+            let name = format!("step up {cm} cm one side {mph} mph");
+            all.push(Mishap::new(name, block(h, side), mph));
+            let name = format!("step down {cm} cm {mph} mph");
+            all.push(Mishap::new(name, block(-h, up), mph));
+        }
     }
     for (way, yaw, gear) in [
         ("up", EAST, 0),
@@ -361,7 +390,13 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             mass: spec.mass,
         })
     };
-    for (own, mph) in [(0.0, 10.0), (0.0, 30.0), (30.0, 45.0)] {
+    for (own, mph) in [
+        (0.0, 10.0),
+        (0.0, 30.0),
+        (30.0, 45.0),
+        (100.0, 115.0),
+        (150.0, 170.0),
+    ] {
         for (z, how) in [(0.0, ""), (0.8, " off its middle")] {
             let name = format!("hit from behind{how} at {own} by {mph} mph");
             let mut m = Mishap::new(name, level(), own);
@@ -371,7 +406,7 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
             all.push(m);
         }
     }
-    for (own, mph) in [(0.0, 10.0), (0.0, 30.0), (30.0, 20.0)] {
+    for (own, mph) in [(0.0, 10.0), (0.0, 30.0), (30.0, 20.0), (100.0, 20.0)] {
         for (x, how) in [(0.0, "side"), (-1.6, "rear side"), (1.6, "front side")] {
             let mut m = Mishap::new(
                 format!("hit in the {how} at {own} by {mph} mph"),
@@ -583,12 +618,13 @@ fn run(spec: &CarSpec, m: &Mishap) -> Worst {
         }
     }
     // Brought to a stop and left to stand, then driven off either way.
+    let stopping = 6.0 + m.mph / 20.0;
     let stop = Controls {
         brake: 1.0,
         gear: m.gear,
         ..Default::default()
     };
-    for _ in 0..(6.0 / DT) as usize {
+    for _ in 0..(stopping / DT) as usize {
         run.step(&stop);
     }
     for _ in 0..(1.0 / DT) as usize {
