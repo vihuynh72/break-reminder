@@ -10,7 +10,7 @@
 //! photographs on Wikimedia Commons (category "Santana Row" and those under
 //! it); no company's name is lettered.
 
-use super::kit::{dir, inset, rect, Finish, Room, Shapes};
+use super::kit::{dir, inset, rect, Finish, Kit, Room, Shapes};
 use super::office_walls::{Frame, Wall};
 
 /// The streets here run with the compass: x east, z south.
@@ -259,4 +259,53 @@ pub(super) fn blade(
             s.weighted_letters(p, way, &c.to_string(), size, 0.16, ink);
         }
     }
+}
+
+/// The colors of the street's houses.
+pub(super) const YELLOW: u32 = 0xD8BC78;
+pub(super) const SAGE: u32 = 0xB4B8A2;
+pub(super) const CREAM: u32 = 0xE0D3B4;
+pub(super) const CLAY: u32 = 0xAF7C65;
+pub(super) const SLATE: u32 = 0x8C9AA8;
+pub(super) const PEACH: u32 = 0xD2AE94;
+pub(super) const MAUVE: u32 = 0xA39794;
+pub(super) const TAUPE: Finish = Finish::Stucco(0xB8AD9E);
+
+/// One house of a block's rim: how far it runs, its color, the height of
+/// its roof and whether its windows have rails.
+pub(super) type House = ([f64; 2], u32, f64, bool);
+
+/// A house of four storeys over its outline, its front on the wall `face`:
+/// shops, three rows of windows and a cornice.
+pub(super) fn house(kit: &mut Kit, outline: &[[f64; 2]], face: Wall, (_, rgb, top, railed): House) {
+    let long = face.length();
+    let count = (long / 4.6).round() as usize;
+    let b = &mut kit.body;
+    b.extrude(outline, 0.0, top, Finish::Stucco(rgb), FLAT);
+    let trim = if rgb == CREAM || rgb == SAGE {
+        DARK
+    } else {
+        WHITE
+    };
+    cornice(b, outline, [top - 0.45, top + 0.05], 0.55, trim);
+    let look = Look {
+        surround: if rgb == CREAM { TAUPE } else { WHITE },
+        glass: HOMES,
+        bars: DARK,
+    };
+    let f = &mut kit.fine;
+    let middles = bays([0.4, long - 0.4], count);
+    windows(f, face, &middles, &[6.7, 9.9, 13.1], [2.1, 2.1], look);
+    if railed {
+        rails(f, face, &middles, &[9.85], 2.6);
+    }
+    let shop = (long / 6.0).round().max(1.0) as usize;
+    shops(
+        f,
+        face,
+        [0.5, long - 0.5],
+        4.6,
+        shop,
+        if railed { WHITE } else { TAUPE },
+    );
 }

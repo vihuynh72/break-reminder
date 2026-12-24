@@ -3,15 +3,15 @@
 //! ones in its court: yellow stucco on the rounded corner of Olin Avenue,
 //! open in two rows of arches over a stone restaurant front; a pale tower
 //! with a tiled roof beside it, another across the far corner; and on the
-//! Row a tall taupe portal opposite the park. Sources as in
+//! Row a front of tall green-framed glass opposite the park. Sources as in
 //! `santana_row_parts.rs` (ways 142697830 and 366238281 and their parts).
 //! The colors of the fronts no photograph shows are their neighbours'.
 
-use super::kit::{arc, arch, rect, Finish, Kit, Room};
+use super::kit::{arc, arch, rect, Finish, Kit, Room, Shapes};
 use super::office_walls::Wall;
 use super::santana_row_parts::{
-    awnings, bays, cornice, marks, rails, sheet, shops, walls, windows, Look, Plot, DARK, EAVES,
-    FLAT, HOMES, SHOPS, TILE, WHITE,
+    bays, cornice, house, marks, rails, sheet, shops, walls, windows, House, Look, Plot, CLAY,
+    CREAM, DARK, EAVES, FLAT, HOMES, MAUVE, PEACH, SAGE, SHOPS, SLATE, TAUPE, TILE, WHITE, YELLOW,
 };
 use super::{Landmark, Replace};
 use crate::world::buildings::Kind;
@@ -38,12 +38,6 @@ const PLOT: Plot = Plot([-180.0, 60.0]);
 const RIM: [f64; 4] = [-188.2, -24.8, 4.0, 135.2];
 const DEEP: f64 = 13.0;
 
-const YELLOW: u32 = 0xD8BC78;
-const SAGE: u32 = 0xB4B8A2;
-const CREAM: u32 = 0xE0D3B4;
-const CLAY: u32 = 0xAF7C65;
-const SLATE: u32 = 0x8C9AA8;
-const TAUPE: Finish = Finish::Stucco(0xB8AD9E);
 const STONE: Finish = Finish::Panels {
     rgb: 0x8C7C6B,
     size: [0.45, 0.2],
@@ -51,6 +45,21 @@ const STONE: Finish = Finish::Panels {
     tone: 0.35,
 };
 const SHADE: Finish = Finish::Paint(0x3A3329, 0.95, 0.0);
+/// The glass front's stone in bands, its dark metal, green frames and glass.
+const BANDED: Finish = Finish::Panels {
+    rgb: 0xB9B2A5,
+    size: [50.0, 0.6],
+    joint: 0.05,
+    tone: 0.3,
+};
+const SOOT: Finish = Finish::Paint(0x4C4A47, 0.8, 0.0);
+const COPPER: Finish = Finish::Paint(0x6E9A88, 0.7, 0.1);
+const PANE: Finish = Finish::Glass {
+    room: Room::Residence,
+    tint: 0x35505A,
+    floor: 3.4,
+    ground: 6.2,
+};
 const COURT: Finish = Finish::Windows {
     kind: Kind::Apartment,
     look: 115,
@@ -63,10 +72,6 @@ const DINING: Finish = Finish::Glass {
     floor: 5.0,
     ground: 5.0,
 };
-
-/// One house of the rim: how far it runs, its color, the height of its
-/// roof and whether its windows have rails.
-type House = ([f64; 2], u32, f64, bool);
 
 /// Winchester Boulevard, Olin Avenue, the Row and Olsen Drive, the runs
 /// from north to south or from west to east.
@@ -88,12 +93,12 @@ const OLIN: &[House] = &[
     ([-58.0, -37.8], YELLOW, 17.2, true),
 ];
 const ROW: &[House] = &[
-    ([4.0, 24.0], SAGE, 16.6, true),
-    ([24.0, 44.0], CREAM, 16.8, false),
-    ([44.0, 62.4], CLAY, 17.4, true),
-    ([76.4, 96.0], YELLOW, 17.4, true),
-    ([96.0, 116.0], SLATE, 16.6, false),
-    ([116.0, 135.2], SAGE, 17.0, true),
+    ([4.0, 24.0], CREAM, 16.6, true),
+    ([24.0, 42.0], SLATE, 16.8, true),
+    ([42.0, 54.0], PEACH, 17.2, false),
+    ([84.0, 100.0], MAUVE, 16.7, true),
+    ([100.0, 118.0], SAGE, 16.6, false),
+    ([118.0, 135.2], YELLOW, 16.9, true),
 ];
 const OLSEN: &[House] = &[
     ([-172.0, -150.0], YELLOW, 16.8, false),
@@ -127,24 +132,19 @@ fn build(kit: &mut Kit) {
         [west, 127.6],
     ];
     kit.solid(&whole.map(|p| PLOT.at(p)));
-    for &house in BOULEVARD {
-        let [from, to] = house.0;
+    for &row in BOULEVARD {
+        let [from, to] = row.0;
         let face = PLOT.wall([west, to], [west, from]);
-        draw(
-            kit,
-            &PLOT.span([west, west + DEEP], [from, to]),
-            face,
-            house,
-        );
+        house(kit, &PLOT.span([west, west + DEEP], [from, to]), face, row);
     }
-    for &house in OLIN {
-        let [from, to] = house.0;
+    for &row in OLIN {
+        let [from, to] = row.0;
         let face = PLOT.wall([from, north], [to, north]);
-        draw(
+        house(
             kit,
             &PLOT.span([from, to], [north, north + DEEP]),
             face,
-            house,
+            row,
         );
     }
     corner(kit);
@@ -153,61 +153,22 @@ fn build(kit: &mut Kit) {
 
 fn row_side(kit: &mut Kit) {
     let [_, east, _, south] = RIM;
-    for &house in ROW {
-        let [from, to] = house.0;
+    for &row in ROW {
+        let [from, to] = row.0;
         let face = PLOT.wall([east, from], [east, to]);
-        draw(
-            kit,
-            &PLOT.span([east - DEEP, east], [from, to]),
-            face,
-            house,
-        );
+        house(kit, &PLOT.span([east - DEEP, east], [from, to]), face, row);
     }
-    for &house in OLSEN {
-        let [from, to] = house.0;
+    for &row in OLSEN {
+        let [from, to] = row.0;
         let face = PLOT.wall([to, south], [from, south]);
-        draw(
+        house(
             kit,
             &PLOT.span([from, to], [south - DEEP, south]),
             face,
-            house,
+            row,
         );
     }
-    portal(kit);
-}
-
-/// A house of the rim over its outline, its front on the wall `face`.
-fn draw(kit: &mut Kit, outline: &[[f64; 2]], face: Wall, (_, rgb, top, railed): House) {
-    let long = face.length();
-    let count = (long / 4.6).round() as usize;
-    let b = &mut kit.body;
-    b.extrude(outline, 0.0, top, Finish::Stucco(rgb), FLAT);
-    let trim = if rgb == CREAM || rgb == SAGE {
-        DARK
-    } else {
-        WHITE
-    };
-    cornice(b, outline, [top - 0.45, top + 0.05], 0.55, trim);
-    let look = Look {
-        surround: if rgb == CREAM { TAUPE } else { WHITE },
-        glass: HOMES,
-        bars: DARK,
-    };
-    let f = &mut kit.fine;
-    let middles = bays([0.4, long - 0.4], count);
-    windows(f, face, &middles, &[6.7, 9.9, 13.1], [2.1, 2.1], look);
-    if railed {
-        rails(f, face, &middles, &[9.85], 2.6);
-    }
-    let shop = (long / 6.0).round().max(1.0) as usize;
-    shops(
-        f,
-        face,
-        [0.5, long - 0.5],
-        4.6,
-        shop,
-        if railed { WHITE } else { TAUPE },
-    );
+    glass_front(kit);
 }
 
 /// The rounded yellow corner: a stone front, and dark loggias behind two
@@ -340,46 +301,103 @@ fn towers(kit: &mut Kit) {
     }
 }
 
-/// The tall portal in the middle of the block on the Row, opposite the
-/// park: two dark porches one over another between broad piers, an arch
-/// over the way in, and a heavy cornice.
-fn portal(kit: &mut Kit) {
-    let outline = PLOT.span([-37.8, -24.0], [62.4, 76.4]);
+/// The middle of the block on the Row, opposite the park: banded stone
+/// piers round tall green-framed windows, and between them, higher, one
+/// great arched window over an arch that leads through to the court.
+fn glass_front(kit: &mut Kit) {
+    const SIDE: [f64; 2] = [54.0, 84.0];
+    const RISE: [f64; 2] = [62.4, 75.8];
+    let [_, east, _, _] = RIM;
+    let [left, right] =
+        [[SIDE[0], RISE[0]], [RISE[1], SIDE[1]]].map(|z| PLOT.span([east - DEEP, east + 0.3], z));
+    let high = PLOT.span([east - DEEP, east + 0.7], RISE);
     let b = &mut kit.body;
-    b.extrude(&outline, 0.0, 19.6, TAUPE, FLAT);
-    cornice(b, &outline, [18.9, 19.3], 0.4, TAUPE);
-    cornice(b, &outline, [19.3, 19.8], 0.8, TAUPE);
-    kit.solid(&outline);
+    for (outline, top) in [(&left, 17.6), (&right, 17.6), (&high, 19.9)] {
+        b.extrude(outline, 0.0, top, BANDED, FLAT);
+        cornice(b, outline, [top - 0.75, top - 0.35], 0.35, SOOT);
+        cornice(b, outline, [top - 0.35, top + 0.05], 0.9, SOOT);
+    }
+    for outline in [&left, &right, &high] {
+        kit.solid(outline);
+    }
     let f = &mut kit.fine;
-    let wall = walls(&outline)[1];
-    let middle = 7.0;
-    let mut pane = |shape: &[[f64; 2]], out: f64, finish: Finish| {
-        let [x, z] = wall.at(middle, out);
-        f.pane(shape, [x, 0.0, z], wall.facing(), finish);
-    };
-    pane(&arch(8.4, [0.0, 4.2], 1.1), 0.03, SHOPS);
-    pane(&arch(8.4, [6.6, 9.6], 1.1), 0.03, SHADE);
-    pane(&arch(8.4, [12.0, 15.6], 1.1), 0.03, SHADE);
-    for y in [6.9, 12.3] {
-        for a in [-2.1, 2.1] {
-            sheet(f, wall, middle + a, y, [2.6, 2.6], 0.05, HOMES);
-            let half = 1.3;
-            marks(
-                f,
-                wall,
-                0.07,
-                &[
-                    [[middle + a, y], [middle + a, y + 2.6]],
-                    [[middle + a - half, y + 1.7], [middle + a + half, y + 1.7]],
-                ],
-                0.12,
-                WHITE,
-            );
+    let lights = |f: &mut Shapes, wall: Wall, a: f64, w: f64, spans: &[[f64; 2]], rise: f64| {
+        let mut bars = Vec::new();
+        for &[from, to] in spans {
+            sheet(f, wall, a, from, [w, to - from], 0.03, PANE);
+            for k in 0..=3 {
+                let u = a - w / 2.0 + w * f64::from(k) / 3.0;
+                bars.push([[u, from], [u, to]]);
+            }
+            for y in [from, (from + to) / 2.0, to] {
+                bars.push([[a - w / 2.0, y], [a + w / 2.0, y]]);
+            }
         }
+        let top = spans[spans.len() - 1][1];
+        let [x, z] = wall.at(a, 0.03);
+        f.pane(&arch(w, [top, top], rise), [x, 0.0, z], wall.facing(), PANE);
+        bars.push([[a, top], [a, top + rise]]);
+        marks(f, wall, 0.05, &bars, 0.17, COPPER);
+    };
+    let storeys = [[6.4, 8.9], [9.9, 12.2], [13.2, 14.9]];
+    for [from, to] in [[SIDE[0], RISE[0]], [RISE[1], SIDE[1]]] {
+        let wall = PLOT.wall([east + 0.3, from], [east + 0.3, to]);
+        for a in bays([0.4, wall.length() - 0.4], 2) {
+            lights(f, wall, a, 2.7, &storeys, 1.0);
+        }
+        let mut signs = Vec::new();
+        for y in [9.4, 12.7] {
+            signs.push([[0.6, y], [wall.length() - 0.6, y]]);
+        }
+        marks(f, wall, 0.04, &signs, 0.45, SOOT);
+        shops(f, wall, [0.3, wall.length() - 0.3], 5.0, 2, BANDED);
     }
-    for a in [1.2, 12.8] {
-        let pier = rect(wall.at(a, 0.2), [0.5, 1.8], wall.facing());
-        f.extrude(&pier, 0.0, 18.6, TAUPE, TAUPE);
+    let wall = PLOT.wall([east + 0.7, RISE[0]], [east + 0.7, RISE[1]]);
+    let middle = wall.length() / 2.0;
+    let [x, z] = wall.at(middle, 0.03);
+    f.pane(
+        &arch(9.4, [0.0, 3.6], 4.4),
+        [x, 0.0, z],
+        wall.facing(),
+        SOOT,
+    );
+    let [x, z] = wall.at(middle, 0.05);
+    f.pane(
+        &arch(8.2, [0.0, 3.6], 3.9),
+        [x, 0.0, z],
+        wall.facing(),
+        SHADE,
+    );
+    let mut great = vec![[[middle - 4.5, 9.0], [middle + 4.5, 9.0]]];
+    great.extend([11.4, 13.4, 15.3].map(|y| [[middle - 4.5, y], [middle + 4.5, y]]));
+    great
+        .extend([-4.5, -2.7, -0.9, 0.9, 2.7, 4.5].map(|u| [[middle + u, 9.0], [middle + u, 15.6]]));
+    great.extend([-2.7, -0.9, 0.9, 2.7].map(|u| [[middle + u, 15.3], [middle + u * 0.9, 17.6]]));
+    let [x, z] = wall.at(middle, 0.03);
+    f.pane(
+        &arch(9.2, [9.0, 15.3], 2.9),
+        [x, 0.0, z],
+        wall.facing(),
+        PANE,
+    );
+    marks(f, wall, 0.05, &great, 0.17, COPPER);
+    // Two iron balconies before it, the upper one round.
+    rails(f, wall, &[middle], &[10.0], 7.0);
+    let [x, z] = wall.at(middle, 0.0);
+    let round = arc([x, z], 3.4, [wall.facing() - 90.0, wall.facing() + 90.0], 8);
+    f.extrude(&round, 12.9, 13.3, SOOT, SOOT);
+    for w in round.windows(2) {
+        f.bar(
+            [w[0][0], 14.3, w[0][1]],
+            [w[1][0], 14.3, w[1][1]],
+            0.08,
+            DARK,
+        );
+        f.bar(
+            [w[0][0], 13.2, w[0][1]],
+            [w[0][0], 14.3, w[0][1]],
+            0.07,
+            DARK,
+        );
     }
-    awnings(f, wall, &[middle], 3.4, [4.0, 0.8], DARK);
 }
