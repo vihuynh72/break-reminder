@@ -195,6 +195,7 @@ mod macquarrie_hall;
 mod main_jail;
 mod market_60;
 mod market_square;
+mod milpitas_station;
 mod miro_towers;
 mod mission_santa_clara;
 mod moorhead_hall;
@@ -499,6 +500,8 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_market::FALLON_HOUSE,
     san_pedro_sides::WEST_SIDE,
     san_pedro_sides::EAST_SIDE,
+    milpitas_station::STATION,
+    milpitas_station::GARAGE,
     miro_towers::MIRO_TOWERS,
     mission_santa_clara::MISSION,
     noyce_building::NOYCE_BUILDING,
