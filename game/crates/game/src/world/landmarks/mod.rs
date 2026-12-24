@@ -196,6 +196,7 @@ mod little_saigon_shops;
 mod loop_offices;
 mod los_gatos_high;
 mod los_gatos_theatre;
+mod lyndon_plaza;
 mod macquarrie_hall;
 mod main_jail;
 mod market_60;
@@ -379,6 +380,7 @@ const LANDMARKS: &[Landmark] = &[
     los_gatos_theatre::THEATRE,
     los_gatos_theatre::SHOPS_NORTH,
     los_gatos_theatre::SHOPS_SOUTH,
+    lyndon_plaza::LYNDON_PLAZA,
     opera_house::OPERA_HOUSE,
     opera_house::CORNER_SHOPS,
     park_vista::PARK_VISTA,
