@@ -158,6 +158,29 @@ fn a_crossing_is_free_once_the_car_on_it_is_past() {
     assert!(!taken(14.5));
 }
 
+/// A car too far off to mind another as the crow flies is not looked up along
+/// its route: no route is shorter.
+#[test]
+fn no_way_to_a_spot_is_shorter_than_the_straight_line() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Heavy));
+    let mut rng = fastrand::Rng::with_seed(5);
+    let mut checked = 0;
+    run(&mut sim, 0.0, 60.0, &player_at(60.0, 60.0), |sim, t| {
+        let lane = rng.u32(..sim.net.g.lanes.len() as u32);
+        let s = rng.f64() * sim.net.len(Edge::Lane(lane));
+        let at = sim.net.at(Edge::Lane(lane), s).0;
+        for v in sim.vehicles() {
+            let here = v.d.edge == Edge::Lane(lane);
+            if let Some(d) = sim.until(v, lane).filter(|_| !here) {
+                let line = crate::spawn::beeline(v, at);
+                assert!(line <= d + s + 1e-6, "{line} over {} at {t:.1} s", d + s);
+                checked += 1;
+            }
+        }
+    });
+    assert!(checked > 1000, "only {checked}");
+}
+
 #[test]
 fn stops_at_red() {
     let graph = Arc::new(grid_city(6));

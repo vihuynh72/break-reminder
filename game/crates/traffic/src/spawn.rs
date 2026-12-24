@@ -82,6 +82,11 @@ pub(crate) fn visible(player: &PlayerObs, p: DVec3, freeway: bool) -> bool {
     dist < near || (dist < far && ahead > 0.3 * dist)
 }
 
+/// How far the front of a car is from `at` at least, by any road, m.
+pub(crate) fn beeline(v: &Vehicle, at: DVec3) -> f64 {
+    flat_dist(v.pos, at) - f64::from(v.length) / 2.0 - v.d.offset.length()
+}
+
 /// Stretches of the lanes near the player, from and to so far along them, with
 /// running totals of the cars they should hold, how many that makes in all, and
 /// how many are there.
@@ -391,26 +396,22 @@ impl TrafficSim {
         };
         // The same for a car behind, here or on its way here, by any way no
         // shorter than the straight one.
-        let at = self.net.at(Edge::Lane(lane), s).0;
-        let beeline = |v: &Vehicle| flat_dist(v.pos, at) - f64::from(v.length) / 2.0 - length;
-        let cut_off = |v: &Vehicle| {
-            let to_come = if near(&v) {
-                (v.d.s <= s).then_some(-v.d.s)
-            } else if freeway && easy(v.speed, &v.d.me, beeline(v), speed) {
-                None
-            } else {
-                self.until(v, lane)
-            };
-            let Some(gap) = to_come.map(|d| s - length + d) else {
-                return false;
-            };
+        let safe = |v: &Vehicle, gap: f64| {
             if freeway {
-                return !easy(v.speed, &v.d.me, gap, speed);
+                return easy(v.speed, &v.d.me, gap, speed);
             }
             let slowing = (v.speed.powi(2) - speed * speed).max(0.0) / 6.0;
-            gap < S0 + 2.0 + v.speed + slowing
+            gap >= S0 + 2.0 + v.speed + slowing
         };
-        (clear && !self.vehicles.iter().any(cut_off)).then_some(speed)
+        let at = self.net.at(Edge::Lane(lane), s).0;
+        let spared = |v: &Vehicle| {
+            if near(&v) {
+                return v.d.s > s || safe(v, s - length - v.d.s);
+            }
+            let gap = || self.until(v, lane).map(|d| s - length + d);
+            safe(v, beeline(v, at) - length) || gap().is_none_or(|gap| safe(v, gap))
+        };
+        (clear && self.vehicles.iter().all(spared)).then_some(speed)
     }
 
     /// Finds the nearest car within `far` meters on the lanes after `lane`,
@@ -449,7 +450,7 @@ impl TrafficSim {
 
     /// How far car `v` still has to go to the start of `lane`, if its route
     /// leads there.
-    fn until(&self, v: &Vehicle, lane: LaneId) -> Option<f64> {
+    pub(crate) fn until(&self, v: &Vehicle, lane: LaneId) -> Option<f64> {
         let mut dist = self.net.len(v.d.edge) - v.d.s;
         for e in self.net.upcoming(&v.d) {
             if e == Edge::Lane(lane) {
