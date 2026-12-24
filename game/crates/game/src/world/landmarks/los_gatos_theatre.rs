@@ -333,10 +333,10 @@ fn blade(kit: &mut Kit) {
 
 /// One of the low shops: its span along the avenue, its plaster, its
 /// awning, and the word over its door.
-type Shop = ([f64; 2], Finish, Option<Finish>, &'static str);
+pub(super) type Shop = ([f64; 2], Finish, Option<Finish>, &'static str);
 
 /// The shop fronts of a low block and what is written over them.
-fn low_shops(f: &mut Shapes, front: &Front, shops: &[Shop], sign: f64) {
+pub(super) fn low_shops(f: &mut Shapes, front: &Front, shops: &[Shop], sign: f64) {
     for &([u0, u1], frame, awning, name) in shops {
         front.shops(f, [u0 + 0.35, u1 - 0.35], 3.1, 2.4, [frame, STORES]);
         let middle = (u0 + u1) / 2.0;

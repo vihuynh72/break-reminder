@@ -250,6 +250,7 @@ mod santa_clara_convention;
 mod santa_clara_freeway;
 mod santa_clara_halls;
 mod santa_clara_palm_drive;
+mod santa_cruz_avenue;
 mod santana_row;
 mod santana_row_corner;
 mod santana_row_garage;
@@ -387,6 +388,10 @@ const LANDMARKS: &[Landmark] = &[
     castro_200_west::WEST_SIDE,
     castro_300::EAST_SIDE,
     castro_300::WEST_SIDE,
+    santa_cruz_avenue::EAST_SIDE,
+    santa_cruz_avenue::ARCADE,
+    santa_cruz_avenue::NORTH_OF_ELM,
+    santa_cruz_avenue::BEAN_CORNER,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
