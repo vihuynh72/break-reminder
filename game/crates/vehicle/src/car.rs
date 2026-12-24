@@ -286,8 +286,8 @@ impl Car {
             if c.steer * rear > 0.0 {
                 self.steer += c.steer * (rear.abs() - peak).max(0.0);
             }
-            let rolls = self.travel(self.spec.front.z);
-            self.steer = (self.steer + (1.0 - c.steer.abs()) * rolls).clamp(-most, most);
+            let trails = input::follow(self.travel(self.spec.front.z), peak);
+            self.steer = (self.steer + (1.0 - c.steer.abs()) * trails).clamp(-most, most);
         }
         // Against a sliding rear, unless the driver asks for the slide.
         let sliding = ahead > SLIDE_SPEED && !c.handbrake;
