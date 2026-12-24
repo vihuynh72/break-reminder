@@ -3,6 +3,7 @@
 //! Body axes: x right, y up, z back, so the car faces -z. The origin is the
 //! center of mass.
 
+use crate::tune::Kit;
 use glam::{DVec2, DVec3};
 
 pub use crate::cars::coupe90::spec as coupe90;
@@ -37,6 +38,8 @@ pub struct CarSpec {
     pub steering: SteeringSpec,
     pub front: AxleSpec,
     pub rear: AxleSpec,
+    /// The parts made for it.
+    pub kit: Kit,
 }
 
 /// The wheels the engine turns.

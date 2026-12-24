@@ -6,6 +6,7 @@ use crate::spec::{
     AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
     TireSpec, TurboSpec, GRAVITY,
 };
+use crate::tune::{Kit, Power};
 use glam::{DVec2, DVec3};
 
 pub fn spec() -> CarSpec {
@@ -116,6 +117,21 @@ pub fn spec() -> CarSpec {
             handbrake_torque: 1200.0,
             anti_roll: 6000.0,
             ..axle(wheelbase * front_share, 1.0 - front_share)
+        },
+        kit: Kit {
+            engine: [
+                Power {
+                    torque: 1.30,
+                    launch: 200.0,
+                    final_drive: 4.06,
+                },
+                Power {
+                    torque: 1.60,
+                    launch: 200.0,
+                    final_drive: 4.06,
+                },
+            ],
+            brakes: [1.0, 1.0],
         },
     }
 }

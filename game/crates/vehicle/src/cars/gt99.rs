@@ -12,6 +12,7 @@ use crate::spec::{
     AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
     TireSpec, TurboSpec, GRAVITY,
 };
+use crate::tune::{Kit, Power};
 use glam::{DVec2, DVec3};
 
 /// 245/40R18 on every corner, m.
@@ -149,6 +150,21 @@ pub fn spec() -> CarSpec {
             brake_torque: 1300.0,
             handbrake_torque: 2000.0,
             ..axle(wheelbase * front_share, 0.745, 1.0 - front_share, 36_000.0)
+        },
+        kit: Kit {
+            engine: [
+                Power {
+                    torque: 1.43,
+                    launch: 350.0,
+                    final_drive: 3.545,
+                },
+                Power {
+                    torque: 1.92,
+                    launch: 375.0,
+                    final_drive: 3.545,
+                },
+            ],
+            brakes: [1.0, 1.0],
         },
     }
 }

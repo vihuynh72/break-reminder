@@ -5,6 +5,7 @@ use crate::spec::{
     AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
     TireSpec, TurboSpec, GRAVITY,
 };
+use crate::tune::{Kit, Power};
 use glam::{DVec2, DVec3};
 
 const MPH: f64 = 0.44704;
@@ -133,6 +134,21 @@ pub fn spec() -> CarSpec {
             brake_torque: 550.0,
             handbrake_torque: 900.0,
             ..axle(wheelbase * front_share, 0.710, 1.0 - front_share, 16_000.0)
+        },
+        kit: Kit {
+            engine: [
+                Power {
+                    torque: 1.90,
+                    launch: 300.0,
+                    final_drive: 4.3,
+                },
+                Power {
+                    torque: 3.25,
+                    launch: 215.0,
+                    final_drive: 3.75,
+                },
+            ],
+            brakes: [1.2, 1.4],
         },
     }
 }

@@ -15,6 +15,7 @@ pub mod input;
 pub mod spec;
 pub mod suspension;
 pub mod tire;
+pub mod tune;
 pub mod turbo;
 
 #[cfg(test)]
@@ -30,3 +31,4 @@ pub use assists::Assists;
 pub use car::{Car, Controls, Telemetry, WheelTelemetry};
 pub use pitstop_core::ipc::Level;
 pub use spec::{coupe90, CarSpec};
+pub use tune::{Stage, Tune};

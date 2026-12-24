@@ -7,6 +7,7 @@ use crate::spec::{
     AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
     TireSpec, TurboSpec, GRAVITY,
 };
+use crate::tune::{Kit, Power};
 use glam::{DVec2, DVec3};
 
 pub fn spec() -> CarSpec {
@@ -145,6 +146,21 @@ pub fn spec() -> CarSpec {
                 tire_radius(16.0, 225.0, 0.50),
                 40_000.0,
             )
+        },
+        kit: Kit {
+            engine: [
+                Power {
+                    torque: 1.48,
+                    launch: 306.0,
+                    final_drive: 4.062,
+                },
+                Power {
+                    torque: 2.04,
+                    launch: 385.0,
+                    final_drive: 3.8,
+                },
+            ],
+            brakes: [1.0, 1.0],
         },
     }
 }
