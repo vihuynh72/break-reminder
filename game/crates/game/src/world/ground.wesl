@@ -169,24 +169,28 @@ fn detail(pix: f32) -> f32 {
     return 1.0 - smoothstep(far * 0.5, far, pix);
 }
 
+// How rough old tar is, in the cracks and the seams of cuts.
+const TAR: f32 = 0.95;
+
 // Old asphalt is lighter and greyer; new is near black.
 fn aged(albedo: vec3<f32>, age: f32) -> vec3<f32> {
     let tone = mix(0.5, 1.05, age);
     return mix(albedo, vec3(luma(albedo)), 0.5 * age) * tone;
 }
 
-// Sealed cracks: wandering lines of glossy tar, more on older roads, in
-// world space so they cross lanes and intersections alike.
+// Sealed cracks: wandering lines of tar, darker than the asphalt and as dull,
+// as a gloss would catch the sun and turn them white. Few on good roads and
+// many on old ones, in world space so they cross lanes.
 fn cracks(look: Look, p: vec2<f32>, age: f32, pix: f32) -> Look {
     let warp = vec2(noise(p, 2.0, 21u), noise(p, 2.0, 22u)) - 0.5;
     let f = noise(p + warp * 2.5, 8.0, 23u);
     // Meters from the line where the field crosses its middle.
     let d = abs(f - 0.5) * 8.0 * 1.6;
-    let shown = smoothstep(0.55, 0.75, noise(p, 16.0, 24u) + age * 0.35);
+    let shown = smoothstep(0.68, 0.86, noise(p, 16.0, 24u) + age * 0.35);
     let tar = line(d, 0.05, pix) * shown;
     var out = look;
     out.albedo = mix(out.albedo, vec3(0.025, 0.025, 0.027), tar * 0.85);
-    out.rough = mix(out.rough, 0.38, tar);
+    out.rough = mix(out.rough, TAR, tar);
     out.n = mix(out.n, vec2(0.0), tar);
     return out;
 }
@@ -274,7 +278,7 @@ fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, 
             look.rough = mix(look.rough, 0.86, inside);
             let seam = line(abs(e + 0.01), 0.04, pix);
             look.albedo = mix(look.albedo, vec3(0.025), seam * 0.6);
-            look.rough = mix(look.rough, 0.4, seam);
+            look.rough = mix(look.rough, TAR, seam);
         }
     }
     // A trench patch along some streets, where a pipe was laid.
@@ -290,7 +294,10 @@ fn asphalt(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, lane: f32, q: vec2<f32>, 
             look.albedo = mix(look.albedo, vec3(0.03), line(abs(e + 0.01), 0.04, pix) * 0.7);
         }
     }
-    look = cracks(look, p, age, pix);
+    // Clear of the crosswalks at its ends, as the covers are.
+    if min(q.y, len - q.y) > 7.0 {
+        look = cracks(look, p, age, pix);
+    }
     // Sewer and utility covers along the street, clear of the crosswalks.
     if len > 16.0 {
         let m = floor(q.y / 30.0);
