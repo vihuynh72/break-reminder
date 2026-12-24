@@ -29,8 +29,7 @@ pub struct CarSpec {
     pub speed_limit: f64,
     pub engine: EngineSpec,
     pub turbo: TurboSpec,
-    /// Torque the clutch carries fully engaged, N·m.
-    pub clutch_torque: f64,
+    pub clutch: ClutchSpec,
     pub gearbox: GearboxSpec,
     pub drive: Drive,
     /// Each driven axle's differential.
@@ -99,6 +98,25 @@ pub struct TurboSpec {
     /// Time constants for the turbine to spin up and to coast down, s.
     pub spool_up: f64,
     pub spool_down: f64,
+    /// Whether the boost stays while the pedal is down and a gear change or a
+    /// helper holds the throttle back: the spark is cut then, not the air.
+    pub holds: bool,
+}
+
+/// The clutch, and how the automatic clutch works it.
+#[derive(Debug, Clone)]
+pub struct ClutchSpec {
+    /// Torque it carries fully engaged, N·m, and the share of that it carries
+    /// at most while it slips to pull away, rather than dumping the flywheel's
+    /// speed into the tires.
+    pub torque: f64,
+    pub slipping: f64,
+    /// Time it takes to close after a gear change, s.
+    pub close_time: f64,
+    /// Engine speed it starts to bite at with the throttle down, rpm: where
+    /// this engine pulls, as built where it first makes 85% of its most
+    /// torque.
+    pub launch_rpm: f64,
 }
 
 #[derive(Debug, Clone)]

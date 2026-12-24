@@ -1,6 +1,6 @@
 //! Driver helpers.
 
-use crate::spec::EngineSpec;
+use crate::spec::CarSpec;
 use pitstop_core::ipc::Level;
 
 /// ABS lets go below this speed, m/s, as real systems do.
@@ -11,20 +11,11 @@ const ABS_GAIN: f64 = 60.0;
 const TC_GAIN: f64 = 15.0;
 const TC_PROPORTION: f64 = 3.0;
 /// The automatic clutch starts to bite this far above idle, rpm, and at full
-/// throttle where the engine first makes this share of its peak torque, so a
-/// hard launch holds the revs where that engine pulls rather than where a
-/// small one would.
+/// throttle at the clutch's `launch_rpm`.
 const BITE: f64 = 150.0;
-const LAUNCH_TORQUE: f64 = 0.85;
-/// While the engine runs faster than the gearbox, the automatic clutch
-/// carries at most this share of its torque, slipping rather than dumping
-/// the flywheel's speed into the tires.
-const SLIP_SHARE: f64 = 0.85;
 /// The throttle closes over this much rpm above the speed a slipping
 /// automatic clutch should hold the engine at.
 const HOLD_BAND: f64 = 100.0;
-/// After a shift the automatic clutch closes over this long, s.
-const CLOSE_TIME: f64 = 0.1;
 /// Pulling away ends once the engine turns no more than this much faster
 /// than the gearbox, rpm, so closing the clutch then does not jolt the car.
 const MEET: f64 = 20.0;
@@ -227,7 +218,7 @@ pub fn traction(total: f64, slip: f64, allowed: f64, dt: f64) -> (f64, f64) {
 /// where it bites, as a launch control does. `gearbox_rpm` is the speed the
 /// engine would turn at with it closed.
 pub fn auto_clutch(
-    spec: &EngineSpec,
+    spec: &CarSpec,
     rpm: f64,
     gearbox_rpm: f64,
     throttle: f64,
@@ -236,8 +227,9 @@ pub fn auto_clutch(
     pulling_away: &mut bool,
 ) -> (f64, f64) {
     let throttle = throttle.clamp(0.0, 1.0);
-    let mut most = (since_shift / CLOSE_TIME).min(1.0);
-    *pulling_away = gearbox_rpm < spec.idle_rpm || *pulling_away && rpm > gearbox_rpm + MEET;
+    let (idle, clutch) = (spec.engine.idle_rpm, &spec.clutch);
+    let mut most = (since_shift / clutch.close_time).min(1.0);
+    *pulling_away = gearbox_rpm < idle || *pulling_away && rpm > gearbox_rpm + MEET;
     if !*pulling_away {
         // While the clutch closes after a shift the throttle waits for the
         // engine to meet the gearbox, so it does not flare on the slip.
@@ -248,28 +240,18 @@ pub fn auto_clutch(
         };
         return (most, held);
     }
-    let bite = spec.idle_rpm + BITE;
-    let lo = bite + (launch_rpm(spec) - bite).max(0.0) * throttle * throttle;
+    let bite = idle + BITE;
+    let lo = bite + (clutch.launch_rpm - bite).max(0.0) * throttle * throttle;
     let span = 500.0 + 2000.0 * throttle;
     let mut throttle = throttle;
     if rpm > gearbox_rpm + 100.0 {
-        most = most.min(SLIP_SHARE).min(grip);
+        most = most.min(clutch.slipping).min(grip);
         // Aimed half a band high, so the engine settles where the clutch
         // carries all it may.
         let hold = lo + span * most + HOLD_BAND / 2.0;
         throttle = throttle.min((hold - rpm) / HOLD_BAND).max(0.0);
     }
     (((rpm - lo) / span).clamp(0.0, most), throttle)
-}
-
-/// Where the engine first makes `LAUNCH_TORQUE` of its peak torque, rpm.
-fn launch_rpm(spec: &EngineSpec) -> f64 {
-    let curve = &spec.torque_curve;
-    let want = LAUNCH_TORQUE * curve.iter().map(|p| p.1).fold(0.0, f64::max);
-    curve.windows(2).find(|w| w[1].1 >= want).map_or(0.0, |w| {
-        let ((r0, t0), (r1, t1)) = (w[0], w[1]);
-        r0 + (r1 - r0) * ((want - t0) / (t1 - t0)).clamp(0.0, 1.0)
-    })
 }
 
 /// Stability control: its share, and the front wheel it brakes (0 left, 1

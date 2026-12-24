@@ -4,8 +4,8 @@
 //! smaller yaw inertia than a front-engined car of its weight.
 
 use crate::spec::{
-    AxleSpec, CarSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec, TireSpec, TurboSpec,
-    GRAVITY,
+    AxleSpec, CarSpec, ClutchSpec, DiffSpec, Drive, EngineSpec, GearboxSpec, SteeringSpec,
+    TireSpec, TurboSpec, GRAVITY,
 };
 use glam::{DVec2, DVec3};
 
@@ -93,8 +93,14 @@ pub fn spec() -> CarSpec {
             spool_rpm: [1000.0, 2000.0],
             spool_up: 1.0,
             spool_down: 1.0,
+            holds: false,
         },
-        clutch_torque: 460.0,
+        clutch: ClutchSpec {
+            torque: 460.0,
+            slipping: 0.85,
+            close_time: 0.10,
+            launch_rpm: 2125.0,
+        },
         gearbox: GearboxSpec {
             ratios: vec![3.071, 1.727, 1.230, 0.967, 0.771],
             reverse: 3.186,

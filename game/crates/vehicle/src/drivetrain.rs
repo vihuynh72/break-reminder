@@ -29,6 +29,8 @@ pub struct Drivetrain {
     /// A gear asked for against the way the car rolls, which goes in once
     /// the car has slowed enough.
     waiting: Option<i8>,
+    /// The driver's throttle pedal at the last step, 0 to 1.
+    pedal: f64,
 }
 
 impl Drivetrain {
@@ -42,6 +44,7 @@ impl Drivetrain {
             automatic: Automatic::default(),
             creep: 0.0,
             waiting: None,
+            pedal: 0.0,
         }
     }
 
@@ -55,6 +58,7 @@ impl Drivetrain {
         } else {
             0.0
         };
+        self.pedal = asked.throttle;
         let gear = self.gearbox.gear();
         // Wheels locked by a brake say nothing of the speed.
         let road = ahead / self.spec.driven_axle().tire.radius;
@@ -134,7 +138,12 @@ impl Drivetrain {
         self.gearbox.update(&spec.gearbox, dt);
         let g = self.gearbox.ratio(&spec.gearbox);
         let rpm = self.engine.rpm();
-        self.turbo.step(&spec.turbo, dt, throttle, rpm);
+        let air = if spec.turbo.holds && self.gearbox.gear() > 0 {
+            throttle.max(self.pedal)
+        } else {
+            throttle
+        };
+        self.turbo.step(&spec.turbo, dt, air, rpm);
 
         let mut torque = self
             .engine
@@ -157,7 +166,7 @@ impl Drivetrain {
             } else {
                 1.0 / spec.gearbox.efficiency
             };
-            let cap = clutch.max(self.creep).clamp(0.0, 1.0) * spec.clutch_torque * dt;
+            let cap = clutch.max(self.creep).clamp(0.0, 1.0) * spec.clutch.torque * dt;
             // How much the shaft speeds up per unit of impulse, over g² and eff.
             let give: f64 = (0..2)
                 .map(|a| split[a] * split[a] / (2.0 * inertia[a]))

@@ -556,11 +556,10 @@ impl Car {
             let ratio = Gearbox::ratio_of(&spec.gearbox, gearbox.gear()).abs();
             let road: f64 = driven().map(|w| w.load * w.grip).sum();
             let grip = road * tire.mu_x * tire.radius
-                / (ratio * spec.gearbox.efficiency * spec.clutch_torque).max(1e-9);
+                / (ratio * spec.gearbox.efficiency * spec.clutch.torque).max(1e-9);
             let since = self.since_shift;
             let away = &mut self.pulling_away;
-            let (e, t) =
-                assists::auto_clutch(&spec.engine, rpm, gearbox_rpm, throttle, since, grip, away);
+            let (e, t) = assists::auto_clutch(spec, rpm, gearbox_rpm, throttle, since, grip, away);
             throttle = t;
             // Traction control eases the clutch too while pulling away, or a
             // slipping clutch would keep spinning the wheels whatever the
