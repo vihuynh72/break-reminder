@@ -5,10 +5,11 @@
 //! junctions. Where the car is sent to park there is always a free bay
 //! (see [`room`]). Each car is solid to the player's car, as a row of posts.
 
-use super::lamps::Takes;
+use super::lamps::LampMap;
 use super::props::{Band, Part};
 use super::roads::hash;
-use crate::traffic_view::body::{self, Part as Piece, Style};
+use crate::traffic_view::body::{self, Style};
+use crate::traffic_view::finish::{self, CarMaterial};
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
 use pitstop_map::graph::{Driveway, Lane, LaneKind, RoadClass, RoadGraph, SegId, Segment};
@@ -390,17 +391,18 @@ fn lot(tile: &Tile, graph: &RoadGraph, outline: &[DVec2], cars: &mut Vec<Parked>
     }
 }
 
-/// Each body's meshes for cars that stand, and for all cars far off: the paint; the glass and bright
-/// trim; the black trim, plates, lamps and wheels; and, for each paint, the
-/// whole car in one mesh as it is drawn further out.
+/// The meshes parked cars and distant traffic are drawn from, by style, and
+/// the finish every car wears.
 #[derive(Resource, Clone)]
 pub struct CarKit {
-    bodies: Vec<[Handle<Mesh>; 3]>,
-    far: Vec<Vec<Handle<Mesh>>>,
-    paints: Vec<Handle<StandardMaterial>>,
-    gloss: Handle<StandardMaterial>,
-    matte: Handle<StandardMaterial>,
-    far_paint: Handle<StandardMaterial>,
+    /// A whole car standing, near the camera.
+    pub near: Vec<Handle<Mesh>>,
+    /// A whole car or truck as it is drawn further out.
+    pub far: Vec<Handle<Mesh>>,
+    pub finish: Handle<CarMaterial>,
+    /// What a parked car is spawned in, one for each paint, for `finish`
+    /// to take the place of.
+    pub stand_ins: Vec<Handle<StandardMaterial>>,
 }
 
 impl CarKit {
@@ -408,86 +410,36 @@ impl CarKit {
         if let Some(kit) = world.get_resource::<CarKit>() {
             return kit.clone();
         }
+        let lamps = world.resource::<LampMap>().image.clone();
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let bodies = body::STYLES
-            .iter()
-            .map(|&style| style_meshes(style).map(|mesh| meshes.add(mesh)))
-            .collect();
-        let far = body::STYLES
-            .iter()
-            .chain(&body::TRUCKS)
-            .map(|&style| {
-                let far = body::far_meshes(style).into_iter();
-                far.map(|mesh| meshes.add(mesh)).collect()
-            })
-            .collect();
+        let near = body::STYLES.map(|style| meshes.add(body::standing_mesh(style)));
+        let far = body::STYLES.into_iter().chain(body::TRUCKS);
+        let far = far.map(|style| meshes.add(body::far_mesh(style))).collect();
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let paints = (0..body::PAINTS.len())
-            .map(|k| materials.add(body::paint_material(k)))
-            .collect();
+        let stand_ins = body::PAINTS.map(|_| materials.add(StandardMaterial::default()));
+        let mut finishes = world.resource_mut::<Assets<CarMaterial>>();
         let kit = CarKit {
-            bodies,
+            near: near.into(),
             far,
-            paints,
-            gloss: materials.add(body::gloss_material()),
-            matte: materials.add(body::matte_material()),
-            far_paint: materials.add(body::far_material()),
+            finish: finishes.add(finish::material(lamps)),
+            stand_ins: stand_ins.into(),
         };
-        let mut takes = world.get_resource_or_init::<Takes>();
-        takes.add(&kit.paints);
-        takes.add([&kit.gloss, &kit.matte, &kit.far_paint]);
         world.insert_resource(kit.clone());
         kit
     }
 
-    /// A whole car or truck in one mesh, as it is drawn further out.
-    pub fn far(&self, style: Style, paint: usize) -> (Mesh3d, MeshMaterial3d<StandardMaterial>) {
-        let mesh = self.far[style as usize][paint].clone();
-        (Mesh3d(mesh), MeshMaterial3d(self.far_paint.clone()))
-    }
-
-    /// A parked car at `transform`: its paint, glass and trim near the
-    /// camera, crossfading to its far mesh further out.
+    /// A parked car at `transform`: whole near the camera, crossfading to
+    /// its far mesh further out.
     pub fn parts(&self, car: &Parked, transform: Transform, parts: &mut Vec<Part>) {
-        let [paint, gloss, matte] = &self.bodies[car.style as usize];
-        let far = &self.far[car.style as usize][car.paint];
-        for (mesh, material, band) in [
-            (paint, &self.paints[car.paint], Band::CarNear),
-            (gloss, &self.gloss, Band::CarNear),
-            (matte, &self.matte, Band::CarNear),
-            (far, &self.far_paint, Band::CarFar),
-        ] {
+        for (meshes, band) in [(&self.near, Band::CarNear), (&self.far, Band::CarFar)] {
             parts.push((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
+                Mesh3d(meshes[car.style as usize].clone()),
+                MeshMaterial3d(self.stand_ins[car.paint].clone()),
                 transform,
                 band,
             ));
         }
     }
-}
-
-/// A body's paint; its glass and bright trim; and its black trim, plates,
-/// unlit lamps and wheels: each a mesh, the last two colored by vertex.
-fn style_meshes(style: Style) -> [Mesh; 3] {
-    let mut sets: [Option<Mesh>; 3] = [None, None, None];
-    let mut add = |k: usize, mesh: Mesh| match &mut sets[k] {
-        Some(set) => set.merge(&mesh).expect("parts share attributes"),
-        set => *set = Some(mesh),
-    };
-    for (piece, mesh) in body::meshes(style) {
-        let k = match piece {
-            Piece::Paint => 0,
-            Piece::Gloss => 1,
-            _ => 2,
-        };
-        add(k, mesh);
-    }
-    let (wheels, _) = body::wheels(style);
-    for w in wheels {
-        add(2, body::wheel_mesh(w.radius, w.side).translated_by(w.at));
-    }
-    sets.map(|set| set.expect("a body has every part"))
 }
 
 #[cfg(test)]

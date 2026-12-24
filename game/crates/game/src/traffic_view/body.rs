@@ -21,9 +21,10 @@ use pitstop_traffic::Kind;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
-/// The parts of a body that take different materials: glass and bright trim
-/// (`Gloss`) and black trim, plates and wheels (`Matte`) are colored by
-/// vertex, and the lamps are lit apart.
+/// The parts of a body, numbered as the shader has them (see `finish`): each
+/// corner of a mesh carries its part's number as its color's alpha. Glass and
+/// bright trim (`Gloss`), black trim, plates and wheels (`Matte`) and unlit
+/// lenses are the color of their vertices, which shade the paint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Paint,
@@ -119,24 +120,25 @@ pub fn mix(id: u32) -> u32 {
 
 /// Paints by how many in a hundred cars on a street wear each, sRGB: white,
 /// black, the greys and silver are most of them, then blues and reds, a few
-/// browns and greens, and a rare bright one.
-pub const PAINTS: [(u32, [f32; 3]); 16] = [
-    (17, [0.86, 0.86, 0.85]),
-    (6, [0.76, 0.75, 0.71]),
-    (19, [0.022, 0.022, 0.026]),
-    (10, [0.15, 0.16, 0.17]),
-    (8, [0.33, 0.34, 0.36]),
-    (10, [0.58, 0.59, 0.61]),
-    (6, [0.035, 0.06, 0.16]),
-    (3, [0.11, 0.24, 0.47]),
-    (2, [0.27, 0.47, 0.57]),
-    (7, [0.5, 0.035, 0.04]),
-    (3, [0.24, 0.025, 0.04]),
-    (3, [0.55, 0.49, 0.39]),
-    (2, [0.23, 0.15, 0.09]),
-    (2, [0.06, 0.15, 0.1]),
-    (1, [0.86, 0.64, 0.06]),
-    (1, [0.78, 0.28, 0.05]),
+/// browns and greens, and a rare bright one. Last, how much metal flake is in
+/// each, 0 to 1.
+pub const PAINTS: [(u32, [f32; 3], f32); 16] = [
+    (17, [0.86, 0.86, 0.85], 0.0),
+    (6, [0.76, 0.75, 0.71], 0.3),
+    (19, [0.022, 0.022, 0.026], 0.1),
+    (10, [0.15, 0.16, 0.17], 0.8),
+    (8, [0.33, 0.34, 0.36], 0.9),
+    (10, [0.58, 0.59, 0.61], 1.0),
+    (6, [0.035, 0.06, 0.16], 0.6),
+    (3, [0.11, 0.24, 0.47], 0.7),
+    (2, [0.27, 0.47, 0.57], 0.8),
+    (7, [0.5, 0.035, 0.04], 0.2),
+    (3, [0.24, 0.025, 0.04], 0.6),
+    (3, [0.55, 0.49, 0.39], 0.8),
+    (2, [0.23, 0.15, 0.09], 0.7),
+    (2, [0.06, 0.15, 0.1], 0.6),
+    (1, [0.86, 0.64, 0.06], 0.0),
+    (1, [0.78, 0.28, 0.05], 0.5),
 ];
 
 /// The paint for a roll below 100, by how common each is; most vans and
@@ -403,7 +405,7 @@ fn linear(rgb: [f32; 3]) -> [f32; 4] {
 }
 
 /// Triangles for one part, each corner with its normal and color.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Builder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -412,21 +414,19 @@ struct Builder {
 }
 
 impl Builder {
-    fn corner(&mut self, p: Vec3, n: Vec3, color: [f32; 4]) {
+    fn corner(&mut self, skin: Skin, p: Vec3, n: Vec3) {
         self.positions.push(p.to_array());
         self.normals.push(n.to_array());
-        self.colors.push(color);
+        let [r, g, b, _] = linear(skin.1);
+        self.colors.push([r, g, b, skin.0 as u32 as f32]);
     }
 
-    /// Adds `other`'s triangles, each corner recolored by `color(normal,
-    /// color)`.
-    fn append(&mut self, other: &Builder, color: impl Fn(Vec3, [f32; 4]) -> [f32; 4]) {
+    /// Adds `other`'s triangles.
+    fn append(&mut self, other: &Builder) {
         let base = self.positions.len() as u32;
         self.positions.extend(&other.positions);
         self.normals.extend(&other.normals);
-        let colors = other.normals.iter().zip(&other.colors);
-        self.colors
-            .extend(colors.map(|(&n, &c)| color(Vec3::from(n), c)));
+        self.colors.extend(&other.colors);
         self.indices.extend(other.indices.iter().map(|i| i + base));
     }
 
@@ -455,7 +455,7 @@ impl Body {
         let b = &mut self.0[skin.0 as usize];
         let base = b.positions.len() as u32;
         for (p, n) in pts.into_iter().zip(normals) {
-            b.corner(p, n, linear(skin.1));
+            b.corner(skin, p, n);
         }
         b.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -474,7 +474,7 @@ impl Body {
         let b = &mut self.0[skin.0 as usize];
         let base = b.positions.len() as u32;
         for &p in pts {
-            b.corner(p, normal, linear(skin.1));
+            b.corner(skin, p, normal);
         }
         for k in 1..pts.len() as u32 - 1 {
             let (b1, c) = if flip { (k + 1, k) } else { (k, k + 1) };
@@ -1090,47 +1090,35 @@ pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
         .collect()
 }
 
-/// A body style as drawn further out, one mesh for each of `PAINTS` in
-/// `far_material`: its coarse build and six-sided wheels, every part
-/// colored by vertex, the paint in its own color and the glass in what it
-/// shows of the sky.
-pub fn far_meshes(style: Style) -> Vec<Mesh> {
-    let mut body = build(style, false);
+/// The least mesh laid out as a body's.
+pub fn speck() -> Mesh {
+    let mut speck = Body::default();
+    speck.face(BODY, &[Vec3::ZERO, Vec3::X, Vec3::Y], Vec3::Z);
+    let [paint, ..] = speck.0;
+    paint.into_mesh().expect("a speck has a face")
+}
+
+/// A whole car or truck that stands still, near by.
+pub fn standing_mesh(style: Style) -> Mesh {
+    on_wheels(style, true, 12)
+}
+
+/// A whole car or truck as drawn further out: its coarse build.
+pub fn far_mesh(style: Style) -> Mesh {
+    on_wheels(style, false, 6)
+}
+
+/// A body with its wheels, each of `n` sides, in one mesh.
+fn on_wheels(style: Style, near: bool, n: usize) -> Mesh {
+    let mut body = build(style, near);
     for w in wheels(style).0 {
-        wheel(&mut body, w.radius, w.side, 6, w.at);
+        wheel(&mut body, w.radius, w.side, n, w.at);
     }
-    let [paint, rest @ ..] = body.0;
-    let mut far = Builder::default();
-    for part in &rest {
-        far.append(part, sky);
+    let mut whole = Builder::default();
+    for part in &body.0 {
+        whole.append(part);
     }
-    PAINTS
-        .iter()
-        .map(|&(_, rgb)| {
-            let mut mesh = far.clone();
-            mesh.append(&paint, |_, _| linear(rgb));
-            mesh.into_mesh().expect("a body has faces")
-        })
-        .collect()
-}
-
-/// Far bodies: white under the paint's finish, for their vertices' colors.
-pub fn far_material() -> StandardMaterial {
-    let mut far = StandardMaterial::default();
-    crate::car::paint::finish(&mut far);
-    far
-}
-
-/// The color a far body's glass is given, as the near glass looks under its
-/// sheen of sky: dark on the sides, paler the more it faces up; other
-/// colors are left as they are.
-fn sky(normal: Vec3, color: [f32; 4]) -> [f32; 4] {
-    if color != linear(GLASS.1) {
-        return color;
-    }
-    let t = normal.y.clamp(0.0, 1.0);
-    let [dark, pale] = [[0.06, 0.065, 0.075], [0.15, 0.17, 0.2]].map(linear);
-    std::array::from_fn(|k| dark[k] + (pale[k] - dark[k]) * t)
+    whole.into_mesh().expect("a body has faces")
 }
 
 /// Where a wheel sits on its body, in the car's frame.
@@ -1332,7 +1320,7 @@ mod tests {
     fn trucks_fill_their_boxes_within_budget() {
         for style in TRUCKS {
             let (length, width) = style.kind().size();
-            let (near, far) = (meshes(style), far_meshes(style));
+            let (near, far) = (meshes(style), far_mesh(style));
             let (wheels, base) = wheels(style);
             assert!(base > 3.0 && wheels[0].at.z < 0.0 && wheels[1].side == 1.0);
             let ps = near.iter().flat_map(|(_, m)| positions(m));
@@ -1352,12 +1340,12 @@ mod tests {
             let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
             let body: usize = near.iter().map(|(_, m)| triangles(m)).sum();
             assert!(body + wheels.len() * wheel <= 2_500, "{style:?}: {body}");
-            assert!(triangles(&far[0]) <= 650, "{}", triangles(&far[0]));
+            assert!(triangles(&far) <= 650, "{}", triangles(&far));
         }
     }
 
     /// Further out each body keeps its near outline, but for the bumpers
-    /// and lips, in one mesh a paint and a quarter of the triangles.
+    /// and lips, in a quarter of the triangles.
     #[test]
     fn far_bodies_keep_the_near_outline() {
         let bounds = |ps: &[[f32; 3]]| {
@@ -1367,24 +1355,23 @@ mod tests {
             })
         };
         for style in STYLES {
-            let far = far_meshes(style);
-            assert_eq!(far.len(), PAINTS.len());
+            let far = far_mesh(style);
             let near = meshes(style);
             let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
             for (_, mesh) in &near {
                 let (a, b) = bounds(positions(mesh));
                 (lo, hi) = (lo.min(a), hi.max(b));
             }
-            let (a, b) = bounds(positions(&far[0]));
+            let (a, b) = bounds(positions(&far));
             let off = [a.x - lo.x, b.x - hi.x, a.z - lo.z, b.z - hi.z, b.y - hi.y];
             assert!(off.iter().all(|d| d.abs() < 0.06), "{style:?} {off:?}");
             let (wheels, _) = wheels(style);
             let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
             let near: usize = near.iter().map(|(_, m)| triangles(m)).sum();
             assert!(
-                4 * triangles(&far[0]) <= near + 4 * wheel,
+                4 * triangles(&far) <= near + 4 * wheel,
                 "{style:?}: {} far",
-                triangles(&far[0])
+                triangles(&far)
             );
         }
     }

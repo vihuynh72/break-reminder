@@ -5,6 +5,7 @@
 //! head lamp flashes. Horns and hits go to the sound as cues.
 
 pub(crate) mod body;
+pub(crate) mod finish;
 
 use crate::autodrive::Autodrive;
 use crate::car::{Player, PlayerState};
@@ -20,9 +21,11 @@ use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
     math::{DVec2, DVec3},
+    mesh::MeshTag,
     prelude::*,
 };
 use body::{mix, Part, Style, Wheel, STYLES, TRUCKS};
+use finish::FinishPlugin;
 use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
 use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
@@ -48,7 +51,8 @@ pub struct TrafficViewPlugin;
 impl Plugin for TrafficViewPlugin {
     fn build(&self, app: &mut App) {
         let graph = app.world().resource::<Roads>().0.clone();
-        app.insert_resource(Traffic::new(graph, TrafficLevel::default()))
+        app.add_plugins(FinishPlugin)
+            .insert_resource(Traffic::new(graph, TrafficLevel::default()))
             .init_resource::<Drawn>()
             .add_systems(Startup, (kit, Looks::setup).chain())
             .add_systems(FixedPostUpdate, step)
@@ -275,7 +279,9 @@ impl Looks {
             ))
             .id();
         commands.spawn((
-            kit.far(style, paint),
+            Mesh3d(kit.far[style as usize].clone()),
+            MeshMaterial3d(kit.finish.clone()),
+            MeshTag::new(finish::tag(paint) | finish::DRIVEN),
             VisibilityRange::abrupt(NEAR, f32::INFINITY),
             NotShadowCaster,
             ChildOf(root),

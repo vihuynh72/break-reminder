@@ -14,7 +14,7 @@ use super::{
 use crate::clock::Daytime;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::{OriginFocus, RenderOrigin, WorldPos};
-use crate::traffic_view::body::far_material;
+use crate::traffic_view::body::paint_material;
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
     camera::visibility::VisibilityRange,
@@ -308,7 +308,7 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
         .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
     let speck = world.resource_mut::<Assets<Mesh>>().add(speck);
     let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-    let looks = [Color::WHITE.into(), far_material()].map(|look| materials.add(look));
+    let looks = [Color::WHITE.into(), paint_material(0)].map(|look| materials.add(look));
     world.resource_mut::<Takes>().add(&looks);
     for stand in stands {
         for (look, fade) in looks.iter().flat_map(|look| [(look, 0.0), (look, 5.0)]) {
