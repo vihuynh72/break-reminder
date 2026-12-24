@@ -25,7 +25,7 @@ pub(super) fn downtown() -> Option<Arc<RoadGraph>> {
     };
     let pack = roads.parent()?.parent()?;
     if let Ok(pack) = Pack::open(pack) {
-        return Some(pack.graph());
+        return Some(filed(&pack));
     }
     // A pack without a manifest yet: open it through a scratch one that links to it.
     let dir = std::env::temp_dir().join(format!("pitstop-traffic-{}", std::process::id()));
@@ -38,7 +38,12 @@ pub(super) fn downtown() -> Option<Arc<RoadGraph>> {
         area: "downtown".into(),
     };
     write_manifest(&dir, &manifest).ok()?;
-    Pack::open(&dir).ok().map(|p| p.graph())
+    Pack::open(&dir).ok().map(|p| filed(&p))
+}
+
+/// Its roads as the game has them, filed by where they lie.
+fn filed(pack: &Pack) -> Arc<RoadGraph> {
+    Arc::new((*pack.graph()).clone().file())
 }
 
 /// The player parked at the curb of an arterial about `far` meters from the origin.

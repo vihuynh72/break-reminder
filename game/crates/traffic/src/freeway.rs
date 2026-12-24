@@ -53,7 +53,7 @@ pub(crate) struct Freeway {
     /// turns into an exit, and how far until it is gone, joined to the next
     /// lane, m.
     exits: Vec<f64>,
-    ends: Vec<f64>,
+    pub ends: Vec<f64>,
 }
 
 /// How far a ramp's start is from the exit before it and its end from the
