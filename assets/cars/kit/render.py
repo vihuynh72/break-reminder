@@ -57,6 +57,8 @@ def load(path, paint):
         listed = json.loads(f.read(struct.unpack("<I", head[12:16])[0]))["materials"]
     colors_of = {m["name"]: m.get("pbrMetallicRoughness", {}).get("baseColorFactor", (1, 1, 1, 1)) for m in listed}
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    if [m["name"] for m in listed] == ["car"]:
+        return light_version(path, paint)
     bpy.ops.import_scene.gltf(filepath=path)
     for ob in bpy.data.objects:
         if ob.type != "MESH":
@@ -105,6 +107,73 @@ def load(path, paint):
             nt.links.new(clear.outputs[0], both.inputs[0])
             nt.links.new(b.outputs[0], both.inputs[1])
             nt.links.new(both.outputs[0], out.inputs["Surface"])
+
+
+# How the game draws what a lighter version's surfaces are, by their number (kit/light.py): rough,
+# metallic, coat; paint in the car's color.
+SURFACE = {0: (0.35, 0.0, 1.0), 1: (0.6, 0.0, 0.0), 2: (0.16, 1.0, 0.0), 3: (0.05, 0.0, 1.0), 8: (0.7, 0.0, 0.0)}
+LENS = {4: "lamp_head", 5: "lamp_tail", 6: "lamp_turn", 7: "lamp_turn"}
+
+
+def light_version(path, paint):
+    """Loads a lighter version. Blender's importer holds colors to 0 to 1, and a corner's alpha is its
+    surface's number here, so the file is read straight."""
+    with open(path, "rb") as f:
+        data = f.read()
+    size = struct.unpack("<I", data[12:16])[0]
+    head, blob = json.loads(data[20:20 + size]), data[28 + size:]
+
+    def array(k):
+        a = head["accessors"][k]
+        kind, wide = {5126: np.float32, 5123: np.uint16}[a["componentType"]], {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
+        return np.frombuffer(blob, kind, a["count"] * wide, head["bufferViews"][a["bufferView"]]["byteOffset"]).reshape(-1, wide)
+    made = {}
+
+    def material(w, windows):
+        """What the game draws surface w as; the near version's windows, a mesh of their own, clear."""
+        m = bpy.data.materials.new(LENS.get(w, f"surface_{w}"))
+        m.use_backface_culling = True
+        nt, b = m.node_tree, m.node_tree.nodes["Principled BSDF"]
+        b.inputs["Roughness"].default_value, b.inputs["Metallic"].default_value, b.inputs["Coat Weight"].default_value = SURFACE.get(
+            w, (0.15, 0.0, 0.0))
+        shade, mix = nt.nodes.new("ShaderNodeAttribute"), nt.nodes.new("ShaderNodeMix")
+        shade.attribute_name = "shade"
+        mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+        mix.inputs["Factor"].default_value = 1.0
+        mix.inputs["A"].default_value = {0: (*srgb(paint), 1), 3: (0.02, 0.025, 0.03, 1), 8: (0.05, 0.05, 0.05, 1)}.get(w, (1, 1, 1, 1))
+        nt.links.new(shade.outputs["Color"], mix.inputs["B"])
+        nt.links.new(mix.outputs["Result"], b.inputs["Base Color"])
+        if windows:
+            m.surface_render_method = "BLENDED"
+            clear, both = nt.nodes.new("ShaderNodeBsdfTransparent"), nt.nodes.new("ShaderNodeAddShader")
+            clear.inputs["Color"].default_value = (0.55, 0.55, 0.55, 1)
+            nt.links.new(clear.outputs[0], both.inputs[0])
+            nt.links.new(b.outputs[0], both.inputs[1])
+            nt.links.new(both.outputs[0], next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL").inputs["Surface"])
+        return m
+    for node in head["nodes"]:
+        part = head["meshes"][node["mesh"]]["primitives"][0]
+        p, n, c = (array(part["attributes"][k]) for k in ("POSITION", "NORMAL", "COLOR_0"))
+        tris = array(part["indices"]).reshape(-1, 3)
+        me = bpy.data.meshes.new(node["name"])
+        me.from_pydata((p[:, [0, 2, 1]] * [1, -1, 1]).tolist(), [], tris.tolist())
+        shade = me.color_attributes.new("shade", "FLOAT_COLOR", "POINT")
+        rgb = c.copy()
+        rgb[:, 3] = 1.0
+        shade.data.foreach_set("color", rgb.ravel())
+        what = np.rint(c[tris[:, 0], 3]).astype(int)
+        for slot, w in enumerate(sorted(set(what.tolist()))):
+            key = (w, node["name"] == "glass")
+            if key not in made:
+                made[key] = material(*key)
+            me.materials.append(made[key])
+        slots = {w: k for k, w in enumerate(sorted(set(what.tolist())))}
+        me.polygons.foreach_set("material_index", [slots[w] for w in what.tolist()])
+        me.normals_split_custom_set_from_vertices((n[:, [0, 2, 1]] * [1, -1, 1]).tolist())
+        x, y, z = node.get("translation", (0, 0, 0))
+        ob = link(bpy.data.objects.new(node["name"], me))
+        ob.location = (x, -z, y)
+        ob["open_deg"] = node.get("extras", {}).get("open_deg", 0.0)
 
 
 def background(stops, street):
@@ -259,7 +328,7 @@ def view(name, path):
     elif name == "side":
         shoot(path, (-12, 0, 0.62), (0, 0, 0.62), ortho=4.9)
     elif name == "wheel":
-        w = ob["wheel_fl"].matrix_world.translation if "wheel_fl" in ob else Vector((-0.75, 1.27, 0.32))
+        w = ob["wheel_fl"].matrix_world.translation
         shoot(path, w + Vector((-1.25, 0.72, 0.25)), w + Vector((0.0, -0.02, 0.0)), lens=62)
     elif name == "seat":
         eye = ob["driver_eye"].matrix_world.translation
