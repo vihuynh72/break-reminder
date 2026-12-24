@@ -79,9 +79,9 @@ fn looking_only_near_the_player_changes_no_car() {
 /// other levels are as full at three at night as in the afternoon.
 #[test]
 fn only_real_traffic_follows_the_hour() {
-    use crate::spawn::density;
+    use crate::spawn::times;
     use TrafficLevel::{Heavy, Light, None, Real};
-    let at = |level, hour| density(RoadClass::Arterial, hour, level);
+    let at = times;
     for level in [None, Light, Heavy] {
         assert_eq!(at(level, 3.0), at(level, 14.0));
         assert_eq!(at(level, 3.0), at(level, 17.5));

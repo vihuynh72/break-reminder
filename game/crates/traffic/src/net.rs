@@ -67,6 +67,8 @@ pub(crate) struct Net {
     pub rush: Rush,
     /// Lanes that stay empty (see `close`).
     pub closed: Vec<bool>,
+    /// Connections shut for now (see `TrafficSim::shut`).
+    pub shut: Vec<bool>,
     /// Lanes whose only ways on are U-turns, such as one side of a dead-end
     /// street, which drivers do not choose to enter.
     pub pocket: Vec<bool>,
@@ -121,6 +123,7 @@ impl Net {
         }
         let into = into(&g, &freeway.barred);
         let doomed = doomed(&g, &freeway.barred, &into);
+        let shut = vec![false; g.connections.len()];
         let busy: Vec<bool> = (0..g.connections.len())
             .map(|c| {
                 !freeway.open[c]
@@ -167,6 +170,7 @@ impl Net {
             busy,
             rush,
             closed,
+            shut,
             pocket,
         }
     }
@@ -338,7 +342,7 @@ fn rank(class: RoadClass) -> i32 {
 /// seldom from a main road, and hardly ever from a ramp, down to a side
 /// street, seldom into a lane of a ramp that is `full`, almost never into a
 /// street it could only turn round in, nor, in a truck, off the motorway, and
-/// never into a dead end while there is another way.
+/// never into a dead end, nor a way that is shut, while there is another.
 pub(crate) fn pick_next(
     net: &Net,
     rng: &mut fastrand::Rng,
@@ -382,6 +386,9 @@ pub(crate) fn pick_next(
     let dead = |c: ConnId| net.doomed[net.to(c) as usize];
     let on = out.clone().any(|c| !dead(c));
     let out = out.filter(|&c| !on || !dead(c));
+    let shut = |c: ConnId| net.shut[c as usize];
+    let on = out.clone().any(|c| !shut(c));
+    let out = out.filter(|&c| !on || !shut(c));
     let mut r = rng.f64() * out.clone().map(weight).sum::<f64>();
     out.clone()
         .find(|&c| {

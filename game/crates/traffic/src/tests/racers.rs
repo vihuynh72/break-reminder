@@ -3,6 +3,7 @@
 use super::*;
 use crate::react::covers;
 use crate::spawn::visible;
+use crate::vehicle::Edge;
 use crate::Racer;
 use pitstop_map::fixtures::grid_city;
 
@@ -94,4 +95,119 @@ fn a_racer_who_leaves_or_joins_moves_nobody_else() {
     assert!(put(&[a, b, c]).is_empty());
     assert!(put(&[c, a]).is_empty());
     assert_eq!(put(&[b, c, a]), [240.0]);
+}
+
+/// A density of its own is the same at any level and hour, and gives the roads
+/// back to both.
+#[test]
+fn a_density_of_its_own_stands_for_level_and_hour() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(12)), config(TrafficLevel::Light));
+    let wanted = |sim: &mut TrafficSim, level, hour: f32| {
+        sim.set_level(level);
+        sim.step(DT, 0.0, hour, &player_at(0.0, 0.0));
+        (sim.spawn.pools[1].target, sim.busy)
+    };
+    let light = wanted(&mut sim, TrafficLevel::Light, 17.5).0;
+    sim.set_density(Some(0.8));
+    for (level, hour) in [(TrafficLevel::Real, 17.5), (TrafficLevel::None, 3.0)] {
+        let (own, busy) = wanted(&mut sim, level, hour);
+        assert!(
+            (own - 2.0 * light).abs() < 1e-6 * light,
+            "{own}, light {light}"
+        );
+        assert_eq!(busy, 0.0);
+    }
+    sim.set_density(None);
+    assert_eq!(wanted(&mut sim, TrafficLevel::Light, 17.5).0, light);
+}
+
+/// Drivers go another way where the one they meant to take is shut, wait at the
+/// line where it is the only one, and go on once it is open, whatever turns are
+/// held for people meanwhile.
+#[test]
+fn a_shut_way_is_taken_by_nobody() {
+    let run = |ways: usize, open: bool| {
+        let mut g = grid_city(4);
+        let node = 12;
+        g.nodes[node].control = Control::None;
+        let to = |c: &ConnId| g.connections[*c as usize].node as usize == node;
+        let mut lanes = (0..).zip(&g.lanes);
+        let lane = lanes.find(|(_, l)| l.outgoing.iter().any(to)).unwrap().0 as LaneId;
+        let turns = |c: &ConnId| g.connections[*c as usize].turn != Turn::Straight;
+        let mut out = g.lanes[lane as usize].outgoing.clone();
+        out.sort_by_key(turns);
+        let shut = out[0];
+        g.lanes[lane as usize].outgoing = out[..ways].to_vec();
+        let mut sim = manual(g);
+        let s = sim.net.len(Edge::Lane(lane)) - 60.0;
+        let id = place(&mut sim, lane, s, 10.0, calm(), Some(shut));
+        sim.shut(&[shut]);
+        let mut took = None;
+        for k in 0..1800 {
+            if open && k == 1200 {
+                sim.shut(&[]);
+            }
+            sim.hold(&[]);
+            sim.step(DT, f64::from(k) * DT, HOUR, &player_far());
+            if let (Edge::Conn(c), None) = (car(&sim, id).d.edge, took) {
+                took = Some((c == shut, k));
+            }
+        }
+        took
+    };
+    assert!(
+        matches!(run(3, false), Some((false, 0..1200))),
+        "another way"
+    );
+    assert_eq!(run(1, false), None, "the only way");
+    assert!(matches!(run(1, true), Some((true, 1200..))), "open again");
+}
+
+/// Filled anew with the same seed the roads have the same cars in the same
+/// places, whatever was there before, and none of them on its way to a turn
+/// that is shut.
+#[test]
+fn the_same_seed_fills_the_roads_the_same() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(12)), config(TrafficLevel::Real));
+    let player = player_east(0.0, 1.65, 0.0);
+    let shut: Vec<ConnId> = (0..sim.net.g.connections.len() as ConnId)
+        .step_by(3)
+        .collect();
+    let mut fill = |seed, secs| {
+        run(&mut sim, 0.0, secs, &player, |_, _| {});
+        sim.refill(seed, Some(0.7), &shut);
+        assert!(sim.vehicles().is_empty() && sim.holders.iter().all(|&n| n == 0));
+        sim.step(DT, 100.0, 14.0, &player);
+        let bound = |v: &Vehicle| v.d.route.front().is_some_and(|c| shut.contains(c));
+        let stuck = |v: &&Vehicle| bound(v) && v.d.route.len() > 0;
+        let only = |v: &Vehicle| match v.d.edge {
+            Edge::Lane(l) => sim.net.g.lanes[l as usize]
+                .outgoing
+                .iter()
+                .all(|c| shut.contains(c)),
+            Edge::Conn(_) => false,
+        };
+        assert!(sim.vehicles().iter().filter(stuck).all(only));
+        let place = |v: &Vehicle| (v.kind, v.pos, v.speed);
+        sim.vehicles().iter().map(place).collect::<Vec<_>>()
+    };
+    let first = fill(5, 10.0);
+    assert!(first.len() > 50, "only {} cars", first.len());
+    assert!(first == fill(5, 3.0) && first != fill(6, 3.0));
+}
+
+/// A car taken out is gone from the road with all it held, and says where it
+/// was and how fast.
+#[test]
+fn a_car_can_be_taken_out() {
+    let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Heavy));
+    run(&mut sim, 0.0, 20.0, &player_at(60.0, 60.0), |_, _| {});
+    let crossing = |v: &&Vehicle| !v.d.held.is_empty() && v.speed > 3.0;
+    let v = sim.vehicles().iter().find(crossing).unwrap().clone();
+    let taken = sim.take(v.id).unwrap();
+    assert_eq!((taken.pos, taken.velocity()), (v.pos, v.velocity()));
+    assert!(sim.take(v.id).is_none());
+    let held: usize = sim.vehicles().iter().map(|v| v.d.held.len()).sum();
+    let holders: usize = sim.holders.iter().map(|&n| usize::from(n)).sum();
+    assert_eq!(held, holders);
 }

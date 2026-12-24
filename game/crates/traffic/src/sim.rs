@@ -100,6 +100,7 @@ pub struct TrafficSim {
     /// Connections held as a red light holds them, and which they are.
     pub(crate) held: Vec<bool>,
     holding: Vec<ConnId>,
+    shutting: Vec<ConnId>,
     pub(crate) tracks: Tracks,
     pub(crate) lights: Lights,
     pub(crate) spawn: Spawner,
@@ -142,6 +143,7 @@ impl TrafficSim {
             claims: Vec::new(),
             held: vec![false; graph.connections.len()],
             holding: Vec::new(),
+            shutting: Vec::new(),
             tracks: Tracks::new(graph.lanes.len()),
             spawn: Spawner::default(),
             player: PlayerObs::default(),
@@ -165,6 +167,28 @@ impl TrafficSim {
         self.holding.extend(conns);
         for &c in conns {
             self.held[c as usize] = true;
+        }
+    }
+
+    /// Shuts `conns` to the traffic until the next call, such as the side
+    /// streets' ways onto a course, whatever `hold` holds. Drivers take another
+    /// way where there is one and stop at the line where there is none. Those
+    /// already on a crossing or past it drive on: `refill` leaves none.
+    pub fn shut(&mut self, conns: &[ConnId]) {
+        let shut = &mut self.net.shut;
+        for &c in &self.shutting {
+            shut[c as usize] = false;
+        }
+        self.shutting.clear();
+        self.shutting.extend(conns);
+        for &c in conns {
+            shut[c as usize] = true;
+        }
+        // Those who meant to go there choose again (see `plan`).
+        for d in self.vehicles.iter_mut().map(|v| &mut v.d) {
+            let bars = |c: &ConnId| shut[*c as usize] && !d.holds(*c);
+            let k = d.route.iter().position(bars);
+            d.route.truncate(k.unwrap_or(d.route.len()));
         }
     }
 
@@ -192,7 +216,7 @@ impl TrafficSim {
         let player = self.player;
         self.steps += 1;
         // The evening's queues are a part of real traffic alone.
-        let real = self.cfg.level == TrafficLevel::Real;
+        let real = self.cfg.level == TrafficLevel::Real && self.spawn.density.is_none();
         (self.now, self.busy) = (t, if real { busy(real_hour) } else { 0.0 });
         self.maintain(&player, real_hour);
         self.plan();
@@ -283,6 +307,14 @@ impl TrafficSim {
         self.net.pose(&mut v);
         self.vehicles.push(v);
         id
+    }
+
+    /// Takes a car out of the traffic, as when somebody else drives it on.
+    pub fn take(&mut self, id: u32) -> Option<Vehicle> {
+        let i = self.vehicles.iter().position(|v| v.id == id)?;
+        let car = self.vehicles[i].clone();
+        self.remove(i);
+        Some(car)
     }
 
     pub(crate) fn remove(&mut self, i: usize) {
@@ -506,7 +538,7 @@ impl TrafficSim {
                         (gap, speed, cause) = (dist - keep, 0.0, Cause::End);
                         break;
                     };
-                    if self.net.open(c) {
+                    if self.net.open(c) && !self.net.shut[c as usize] {
                         merge = merge.min(self.merge(i, c, dist, v0));
                     } else if !self.line(i, c, k, dist, keep, t) {
                         let back = self.net.back[l as usize];
