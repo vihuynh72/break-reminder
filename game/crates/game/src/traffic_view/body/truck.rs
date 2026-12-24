@@ -241,7 +241,7 @@ pub fn build(style: Style, near: bool) -> Body {
             lamp,
             [nose - 0.02, nose + 0.05],
         );
-        let turn = if x < 0.0 { LEFT } else { RIGHT };
+        let turn = if x < 0.0 { SIGNAL } else { RIGHT };
         part(
             turn,
             wide - 0.09,
