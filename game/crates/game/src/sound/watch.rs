@@ -16,8 +16,13 @@ const HIT: f64 = 30.0;
 const CURB: f64 = 1.0;
 const CURB_FULL: f64 = 8.0;
 
-/// What the synthesizer needs from the car after a step, on `road`.
-pub fn car(spec: &CarSpec, now: &Telemetry, road: Road) -> Car {
+/// An upshift with the foot down is over once the engine is given this share
+/// of the throttle it had, or after this long whatever it is given, s.
+const DRIVES: f64 = 0.5;
+const LONGEST: f64 = 0.5;
+
+/// How hard the tires squeal.
+fn squeal(spec: &CarSpec, now: &Telemetry) -> f32 {
     let mut squeal = 0.0;
     for (i, w) in now.wheels.iter().enumerate().filter(|(_, w)| w.contact) {
         let tire = if i < 2 {
@@ -32,23 +37,16 @@ pub fn car(spec: &CarSpec, now: &Telemetry, road: Road) -> Car {
         let load = (w.load / tire.nominal_load).min(1.5) as f32;
         squeal += smoothstep(0.8, 1.8, combined) * smoothstep(0.8, 4.0, slide) * load / 2.0;
     }
-    let grounded = now.wheels.iter().filter(|w| w.contact).count() as f32 / 4.0;
-    let full = spec.turbo.max_boost_bar;
-    Car {
-        rpm: now.rpm as f32,
-        throttle: if now.stalled { 0.0 } else { now.throttle } as f32,
-        boost: if full > 0.0 { now.boost / full } else { 0.0 } as f32,
-        speed: now.speed as f32,
-        squeal,
-        grounded,
-        road,
-    }
+    squeal
 }
 
 /// Finds gear changes, curb strikes and hits in the car's steps.
 #[derive(Default)]
 pub struct Watch {
     last: Option<Telemetry>,
+    /// The throttle an upshift with the foot down began with, and how long
+    /// ago, s.
+    flat: Option<(f64, f64)>,
     shifting: bool,
     /// Seconds before another hit, or another strike by each wheel, can sound.
     quiet: f64,
@@ -56,6 +54,38 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// What the synthesizer needs from the car after a step of `dt` with the
+    /// throttle key at `pedal`, on `road`. Call before [`see`](Self::see).
+    pub fn car(&mut self, spec: &CarSpec, now: &Telemetry, pedal: f64, road: Road, dt: f64) -> Car {
+        // With the foot down an upshift cuts the spark, not the air: the
+        // throttle stays as it was until the engine pulls again.
+        let up = now.gear > now.shift_from && now.shift_from > 0;
+        let was = self.last.map_or(0.0, |l| l.throttle);
+        if up && self.flat.is_none() && pedal > 0.5 && was > 0.5 {
+            self.flat = Some((was, 0.0));
+        }
+        if let Some((held, since)) = &mut self.flat {
+            *since += dt;
+            let pulls = !up && now.throttle > DRIVES * *held;
+            if pulls || pedal < 0.5 || *since > LONGEST {
+                self.flat = None;
+            }
+        }
+        let grounded = now.wheels.iter().filter(|w| w.contact).count() as f32 / 4.0;
+        let full = spec.turbo.max_boost_bar;
+        let throttle = self.flat.map_or(now.throttle, |(held, _)| held);
+        Car {
+            rpm: now.rpm as f32,
+            throttle: if now.stalled { 0.0 } else { throttle } as f32,
+            boost: if full > 0.0 { now.boost / full } else { 0.0 } as f32,
+            speed: now.speed as f32,
+            cut: f32::from(u8::from(self.flat.is_some())),
+            squeal: squeal(spec, now),
+            grounded,
+            road,
+        }
+    }
+
     pub fn see(
         &mut self,
         spec: &CarSpec,

@@ -38,10 +38,11 @@ pub struct EngineVoice {
     pub chamber: f32,
     pub baffle: f32,
     pub tailpipe: f32,
-    /// The raspy edge at full load, and how unevenly the cylinders burn
-    /// at idle, 1 for the first car.
+    /// The raspy edge at full load, how unevenly the cylinders burn at idle
+    /// and how readily fuel left in the pipes pops, 1 for the first car.
     pub rasp: f32,
     pub rough: f32,
+    pub pops: f32,
     /// The airbox's and the intake runners' ring, Hz, how loud the intake
     /// is, and the valvetrain's tick, 1 for the first car.
     pub airbox: f32,
@@ -86,6 +87,7 @@ pub const VOICES: [EngineVoice; 4] = [
         tailpipe: 0.0031,
         rasp: 1.0,
         rough: 1.0,
+        pops: 1.0,
         airbox: 190.0,
         runner: 640.0,
         intake: 1.0,
@@ -112,6 +114,7 @@ pub const VOICES: [EngineVoice; 4] = [
         tailpipe: 0.0024,
         rasp: 1.6,
         rough: 1.1,
+        pops: 0.8,
         airbox: 260.0,
         runner: 880.0,
         intake: 1.5,
@@ -134,6 +137,7 @@ pub const VOICES: [EngineVoice; 4] = [
         tailpipe: 0.0036,
         rasp: 0.35,
         rough: 0.6,
+        pops: 0.4,
         airbox: 170.0,
         runner: 560.0,
         intake: 0.8,
@@ -159,6 +163,7 @@ pub const VOICES: [EngineVoice; 4] = [
         tailpipe: 0.0022,
         rasp: 1.2,
         rough: 1.2,
+        pops: 0.6,
         airbox: 300.0,
         runner: 1050.0,
         intake: 1.3,
@@ -175,8 +180,12 @@ pub fn voice(name: &str) -> &'static EngineVoice {
 /// half the time, and the revs sag this far while it does, rpm.
 const LIMITER_HZ: f32 = 17.0;
 const LIMITER_SAG: f32 = 140.0;
-/// The share of full boost up to which the blow-off valve stays shut.
+/// The share of full boost up to which the blow-off valve stays shut, and
+/// the share of its last high at which the pressure has dropped away.
 const LIGHT: f32 = 0.35;
+const DROPPED: f32 = 0.6;
+/// How much of each firing an upshift's spark cut takes.
+const CUT: f32 = 0.33;
 
 /// What the engine runs on this sample, already smoothed.
 pub struct Drive {
@@ -187,6 +196,8 @@ pub struct Drive {
     pub boost: f32,
     /// The throttle was held at the redline: the limiter is cutting.
     pub limiting: bool,
+    /// An upshift with the foot down is cutting the spark, 0 to 1.
+    pub cut: f32,
 }
 
 /// The engine's sound split by where it comes from.
@@ -248,6 +259,10 @@ pub struct Engine {
     cylinder: usize,
     pop: f32,
     lifted: f32,
+    /// The boost the exhaust still has in it, and the spark cut a moment ago.
+    push: f32,
+    cut: f32,
+    bang: Bang,
     turbo: Option<Turbo>,
 }
 
@@ -298,13 +313,16 @@ impl Engine {
             cylinder: 0,
             pop: 0.0,
             lifted: 10.0,
+            push: 0.0,
+            cut: 0.0,
+            bang: Bang::new(),
             turbo: voice.turbo.as_ref().map(Turbo::new),
         }
     }
 
     /// Called once per block to move what follows the throttle slowly.
     pub fn retune(&mut self, d: &Drive) {
-        self.hard = d.throttle * (0.6 + 0.4 * d.boost);
+        self.hard = d.throttle * (0.6 + 0.4 * self.push);
         // Pulses sharpen as the throttle opens; at idle they run together.
         self.inv_rise = 1.0 / (0.020 - 0.013 * self.hard);
         self.inv_fall = 1.0 / (0.075 - 0.033 * self.hard);
@@ -324,15 +342,30 @@ impl Engine {
         if let Some(turbo) = &mut self.turbo {
             turbo.retune();
         }
+        // The spark coming back after an upshift with the foot down lights
+        // what went into the pipes meanwhile, with one crack.
+        if self.cut > 0.5 && d.cut <= 0.5 {
+            let loud = 0.9 * v.pops.sqrt();
+            self.bang.go(loud, &mut self.noise);
+        }
+        self.cut = d.cut;
     }
 
     pub fn next(&mut self, d: &Drive) -> Out {
         let hard = self.hard;
+        // An upshift's spark cut leaves the pipes as full as they were, and
+        // they empty slowly after.
+        let k = if d.boost > self.push {
+            pole(0.03)
+        } else {
+            pole(0.2)
+        };
+        ease(&mut self.push, d.boost, k * (1.0 - d.cut));
         // Cylinder pressure follows the manifold: vacuum with the throttle
         // shut, the atmosphere when open, more under boost. An unblown engine
         // has no turbos to fill the gap while a gear changes, so it falls less.
         let shut = if self.turbo.is_some() { 0.35 } else { 0.45 };
-        let pressure = (shut + (1.0 - shut) * d.throttle) * (1.0 + 0.6 * d.boost) / 1.6;
+        let pressure = (shut + (1.0 - shut) * d.throttle) * (1.0 + 0.6 * self.push) / 1.6;
         // Fewer pulses a second at low revs carry less sound; lift them a little.
         let running =
             smoothstep(150.0, 450.0, d.rpm) * (1.3 - 0.3 * smoothstep(800.0, 2500.0, d.rpm));
@@ -432,7 +465,11 @@ impl Engine {
         let tone = self.presence.peak(tone, 1.0 + 0.8 * hard);
         let rasp = self.rasp.band(n * gas) * 0.3 * v.rasp * hard * hard * spark;
         let drive = 1.0 + 3.0 * hard;
-        let exhaust = soft((tone + rasp) * drive) / drive.sqrt();
+        // An upshift's spark cut takes the same off every engine, so it comes
+        // after the clip.
+        let fires = 1.0 - CUT * d.cut;
+        let exhaust = soft((tone + rasp) * drive) / drive.sqrt() * fires;
+        let exhaust = exhaust + self.bang.next(n);
 
         // Intake: the pulses of air drawn in ring the airbox and runners;
         // the open throttle lets their roar and hiss through.
@@ -442,7 +479,8 @@ impl Engine {
         let hiss = 0.5 * self.hiss.band(self.noise.next() * flow);
         let intake = (tone * (0.35 + 0.65 * d.throttle) + hiss * (0.15 + 0.85 * d.throttle))
             * (0.6 + 0.4 * pressure)
-            * v.intake;
+            * v.intake
+            * fires;
         // The valvetrain ticks on under everything, plainest at idle.
         let tick = self.head.band(self.tick * self.noise.next()) * 0.25 * v.tick * running;
         self.tick *= 1.0 - DT / 0.0008;
@@ -458,6 +496,44 @@ impl Engine {
     }
 }
 
+/// Fuel going off in the pipes: a thud, the report and a snap on top of it.
+struct Bang {
+    level: f32,
+    snap: f32,
+    thud: f32,
+    report: Svf,
+    crack: Svf,
+}
+
+impl Bang {
+    fn new() -> Self {
+        Self {
+            level: 0.0,
+            snap: 0.0,
+            thud: 0.0,
+            report: Svf::new(700.0, 0.8),
+            crack: Svf::new(2600.0, 0.7),
+        }
+    }
+
+    fn go(&mut self, loud: f32, dice: &mut Noise) {
+        (self.level, self.snap, self.thud) = (loud, loud, 0.0);
+        // No two go off alike.
+        self.report.tune(draw(dice, [480.0, 900.0]), 0.8);
+    }
+
+    fn next(&mut self, n: f32) -> f32 {
+        if self.level < 1e-4 {
+            return 0.0;
+        }
+        self.level *= 1.0 - DT / 0.014;
+        self.snap *= 1.0 - DT / 0.0035;
+        self.thud += DT;
+        let thud = (TAU * 120.0 * self.thud).sin() * self.level;
+        1.6 * self.report.band(n * self.level) + 1.2 * self.crack.band(n * self.snap) + 0.5 * thud
+    }
+}
+
 /// Whistle while the turbines spin, and the blow-off valve venting the
 /// boost when the throttle shuts.
 struct Turbo {
@@ -465,9 +541,8 @@ struct Turbo {
     spin: f32,
     whistle: [f32; 2],
     whoosh: Svf,
-    /// The highest boost lately and the throttle a moment ago.
+    /// The highest boost lately.
     recent: f32,
-    open: f32,
     /// Seconds since the valve opened, and how much boost it is venting.
     vent: f32,
     vented: f32,
@@ -483,7 +558,6 @@ impl Turbo {
             whistle: [0.0; 2],
             whoosh: Svf::new(1000.0, 1.2),
             recent: 0.0,
-            open: 0.0,
             vent: 10.0,
             vented: 0.0,
             valve: Svf::new(3000.0, 1.1),
@@ -517,14 +591,13 @@ impl Turbo {
             sound += self.whoosh.band(noise.next()) * self.spin * d.throttle * 0.08 * level;
         }
 
-        // Shutting the throttle on boost opens the valve: a sigh after a
+        // Pressure that drops away went out by the valve: a sigh after a
         // light push, such as a tapped key's, and a blast after a full one.
         self.recent = d.boost.max(self.recent - DT * 2.0);
-        if self.open >= 0.3 && d.throttle < 0.3 && self.recent > LIGHT {
+        if self.recent > LIGHT && d.boost < DROPPED * self.recent && self.vent > 0.3 {
             (self.vent, self.vented) = (0.0, smoothstep(LIGHT, 1.0, self.recent));
             self.recent = 0.0;
         }
-        self.open = d.throttle;
         self.vent += DT;
         if self.vent < 2.0 {
             let attack = (self.vent / 0.004).min(1.0);
@@ -550,6 +623,7 @@ mod tests {
             throttle: 1.0,
             boost: 1.0,
             limiting,
+            cut: 0.0,
         };
         let sound: Vec<f32> = (0..RATE as u32)
             .map(|i| {
@@ -582,6 +656,7 @@ mod tests {
             throttle: 0.5,
             boost: 0.0,
             limiting: false,
+            cut: 0.0,
         };
         let sound: Vec<f32> = (0..RATE as u32)
             .map(|i| {

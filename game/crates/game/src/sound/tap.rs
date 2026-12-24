@@ -126,7 +126,7 @@ fn write(dir: &std::path::Path, chunks: Receiver<Chunk>, back: SyncSender<Chunk>
     let mut blocks = std::io::BufWriter::new(create("blocks.csv"));
     let mut arrivals = std::io::BufWriter::new(create("arrivals.csv"));
     let _ = writeln!(blocks, "sample,ns,rpm,clock");
-    let _ = writeln!(arrivals, "sample,ns,t,rpm,throttle,boost,speed,squeal");
+    let _ = writeln!(arrivals, "sample,ns,t,rpm,throttle,boost,speed,cut,squeal");
     let rate = super::dsp::RATE as u32;
     // Float samples, two channels; the sizes are written as the data grows.
     let mut header = Vec::new();
@@ -161,8 +161,8 @@ fn write(dir: &std::path::Path, chunks: Receiver<Chunk>, back: SyncSender<Chunk>
         for (s, ns, t, c) in &chunk.arrivals {
             let _ = writeln!(
                 arrivals,
-                "{s},{ns},{t:.5},{:.1},{:.3},{:.3},{:.2},{:.3}",
-                c.rpm, c.throttle, c.boost, c.speed, c.squeal
+                "{s},{ns},{t:.5},{:.1},{:.3},{:.3},{:.2},{:.2},{:.3}",
+                c.rpm, c.throttle, c.boost, c.speed, c.cut, c.squeal
             );
         }
         let _ = blocks.flush();

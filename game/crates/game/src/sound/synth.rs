@@ -47,6 +47,8 @@ pub struct Car {
     pub boost: f32,
     /// m/s
     pub speed: f32,
+    /// An upshift with the foot down is cutting the spark, 0 or 1.
+    pub cut: f32,
     /// Tire squeal, 0 for none and about 1 for a hard slide.
     pub squeal: f32,
     /// Share of the wheels on the ground.
@@ -63,6 +65,7 @@ impl Car {
             throttle: m(self.throttle, b.throttle),
             boost: m(self.boost, b.boost),
             speed: m(self.speed, b.speed),
+            cut: m(self.cut, b.cut),
             squeal: m(self.squeal, b.squeal),
             grounded: m(self.grounded, b.grounded),
             road: self.road.lerp(&b.road, s),
@@ -172,6 +175,7 @@ pub struct Synth {
     throttle: f32,
     boost: f32,
     speed: f32,
+    cut: f32,
     squeal: f32,
     horn: f32,
     view: f32,
@@ -216,6 +220,7 @@ impl Synth {
             throttle: 0.0,
             boost: 0.0,
             speed: 0.0,
+            cut: 0.0,
             squeal: 0.0,
             horn: 0.0,
             view: 0.0,
@@ -356,9 +361,10 @@ impl Synth {
         let c = self.playhead.next();
         self.car = c;
         // The steps are too far apart to follow the limiter's own cuts, so
-        // it takes over from the redline until the revs or the throttle drop.
-        let floor = if self.limiting { 300.0 } else { 30.0 };
-        self.limiting = c.rpm > self.redline - floor && c.throttle > 0.5;
+        // it takes over from the redline until the revs or the throttle drop,
+        // or the gear changes.
+        let floor = if self.limiting { 300.0 } else { 10.0 };
+        self.limiting = c.rpm > self.redline - floor && c.throttle > 0.5 && c.cut < 0.5;
         let rpm = if self.limiting {
             self.redline - 10.0
         } else {
@@ -377,6 +383,7 @@ impl Synth {
         ease(&mut self.speed, c.speed, pole(0.08));
         ease(&mut self.view, f32::from(u8::from(f.chase)), pole(0.12));
         ease(&mut self.gain, f.gain, pole(0.03));
+        ease(&mut self.cut, c.cut, pole(0.005));
         let k = if c.squeal > self.squeal {
             pole(0.03)
         } else {
@@ -389,6 +396,7 @@ impl Synth {
             throttle: self.throttle,
             boost: self.boost,
             limiting: self.limiting,
+            cut: self.cut,
         };
         if self.count.is_multiple_of(BLOCK) {
             self.retune(&drive);
@@ -733,6 +741,7 @@ mod tests {
             run(&mut synth, &mut t, chase, pulling, 1.0);
             let lifted = Car {
                 throttle: 0.0,
+                boost: 0.0,
                 ..pulling
             };
             let mut high = Svf::new(2500.0, 0.7);

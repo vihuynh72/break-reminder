@@ -2,7 +2,7 @@
 //! heard through the wall behind a shop's door. Both are made up as they go.
 
 use super::dsp::*;
-use super::outdoors::{draw, Air, STILL};
+use super::outdoors::{Air, STILL};
 use super::synth::place;
 use std::f32::consts::TAU;
 
