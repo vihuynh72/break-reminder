@@ -44,6 +44,8 @@ mod minimap;
 mod notch;
 mod origin;
 mod place;
+#[allow(dead_code)] // the lanes that race come on top of these types
+mod race;
 mod rescue;
 mod route;
 mod save;
@@ -51,6 +53,8 @@ mod screen;
 mod session;
 mod sound;
 mod startup;
+#[allow(dead_code)] // the other real cars come on top of these types
+mod step;
 mod street_names;
 mod traffic_view;
 mod world;
@@ -284,6 +288,7 @@ fn main() -> AppExit {
     .insert_resource(args)
     .add_plugins((ipc::IpcPlugin, place::PlacePlugin, startup::StartupPlugin))
     .add_plugins(firsts::FirstsPlugin)
+    .add_plugins(race::RacePlugin)
     .add_plugins((origin::OriginPlugin, camera::CameraPlugin))
     .add_plugins(world::WorldPlugin(source.clone()))
     // After the world, which brings the road graph.
