@@ -600,6 +600,41 @@ fn rear_drive_cars_hold_a_drift_on_the_keys() {
     });
 }
 
+#[test]
+fn the_telemetry_tells_the_slip_the_slide_and_the_cut() {
+    each(|who, spec, level| {
+        let mut run = Run::rolling(spec, level.assists(), 45.0);
+        let slips = |r: &Run, i: usize| r.now.wheels[i].slip.max(r.now.wheels[i + 1].slip);
+        assert!(slips(&run, 0).max(slips(&run, 2)) < 0.5, "{who}: rolling");
+        assert!(run.now.slide.abs() < 0.01 && run.now.cut < 0.01, "{who}");
+        // The tail out to the right: the car goes right of its nose, on rear
+        // tires far past their peak.
+        run.keys(0.6, |_| Keys {
+            steer: 1.0,
+            hand: true,
+            ..Keys::default()
+        });
+        let t = run.now;
+        assert!(t.slide < -0.1 && slips(&run, 2) > 3.0, "{who}: {t:?}");
+        // At rest there is none, and from rest traction control takes some of
+        // the throttle, if any helper may.
+        let mut run = Run::at_rest(spec, level.assists());
+        assert!(
+            run.now.slide.abs() < 0.01,
+            "{who}: {} at rest",
+            run.now.slide
+        );
+        let mut cut = 0.0_f64;
+        run.keys(4.0, |r| {
+            cut = cut.max(r.now.cut);
+            GAS
+        });
+        let helped = level != Level::Simulation;
+        assert!(helped || cut == 0.0, "{who}: {cut} cut");
+        assert!((0.0..=1.0).contains(&cut), "{who}: {cut} cut");
+    });
+}
+
 /// A road that climbs at 6% from x = 40 m and falls again from 140 m, with a
 /// curb 15 cm high to run up at 0.
 struct Rough;
