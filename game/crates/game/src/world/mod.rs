@@ -464,7 +464,7 @@ fn build(
     graph: &RoadGraph,
     index: &TileIndex,
     id: TileId,
-    side: &Roadside,
+    side: Roadside,
 ) -> BuiltTile {
     let corner = corner(id);
     let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
@@ -517,10 +517,11 @@ fn build(
     add(Part::Sign, over);
     let (mut walls, mut links) = (Geometry::new(middle), Geometry::new(middle));
     let mut fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
-    side.build(&mut walls, &mut fine, &mut links);
+    let cover = side.build(&mut walls, &mut fine, &mut links);
     add(Part::Building, walls);
     add(Part::Detail, fine);
     add(Part::Mesh, links);
+    add(Part::Campus, cover);
     landmarks::build(tile, middle, &mut add);
     campus::build(tile, middle, &mut add);
     let (names, sign_posts) = street_signs::of_tile(graph, id);
@@ -761,7 +762,7 @@ mod tests {
         let tile = city.tile(0, 0).unwrap();
         let index = TileIndex::new(&graph);
         let side = index.roadside(&graph, &tile);
-        let built = build(&tile, &graph, &index, (0, 0), &side);
+        let built = build(&tile, &graph, &index, (0, 0), side);
         // Their posts stand at the feet the car's ground is given.
         let foot = built.sign_posts.iter().map(|p| p.0.y).reduce(f32::min);
         assert!(foot.is_some());
@@ -834,7 +835,7 @@ mod tests {
                 rails: Vec::new(),
             };
             let side = index.roadside(&graph, &tile);
-            lowest(&build(&tile, &graph, &index, (tx, 0), &side), Part::Deck)
+            lowest(&build(&tile, &graph, &index, (tx, 0), side), Part::Deck)
         };
         // A meter into the ground each.
         assert_eq!((foot(0, 0.0), foot(1, -6.0)), (Some(-1.0), Some(-7.0)));

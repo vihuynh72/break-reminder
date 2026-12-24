@@ -110,13 +110,14 @@ impl Streaming {
                         let (index, planner) = shared();
                         let tile = source.tile(id.0, id.1)?;
                         let side = index.roadside(&graph, &tile);
-                        let built = super::build(&tile, &graph, index, id, &side);
+                        let beside = side.solids();
+                        let built = super::build(&tile, &graph, index, id, side);
                         let mut posts = built.props.posts();
                         posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
                         let (heads, feet) = (&built.signals, &built.sign_posts);
                         posts.extend(street_posts(super::corner(id), heads, feet));
                         let part = planner.part(&tile);
-                        let ground = TileGround::build(part, &graph, &tile, posts, side.solids());
+                        let ground = TileGround::build(part, &graph, &tile, posts, beside);
                         Some((built, ground, Arc::new(tile)))
                     };
                     // A tile that cannot be built is left out: waited for, it
@@ -389,14 +390,15 @@ mod tests {
             for tile in &tiles {
                 let id = (tile.tx, tile.tz);
                 let side = index.roadside(&graph, tile);
-                let built = super::super::build(tile, &graph, &index, id, &side);
+                let beside = side.solids();
+                let built = super::super::build(tile, &graph, &index, id, side);
                 let posts = built.props.posts();
                 ground.file(TileGround::build(
                     planner.part(tile),
                     &graph,
                     tile,
                     posts,
-                    side.solids(),
+                    beside,
                 ));
             }
         });
