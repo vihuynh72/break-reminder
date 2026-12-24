@@ -185,6 +185,8 @@ mod pruneyard_towers;
 mod rec_center;
 mod relay_tower;
 mod residences_360;
+mod ring_neighbors;
+mod ring_office;
 mod riverpark_towers;
 mod sainte_claire;
 mod sainte_claire_building;
@@ -403,6 +405,12 @@ const LANDMARKS: &[Landmark] = &[
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
     residences_360::RESIDENCES_360,
+    ring_neighbors::THEATER,
+    ring_neighbors::VISITORS,
+    ring_office::EAST,
+    ring_office::NORTH,
+    ring_office::SOUTH,
+    ring_office::WEST,
     the_axis::THE_AXIS,
     the_fay::THE_FAY,
     the_88::THE_88,
