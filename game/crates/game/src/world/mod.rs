@@ -291,12 +291,7 @@ pub struct Palette {
     /// Chain link: unlit, so though it is blended over what lies behind it
     /// it is never shaded as that is.
     mesh: Handle<StandardMaterial>,
-    /// A unit ball for signal lenses.
-    sphere: Handle<Mesh>,
     metal: Handle<StandardMaterial>,
-    lamp_off: Handle<StandardMaterial>,
-    /// Red, yellow, green.
-    lamp_on: [Handle<StandardMaterial>; 3],
 }
 
 impl Palette {
@@ -304,7 +299,6 @@ impl Palette {
         mut commands: Commands,
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut images: ResMut<Assets<Image>>,
-        mut meshes: ResMut<Assets<Mesh>>,
         mut reflective: ResMut<glow::Reflective>,
         mut thins: ResMut<thin::Thins>,
     ) {
@@ -322,19 +316,6 @@ impl Palette {
             ..default()
         });
         thins.add([&sign, &street_sign], thin::SIGN);
-        let mut lamp = |r: f32, g: f32, b: f32| {
-            materials.add(StandardMaterial {
-                base_color: Color::BLACK,
-                // Emissive ignores camera exposure, so this is close to screen brightness.
-                emissive: LinearRgba::rgb(r, g, b) * 1.5,
-                ..default()
-            })
-        };
-        let lamp_on = [
-            lamp(1.0, 0.05, 0.02),
-            lamp(1.0, 0.45, 0.0),
-            lamp(0.05, 1.0, 0.45),
-        ];
         let mesh = materials.add(StandardMaterial {
             base_color: Color::srgb(0.62, 0.64, 0.65),
             base_color_texture: Some(images.add(campus::chain_link())),
@@ -361,10 +342,7 @@ impl Palette {
             sign,
             street_sign,
             building,
-            sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
-            lamp_off: matte(Color::srgb(0.08, 0.08, 0.07)),
-            lamp_on,
         });
     }
 
@@ -578,7 +556,7 @@ fn spawn(
         .id();
     built.props.spawn(commands, root, palette);
     campus::spawn(built.campus, commands, root, palette);
-    signals::spawn(built.signals, commands, root, palette);
+    signals::spawn(built.signals, commands, root);
     (root, built.meshes)
 }
 
