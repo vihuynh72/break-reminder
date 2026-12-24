@@ -75,6 +75,27 @@ fn looking_only_near_the_player_changes_no_car() {
     assert_eq!(all, cars(grid_city(20).file()));
 }
 
+/// Real traffic comes and goes with the hour and queues in the evening. The
+/// other levels are as full at three at night as in the afternoon.
+#[test]
+fn only_real_traffic_follows_the_hour() {
+    use crate::spawn::density;
+    use TrafficLevel::{Heavy, Light, None, Real};
+    let at = |level, hour| density(RoadClass::Arterial, hour, level);
+    for level in [None, Light, Heavy] {
+        assert_eq!(at(level, 3.0), at(level, 14.0));
+        assert_eq!(at(level, 3.0), at(level, 17.5));
+    }
+    assert!(at(Real, 3.0) < 0.1 * at(Real, 14.0) && at(Real, 14.0) < at(Real, 17.0));
+    assert!(at(Light, 14.0) < at(Real, 14.0) && at(Real, 17.0) < at(Heavy, 17.0));
+    let mut sim = manual(two_lane_road());
+    for (level, rush) in [(Real, 1.0), (Heavy, 0.0)] {
+        sim.set_level(level);
+        sim.step(DT, 0.0, 17.5, &player_far());
+        assert_eq!(sim.busy, rush, "{level:?}");
+    }
+}
+
 #[test]
 fn ten_minutes_no_collisions() {
     let mut sim = TrafficSim::new(Arc::new(grid_city(6)), config(TrafficLevel::Real));
