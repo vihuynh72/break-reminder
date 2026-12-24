@@ -134,6 +134,7 @@ mod castro_100;
 mod castro_200_east;
 mod castro_200_west;
 mod castro_300;
+mod castro_444;
 mod castro_street;
 mod cathedral_basilica;
 mod central_classroom;
@@ -413,6 +414,7 @@ const LANDMARKS: &[Landmark] = &[
     santa_cruz_avenue::ARCADE,
     santa_cruz_avenue::NORTH_OF_ELM,
     santa_cruz_avenue::BEAN_CORNER,
+    castro_444::CASTRO_444,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
