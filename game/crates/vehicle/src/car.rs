@@ -18,8 +18,8 @@ const AIR_DENSITY: f64 = 1.225;
 /// Helpers read slip speed over at least this road speed, m/s, so that
 /// pulling away allows some slip, as real wheel speed systems do.
 const SLIP_FLOOR: f64 = 5.0;
-/// Below this speed, m/s, traction control brakes a driven wheel that carries
-/// less than this share of what the other one on its axle does.
+/// Below this speed, m/s, a driven wheel is braked that carries less than
+/// this share of what the other one on its axle does.
 const BRAKES_ONE: f64 = 8.0;
 const LIGHT: f64 = 0.25;
 /// The speed limiter closes the throttle over this much speed, m/s.
@@ -518,10 +518,10 @@ impl Car {
             self.wheels[i].omega += torque / self.axle(i).wheel_inertia * h;
         }
 
-        // At low speed traction control brakes a driven wheel that carries
-        // little down to the speed of the other one on its axle, or it would
-        // spin and take all the torque.
-        if assists.traction_control && self.body.vel.length() < BRAKES_ONE {
+        // At low speed a driven wheel that carries little is braked down to
+        // the speed of the other one on its axle, or it would spin and take
+        // all the torque, and the car would stand.
+        if self.body.vel.length() < BRAKES_ONE {
             let driven = self.drivetrain.driven();
             for (light, other) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
                 let carries = self.wheels[light].load;
