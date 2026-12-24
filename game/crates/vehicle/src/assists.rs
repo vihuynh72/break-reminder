@@ -1,7 +1,7 @@
 //! Driver helpers.
 
 use crate::spec::EngineSpec;
-use serde::{Deserialize, Serialize};
+use pitstop_core::ipc::Level;
 
 /// ABS lets go below this speed, m/s, as real systems do.
 pub const ABS_MIN_SPEED: f64 = 2.0;
@@ -124,6 +124,38 @@ impl Assists {
         steer_time: [0.3, 0.4],
     };
 
+    /// The helpers of `level`, with the automatic gearbox.
+    pub fn at(level: Level) -> Self {
+        let street = Self {
+            auto_shift: true,
+            race_shift: true,
+            wheelspin: [1.5, 4.0],
+            slide: [10.0_f64.to_radians(), 20.0_f64.to_radians()],
+            wanted: Some(0.4),
+            town: 6.0,
+            ..Self::CALM
+        };
+        let sport = Self {
+            wheelspin: [1.5, 5.0],
+            slide: [15.0_f64.to_radians(), 30.0_f64.to_radians()],
+            wanted: Some(0.5),
+            town: 9.0,
+            steer_time: [0.22, 0.35],
+            ..street
+        };
+        match level {
+            Level::Street => street,
+            Level::Sport => sport,
+            Level::Simulation => Self {
+                traction_control: false,
+                stability: false,
+                counter_steer: false,
+                trail: true,
+                ..sport
+            },
+        }
+    }
+
     /// The helpers of [`Assists::default`] with this gearbox, clutch and
     /// steering.
     pub fn calm(self) -> Self {
@@ -166,55 +198,6 @@ fn rise(x: f64, a: f64, b: f64) -> f64 {
 impl Default for Assists {
     fn default() -> Self {
         Self::CALM
-    }
-}
-
-/// How much the car helps its driver. The car itself is the same at each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Level {
-    /// The tail steps out when asked and the car brings it back.
-    #[default]
-    Street,
-    /// More of the same: quicker hands, longer slides.
-    Sport,
-    /// ABS, and steering that suits keys. The rest is up to the driver.
-    Simulation,
-}
-
-impl Level {
-    pub const ALL: [Self; 3] = [Self::Street, Self::Sport, Self::Simulation];
-
-    /// The helpers of this level, with the automatic gearbox.
-    pub fn assists(self) -> Assists {
-        let street = Assists {
-            auto_shift: true,
-            race_shift: true,
-            wheelspin: [1.5, 4.0],
-            slide: [10.0_f64.to_radians(), 20.0_f64.to_radians()],
-            wanted: Some(0.4),
-            town: 6.0,
-            ..Assists::CALM
-        };
-        let sport = Assists {
-            wheelspin: [1.5, 5.0],
-            slide: [15.0_f64.to_radians(), 30.0_f64.to_radians()],
-            wanted: Some(0.5),
-            town: 9.0,
-            steer_time: [0.22, 0.35],
-            ..street
-        };
-        match self {
-            Self::Street => street,
-            Self::Sport => sport,
-            Self::Simulation => Assists {
-                traction_control: false,
-                stability: false,
-                counter_steer: false,
-                trail: true,
-                ..sport
-            },
-        }
     }
 }
 
@@ -321,7 +304,7 @@ mod tests {
             assert_eq!(calm.minds(slide, 10.0), 1.0);
             assert_eq!(calm.allowed(slide, peak, 1.0), 1.0);
         }
-        let street = Level::Street.assists();
+        let street = Assists::at(Level::Street);
         let at = |deg: f64, speed: f64| street.minds(deg.to_radians(), speed);
         assert_eq!((at(8.0, 10.0), at(25.0, 10.0)), (0.0, 1.0));
         // On the highway it minds at once, and more the faster in between.

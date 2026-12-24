@@ -26,6 +26,7 @@ mod mishaps;
 #[cfg(test)]
 mod tests;
 
-pub use assists::{Assists, Level};
+pub use assists::Assists;
 pub use car::{Car, Controls, Telemetry, WheelTelemetry};
+pub use pitstop_core::ipc::Level;
 pub use spec::{coupe90, CarSpec};

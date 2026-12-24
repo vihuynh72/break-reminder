@@ -659,7 +659,7 @@ fn tapping_the_key_changing_gear_and_stopping_do_not_bang() {
 
 #[test]
 fn an_upshift_with_the_foot_down_leaves_no_hole() {
-    let auto = Level::Street.assists();
+    let auto = Assists::at(Level::Street);
     for entry in catalogue().iter().filter(|e| !e.fixture) {
         let (spec, voice) = (entry.spec(), engine::voice(&entry.voice));
         let steps = record(&spec, 24.0, auto, |t, _| Controls {
@@ -708,7 +708,7 @@ fn a_corner_held_on_the_key_only_scrubs() {
         let levels = &loudness(&sound)[500..];
         levels.iter().sum::<f32>() / levels.len() as f32
     };
-    let auto = Level::Street.assists();
+    let auto = Assists::at(Level::Street);
     for entry in catalogue().iter().filter(|e| !e.fixture) {
         for speed in [13.0, 27.0] {
             let steps = record(&entry.spec(), 30.0, auto, |t, c| Controls {

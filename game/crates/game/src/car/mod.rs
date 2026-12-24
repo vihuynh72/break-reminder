@@ -175,7 +175,7 @@ impl Player {
         self.assists = Assists {
             auto_clutch: self.assists.auto_clutch,
             auto_shift: self.assists.auto_shift,
-            ..level.assists()
+            ..Assists::at(level)
         };
     }
 
@@ -468,7 +468,7 @@ pub fn gear_label(player: &Player) -> String {
 /// already got that one from it.
 pub fn apply(player: &mut Player, s: &GameSettings) {
     let automatic = s.gearbox == Gearbox::Automatic;
-    let level = player.level.assists();
+    let level = Assists::at(player.level);
     player.assists = Assists {
         abs: s.abs,
         traction_control: s.traction_control && level.traction_control,
@@ -871,12 +871,12 @@ mod tests {
     fn a_drive_starts_with_the_automatic_at_the_first_level_and_keeps_its_level() {
         let mut player = Player::to_drive(DVec3::ZERO, 0.0);
         assert_eq!(player.level, Level::Street);
-        assert_eq!(player.assists, Level::Street.assists());
+        assert_eq!(player.assists, Assists::at(Level::Street));
         assert!(player.assists.auto_shift && player.assists.auto_clutch);
         // Settings that change nothing leave the helpers, and others what
         // they do not name.
         apply(&mut player, &GameSettings::default());
-        assert_eq!(player.assists, Level::Street.assists());
+        assert_eq!(player.assists, Assists::at(Level::Street));
         player.set_level(Level::Simulation);
         let manual = GameSettings {
             gearbox: Gearbox::Manual,
@@ -887,7 +887,7 @@ mod tests {
         let expected = Assists {
             auto_shift: false,
             abs: false,
-            ..Level::Simulation.assists()
+            ..Assists::at(Level::Simulation)
         };
         assert_eq!(player.assists, expected);
         // Another level leaves the gearbox the player's.
