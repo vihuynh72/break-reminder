@@ -240,6 +240,14 @@ impl Land {
         self.look(p).0
     }
 
+    /// How far off the freeway or ramp nearest `p` is, and how high.
+    fn road(&self, p: DVec2) -> (f64, f64) {
+        let roads = self.near(p).filter(|(what, ..)| *what == What::Fast);
+        let roads = roads.map(|(_, _, far, y)| (far, y));
+        let nearest = roads.min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.unwrap_or((SEE, f64::NEG_INFINITY))
+    }
+
     /// How far off `p` the nearest bridge is, and the nearest road that is
     /// none.
     fn under(&self, p: DVec2) -> (f64, f64) {
@@ -377,7 +385,9 @@ impl Roadside {
     /// What the car meets of it, but for the trees.
     pub fn solids(&self) -> Vec<Wall> {
         let panels = self.panels.iter().map(Panel::wall);
-        panels.chain(self.held.iter().map(Held::wall)).collect()
+        panels
+            .chain(self.held.iter().flat_map(Held::walls))
+            .collect()
     }
 
     /// Draws it: the walls with the buildings, the posts of the fences with

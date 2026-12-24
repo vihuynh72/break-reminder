@@ -22,6 +22,9 @@ const CLUMP: f64 = 9.0;
 const TRUNKS: f64 = 0.8;
 /// How far from anything but a freeway a clump keeps, m.
 const APART: f64 = 5.0;
+/// A clump stands no lower than the road beside it by more than this for each
+/// meter off: a car that came down on a trunk could not back up again.
+const FALL: f64 = 0.1;
 /// The side of the squares that land has one plant in at most, m.
 const SQUARE: f64 = 8.0;
 /// How wide a median with oleanders is, m: a narrower one has a barrier.
@@ -133,7 +136,8 @@ pub fn plants(verge: &Verge, ends: &[End], panels: &[Panel]) -> Vec<Tree> {
         }
         let at = DVec3::new(p.x, 0.0, p.y);
         if noise(at, 50.0) > 0.6 && room.fast > CLUMP {
-            if odd < 0.7 {
+            let (far, road) = verge.land.road(p);
+            if odd < 0.7 && verge.ground(p) > road - FALL * far {
                 plant(p, clump(at));
             }
         } else if odd < 0.1 {

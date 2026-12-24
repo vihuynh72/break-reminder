@@ -187,15 +187,25 @@ pub fn walls(verge: &Verge, banks: &[Vec<Option<Bank>>]) -> Vec<Held> {
 }
 
 impl Held {
-    /// What the car meets.
-    pub fn wall(&self) -> Wall {
-        let [a, b] = self.foot;
-        Wall {
+    /// What the car meets: its face, and where it ends its side, as the ground
+    /// behind it lies as deep as before.
+    pub fn walls(&self) -> impl Iterator<Item = Wall> {
+        let wall = |a: DVec3, b: DVec3, top: f64| Wall {
             a: flat(a),
             b: flat(b),
             base: a.y.min(b.y) - DOWN,
-            top: self.top[0].min(self.top[1]),
-        }
+            top,
+        };
+        let Self {
+            foot,
+            top,
+            back,
+            ends,
+            ..
+        } = *self;
+        let face = wall(foot[0], foot[1], top[0].min(top[1]));
+        let sides = [0, 1].into_iter().filter(move |&k| ends[k]);
+        std::iter::once(face).chain(sides.map(move |k| wall(foot[k], back[k], top[k])))
     }
 
     /// Draws it, and in `cover` what grows between its top and the bank.

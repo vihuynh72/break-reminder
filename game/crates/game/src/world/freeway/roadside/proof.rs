@@ -6,7 +6,7 @@ use super::*;
 use crate::world::freeway::{rail::tests::bridges, signs::signs};
 use crate::world::markings::freeway::tests::exit;
 use crate::world::{source, TileIndex};
-use pitstop_map::tile::{tile_of, Building, HeightGrid, Tree};
+use pitstop_map::tile::{tile_of, Building, HeightGrid, Tree, TreeKind};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -101,12 +101,38 @@ fn a_wall_stands_before_homes_and_a_fence_where_there_are_none() {
     for panel in near.iter().chain(&far) {
         let middle = (panel.a + panel.b) / 2.0;
         assert!(!(-270.0..-210.0).contains(&middle.z), "on a bridge");
-        assert!(panel.a.x.abs() - 17.0 > CLEAR, "in the way at {}", panel.a);
+        // On the level ground beside it.
+        let off = panel.a.x.abs() - 17.0;
+        assert!((CLEAR..4.7).contains(&off), "{off} m off at {}", panel.a);
     }
     let walls = |panels: &[Panel]| panels.iter().filter(|p| p.top.is_some()).count();
     assert!(walls(&near) >= 20, "{} panels of wall", walls(&near));
     assert!(near.len() > walls(&near), "no fence beyond the homes");
     assert!(!far.is_empty() && walls(&far) == 0);
+}
+
+#[test]
+fn a_fence_stands_close_where_a_car_could_not_back_away() {
+    let graph = bridges(14.0);
+    let edges = Edges::new(&graph, std::iter::empty());
+    // How far off the pavement those east of the freeway stand, with land that
+    // falls away from it and with the post of a lamp beside it.
+    let off = |fall: f32, posts: &[DVec2]| {
+        let mut tile = tile(0);
+        for (k, y) in tile.terrain.heights.iter_mut().enumerate() {
+            *y = -((k % 129) as f32 * 4.0 - 17.0).max(0.0) * fall;
+        }
+        let panels = plan(&graph, &edges, posts, &mut tile).panels;
+        let near = panels.iter().filter(|p| (-155.0..-140.0).contains(&p.a.z));
+        let off: Vec<f64> = near.map(|p| p.a.x - 17.0).collect();
+        assert!(!off.is_empty());
+        off
+    };
+    let post = DVec2::new(18.5, -150.0);
+    let near = |to: f64| move |x: &f64| (x - to).abs() < 0.1;
+    assert!(off(0.0, &[]).iter().all(near(4.0)));
+    assert!(off(0.3, &[]).iter().all(near(1.85)));
+    assert!(off(0.0, &[post]).iter().all(near(1.85)));
 }
 
 #[test]
@@ -123,10 +149,16 @@ fn a_wall_holds_a_bank_too_steep_to_stand() {
     // On all the 260 m of road but for a little at its ends.
     assert!(side.held.len() > 40, "{} panels", side.held.len());
     for held in &side.held {
-        let (wall, x) = (held.wall(), held.foot[0].x);
+        let (face, x) = (held.walls().next().unwrap(), held.foot[0].x);
         assert!((-22.0..-17.0 - CLEAR).contains(&x), "at {x}");
-        assert!((4.0..6.0).contains(&wall.top), "up to {}", wall.top);
+        assert!((4.0..6.0).contains(&face.top), "up to {}", face.top);
     }
+    // No car gets behind it at the two ends of each of its two lengths, before
+    // and after the bridge.
+    let sides = side.held.iter().flat_map(|h| h.walls().skip(1));
+    let sides: Vec<Wall> = sides.collect();
+    assert_eq!(sides.len(), 4);
+    assert!(sides.iter().all(|w| w.a.distance(w.b) > 3.0));
     // What stands along the edge of the land stands above it.
     let up = |p: &Panel| p.a.y > 4.0 && p.a.x < -23.0;
     assert!(!side.panels.is_empty() && side.panels.iter().all(up));
@@ -143,13 +175,37 @@ fn trees_of_the_map_make_room_for_a_wall() {
         crown: 8.0,
         kind: Default::default(),
     };
-    // The wall stands at x = -25: one on it, one close behind, one far off.
-    tile.trees = [-25.3, -27.0, -60.0].map(tree).to_vec();
+    // The wall stands at x = -21: one on it, one close behind, one far off.
+    tile.trees = [-21.3, -23.0, -60.0].map(tree).to_vec();
     plan(&graph, &edges, &[], &mut tile);
     let own = tile.trees.iter().filter(|t| t.pos.z == -160.0);
     let own: Vec<(f64, f32)> = own.map(|t| (t.pos.x, t.crown)).collect();
     assert_eq!(own.len(), 2, "{own:?}");
     assert!(own[0].1 < 4.5 && own[1] == (-60.0, 8.0), "{own:?}");
+}
+
+#[test]
+fn no_trunk_stands_where_a_car_would_come_down_on_it() {
+    let graph = bridges(14.0);
+    let edges = Edges::new(&graph, std::iter::empty());
+    // The land east of the freeway, level or falling away from it.
+    let trunks = |fall: f32| {
+        let mut tile = tile(0);
+        for (k, y) in tile.terrain.heights.iter_mut().enumerate() {
+            *y = -((k % 129) as f32 * 4.0 - 17.0).max(0.0) * fall;
+        }
+        plan(&graph, &edges, &[], &mut tile);
+        // Beside the road, not past its ends.
+        let beside = |t: &&Tree| t.pos.x > 17.0 && (-380.0..0.0).contains(&t.pos.z);
+        let shrub = |t: &Tree| matches!(t.kind, TreeKind::Shrub | TreeKind::FloweringShrub);
+        tile.trees
+            .iter()
+            .filter(beside)
+            .filter(|t| !shrub(t))
+            .count()
+    };
+    assert!(trunks(0.0) > 0);
+    assert_eq!(trunks(0.3), 0);
 }
 
 #[test]
