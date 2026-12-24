@@ -59,6 +59,13 @@ impl Layout {
         0.0
     }
 
+    /// The middle of all the drive lanes, meters right of the road's.
+    pub fn middle(&self, oneway: bool) -> f64 {
+        let lanes = self.drive(oneway);
+        let ends = [lanes.first(), lanes.last()].map(|l| l.map_or(0.0, |l| l.0));
+        self.anchor(oneway) + (ends[0] + ends[1]) / 2.0
+    }
+
     /// The middle of each drive lane, meters right of the anchor, and
     /// whether it runs forward.
     pub fn drive(&self, oneway: bool) -> Vec<(f64, bool)> {

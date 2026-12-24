@@ -12,8 +12,10 @@ use super::geom::{self, right};
 const STEP: f64 = 5.0;
 /// No road that is compared reaches further from its line than this.
 const REACH: f64 = 40.0;
-/// Meters a road moves sideways at most for each meter along it.
+/// Meters a road moves sideways at most for each meter along it, and from an
+/// end that stays where it is.
 const SLANT: f64 = 0.06;
+const PARTS: f64 = 0.1;
 
 fn cell(p: DVec2) -> (i32, i32) {
     ((p.x / REACH).floor() as i32, (p.y / REACH).floor() as i32)
@@ -32,10 +34,11 @@ fn more(a: f64, b: f64) -> f64 {
 /// road `a` has to go where road `b` runs beside it `x` meters to its right. It
 /// is also told how far they run `along` each other, from 1 for the same way to
 /// -1 for the other way. A road goes over gently, on into those that `next`
-/// says it runs on into.
+/// says it runs on into; the ends of one that is `held` stay.
 pub fn moves(
     lines: &[Vec<DVec2>],
     next: &[(usize, usize)],
+    held: bool,
     push: impl Fn(usize, usize, f64, f64) -> f64,
 ) -> Vec<Vec<DVec2>> {
     let mut marks: HashMap<(i32, i32), Vec<(usize, DVec2, DVec2)>> = HashMap::new();
@@ -87,6 +90,19 @@ pub fn moves(
             };
             let last = by[a].len() - 1;
             (by[a][last], by[b][0]) = (more(x, y), more(x, y));
+        }
+    }
+    for (line, by) in lines
+        .iter()
+        .zip(&mut by)
+        .filter(|(_, by)| held && by.len() > 1)
+    {
+        let len = geom::length(line);
+        let mut s = 0.0;
+        for (k, by) in by.iter_mut().enumerate() {
+            s += line[k].distance(line[k.saturating_sub(1)]);
+            let most = PARTS * s.min(len - s).max(0.0);
+            *by = by.clamp(-most, most);
         }
     }
     let ways = lines.iter().zip(by);
