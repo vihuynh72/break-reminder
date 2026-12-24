@@ -135,6 +135,17 @@ impl Autodrive {
         (self.guide, self.led) = (Guide(legs), true);
     }
 
+    /// The lane the driver has the car in and meters along it, once it has a
+    /// path and is not between two lanes nor backing up: where a new route is
+    /// to begin.
+    pub fn place(&self) -> Option<(LaneId, f32)> {
+        let drives = self.on && self.back <= 0.0;
+        let track = self.track.as_ref().filter(|_| drives)?;
+        let k = track.step(self.s);
+        let along = self.s - track.line.legs[k].0;
+        (along >= 0.0).then_some((track.steps[k].lane, along as f32))
+    }
+
     /// Sets the car's blinkers, and puts them out as it hands over.
     pub fn signal(&self, switches: &mut Switches) {
         let on = |right| self.on && self.blinker == Some(right);
@@ -722,6 +733,150 @@ mod tests {
         );
     }
 
+    /// A road of two lanes east, 3.6 m apart, in three stretches of 200 m,
+    /// from which only the right one, further south, leads on at the end.
+    fn fork() -> RoadGraph {
+        let mut graph = pitstop_map::fixtures::grid_city(1);
+        let (lane, segment) = (graph.lanes[0].clone(), graph.segments[0].clone());
+        (graph.lanes, graph.segments, graph.connections) = (vec![], vec![], vec![]);
+        graph.nodes.truncate(1);
+        let mut node = graph.nodes[0].clone();
+        node.control = pitstop_map::graph::Control::None;
+        node.segments = vec![];
+        graph.nodes = vec![node; 4];
+        for k in 0..3u32 {
+            let x = f64::from(k) * 200.0 - 300.0;
+            for (index, z) in [0.0, 3.6].into_iter().enumerate() {
+                let id = graph.lanes.len() as LaneId;
+                // The left one ends with the second stretch.
+                let on = k < 2 && (k == 0 || index == 1);
+                let mut own = lane.clone();
+                own.path = vec![DVec3::new(x, 0.0, z), DVec3::new(x + 200.0, 0.0, z)];
+                (own.segment, own.length, own.outgoing) = (k, 200.0, vec![]);
+                if on {
+                    own.outgoing.push(graph.connections.len() as ConnId);
+                    let end = own.path[1];
+                    graph.connections.push(Connection {
+                        from: id,
+                        to: id + 2,
+                        node: k + 1,
+                        turn: Turn::Straight,
+                        path: vec![end, end + DVec3::X * 0.01],
+                        length: 0.01,
+                        yields_to: vec![],
+                        stop: false,
+                    });
+                }
+                graph.lanes.push(own);
+            }
+            let mut own = segment.clone();
+            (own.from, own.to, own.class) = (k, k + 1, RoadClass::Motorway);
+            (own.lanes_fwd, own.lanes_back) = (vec![2 * k, 2 * k + 1], vec![]);
+            (own.speed_limit, own.width, own.oneway) = (20.0, 12.0, true);
+            own.centerline = vec![DVec3::new(x, 0.0, 1.8), DVec3::new(x + 200.0, 0.0, 1.8)];
+            graph.segments.push(own);
+            graph.nodes[k as usize].segments.push(k);
+            graph.nodes[k as usize + 1].segments.push(k);
+        }
+        graph
+    }
+
+    fn legs() -> Vec<Vec<LaneId>> {
+        vec![vec![0, 1], vec![2, 3], vec![4, 5]]
+    }
+
+    #[test]
+    fn a_lane_is_worth_as_much_as_it_goes_the_routes_way() {
+        let graph = fork();
+        let goes = Guide(legs()).goes(&graph, 0);
+        assert_eq!((goes[0].cost, goes[1].cost), (1, 0));
+        // The left one leads on, but only to the end of the second stretch.
+        assert!(goes[0].on.is_some() && (goes[0].run - 400.0).abs() < 0.1);
+        assert!(goes[1].run > 1e6);
+        let goes = Guide(legs()).goes(&graph, 1);
+        assert!(goes[0].on.is_none() && goes[1].on.is_some());
+    }
+
+    /// Drives down `fork` from its left lane with `cars` about, each at its
+    /// speed east, for `seconds`: where the car was and its blinkers, step by
+    /// step.
+    fn down_the_fork(cars: impl Fn(f64) -> Vec<Vehicle>, seconds: f64) -> Vec<(DVec3, Switches)> {
+        let graph = std::sync::Arc::new(fork());
+        let lanes = LaneIndex::new(&graph);
+        let world = WorldGround::level(graph.clone());
+        let mut player = Player::new(DVec3::X * -290.0, route::yaw_of(DVec3::X));
+        player.arrived = true;
+        player.assists.auto_shift = true;
+        let mut auto = Autodrive::new(true);
+        auto.follow(legs());
+        let (mut run, mut switches) = (Vec::new(), Switches::default());
+        for k in 0..(seconds / DT) as usize {
+            let mut controls = auto.drive(&player, &graph, &lanes);
+            (controls.shift_up, controls.shift_down) = (false, false);
+            player.step(DT, controls, &world, &lanes, &graph);
+            auto.see(&player, &cars(k as f64 * DT), &world, &graph, k as f64 * DT);
+            auto.signal(&mut switches);
+            run.push((player.now.pos, switches));
+        }
+        run
+    }
+
+    /// Cars as the traffic has them, one at each place, all at `speed`.
+    fn cars_at(places: &[DVec3], speed: f64) -> Vec<Vehicle> {
+        use pitstop_traffic::{PlayerObs, TrafficConfig, TrafficSim};
+        // One of the simulation's own to copy, as only it makes them.
+        thread_local!(static CAR: Vehicle = {
+            let graph = std::sync::Arc::new(pitstop_map::fixtures::grid_city(3));
+            let mut sim = TrafficSim::new(graph, TrafficConfig::default());
+            let me = PlayerObs::default();
+            (0..600).for_each(|k| _ = sim.step(DT, f64::from(k) * DT, 14.0, &me));
+            sim.vehicles()[0].clone()
+        });
+        let at = |&pos: &DVec3| {
+            let mut car = CAR.with(Clone::clone);
+            (car.pos, car.yaw, car.speed) = (pos, route::yaw_of(DVec3::X), speed);
+            car
+        };
+        places.iter().map(at).collect()
+    }
+
+    #[test]
+    fn changes_lanes_in_time_with_its_blinker_on() {
+        let run = down_the_fork(|_| Vec::new(), 45.0);
+        let over = run.iter().position(|r| r.0.z > 1.8).expect("it is over");
+        assert!(run[over].0.x < 60.0, "over at {}", run[over].0);
+        assert!(run[over].1.signal_right && !run[over].1.signal_left);
+        // Signalled for a second at least before it moves, and not after.
+        let on = run.iter().position(|r| r.1.signal_right).unwrap();
+        assert!(run[on].0.z < 0.3, "{}", run[on].0);
+        let (end, after) = run[run.len() - 1];
+        assert!(end.x > 150.0 && (end.z - 3.6).abs() < 0.3, "at {end}");
+        assert!(!after.signal_right);
+        // Never sharply.
+        let step = |w: &[(DVec3, Switches)]| (w[1].0.z - w[0].0.z).abs() / DT;
+        assert!(run.windows(2).map(step).fold(0.0, f64::max) < 2.5);
+    }
+
+    #[test]
+    fn waits_for_a_gap_before_the_end_of_its_lane() {
+        // The next lane is full of cars standing, until they drive on.
+        let line: Vec<DVec3> = (0..60)
+            .map(|k| DVec3::new(-300.0 + 7.0 * f64::from(k), 0.0, 3.6))
+            .collect();
+        let queue = cars_at(&line, 0.0);
+        let cars = |t: f64| {
+            let mut queue = queue.clone();
+            // They go in a minute.
+            queue.retain(|_| t < 60.0);
+            queue
+        };
+        let run = down_the_fork(cars, 62.0);
+        let at = |t: f64| run[(t / DT) as usize].0;
+        assert!(at(59.0).z < 0.4 && at(59.0).x < 95.0, "{}", at(59.0));
+        assert!((at(58.0).x - at(59.0).x).abs() < 0.3, "it stands");
+        assert!(run[(59.0 / DT) as usize].1.signal_right);
+    }
+
     #[test]
     fn slows_to_keep_its_distance_and_stops_behind_what_stands() {
         // The bumper 4 m ahead of the rear axle.
@@ -736,5 +891,75 @@ mod tests {
         assert!(block(20.0, 10.0).keeps(4.0) < 10.0);
         // It stops behind a car standing right ahead.
         assert_eq!(block(8.0, 0.0).keeps(4.0), 0.0);
+    }
+
+    /// Drives down `fork`, its road `wide`, from its left lane with a house in
+    /// the road, 90 m on and as far to the right as `side`: where its front and
+    /// its middle end up after `seconds`, and whether it touched the house.
+    fn past_a_house(side: f64, wide: f32, seconds: f64) -> (f64, DVec3, bool) {
+        use bevy::math::DVec2;
+        use pitstop_map::tile::{Building, HeightGrid, Tile};
+        let mut graph = fork();
+        graph.segments.iter_mut().for_each(|s| s.width = wide);
+        let graph = std::sync::Arc::new(graph);
+        let lanes = LaneIndex::new(&graph);
+        let mut world = WorldGround::level(graph.clone());
+        for tz in [-1, 0] {
+            let corners = [
+                (-200.0, -8.0),
+                (-190.0, -8.0),
+                (-190.0, side),
+                (-200.0, side),
+            ];
+            world.add(&Tile {
+                tx: -1,
+                tz,
+                terrain: HeightGrid {
+                    n: 2,
+                    cell: 512.0,
+                    heights: vec![0.0; 4],
+                },
+                buildings: vec![Building {
+                    footprint: corners.map(|(x, z)| DVec2::new(x, z)).to_vec(),
+                    base_y: 0.0,
+                    height: 5.0,
+                    kind: Default::default(),
+                    name: None,
+                }],
+                trees: vec![],
+                lights: vec![],
+                areas: vec![],
+                rails: vec![],
+            });
+        }
+        let mut player = Player::new(DVec3::X * -290.0, route::yaw_of(DVec3::X));
+        player.arrived = true;
+        player.assists.auto_shift = true;
+        let (mut auto, mut touched) = (Autodrive::new(true), false);
+        for k in 0..(seconds / DT) as u32 {
+            let mut controls = auto.drive(&player, &graph, &lanes);
+            (controls.shift_up, controls.shift_down) = (false, false);
+            let mut free = player.car.clone();
+            free.step(DT, &controls, &player.assists, &world.ground);
+            player.step(DT, controls, &world, &lanes, &graph);
+            touched |= free.telemetry().pos.distance(player.now.pos) > 1e-6;
+            auto.see(&player, &[], &world, &graph, f64::from(k) * DT);
+        }
+        let front = rear(&player).x + nose(&player.spec);
+        (front, player.now.pos, touched)
+    }
+
+    #[test]
+    fn stops_before_what_stands_across_the_road_and_goes_round_what_leaves_room() {
+        let (front, _, touched) = past_a_house(12.0, 12.0, 30.0);
+        assert!((-206.0..-200.5).contains(&front), "its front at {front}");
+        assert!(!touched);
+        // Room for the car between the house and the far side of the road.
+        let (_, at, touched) = past_a_house(0.5, 12.0, 14.0);
+        assert!(at.x > -170.0 && !touched, "at {at}, touched {touched}");
+        assert!(at.z.abs() < 0.2, "back in its lane: {at}");
+        // Past one that leaves none on the paving it goes over the side, slowly.
+        let (_, at, touched) = past_a_house(1.8, 3.0, 40.0);
+        assert!(at.x > -170.0 && !touched, "at {at}, touched {touched}");
     }
 }

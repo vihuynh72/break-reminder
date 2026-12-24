@@ -35,7 +35,7 @@ use bevy::{
 };
 use guide::Maneuver;
 use pitstop_map::{
-    graph::{LaneId, RoadGraph},
+    graph::{ConnId, LaneId, RoadGraph, Turn},
     index::LaneIndex,
     tile::tile_of,
 };
@@ -51,6 +51,8 @@ pub use search::SearchBox;
 /// Off the route this far, m, for this long, s, plans a new one; on a
 /// street the route does not take, half as far is off.
 const OFF_ROUTE: f64 = 12.0;
+/// This near the middle of a lane the car is in it, m.
+const IN_LANE: f64 = 2.0;
 const OFF_FOR: f64 = 0.4;
 /// Without a route, how often to try again, s.
 const RETRY: f64 = 2.0;
@@ -216,6 +218,9 @@ pub struct Trip {
     /// The place itself when it lies off the road, to say which side.
     beside: Option<DVec3>,
     pub plan: Option<Plan>,
+    /// Whether to plan it for a car that drives itself, which turns back where
+    /// a road ends only when there is no other way.
+    pub onward: bool,
     /// When the car left the route, and when the route was last planned.
     off: Option<f64>,
     planned: f64,
@@ -265,9 +270,17 @@ impl Trip {
             point,
             beside: matches!(target, Target::Point(_)).then_some(point),
             plan: None,
+            onward: false,
             off: None,
             planned: now,
         }
+    }
+
+    /// Whether its route turns back where a road ends.
+    fn turns_back(&self, graph: &RoadGraph) -> bool {
+        let mut legs = self.plan.iter().flat_map(|p| &p.route.legs);
+        let turn = |c: ConnId| graph.connections[c as usize].turn;
+        legs.any(|l| l.via.is_some_and(|c| turn(c) == Turn::UTurn))
     }
 
     /// The lanes of each leg of its route, from left to right.
@@ -285,6 +298,33 @@ impl Trip {
             plan: None,
             ..*self
         }
+    }
+
+    /// The way the car at `pos` is on, facing `yaw`: one of the route's about
+    /// there if it is in a lane of it, however near another road's lanes lie,
+    /// else that of the nearest lane.
+    pub fn way(
+        &self,
+        graph: &RoadGraph,
+        ways: &Ways,
+        lanes: &LaneIndex,
+        (pos, yaw): (DVec3, f64),
+    ) -> Option<WayId> {
+        let under = |&lane: &LaneId| {
+            let path = &graph.lanes[lane as usize].path;
+            path.windows(2).any(|w| {
+                let ab = w[1] - w[0];
+                let t = (pos - w[0]).dot(ab) / ab.length_squared().max(1e-9);
+                pos.distance(w[0] + ab * t.clamp(0.0, 1.0)) < IN_LANE
+            })
+        };
+        let near = self.plan.iter().flat_map(|plan| {
+            let leg = plan.line.legs.partition_point(|l| l.1 < plan.done);
+            plan.route.legs.iter().skip(leg.saturating_sub(1)).take(4)
+        });
+        let mut near = near.map(|l| l.way);
+        let on = near.find(|&w| ways.list[w as usize].lanes.iter().any(under));
+        on.or_else(|| ways.of_lane[lanes.nearest(pos, yaw)?.0 as usize])
     }
 
     /// Follows the car at `pos` moving at `vel`, on `way` when it is on a
@@ -339,7 +379,7 @@ impl Trip {
     }
 
     /// Plans from `start`, a lane and meters along it, if the car is by one.
-    fn plan_from(
+    pub fn plan_from(
         &mut self,
         graph: &RoadGraph,
         ways: &Ways,
@@ -348,9 +388,12 @@ impl Trip {
     ) {
         self.planned = now;
         self.off = None;
-        let route = start.and_then(|(lane, along)| {
+        let plan = |ways: &Ways| {
+            let (lane, along) = start?;
             route::plan(graph, ways, (lane, f64::from(along)), &self.goals)
-        });
+        };
+        let onward = self.onward.then(|| plan(&ways.onward(graph)));
+        let route = onward.flatten().or_else(|| plan(ways));
         self.plan = route.map(|route| {
             let line = Line::new(graph, &route);
             let steps = guide::maneuvers(graph, ways, &route, &line, self.beside);
@@ -546,6 +589,7 @@ fn navigate(
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     (rescue, mut moves): (Res<crate::rescue::Rescue>, Local<u32>),
+    auto: Res<Autodrive>,
     mut nav: ResMut<Nav>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -572,14 +616,19 @@ fn navigate(
     let Some(trip) = &mut nav.trip else {
         return;
     };
-    let on = lanes.0.nearest(player.now.pos, player.yaw());
-    let way = on.and_then(|(lane, _)| ways.0.of_lane[lane as usize]);
+    let car = (player.now.pos, player.yaw());
+    let way = trip.way(&roads.0, &ways.0, &lanes.0, car);
+    let moved = moved || auto.on && !trip.onward && trip.turns_back(&roads.0);
     match trip.follow(player.now.pos, player.now.vel, way, now) {
         Follow::On if !moved => {}
         Follow::On | Follow::Lost if nav.finding.is_some() => {}
+        // Halfway through a junction, the car that drives itself has no lane yet.
+        Follow::On | Follow::Lost if auto.on && auto.place().is_none() => {}
         Follow::On | Follow::Lost => {
+            let on = auto.place().or_else(|| lanes.0.nearest(car.0, car.1));
             info!("off the route: planning again to {}", trip.name);
-            let again = trip.unplanned();
+            let mut again = trip.unplanned();
+            again.onward = auto.on;
             nav.finding = Some(planning(&roads.0, &ways.0, on, now, |_, _| again));
         }
         Follow::Arrived => {
@@ -753,11 +802,35 @@ mod tests {
     }
 
     #[test]
+    fn a_car_that_drives_itself_turns_back_only_where_nothing_else_leads_on() {
+        let (mut graph, _) = named_city();
+        let lanes = LaneIndex::new(&graph);
+        let start = DVec3::new(-150.0, 0.0, -180.0 + 1.65);
+        let route = |graph: &RoadGraph, onward: bool| {
+            let ways = Ways::new(graph);
+            let mut trip = Trip::new(graph, &ways, "There", &Target::Node(15), 0.0);
+            trip.onward = onward;
+            trip.replan(graph, &ways, &lanes, (start, -FRAC_PI_2), 0.0);
+            trip
+        };
+        let quickest = route(&graph, false).plan.unwrap().route;
+        let first = quickest.legs[1].via.unwrap();
+        graph.connections[first as usize].turn = Turn::UTurn;
+        assert!(!route(&graph, true).turns_back(&graph));
+        // Every way on turns back.
+        for c in &mut graph.connections {
+            c.turn = Turn::UTurn;
+        }
+        assert!(route(&graph, true).turns_back(&graph));
+    }
+
+    #[test]
     fn a_route_that_cannot_be_planned_is_given_up() {
         use bevy::ecs::system::RunSystemOnce;
         let graph = grid_city(2);
         let mut world = World::new();
         world.init_resource::<Time<Real>>();
+        world.init_resource::<Autodrive>();
         world.insert_resource(Player::new(DVec3::ZERO, 0.0));
         world.insert_resource(crate::rescue::Rescue::new(&graph));
         world.insert_resource(Lanes(LaneIndex::new(&graph)));
