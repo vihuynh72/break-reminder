@@ -6,6 +6,9 @@
 //! yield at stop signs or to crossing traffic it has not reached. Later it
 //! becomes the ride-along.
 
+#[allow(dead_code)]
+mod track;
+
 use crate::car::Player;
 use crate::route;
 use bevy::{math::DVec3, prelude::*};
