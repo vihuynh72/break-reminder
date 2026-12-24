@@ -11,7 +11,9 @@ use crate::spawn::{share, FREEWAY_AHEAD, FREEWAY_RADIUS};
 use crate::vehicle::{Edge, Vehicle};
 use crate::PlayerObs;
 use glam::DVec2;
-use pitstop_map::graph::{ConnId, Control, LaneId, Now, RoadClass, RoadGraph, SignalId, Turn};
+use pitstop_map::graph::{
+    ConnId, Connection, Control, LaneId, Now, RoadClass, RoadGraph, Signal, SignalId, Turn,
+};
 use std::collections::BTreeMap;
 
 /// A car is noticed this far before its line, m.
@@ -45,7 +47,13 @@ const EVERY: u64 = 6;
 /// The player's car is in a lane when no further than this from its middle, m.
 const IN_LANE: f64 = 2.5;
 
-/// A set of phases, one bit each.
+/// Where cars stop between two signals of one junction, on a stretch shorter
+/// than this, m, its first line stays green while the second opens, for so
+/// long at most, s: hardly a car fits in there at a time.
+const SHORT: f64 = 40.0;
+const THROUGH: f64 = 12.0;
+
+/// A set of stages, one bit each.
 type Set = u32;
 
 /// People at a crosswalk, as the lights take note of them.
@@ -67,13 +75,17 @@ struct Walk {
     out: bool,
 }
 
+/// What the signals of a junction show together: the plan's phases, and those
+/// put in for cars that stop between two signals.
 struct Stage {
+    /// The phase of each signal.
+    shows: Vec<usize>,
     /// The longest its green lasts while somebody waits, s.
     green: f64,
     /// Yellow and all red after it, s.
     clear: f64,
-    /// Where its green starts and ends in the plan's cycle, s.
-    planned: [f64; 2],
+    /// Where its green starts and ends in the plan's cycle, s, if it is there.
+    planned: Option<[f64; 2]>,
     /// It lets a big street straight on.
     wave: bool,
 }
@@ -98,6 +110,7 @@ struct Junction {
 
 /// Where a junction that notices who comes is.
 struct Run {
+    /// By stage.
     now: Now,
     /// Its green has ended: `now.next` is settled.
     ending: bool,
@@ -115,9 +128,9 @@ struct Run {
 
 pub(crate) struct Lights {
     junctions: Vec<Junction>,
-    /// The junction of each signal, and the phases that let each connection go.
+    /// The junction of each signal, and the stages that let each connection go.
     of: Vec<usize>,
-    phases: Vec<Set>,
+    stages: Vec<Set>,
     walks: Vec<Walk>,
     /// The junction whose light the player stands at, and since when.
     stood: Option<(usize, f64)>,
@@ -130,28 +143,30 @@ pub(crate) struct Lights {
 impl Lights {
     pub fn new(net: &Net) -> Self {
         let g = &net.g;
-        let mut phases = vec![0; g.connections.len()];
         for s in &g.signals {
             // A graph used before starts from its plan again.
             s.show(None);
-            for (k, p) in s.phases.iter().enumerate() {
-                for &c in &p.connections {
-                    phases[c as usize] |= 1 << k;
-                }
-            }
         }
         let together = together(g);
         let mut of = vec![usize::MAX; g.signals.len()];
-        for (j, signals) in together.iter().enumerate() {
-            for &s in signals {
-                of[s as usize] = j;
+        let mut lit = vec![0; g.connections.len()];
+        let mut junctions = Vec::new();
+        for (j, signals) in together.into_iter().enumerate() {
+            let stages = stages(net, &signals);
+            for (k, stage) in stages.iter().enumerate() {
+                for (&s, &phase) in signals.iter().zip(&stage.shows) {
+                    of[s as usize] = j;
+                    for &c in &g.signals[s as usize].phases[phase].connections {
+                        lit[c as usize] |= 1 << k;
+                    }
+                }
             }
+            junctions.push(Junction::new(net, &lit, signals, stages));
         }
-        let junction = |signals| Junction::new(net, &phases, signals);
         Self {
-            junctions: together.into_iter().map(junction).collect(),
+            junctions,
             of,
-            phases,
+            stages: lit,
             walks: Vec::new(),
             stood: None,
             fixed: false,
@@ -159,10 +174,10 @@ impl Lights {
         }
     }
 
-    /// The junction `c` is lit at and the phases that let it go, unless it has
+    /// The junction `c` is lit at and the stages that let it go, unless it has
     /// no line of its own there.
     pub(crate) fn lit(&self, net: &Net, c: ConnId) -> Option<(usize, Set)> {
-        let set = self.phases[c as usize];
+        let set = self.stages[c as usize];
         let node = net.g.connections[c as usize].node;
         match net.g.nodes[node as usize].control {
             Control::Signal(s) if set != 0 && !net.inner[c as usize] => {
@@ -244,46 +259,108 @@ fn together(g: &RoadGraph) -> Vec<Vec<SignalId>> {
     alike.into_values().flatten().collect()
 }
 
+/// The plan's phases of the signals of one junction, in turn, each followed by
+/// those that let cars out which it leaves standing between two signals.
+fn stages(net: &Net, signals: &[SignalId]) -> Vec<Stage> {
+    let g = &net.g;
+    let plan = &g.signals[signals[0] as usize];
+    let phase = |m: usize, k: usize| &g.signals[signals[m] as usize].phases[k];
+    let linked = plan.cycle() <= LINKED;
+    let mut at = 0.0;
+    let mut stages: Vec<Stage> = Vec::new();
+    for (k, p) in plan.phases.iter().enumerate() {
+        let (from, green) = (at, f64::from(p.green));
+        at += f64::from(p.duration());
+        let shows = vec![k; signals.len()];
+        let clear = f64::from(p.yellow + p.all_red);
+        let big = straight(g, signals, k, |c| c == RoadClass::Arterial) > 0;
+        stages.push(Stage {
+            shows: shows.clone(),
+            green,
+            clear,
+            planned: Some([from, from + green]),
+            wave: linked && big,
+        });
+        for m in 0..signals.len() {
+            for &c in &phase(m, k).connections {
+                let lane = g.connections[c as usize].to;
+                if net.len(Edge::Lane(lane)) > SHORT {
+                    continue;
+                }
+                for &on in &g.lanes[lane as usize].outgoing {
+                    let lets = |&(n, j): &(usize, usize)| phase(n, j).connections.contains(&on);
+                    let all = (0..signals.len()).filter(|&n| n != m);
+                    let all = all.flat_map(|n| (0..plan.phases.len()).map(move |j| (n, j)));
+                    let ways: Vec<(usize, usize)> = all.filter(lets).collect();
+                    let stops = !net.inner[on as usize] && ways.iter().all(|w| w.1 != k);
+                    let Some(&(n, j)) = ways.first().filter(|_| stops) else {
+                        continue;
+                    };
+                    let mut shows = shows.clone();
+                    shows[n] = j;
+                    let new = stages.iter().all(|s| s.shows != shows);
+                    if new && stages.len() < Set::BITS as usize && apart(net, signals, &shows) {
+                        let q = &plan.phases[j];
+                        stages.push(Stage {
+                            shows,
+                            green: THROUGH,
+                            clear: clear.max(f64::from(q.yellow + q.all_red)),
+                            planned: None,
+                            wave: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    stages
+}
+
+/// Whether no two of the signals let cars go that touch, but for those the
+/// plan lets go together.
+fn apart(net: &Net, signals: &[SignalId], shows: &[usize]) -> bool {
+    let phases = |m: usize| &net.g.signals[signals[m] as usize].phases;
+    (0..signals.len()).all(|m| {
+        phases(m)[shows[m]].connections.iter().all(|c| {
+            (0..m).all(|n| {
+                phases(n)[shows[n]].connections.iter().all(|d| {
+                    let both = phases(m).iter().zip(phases(n).iter());
+                    let mut both = both.map(|(p, q)| (&p.connections, &q.connections));
+                    !net.conflicts[*c as usize].contains(d)
+                        || both.any(|(p, q)| p.contains(c) && q.contains(d))
+                })
+            })
+        })
+    })
+}
+
+/// How many ways straight on phase `k` lets go from roads of the classes asked for.
+fn straight(
+    g: &RoadGraph,
+    signals: &[SignalId],
+    k: usize,
+    of: impl Fn(RoadClass) -> bool,
+) -> usize {
+    let phases = signals.iter().map(|&s| &g.signals[s as usize].phases[k]);
+    let conns = phases.flat_map(|p| &p.connections);
+    let conns = conns.map(|&c| &g.connections[c as usize]);
+    let class = |l: LaneId| g.segments[g.lanes[l as usize].segment as usize].class;
+    let on = |c: &&Connection| c.turn == Turn::Straight && of(class(c.from));
+    conns.filter(on).count()
+}
+
 impl Junction {
-    fn new(net: &Net, phases: &[Set], signals: Vec<SignalId>) -> Self {
+    fn new(net: &Net, lit: &[Set], signals: Vec<SignalId>, mut stages: Vec<Stage>) -> Self {
         let g = &net.g;
         let plan = &g.signals[signals[0] as usize];
-        let class = |l: LaneId| g.segments[g.lanes[l as usize].segment as usize].class;
-        // The lanes of each phase that go straight on, by how big their road is.
-        let straight = |k: usize, class_of: &dyn Fn(RoadClass) -> bool| {
-            let conns = signals.iter().flat_map(|&s| {
-                let phase = &g.signals[s as usize].phases[k];
-                phase
-                    .connections
-                    .iter()
-                    .map(|&c| &g.connections[c as usize])
-            });
-            conns
-                .filter(|c| c.turn == Turn::Straight && class_of(class(c.from)))
-                .count()
-        };
-        let linked = plan.cycle() <= LINKED;
-        let mut at = 0.0;
-        let mut stages: Vec<Stage> = plan
-            .phases
-            .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                let (from, green) = (at, f64::from(p.green));
-                at += f64::from(p.duration());
-                Stage {
-                    green,
-                    clear: f64::from(p.yellow + p.all_red),
-                    planned: [from, from + green],
-                    wave: linked && straight(k, &|c| c == RoadClass::Arterial) > 0,
-                }
-            })
-            .collect();
         let main = (0..stages.len())
+            .filter(|&k| stages[k].planned.is_some())
             .max_by_key(|&k| {
                 let big = [RoadClass::Arterial, RoadClass::Collector];
-                let [a, c] = big.map(|b| straight(k, &|c| c == b));
-                (a, c, straight(k, &|_| true), std::cmp::Reverse(k))
+                let phase = stages[k].shows[0];
+                let [a, c] = big.map(|b| straight(g, &signals, phase, |c| c == b));
+                let all = straight(g, &signals, phase, |_| true);
+                (a, c, all, std::cmp::Reverse(k))
             })
             .unwrap_or(0);
 
@@ -298,16 +375,20 @@ impl Junction {
         // Back from each line to where a queue for it may end.
         let on = |&lane: &LaneId| {
             let ways = g.lanes[lane as usize].outgoing.iter();
-            let set = ways.fold(0, |set, &c| set | phases[c as usize]);
+            let set = ways.fold(0, |set, &c| set | lit[c as usize]);
             (lane, 0.0, set)
         };
         let mut todo: Vec<(LaneId, f64, Set)> = lines.iter().map(on).collect();
+        let dark = |c: ConnId| {
+            let node = g.connections[c as usize].node as usize;
+            !matches!(g.nodes[node].control, Control::Signal(_))
+        };
         let mut lanes = Vec::new();
         while let Some((lane, beyond, set)) = todo.pop() {
             lanes.push((lane, beyond, set));
             for &c in &net.into[lane as usize] {
                 let before = beyond + net.len(Edge::Lane(lane)) + net.len(Edge::Conn(c));
-                if before < QUEUE && phases[c as usize] == 0 {
+                if before < QUEUE && dark(c) {
                     todo.push((g.connections[c as usize].from, before, set));
                 }
             }
@@ -317,16 +398,17 @@ impl Junction {
         // others, all shorter by one share of what they have to spare.
         let big = (lines.len() as f64 - LANES[0]) / (LANES[1] - LANES[0]);
         let wait = WAIT[0] + (WAIT[1] - WAIT[0]) * big.clamp(0.0, 1.0);
-        let clear: f64 = stages.iter().map(|s| s.clear).sum();
+        let own = |s: &&Stage| s.planned.is_some();
+        let clear: f64 = stages.iter().filter(own).map(|s| s.clear).sum();
         let green = |s: &Stage, share: f64| LEAST + (s.green - LEAST).max(0.0) * share;
         let longest = |share: f64| {
-            let greens = stages.iter().map(|s| green(s, share));
+            let greens = stages.iter().filter(own).map(|s| green(s, share));
             let least = greens.clone().fold(f64::INFINITY, f64::min);
             clear + greens.sum::<f64>() - least
         };
         let share = (0..=20).rev().map(|k| f64::from(k) / 20.0);
         let share = share.clone().find(|&x| longest(x) <= wait).unwrap_or(0.0);
-        for s in &mut stages {
+        for s in stages.iter_mut().filter(|s| s.planned.is_some()) {
             s.green = LEAST + (s.green - LEAST).max(0.0) * share;
         }
         let spots = signals
@@ -335,7 +417,7 @@ impl Junction {
         Self {
             at: spots.sum::<DVec2>() / signals.len() as f64,
             main,
-            cycle: at,
+            cycle: f64::from(plan.cycle()),
             offset: f64::from(plan.offset),
             wait,
             lanes,
@@ -351,17 +433,27 @@ impl Junction {
         let at = (t + self.offset).rem_euclid(self.cycle);
         let waves = self.stages.iter().enumerate().filter(|(_, s)| s.wave);
         waves
-            .map(|(k, s)| {
-                let later = if at < s.planned[1] { 0.0 } else { self.cycle };
-                let [from, to] = s.planned.map(|x| t + x - at + later);
-                (k, from, to)
+            .filter_map(|(k, s)| {
+                let planned = s.planned?;
+                let later = if at < planned[1] { 0.0 } else { self.cycle };
+                let [from, to] = planned.map(|x| t + x - at + later);
+                Some((k, from, to))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// Starts to notice who comes, from where the plan is at `t`.
-    fn start(&mut self, now: Now, t: f64) {
-        let [from, to] = self.stages[now.phase].planned;
+    /// Starts to notice who comes, from where the plan has it at `t`.
+    fn start(&mut self, plan: Now, t: f64) {
+        let of = |phase: usize| {
+            let its = |s: &Stage| s.planned.is_some() && s.shows[0] == phase;
+            self.stages.iter().position(its).unwrap_or(0)
+        };
+        let now = Now {
+            phase: of(plan.phase),
+            next: of(plan.next),
+            ..plan
+        };
+        let [from, to] = self.stages[now.phase].planned.unwrap_or_default();
         self.run = Some(Run {
             ending: now.until <= t,
             since: now.until - (to - from),
@@ -372,6 +464,18 @@ impl Junction {
             owed: 0,
             now,
         });
+    }
+
+    /// Has the signals show where it is, or go back to their plan.
+    fn show(&self, signals: &[Signal]) {
+        for (m, &s) in self.signals.iter().enumerate() {
+            let now = self.run.as_ref().map(|r| Now {
+                phase: self.stages[r.now.phase].shows[m],
+                next: self.stages[r.now.next].shows[m],
+                ..r.now
+            });
+            signals[s as usize].show(now);
+        }
     }
 
     /// Goes on from where the lights are to where they are at `t`, and settles
@@ -449,8 +553,19 @@ impl Junction {
             };
         };
         if t >= from {
+            // The end of its green goes to cars left standing between two
+            // signals, while one of these keeps it.
+            let half = |j: &usize| {
+                let stage = &self.stages[*j];
+                stage.planned.is_none() && stage.shows.contains(&self.stages[w].shows[0])
+            };
+            let late = |j: &usize| t + here.clear + THROUGH + self.stages[*j].clear >= to;
             return match k == w {
-                true => (None, to),
+                true => match called.find(|j| half(j) && late(j)) {
+                    Some(j) => (Some(j), t),
+                    None => (None, to),
+                },
+                false if half(&k) && unused > t => (Some(w), to),
                 false => (Some(w), t),
             };
         }
@@ -478,7 +593,7 @@ impl TrafficSim {
         lights.walks.clear();
         for x in crossings {
             let conns = x.along.iter();
-            let shut = conns.fold(0, |set, &c| set | lights.phases[c as usize]);
+            let shut = conns.fold(0, |set, &c| set | lights.stages[c as usize]);
             lights.walks.push(Walk {
                 junction: lights.of[x.signal as usize],
                 shut,
@@ -519,9 +634,7 @@ impl TrafficSim {
                 j.start(signals[j.signals[0] as usize].planned(t), t);
             } else if !near && j.run.is_some() {
                 j.run = None;
-                for &s in &j.signals {
-                    signals[s as usize].show(None);
-                }
+                j.show(signals);
             }
             if let Some(run) = &mut j.run {
                 (run.calls, run.owed) = (0, 0);
@@ -557,9 +670,7 @@ impl TrafficSim {
         for (id, j) in lights.iter_mut().enumerate().filter(|j| j.1.run.is_some()) {
             let walks = self.lights.walks.iter().filter(|w| w.junction == id);
             j.go(t, busy, &walks.collect::<Vec<_>>());
-            for &s in &j.signals {
-                signals[s as usize].show(j.run.as_ref().map(|r| r.now));
-            }
+            j.show(signals);
         }
         self.lights.junctions = lights;
     }
@@ -631,11 +742,8 @@ pub(crate) mod tests {
             run.calls = calls & ((1 << j.stages.len()) - 1);
             run.used = if used { t } else { run.used };
             j.go(t, busy, &[]);
-            let run = j.run.as_ref().unwrap();
-            for &s in &j.signals {
-                signals[s as usize].show(Some(run.now));
-            }
-            see(t, run);
+            j.show(signals);
+            see(t, j.run.as_ref().unwrap());
         }
     }
 
@@ -741,6 +849,107 @@ pub(crate) mod tests {
         assert!(others > 1000, "the others hardly had a turn: {others}");
     }
 
+    /// Two signals of one plan 25 m apart: cars come east through the first in
+    /// phase 0, stop before the second, where a street crosses in that phase,
+    /// and go on in phase 1.
+    fn two_in_a_row() -> Net {
+        let mut g = RoadGraph::default();
+        let mut lane = |from: [f64; 2], to: [f64; 2]| {
+            let path = [from, to]
+                .map(|[x, z]| glam::DVec3::new(x, 0.0, z))
+                .to_vec();
+            let id = g.lanes.len() as LaneId;
+            let mut road = grid_city(1).segments[0].clone();
+            (road.lanes_fwd, road.lanes_back) = (vec![id], Vec::new());
+            (road.from, road.to) = (2, 2);
+            road.centerline = path.clone();
+            g.segments.push(road);
+            g.lanes.push(pitstop_map::graph::Lane {
+                segment: id,
+                forward: true,
+                index: 0,
+                kind: pitstop_map::graph::LaneKind::Drive,
+                width: 3.3,
+                length: pitstop_map::graph::path_length(&path),
+                path,
+                outgoing: Vec::new(),
+            });
+            id
+        };
+        let into = lane([-60.0, 0.0], [-10.0, 0.0]);
+        let between = lane([0.0, 0.0], [15.0, 0.0]);
+        let away = lane([25.0, 0.0], [90.0, 0.0]);
+        let (north, south) = (
+            lane([20.0, 60.0], [20.0, 5.0]),
+            lane([20.0, -5.0], [20.0, -60.0]),
+        );
+        for (from, to, node) in [(into, between, 0), (between, away, 1), (north, south, 1)] {
+            let id = g.connections.len() as ConnId;
+            let path = vec![g.lanes[from as usize].path[1], g.lanes[to as usize].path[0]];
+            g.lanes[from as usize].outgoing.push(id);
+            g.connections.push(Connection {
+                from,
+                to,
+                node,
+                turn: Turn::Straight,
+                length: pitstop_map::graph::path_length(&path),
+                path,
+                yields_to: Vec::new(),
+                stop: false,
+            });
+        }
+        for (x, control) in [
+            (-5.0, Control::Signal(0)),
+            (20.0, Control::Signal(1)),
+            (0.0, Control::None),
+        ] {
+            g.nodes.push(pitstop_map::graph::Node {
+                pos: glam::DVec3::new(x, 0.0, 0.0),
+                control,
+                outline: Vec::new(),
+                segments: Vec::new(),
+            });
+        }
+        for (node, phases) in [(0, [vec![0], vec![]]), (1, [vec![2], vec![1]])] {
+            let phase = |connections| Phase {
+                green: 30.0,
+                yellow: 3.0,
+                all_red: 2.0,
+                connections,
+            };
+            g.signals.push(Signal {
+                node,
+                phases: phases.into_iter().map(phase).collect(),
+                offset: 0.0,
+            });
+        }
+        Net::new(Arc::new(g))
+    }
+
+    #[test]
+    fn cars_that_stop_between_two_signals_are_let_through_both() {
+        let net = two_in_a_row();
+        let mut lights = Lights::new(&net);
+        let onward = lights.stages[1];
+        assert_eq!(lights.junctions.len(), 1);
+        let light = |s: usize, c, t| net.g.signals[s].light(c, t) == Light::Green;
+        let mut both = 0;
+        // Somebody always waits between the two.
+        let who = |_: &Run| (onward, true);
+        run(
+            &net,
+            &mut lights.junctions[0],
+            (120.0, false),
+            who,
+            |t, _| {
+                assert!(!(light(1, 1, t) && light(1, 2, t)), "both ways at {t:.1} s");
+                both += u32::from(light(0, 0, t) && light(1, 1, t));
+            },
+        );
+        assert!(both > 100, "both lines open for {both} looks");
+        assert_eq!(clashes(&net), []);
+    }
+
     #[test]
     fn people_get_all_the_time_they_need() {
         let (net, mut j) = one(RoadClass::Collector, [20.0, 8.0, 8.0]);
@@ -785,12 +994,17 @@ pub(crate) mod tests {
             }
             lit.sort_unstable();
             lit.dedup();
-            let apart = |a: ConnId, b: ConnId| {
-                lights.phases[a as usize] & lights.phases[b as usize] == 0
-                    && net.conflicts[a as usize].contains(&b)
+            // The phases of the plan each is in.
+            let plan = |(c, s): (ConnId, SignalId)| -> Set {
+                let phases = net.g.signals[s as usize].phases.iter().enumerate();
+                let its = phases.filter(|(_, p)| p.connections.contains(&c));
+                its.fold(0, |set, (k, _)| set | 1 << k)
+            };
+            let apart = |a: (ConnId, SignalId), b: (ConnId, SignalId)| {
+                plan(a) & plan(b) == 0 && net.conflicts[a.0 as usize].contains(&b.0)
             };
             let foes = |a: &(ConnId, SignalId)| -> Vec<usize> {
-                (0..lit.len()).filter(|&b| apart(a.0, lit[b].0)).collect()
+                (0..lit.len()).filter(|&b| apart(*a, lit[b])).collect()
             };
             let foes: Vec<Vec<usize>> = lit.iter().map(foes).collect();
             let mut green = vec![f64::NEG_INFINITY; lit.len()];
