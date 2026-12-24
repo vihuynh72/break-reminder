@@ -115,7 +115,10 @@ fn street(p: vec2<f32>, high: f32, r: vec3<f32>, side: vec2<f32>, soft: f32, dar
 
     var seen: Seen;
     seen.sky = smoothstep(top - w, top + w, up) * (1.0 - leaf);
-    let stands = mix(mix(vec3(ground), front * lit, smoothstep(-w, w, up)), vec3(0.035, 0.05, 0.02) * lit, leaf);
+    // Hedges, people and parked cars hide the foot of the houses: a sharp one
+    // would part a flat door in two colors.
+    let foot = w + 0.6;
+    let stands = mix(mix(vec3(ground), front * lit, smoothstep(-foot, foot, up)), vec3(0.035, 0.05, 0.02) * lit, leaf);
     seen.light = stands * lights.ambient_color.rgb * view.exposure;
     // After dark, a light in some of the windows.
     let window = u32(i32(floor(along / 4.0)) & 127) + 128u * u32(max(up, 0.0) / 3.3);
