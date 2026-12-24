@@ -1,6 +1,6 @@
 //! What traffic and parked cars are drawn in: one material and one shader
-//! (`finish.wesl`) for paint, glass, trim and lamps alike, so any number of
-//! them is one batch. A vertex says which part it is of (see [`body::Part`]);
+//! (`finish.wesl`) for paint, glass, trim and lamps alike, so a body is one
+//! mesh and any number of them is one batch. A vertex says what its surface is (see [`body::Surface`]);
 //! what differs from car to car is in its mesh's tag.
 
 use super::body::{speck, PAINTS};
@@ -138,14 +138,23 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traffic_view::body::PARTS;
+    use crate::traffic_view::body::Surface;
 
     #[test]
     fn the_shader_reads_what_the_cars_say() {
         let shader = include_str!("finish.wesl");
-        for part in PARTS {
-            let name = format!("{part:?}").to_uppercase();
-            let line = format!("const {name}: u32 = {}u;", part as u32);
+        for surface in [
+            Surface::Paint,
+            Surface::Trim,
+            Surface::Metal,
+            Surface::Glass,
+            Surface::Head,
+            Surface::Tail,
+            Surface::Left,
+            Surface::Right,
+        ] {
+            let name = format!("{surface:?}").to_uppercase();
+            let line = format!("const {name}: u32 = {}u;", surface as u32);
             assert!(shader.contains(&line), "the shader lacks `{line}`");
         }
         let line = format!("paints: array<vec4<f32>, {}>", PAINTS.len());

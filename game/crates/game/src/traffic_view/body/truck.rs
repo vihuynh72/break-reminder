@@ -5,10 +5,10 @@ use super::*;
 
 /// The panels of a box, two whites a shade apart so its length reads.
 const PANELS: [Skin; 2] = [
-    Skin(Part::Matte, [0.83, 0.83, 0.81]),
-    Skin(Part::Matte, [0.79, 0.79, 0.78]),
+    Skin(Surface::Trim, [0.83, 0.83, 0.81]),
+    Skin(Surface::Trim, [0.79, 0.79, 0.78]),
 ];
-const RAIL: Skin = Skin(Part::Matte, [0.5, 0.51, 0.52]);
+const RAIL: Skin = Skin(Surface::Trim, [0.5, 0.51, 0.52]);
 /// How wide a panel is, m.
 const PANEL: f32 = 1.22;
 

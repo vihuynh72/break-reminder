@@ -1,5 +1,5 @@
 // The cars' shader. One material draws every traffic and parked car: a vertex
-// says which part it is of and its color (see body.rs), and the mesh's tag
+// says what its surface is and its color (see body.rs), and the mesh's tag
 // gives the car's paint, which lamps are lit and whether someone drives it
 // (see finish.rs). After dark whoever drives has the lamps on, and the
 // streetlights fall on all.
@@ -24,14 +24,15 @@ struct Looks {
 @group(constants::MATERIAL_BIND_GROUP) @binding(50) var lamp_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(51) var lamp_sampler: sampler;
 
-// The parts, numbered as in body.rs.
+// What a surface is, numbered as in body.rs.
 const PAINT: u32 = 0u;
-const GLOSS: u32 = 1u;
-const MATTE: u32 = 2u;
-const HEAD: u32 = 3u;
-const TAIL: u32 = 4u;
-const LEFT: u32 = 5u;
-const RIGHT: u32 = 6u;
+const TRIM: u32 = 1u;
+const METAL: u32 = 2u;
+const GLASS: u32 = 3u;
+const HEAD: u32 = 4u;
+const TAIL: u32 = 5u;
+const LEFT: u32 = 6u;
+const RIGHT: u32 = 7u;
 
 // The tag's bits, as in finish.rs.
 const LIT: u32 = 8u;
@@ -70,7 +71,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         metal = 0.5 * paint.a;
         refl = 0.1;
         coat = 1.0;
-    } else if what == GLOSS {
+    } else if what == METAL {
+        rough = 0.16;
+        metal = 1.0;
+    } else if what == GLASS {
         rough = 0.15;
     } else if what == HEAD {
         let lit = max(f32((tag >> LIT) & 1u), running);
@@ -79,7 +83,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let lit = max(f32((tag >> (LIT + 1u)) & 1u), 0.35 * running);
         glow = lit * vec3(0.8, 0.0, 0.0);
     } else if what == LEFT || what == RIGHT {
-        let lit = f32((tag >> (LIT + what - 3u)) & 1u);
+        let lit = f32((tag >> (LIT + what - 4u)) & 1u);
         glow = lit * vec3(1.5, 0.6, 0.0);
     }
 

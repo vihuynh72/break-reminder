@@ -21,10 +21,10 @@ use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
     math::{DVec2, DVec3},
-    mesh::MeshTag,
+    mesh::{MeshTag, VertexAttributeValues},
     prelude::*,
 };
-use body::{mix, Part, Style, Wheel, STYLES, TRUCKS};
+use body::{mix, Style, Surface, Wheel};
 use finish::FinishPlugin;
 use pitstop_core::ipc::{ToGame, TrafficLevel};
 use pitstop_map::graph::RoadGraph;
@@ -131,8 +131,8 @@ struct Car {
     /// they wear now.
     tag: u32,
     worn: u32,
-    /// The parts of its body near by, and all of it further out.
-    bodies: Vec<Entity>,
+    /// Its body near by and further out.
+    bodies: [Entity; 2],
     /// Front left, front right, then the rear ones.
     wheels: Vec<Entity>,
     radius: f32,
@@ -186,8 +186,8 @@ fn kit(world: &mut World) {
 /// with parked ones.
 #[derive(Resource)]
 struct Looks {
-    /// Each style's meshes, by part.
-    meshes: Vec<Vec<(Part, Handle<Mesh>)>>,
+    /// Each style's body.
+    bodies: Vec<Handle<Mesh>>,
     /// Each style's left and right wheel, where its wheels sit, and the
     /// distance between its axles.
     wheels: Vec<([Handle<Mesh>; 2], Vec<Wheel>, f32)>,
@@ -197,38 +197,25 @@ struct Looks {
 
 impl Looks {
     fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-        let mut lamps = Vec::new();
-        let looks = Looks {
-            meshes: STYLES
-                .iter()
-                .chain(&TRUCKS)
-                .map(|&style| {
-                    let parts = body::meshes(style);
-                    lamps.push(glow_of(&parts));
-                    parts
-                        .into_iter()
-                        .map(|(part, mesh)| (part, meshes.add(mesh)))
-                        .collect()
-                })
-                .collect(),
-            wheels: STYLES
-                .iter()
-                .chain(&TRUCKS)
-                .map(|&style| {
-                    let (wheels, base) = body::wheels(style);
-                    let r = wheels[0].radius;
-                    let mut side = |s| meshes.add(body::wheel_mesh(r, s));
-                    ([side(-1.0), side(1.0)], wheels, base)
-                })
-                .collect(),
+        let bodies = Style::ALL.map(body::mesh);
+        let lamps = bodies.iter().map(glow_of).collect();
+        let bodies = bodies.map(|mesh| meshes.add(mesh));
+        let wheels = Style::ALL.map(|style| {
+            let (wheels, base) = body::wheels(style);
+            let r = wheels[0].radius;
+            let sides = [-1.0, 1.0].map(|side| meshes.add(body::wheel_mesh(r, side)));
+            (sides, wheels, base)
+        });
+        commands.insert_resource(Looks {
+            bodies: bodies.into(),
+            wheels: wheels.into(),
             lamps,
-        };
-        commands.insert_resource(looks);
+        });
     }
 
     fn spawn(&self, commands: &mut Commands, kit: &CarKit, v: &Vehicle) -> Entity {
-        let style = Style::of(v.kind);
         // Fixed by its id.
+        let style = Style::of(v.kind);
         let paint = body::paint(style, mix(v.id.wrapping_add(7)) % 100);
         let near = VisibilityRange::abrupt(0.0, NEAR);
         let root = commands
@@ -250,21 +237,15 @@ impl Looks {
                 ChildOf(root),
             ))
             .id();
-        let mut bodies = vec![far];
-        for (part, mesh) in &self.meshes[style as usize] {
-            let mut entity = commands.spawn((
-                Mesh3d(mesh.clone()),
+        let body = commands
+            .spawn((
+                Mesh3d(self.bodies[style as usize].clone()),
                 finish.clone(),
                 tagged.clone(),
                 near.clone(),
                 ChildOf(root),
-            ));
-            // Only the body's volume casts a shadow worth drawing.
-            if !matches!(part, Part::Paint | Part::Gloss | Part::Matte) {
-                entity.insert(NotShadowCaster);
-            }
-            bodies.push(entity.id());
-        }
+            ))
+            .id();
         let (meshes, places, base) = &self.wheels[style as usize];
         let wheel = |w: &Wheel| {
             let mesh = meshes[usize::from(w.side > 0.0)].clone();
@@ -293,7 +274,7 @@ impl Looks {
             struck: f64::NEG_INFINITY,
             tag,
             worn: tag,
-            bodies,
+            bodies: [body, far],
             wheels,
             radius: places[0].radius,
             base: *base,
@@ -305,22 +286,34 @@ impl Looks {
     }
 }
 
-/// Where the lamps of a car glow: at the middle of each side's lenses.
-fn glow_of(parts: &[(Part, Mesh)]) -> CarLamps {
-    let right = |lens: Part| {
-        let mesh = parts.iter().find(|(part, _)| *part == lens);
-        let places = mesh.and_then(|(_, m)| m.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3());
-        let side = places.into_iter().flatten().filter(|p| p[0] > 0.0);
-        let extent = side.fold((Vec3::MAX, Vec3::MIN), |(low, high), &p| {
-            (low.min(p.into()), high.max(p.into()))
-        });
-        extent.0.midpoint(extent.1)
+/// Where the lamps of a body glow: at the middle of the lenses on its right.
+fn glow_of(body: &Mesh) -> CarLamps {
+    let right = |lens: Surface| {
+        let (low, high) = right_lens(body, lens);
+        low.midpoint(high)
     };
     CarLamps {
-        head: right(Part::Head),
-        tail: right(Part::Tail),
+        head: right(Surface::Head),
+        tail: right(Surface::Tail),
         braking: false,
     }
+}
+
+/// The box round the lenses of a kind on a body's right, clear of a brake
+/// lamp in the middle.
+fn right_lens(body: &Mesh, lens: Surface) -> (Vec3, Vec3) {
+    let places = body.attribute(Mesh::ATTRIBUTE_POSITION);
+    let places = places.and_then(VertexAttributeValues::as_float3);
+    let Some(VertexAttributeValues::Float32x4(colors)) = body.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        return default();
+    };
+    let corners = places.into_iter().flatten().zip(colors);
+    corners
+        .filter(|(p, color)| p[0] > 0.3 && color[3] == lens as u32 as f32)
+        .fold((Vec3::MAX, Vec3::MIN), |(low, high), (&p, _)| {
+            (low.min(p.into()), high.max(p.into()))
+        })
 }
 
 /// Where a car's cabin starts and ends, back from the front of its box, and
@@ -554,16 +547,11 @@ mod tests {
 
     #[test]
     fn every_style_glows_at_its_lenses() {
-        for &style in STYLES.iter().chain(&TRUCKS) {
-            let parts = body::meshes(style);
-            let CarLamps { head, tail, .. } = glow_of(&parts);
-            for (lens, glow) in [(Part::Head, head), (Part::Tail, tail)] {
-                let (_, mesh) = parts.iter().find(|(part, _)| *part == lens).unwrap();
-                let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
-                let right = places.as_float3().unwrap().iter().filter(|p| p[0] > 0.0);
-                let (low, high) = right.fold((Vec3::MAX, Vec3::MIN), |(low, high), &p| {
-                    (low.min(p.into()), high.max(p.into()))
-                });
+        for style in Style::ALL {
+            let mesh = body::mesh(style);
+            let CarLamps { head, tail, .. } = glow_of(&mesh);
+            for (lens, glow) in [(Surface::Head, head), (Surface::Tail, tail)] {
+                let (low, high) = right_lens(&mesh, lens);
                 let inside = glow.cmpge(low).all() && glow.cmple(high).all();
                 assert!(inside, "{style:?}: {glow} in {low} to {high}");
             }
@@ -585,7 +573,7 @@ mod tests {
             struck: f64::NEG_INFINITY,
             tag: 0,
             worn: 0,
-            bodies: Vec::new(),
+            bodies: [Entity::PLACEHOLDER; 2],
             wheels: Vec::new(),
             radius: 0.32,
             base: 2.8,
