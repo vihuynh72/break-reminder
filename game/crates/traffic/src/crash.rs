@@ -29,8 +29,6 @@ const ASKEW: f64 = 0.4;
 const ASTRAY: f64 = 1.0;
 /// Corners of a box within this of the foremost, m, meet a thing together.
 const FACE: f64 = 0.15;
-/// A racer this near a struck car, m, is the one that struck it.
-const NEAR: f64 = 12.0;
 /// How much of its speed into a wall a car keeps, off it again, and how much
 /// of that speed the wall takes from the one along it.
 const BOUNCE: f64 = 0.2;
@@ -109,17 +107,6 @@ impl Vehicle {
 }
 
 impl TrafficSim {
-    /// Pushes a car the player hit, with `impulse` in newton-seconds, where
-    /// the two cars touch. The impulse is what a car takes that cannot turn.
-    pub fn bump(&mut self, id: u32, impulse: DVec3) {
-        if let Some(i) = self.vehicles.iter().position(|v| v.id == id) {
-            let (at, half) = (self.vehicles[i].pos, self.vehicles[i].half());
-            let arm = self.struck_at(i, flat(impulse)) - flat(at);
-            let arm = giving(half, arm, flat(impulse));
-            self.bump_at(id, impulse, at + DVec3::new(arm.x, 0.0, arm.y));
-        }
-    }
-
     /// Pushes a car that was hit at the point `at`, with `impulse` in
     /// newton-seconds. It slides off its path, turning if it was hit off its
     /// middle, and stands. Then it waits and drives back into its lane, or stays
@@ -157,22 +144,6 @@ impl TrafficSim {
         v.d.knock = Some(knock);
         (v.d.from_lane, v.d.claim) = (None, None);
         (v.speed, v.braking, v.hazards) = (knock.vel.length(), true, hard || v.hazards);
-    }
-
-    /// Where a push along `way` struck car `i`: on the side of it that took the
-    /// push, in the middle of what the nearest racer's car covers of that side.
-    fn struck_at(&self, i: usize, way: DVec2) -> DVec2 {
-        let (v, way) = (&self.vehicles[i], way.normalize_or_zero());
-        let across = way.perp();
-        let (far, took) = side(corners(flat(v.pos), v.yaw, v.half()), -way, across);
-        let off = |p: &&PlayerObs| flat(p.pos).distance(flat(v.pos));
-        let near = self.racers.iter().map(|r| &r.car).filter(|p| off(p) < NEAR);
-        let by = near.min_by(|a, b| off(a).total_cmp(&off(b)));
-        let by = by.map_or(took, |p| {
-            let half = DVec2::new(p.half_extents.x, p.half_extents.z);
-            side(corners(flat(p.pos), p.yaw, half), way, across).1
-        });
-        -way * far + across * shared(took, by)
     }
 
     /// Stops the cars that were hit at walls. `walls` gives the walls within so

@@ -4,15 +4,13 @@
 use super::*;
 
 /// A sedan driving east at `speed` in the right lane, hit with a change of
-/// speed of `push` by a player whose middle is at (`x`, `z`) from its own.
+/// speed of `push` at (`x`, `z`) from its middle.
 fn struck(speed: f64, push: DVec3, [x, z]: [f64; 2]) -> (TrafficSim, u32) {
     let mut sim = manual(two_lane_road());
     let id = place(&mut sim, 1, 100.0, speed, calm(), None);
     let v = car(&sim, id);
-    let (mut player, mass) = (player_east(v.pos.x + x, v.pos.z + z, 0.0), v.kind.mass());
-    player.yaw = v.yaw;
-    sim.make_room(&player);
-    sim.bump(id, push * mass);
+    let (at, mass) = (v.pos + DVec3::new(x, 0.0, z), v.kind.mass());
+    sim.bump_at(id, push * mass, at);
     (sim, id)
 }
 
@@ -39,15 +37,15 @@ fn a_struck_car_moves_as_it_was_knocked() {
 #[test]
 fn a_blow_turns_the_car_about_its_middle() {
     let turned = |z: f64| {
-        let (mut sim, id) = struck(10.0, DVec3::X * 12.0, [-4.6, z]);
+        let (mut sim, id) = struck(10.0, DVec3::X * 12.0, [-2.35, z]);
         let before = car(&sim, id).yaw;
         run(&mut sim, 0.0, 6.0, &player_far(), |_, _| {});
         assert_eq!(car(&sim, id).speed, 0.0);
         car(&sim, id).yaw - before
     };
     // South of its middle is its right side as it drives east: it turns left.
-    assert!(turned(1.0) > 0.2, "{}", turned(1.0));
-    assert!(turned(-1.0) < -0.2, "{}", turned(-1.0));
+    assert!(turned(0.5) > 0.2, "{}", turned(0.5));
+    assert!(turned(-0.5) < -0.2, "{}", turned(-0.5));
     assert!(turned(0.0).abs() < 1e-9, "{}", turned(0.0));
     // A push of its own, a meter to its right: its lever over the inertia.
     let mut sim = manual(two_lane_road());
@@ -67,7 +65,7 @@ fn a_blow_turns_the_car_about_its_middle() {
 /// drive around it, and it goes once nobody can see it.
 #[test]
 fn a_wreck_stays_until_nobody_sees_it() {
-    let (mut sim, id) = struck(10.0, DVec3::X * 9.0, [-4.6, 0.6]);
+    let (mut sim, id) = struck(10.0, DVec3::X * 9.0, [-2.35, 0.3]);
     let behind = place(&mut sim, 1, 30.0, 12.0, calm(), None);
     run(&mut sim, 0.0, 8.0, &player_far(), |_, _| {});
     let rest = car(&sim, id).pos;
@@ -98,7 +96,7 @@ fn a_sliding_car_stops_at_a_wall() {
     let wall = [DVec2::new(-50.0, 6.0), DVec2::new(400.0, 6.0)];
     for wall in [wall, [wall[1], wall[0]]] {
         for push in [DVec3::Z * 15.0, DVec3::new(20.0, 0.0, 12.0)] {
-            let (mut sim, id) = struck(10.0, push, [-1.0, -2.0]);
+            let (mut sim, id) = struck(10.0, push, [-0.5, -0.9]);
             for k in 0..600 {
                 sim.step(DT, f64::from(k) * DT, HOUR, &player_far());
                 sim.stop_at_walls(|_, _| vec![wall]);
