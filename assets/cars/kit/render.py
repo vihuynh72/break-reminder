@@ -40,8 +40,8 @@ from kit.common import link, srgb  # noqa: E402
 VIEWS = ("chase", "dark", "tail", "night", "front", "nose", "rear", "side", "wheel", "seat", "sizes")
 SIZE = (960, 600)
 # What the game lights a lamp's lens with (car/lights.rs).
-LIT = dict(lamp_head=(4.0, 3.9, 3.6), lamp_tail=(0.5, 0.01, 0.005), lamp_brake=(3.0, 0.05, 0.02),
-           lamp_turn=(3.0, 1.0, 0.0), lamp_reverse=(1.5, 1.5, 1.5))
+LIT = dict(lamp_head=(4.0, 3.9, 3.6), lamp_tail=(0.5, 0.01, 0.005), lamp_brake=(1.0, 0.0, 0.0),
+           lamp_turn=(1.2, 0.2, 0.0), lamp_reverse=(1.5, 1.5, 1.5))
 
 
 def kind(material):
