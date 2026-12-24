@@ -9,6 +9,7 @@ use crate::world::{landmarks, posts, source, TileIndex};
 use pitstop_map::{
     graph::{ConnId, Lane, LaneKind, Turn},
     ground::TilePlanner,
+    tile::tile_of,
 };
 use pitstop_vehicle::{coupe90, Controls};
 use std::sync::{
@@ -77,9 +78,12 @@ fn map() -> Map {
     let graph = source.graph();
     let index = TileIndex::new(&graph);
     let planner = TilePlanner::new(graph.clone());
-    let ids: Vec<_> = (-14..14)
-        .flat_map(|x| (-14..14).map(move |z| (x, z)))
-        .collect();
+    // Those with a road, and the land round them.
+    let roads = graph.segments.iter().flat_map(|s| &s.centerline);
+    let roads: HashSet<_> = roads.map(|p| tile_of(p.x, p.z)).collect();
+    let round = |(x, z)| (x - 1..=x + 1).flat_map(move |x| (z - 1..=z + 1).map(move |z| (x, z)));
+    let ids: HashSet<_> = roads.into_iter().flat_map(round).collect();
+    let ids: Vec<_> = ids.into_iter().collect();
     let tiles = each(ids.len(), |i| {
         let (x, z) = ids[i];
         let mut tile = source.tile(x, z)?;
