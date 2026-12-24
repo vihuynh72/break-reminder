@@ -176,6 +176,14 @@ fn player(
 /// The one material: what each quad is stands in its corners.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 struct Effect {
+    /// The way from the mesh's frame into the player's car's: x right, y up,
+    /// z back from its middle on the ground.
+    #[uniform(0)]
+    car: Mat4,
+    /// Half the car's width, its height and half its length, m, and how
+    /// bright its tail lamps are.
+    #[uniform(0)]
+    body: Vec4,
     #[texture(1)]
     #[sampler(2)]
     grain: Handle<Image>,
@@ -191,6 +199,8 @@ struct Effect {
 impl Effect {
     fn new(world: &mut World, after: f32) -> Handle<Self> {
         let effect = Self {
+            car: Mat4::IDENTITY,
+            body: Vec4::ZERO,
             grain: world.resource::<Grain>().0.clone(),
             lamps: world.resource::<LampMap>().image.clone(),
             after,
@@ -249,6 +259,8 @@ impl FromWorld for Grain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Mark = 0,
+    /// The shadow of smoke or dust on the ground.
+    Shade = 1,
     Smoke = 2,
 }
 
@@ -433,7 +445,11 @@ mod tests {
     #[test]
     fn the_shader_numbers_the_kinds_the_same() {
         let shader = include_str!("effects.wesl");
-        for (name, kind) in [("MARK", Kind::Mark), ("SMOKE", Kind::Smoke)] {
+        for (name, kind) in [
+            ("MARK", Kind::Mark),
+            ("SHADE", Kind::Shade),
+            ("SMOKE", Kind::Smoke),
+        ] {
             let line = format!("const {name}: u32 = {}u;", kind as u32);
             assert!(shader.contains(&line), "the shader lacks `{line}`");
         }

@@ -25,12 +25,21 @@ import bevy_pbr::{
     render::{mesh_view_bindings::atmosphere, pbr_lighting::sample_transmittance_lut},
 };
 
+struct Effect {
+    // The way from the mesh's frame into the player's car's.
+    car: mat4x4<f32>,
+    // Half the car's width, its height and half its length, m, and how bright
+    // its tail lamps are.
+    body: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> effect: Effect;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var grain: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var grain_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var lamp_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var lamp_sampler: sampler;
 
 const MARK: u32 = 0u;
+const SHADE: u32 = 1u;
 const SMOKE: u32 = 2u;
 
 // How long a mark lasts and fades, s, as marks.rs has them, and after how
@@ -59,6 +68,8 @@ struct Seen {
     @location(4) @interpolate(flat) left: f32,
     @location(5) @interpolate(flat) kind: u32,
     @location(6) @interpolate(flat) size: vec3<f32>,
+    // Where it is in the car's frame.
+    @location(7) car: vec3<f32>,
 }
 
 @vertex
@@ -74,7 +85,7 @@ fn vertex(v: Vertex) -> Seen {
     out.size = v.normal;
     out.left = 1.0;
     var reach = 8.0;
-    if kind == MARK {
+    if kind <= SHADE {
         at += to_eye * TOWARD;
         reach = 4.0;
         let tag = mesh_functions::get_tag(v.instance_index);
@@ -83,10 +94,20 @@ fn vertex(v: Vertex) -> Seen {
             out.left = saturate(select(left, left + CLOCK, left < -0.5 * CLOCK) / FADE);
         }
     } else {
+        // The mirrors, whose view is narrow, would be filled by them many
+        // times over: they show a third of them, each deeper.
+        if view.clip_from_view[1][1] > 4.0 {
+            out.look.w *= 2.0;
+            if fract(out.look.x * 17.0) > 0.35 {
+                out.position = vec4(0.0, 0.0, -1.0, 1.0);
+                return out;
+            }
+        }
         at += (view.world_from_view[0].xyz * v.uv.x + view.world_from_view[1].xyz * v.uv.y) * v.normal.x;
     }
     let world = at + model[3].xyz;
     out.world = vec4(world, at.y - v.normal.y);
+    out.car = (effect.car * vec4(at, 1.0)).xyz;
     let map = place(textureLoad(lamp_map, vec2(0), 0), world);
     out.lamps = shed(textureSampleLevel(lamp_map, lamp_sampler, map, 0.0), world.y, reach, world);
     out.position = position_world_to_clip(world);
@@ -128,8 +149,9 @@ fn light(in: Seen, far: f32) -> Light {
     return out;
 }
 
-// The headlights' light on level ground.
-fn beams(in: Seen, far: f32) -> vec3<f32> {
+// The headlights' light, on what gives it back any way it comes, or on level
+// ground.
+fn beams(in: Seen, far: f32, level: bool) -> vec3<f32> {
     let cluster = view_fragment_cluster_index(in.position.xy, -far, false);
     let found = unpack_clusterable_object_index_ranges(cluster);
     var sum = vec3(0.0);
@@ -144,7 +166,7 @@ fn beams(in: Seen, far: f32) -> vec3<f32> {
         }
         let inside = saturate(dot(-aim, way) * cone.z + cone.w);
         let left = getDistanceAttenuation(dot(to, to), (*lamp).color_inverse_square_range.w);
-        sum += (*lamp).color_inverse_square_range.rgb * inside * inside * left * max(way.y, 0.0);
+        sum += (*lamp).color_inverse_square_range.rgb * inside * inside * left * select(0.5, max(way.y, 0.0), level);
     }
     return sum * view.exposure / PI;
 }
@@ -171,8 +193,22 @@ fn mark(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
         return vec4(0.0);
     }
     let lit = light(in, far);
-    let falls = lit.sun * max(lit.toward.y, 0.0) + lit.sky + beams(in, far) + in.lamps;
+    let falls = lit.sun * max(lit.toward.y, 0.0) + lit.sky + beams(in, far, true) + in.lamps;
     return vec4(RUBBER * falls * covers, covers);
+}
+
+// What smoke and dust keep of the sun off the ground: of the light there, the
+// sun's share.
+fn shade(in: Seen, far: f32) -> vec4<f32> {
+    let ball = max(1.0 - dot(in.uv, in.uv), 0.0);
+    let deep = in.look.w * ball * sqrt(ball) * 0.9;
+    if deep < 0.004 {
+        return vec4(0.0);
+    }
+    let lit = light(in, far);
+    let sun = lit.sun * max(lit.toward.y, 0.0);
+    let share = sun.g / (sun.g + lit.sky.g + in.lamps.g + 1e-4);
+    return vec4(0.0, 0.0, 0.0, share * (1.0 - exp(-deep)));
 }
 
 // A puff: a ball of billows that comes apart into wisps as it ages, lit by
@@ -194,9 +230,11 @@ fn sheet(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let billows = ball + (look.b - 0.55) * 0.9 * sqrt(ball) - mix(0.1, 0.55, age);
     let thick = smoothstep(0.0, 0.55, billows) * smoothstep(0.0, 0.35, ball);
     var covers = 1.0 - exp(-in.look.w * thick);
-    // Soft where it meets the ground, and all else there is a depth of to go
-    // by.
+    // Soft where it meets the ground, the car, and all else there is a depth
+    // of to go by.
     covers *= smoothstep(0.0, 0.35 * radius + 0.05, in.world.w);
+    let body = abs(in.car - vec3(0.0, 0.5 * effect.body.y + 0.1, 0.0)) - effect.body.xyz * vec3(1.0, 0.5, 1.0) + vec3(0.0, 0.1, 0.0);
+    covers *= smoothstep(-0.02, 0.2, max(max(body.x, body.y), body.z));
 @if(DEPTH_PREPASS) {
     let behind = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0);
     covers *= smoothstep(0.0, 0.5, view.clip_from_view[3][2] / max(behind, 1e-7) - far);
@@ -218,9 +256,16 @@ fn sheet(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let facing = pow(0.5 * dot(N, lit.toward) + 0.5, 1.4) * folds;
     let through = pow(saturate(dot(ahead, lit.toward)), 6.0) * (1.0 - covers) * 1.2;
     let above = 0.5 * N.y + 0.5;
-    let falls = lit.sun * (facing + through)
-        + lit.sky * (0.55 + 0.45 * above) * (0.7 + 0.3 * folds)
+    var falls = lit.sun * (facing + through) * in.look.z
+        + lit.sky * (0.55 + 0.45 * above) * (0.7 + 0.3 * folds) * in.size.z
         + in.lamps * (0.35 + 0.65 * above) * folds;
+    if effect.body.w > 0.0 {
+        falls += beams(in, far, false) * (0.6 + 0.4 * folds);
+        // The car's tail lamps, either side the same.
+        let tail = vec3(abs(in.car.x), in.car.yz) - vec3(0.68 * effect.body.x, 0.7, effect.body.z);
+        let glow = effect.body.w * smoothstep(-0.4, 0.3, tail.z) / (0.12 + 4.0 * dot(tail, tail));
+        falls += vec3(1.0, 0.03, 0.012) * glow;
+    }
     return vec4(WHITE * falls * covers, covers);
 }
 
@@ -232,6 +277,9 @@ fn fragment(in: Seen) -> @location(0) vec4<f32> {
     let far = view.clip_from_view[3][2] / in.position.z;
     if in.kind == MARK {
         return mark(in, far, dx, dy);
+    }
+    if in.kind == SHADE {
+        return shade(in, far);
     }
     return sheet(in, far, dx, dy);
 }
