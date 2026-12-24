@@ -465,3 +465,242 @@ impl TrafficSim {
         self.lights.junctions = lights;
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use pitstop_map::fixtures::grid_city;
+    use pitstop_map::graph::{Light, Phase};
+    use std::sync::Arc;
+
+    const TICK: f64 = 0.1;
+    /// The phases of `one`: a street straight on, its left turns, and the
+    /// street across it.
+    const MAIN: usize = 0;
+    const LEFTS: usize = 1;
+    const SIDE: usize = 2;
+
+    /// One crossing of two streets, the main one of `class`, with so much
+    /// green in each phase.
+    fn one(class: RoadClass, greens: [f32; 3]) -> (Net, Junction) {
+        let mut g = grid_city(2);
+        let eastward = |line: &[glam::DVec3]| (line[1] - line[0]).x.abs() > 1.0;
+        for s in &mut g.segments {
+            if eastward(&s.centerline) {
+                s.class = class;
+            }
+        }
+        let node = g.signals[0].node;
+        let phase = |(k, &green): (usize, &f32)| Phase {
+            green,
+            yellow: 3.0,
+            all_red: 2.0,
+            connections: (0..g.connections.len() as ConnId)
+                .filter(|&c| {
+                    let c = &g.connections[c as usize];
+                    let main = eastward(&g.lanes[c.from as usize].path);
+                    let its = match (main, c.turn) {
+                        (true, Turn::Left) => LEFTS,
+                        (true, _) => MAIN,
+                        (false, _) => SIDE,
+                    };
+                    c.node == node && its == k
+                })
+                .collect(),
+        };
+        g.signals[0].phases = greens.iter().enumerate().map(phase).collect();
+        let net = Net::new(Arc::new(g));
+        let junction = Lights::new(&net).junctions.remove(0);
+        (net, junction)
+    }
+
+    /// Runs `j` alone for `secs` from 0 s. `who` says who waits for a phase and
+    /// whether the green is used, `see` is told what it shows.
+    fn run(
+        net: &Net,
+        j: &mut Junction,
+        (secs, busy): (f64, bool),
+        mut who: impl FnMut(&Run) -> (Set, bool),
+        mut see: impl FnMut(f64, &Run),
+    ) {
+        let signals = &net.g.signals;
+        j.start(signals[j.signals[0] as usize].planned(0.0), 0.0);
+        for k in 0..(secs / TICK) as u32 {
+            let t = f64::from(k) * TICK;
+            let run = j.run.as_mut().unwrap();
+            let (calls, used) = who(run);
+            run.calls = calls & ((1 << j.stages.len()) - 1);
+            run.used = if used { t } else { run.used };
+            j.go(t, busy, &[]);
+            let run = j.run.as_ref().unwrap();
+            for &s in &j.signals {
+                signals[s as usize].show(Some(run.now));
+            }
+            see(t, run);
+        }
+    }
+
+    /// The phases in turn and when each began, for a minute off the busy hours.
+    fn turns(who: impl FnMut(&Run) -> (Set, bool)) -> Vec<(usize, f64)> {
+        let (net, mut j) = one(RoadClass::Collector, [20.0; 3]);
+        let mut seen: Vec<(usize, f64)> = Vec::new();
+        run(&net, &mut j, (60.0, false), who, |t, r| {
+            if seen.last().is_none_or(|l| l.0 != r.now.phase) {
+                seen.push((r.now.phase, t));
+            }
+        });
+        seen
+    }
+
+    #[test]
+    fn a_green_nobody_uses_ends_and_phases_nobody_waits_for_are_skipped() {
+        let mut served = false;
+        let seen = turns(|r| {
+            served |= r.now.phase == SIDE;
+            (if served { 0 } else { 1 << SIDE }, false)
+        });
+        // To the side street after the least green, and back once it is empty.
+        let phases: Vec<usize> = seen.iter().map(|s| s.0).collect();
+        assert_eq!(phases, [MAIN, SIDE, MAIN], "{seen:?}");
+        assert!((seen[1].1 - LEAST - 5.0).abs() < 0.3, "{seen:?}");
+        assert!((seen[2].1 - seen[1].1 - LEAST - 5.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn a_green_in_use_lasts_as_long_as_planned() {
+        let seen = turns(|_| (1 << SIDE, true));
+        assert_eq!(seen[1].0, SIDE);
+        assert!((seen[1].1 - 25.0).abs() < 0.3, "{seen:?}");
+    }
+
+    #[test]
+    fn nobody_waits_longer_than_the_junction_allows() {
+        let (net, mut j) = one(RoadClass::Arterial, [70.0, 30.0, 40.0]);
+        assert_eq!(j.wait, WAIT[0]);
+        // When each phase last let anybody go.
+        let mut green = [0.0f64; 3];
+        let mut longest = 0.0f64;
+        run(
+            &net,
+            &mut j,
+            (900.0, false),
+            |_| (7, true),
+            |t, r| {
+                if !r.ending {
+                    longest = longest.max(t - green[r.now.phase]);
+                    green[r.now.phase] = t;
+                }
+            },
+        );
+        assert!((50.0..WAIT[0] + 0.3).contains(&longest), "{longest:.1} s");
+    }
+
+    #[test]
+    fn at_busy_hours_a_big_street_is_green_whenever_its_plan_says_so() {
+        let (net, mut j) = one(RoadClass::Arterial, [25.0, 8.0, 12.0]);
+        let mut rng = fastrand::Rng::with_seed(3);
+        let straight = net.g.signals[0].phases[MAIN].connections[0];
+        // A copy keeps to the plan.
+        let plan = net.g.signals[0].clone();
+        let (mut calls, mut others) = (0, 0);
+        let who = |r: &Run| {
+            if rng.u32(0..40) == 0 {
+                calls = rng.u32(0..8);
+            }
+            calls &= !(1 << r.now.phase);
+            (calls, rng.bool())
+        };
+        run(&net, &mut j, (1200.0, true), who, |t, r| {
+            if plan.light(straight, t) == Light::Green {
+                assert_eq!(net.g.signals[0].light(straight, t), Light::Green, "{t:.1}");
+            }
+            others += u32::from(r.now.phase != MAIN);
+        });
+        assert!(others > 1000, "the others hardly had a turn: {others}");
+    }
+
+    #[test]
+    fn people_get_all_the_time_they_need() {
+        let (net, mut j) = one(RoadClass::Collector, [20.0, 8.0, 8.0]);
+        let signal = &net.g.signals[0];
+        let along = signal.phases[MAIN].connections[0];
+        j.start(signal.planned(0.0), 0.0);
+        let (secs, mut off, mut crossed) = (22.0, f64::NEG_INFINITY, 0);
+        for k in 0..3000 {
+            let t = f64::from(k) * TICK;
+            let walk = Walk {
+                junction: 0,
+                shut: 1 << MAIN | 1 << LEFTS,
+                secs,
+                out: t < off,
+            };
+            // Somebody always waits on the main street, and nobody else comes.
+            j.run.as_mut().unwrap().calls = 1 << MAIN;
+            j.go(t, false, &[&walk]);
+            signal.show(j.run.as_ref().map(|r| r.now));
+            let red = |t: f64| signal.light(along, t) == Light::Red;
+            if walk.out {
+                assert!(red(t), "driven over at {t:.1} s");
+            } else if red(t) && red(t + secs) {
+                (off, crossed) = (t + secs, crossed + 1);
+            }
+        }
+        assert!(crossed > 4, "{crossed} crossed in five minutes");
+    }
+
+    /// Pairs of connections of one junction that touch and share no phase in
+    /// the plan, yet were green at once or too soon after each other while
+    /// anybody came at any time for ten minutes, and when.
+    pub(crate) fn clashes(net: &Net) -> Vec<(ConnId, ConnId, f64)> {
+        let mut found = Vec::new();
+        let mut lights = Lights::new(net);
+        for (id, j) in lights.junctions.iter_mut().enumerate() {
+            let mut rng = fastrand::Rng::with_seed(id as u64);
+            let mut lit: Vec<(ConnId, SignalId)> = Vec::new();
+            for &s in &j.signals {
+                let phases = net.g.signals[s as usize].phases.iter();
+                lit.extend(phases.flat_map(|p| &p.connections).map(|&c| (c, s)));
+            }
+            lit.sort_unstable();
+            lit.dedup();
+            let apart = |a: ConnId, b: ConnId| {
+                lights.phases[a as usize] & lights.phases[b as usize] == 0
+                    && net.conflicts[a as usize].contains(&b)
+            };
+            let foes = |a: &(ConnId, SignalId)| -> Vec<usize> {
+                (0..lit.len()).filter(|&b| apart(a.0, lit[b].0)).collect()
+            };
+            let foes: Vec<Vec<usize>> = lit.iter().map(foes).collect();
+            let mut green = vec![f64::NEG_INFINITY; lit.len()];
+            let mut calls = 0;
+            let who = |_: &Run| {
+                if rng.u32(0..20) == 0 {
+                    calls = rng.u32(..);
+                }
+                (calls, rng.u32(0..3) > 0)
+            };
+            run(net, j, (600.0, id % 2 == 0), who, |t, _| {
+                for (k, &(c, s)) in lit.iter().enumerate() {
+                    if net.g.signals[s as usize].light(c, t) != Light::Green {
+                        continue;
+                    }
+                    let new = green[k] < t - 1.5 * TICK;
+                    green[k] = t;
+                    // At least 3 s of yellow and 1 s of all red.
+                    let soon = foes[k].iter().find(|&&f| green[f] > t - 3.8);
+                    if let Some(&f) = soon.filter(|_| new) {
+                        found.push((c, lit[f].0, t));
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    #[test]
+    fn crossing_streets_are_never_green_at_once() {
+        let (net, _) = one(RoadClass::Arterial, [25.0, 8.0, 12.0]);
+        assert_eq!(clashes(&net), []);
+        assert_eq!(clashes(&Net::new(Arc::new(grid_city(4)))), []);
+    }
+}

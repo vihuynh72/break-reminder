@@ -3,6 +3,7 @@
 mod drivers;
 mod ends;
 mod freeway;
+mod lights;
 mod merges;
 mod real;
 mod sim;
