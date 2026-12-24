@@ -566,7 +566,7 @@ fn crossing(o: DVec2, d: DVec2, polygon: &[DVec2], from: f64, to: f64) -> Vec<(f
 /// built for each tile as it loads.
 pub(crate) struct Paving {
     /// The segments and intersections whose walks may reach into each tile.
-    reach: HashMap<(i32, i32), (Vec<SegId>, Vec<NodeId>)>,
+    reach: Arc<HashMap<(i32, i32), (Vec<SegId>, Vec<NodeId>)>>,
     tiles: HashMap<(i32, i32), (Vec<Piece>, Grid)>,
 }
 
@@ -613,7 +613,15 @@ impl Paving {
             }
         }
         Paving {
-            reach,
+            reach: Arc::new(reach),
+            tiles: HashMap::new(),
+        }
+    }
+
+    /// The same with no walks built yet.
+    pub(crate) fn another(&self) -> Paving {
+        Paving {
+            reach: self.reach.clone(),
             tiles: HashMap::new(),
         }
     }
