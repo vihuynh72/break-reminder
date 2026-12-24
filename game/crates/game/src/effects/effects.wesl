@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     clustered_forward::{get_clusterable_object_id, unpack_clusterable_object_index_ranges, view_fragment_cluster_index},
     forward_io::Vertex,
     mesh_functions,
-    mesh_view_bindings::{clustered_lights, lights, view},
+    mesh_view_bindings::{clustered_lights, globals, lights, view},
     mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE},
     pbr_lighting::getDistanceAttenuation,
     shadow_sampling::sample_shadow_map_hardware,
@@ -26,6 +26,11 @@ import bevy_pbr::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var lamp_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var lamp_sampler: sampler;
 
+// How long a mark lasts and fades, s, as marks.rs has them, and after how
+// long the clock starts over.
+const LIFE: f32 = 900.0;
+const FADE: f32 = 10.0;
+const CLOCK: f32 = 3600.0;
 // What lies on the ground is drawn this share of its distance nearer the eye,
 // where it looks the same but wins from the ground, paint and all.
 const TOWARD: f32 = 0.004;
@@ -42,6 +47,8 @@ struct Seen {
     @location(2) world: vec4<f32>,
     // The streetlights' light there.
     @location(3) lamps: vec3<f32>,
+    // How much is left of a mark that goes early.
+    @location(4) @interpolate(flat) left: f32,
 }
 
 @vertex
@@ -52,6 +59,12 @@ fn vertex(v: Vertex) -> Seen {
     var out: Seen;
     out.uv = v.uv;
     out.look = v.color;
+    out.left = 1.0;
+    let tag = mesh_functions::get_tag(v.instance_index);
+    if tag > 0u {
+        let left = f32(tag - 1u) / 16.0 - globals.time;
+        out.left = saturate(select(left, left + CLOCK, left < -0.5 * CLOCK) / FADE);
+    }
     let world = at + model[3].xyz;
     out.world = vec4(world, 1.0);
     let map = place(textureLoad(lamp_map, vec2(0), 0), world);
@@ -129,7 +142,9 @@ fn mark(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     // Gone where a pixel is as wide as a groove.
     let near = 1.0 - smoothstep(0.12, 0.4, abs(dx.x) + abs(dy.x));
     let grooves = smoothstep(0.35, 0.95, cos(in.uv.x * 15.7 + 1.2 * patches)) * in.look.z * near;
-    let left = 1.0 - smoothstep(110.0, 180.0, far);
+    var age = globals.time - in.look.y;
+    age = select(age, age + CLOCK, age < 0.0);
+    let left = in.left * (1.0 - smoothstep(LIFE - FADE, LIFE, age)) * (1.0 - smoothstep(110.0, 180.0, far));
     let much = in.look.w * edge * (1.0 - 0.4 * grooves) * (0.55 + 0.6 * patches) * (0.8 + 0.4 * look.a);
     let covers = min(0.86 * much, 0.86) * left;
     if covers < 0.004 {
