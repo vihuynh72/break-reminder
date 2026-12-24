@@ -1,6 +1,6 @@
 //! The Campbell water tower (1928) on Orchard City Drive, the emblem of the
 //! town: a cream steel tank with a round bottom and a peaked roof on four
-//! laced black legs, CAMPBELL across its north and south sides, and beside
+//! laced black legs, CAMPBELL across its north and south-east sides, and beside
 //! it the little white pump house of 1927 with its scalloped front.
 //!
 //! Sources: the pump house's outline is OpenStreetMap's (way 398077407; ©
@@ -68,7 +68,7 @@ fn build(kit: &mut Kit) {
 }
 
 /// The tank: a round bottom, a riveted drum, a roof that overhangs it and a
-/// ball on the peak, with the town's name to the north and the south.
+/// ball on the peak, with the town's name to the north and the south-east.
 fn tank(kit: &mut Kit) {
     const SIDES: usize = 32;
     let middle = [0.0, 0.0];
@@ -95,9 +95,9 @@ fn tank(kit: &mut Kit) {
     b.turned(middle, &roof, SIDES, 0.0, ROOF);
     let ball = [[0.0, 41.9], [0.25, 42.1], [0.25, 42.3], [0.0, 42.5]];
     b.turned(middle, &ball, 8, 0.0, ROOF);
-    // The name, each letter on its own flat of the drum, turned a little
-    // toward the main street and away from it.
-    for face in [345.0, 165.0] {
+    // The name, each letter on its own flat of the drum, the two names
+    // toward the main street and toward the tracks.
+    for face in [345.0, 130.0] {
         let name = "CAMPBELL";
         for (k, c) in name.chars().enumerate() {
             let round = 15.6 * (k as f64 - 3.5);
