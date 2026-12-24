@@ -42,8 +42,17 @@ const AHEAD: f64 = 12.0;
 /// How much further back and higher it hangs at full speed, m.
 const PULL: f64 = 0.6;
 const LIFT: f64 = 0.2;
+/// Between these speeds, m/s, a freeway's, it goes further back again and
+/// lower, m, and widens more, degrees, slowly, rad/s, so that speed shows.
+/// Turned by hand this far, rad, the view has none of it.
+const RUSH: (f64, f64) = (22.0, 31.0);
+const RUSH_BACK: f64 = 0.8;
+const RUSH_LOW: f64 = 0.35;
+const RUSH_FOV: f64 = 5.0;
+const RUSH_EASE: f64 = 1.5;
+const RUSH_LOOK: f64 = 0.3;
 /// No further from the car than this, whatever it does, m.
-const ARM: f64 = BACK + PULL + MAX_SURGE + HIGH + LIFT;
+const ARM: f64 = BACK + PULL + RUSH_BACK + MAX_SURGE + HIGH + LIFT;
 /// The speed by which the view has widened and pulled back fully, m/s.
 const FULL: f64 = 32.0;
 /// Vertical field of view at rest and the most speed adds, degrees. From
@@ -334,6 +343,12 @@ fn widen(speed: f64) -> f64 {
     s * (2.0 - s)
 }
 
+/// 0 up to 0 and 1 from 1 on, with no corner at either.
+fn smooth(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 fn chase_fov(speed: f64) -> f64 {
     CHASE_FOV.0 + CHASE_FOV.1 * widen(speed)
 }
@@ -409,6 +424,8 @@ struct Rig {
     arm: Spring,
     reach: f64,
     over: Spring,
+    /// How much of what a freeway's speed adds it has, 0 to 1.
+    rush: Spring,
     /// The driver's view pitch and roll.
     pitch: Spring,
     roll: Spring,
@@ -451,9 +468,16 @@ impl Rig {
         if lag.abs() > MAX_LAG {
             self.arm = Spring::at(heading + lag.clamp(-MAX_LAG, MAX_LAG));
         }
+        let rush = smooth((m.speed - RUSH.0) / (RUSH.1 - RUSH.0));
+        if fresh {
+            self.rush = Spring::at(rush);
+        }
+        let turned = (look.0.abs() + look.1.abs()) / RUSH_LOOK;
+        let rush = self.rush.step(rush, RUSH_EASE, dt) * (1.0 - turned).max(0.0);
         let w = widen(m.speed);
-        let back = BACK + PULL * w + (SURGE * self.surge.x).clamp(-MAX_SURGE, MAX_SURGE);
-        let high = HIGH + LIFT * w;
+        let surge = (SURGE * self.surge.x).clamp(-MAX_SURGE, MAX_SURGE);
+        let back = BACK + PULL * w + RUSH_BACK * rush + surge;
+        let high = HIGH + LIFT * w - RUSH_LOW * rush;
         let rise = high.atan2(back) - look.1;
         let arm = DQuat::from_rotation_y(self.arm.x + look.0)
             * DVec3::new(0.0, rise.sin(), rise.cos())
@@ -461,12 +485,12 @@ impl Rig {
         let (far, high) = (flat(arm).length(), arm.y);
         let pivot = m.pos + DVec3::Y * AIM;
 
-        // The camera stays in front of walls and of cars taller than it, and
-        // looks over the others.
+        // The camera stays in front of walls and of cars taller than it at
+        // its highest, and looks over the others.
         let (low, tall): (Vec<Solid>, Vec<Solid>) = cars
             .iter()
             .copied()
-            .partition(|c| c.center.y + c.height + ABOVE < m.pos.y + high);
+            .partition(|c| c.center.y + c.height + ABOVE < m.pos.y + high + RUSH_LOW * rush);
         let free = |to: DVec3, margin| {
             let cars = clear_of(pivot, to, &tall, margin);
             room(pivot, to, walls, margin).min(cars).min(1.0)
@@ -517,7 +541,7 @@ impl Rig {
         let aim = pivot + DQuat::from_rotation_y(heading + lead + look.0) * DVec3::NEG_Z * ahead;
         // Drawn in, it sees wider and tilts down to the car's near end, though
         // never so far that the horizon leaves the picture.
-        let fov = chase_fov(m.speed) + CLOSE_FOV * (1.0 - k);
+        let fov = chase_fov(m.speed) + RUSH_FOV * rush + CLOSE_FOV * (1.0 - k);
         if fresh {
             self.fov = Spring::at(fov);
         }
@@ -586,7 +610,7 @@ struct Solid {
 /// hoods, trunks and beds: those of the `traffic`, and of the parked cars,
 /// which are the widest `posts`.
 fn solids(pos: DVec3, traffic: &[Vehicle], posts: &[Post]) -> Vec<Solid> {
-    let near = |v: &&Vehicle| flat(v.pos).distance(flat(pos)) < ARM + 4.0;
+    let near = |v: &&Vehicle| in_reach(pos, v.pos, v.length);
     let solid = |v: &Vehicle| {
         let [from, to, height] = cabin(v.kind);
         let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
@@ -609,6 +633,12 @@ fn solids(pos: DVec3, traffic: &[Vehicle], posts: &[Post]) -> Vec<Solid> {
     });
     let traffic = traffic.iter().filter(near).map(solid);
     traffic.chain(parked).collect()
+}
+
+/// Whether a vehicle `length` m long with its middle at `other` may come within
+/// the chase arm's reach of a car at `pos`: a truck does with its middle far off.
+fn in_reach(pos: DVec3, other: DVec3, length: f32) -> bool {
+    flat(other).distance(flat(pos)) < ARM + MARGIN + f64::from(length) / 2.0
 }
 
 /// The chase camera sees and stays this far over a cabin's roof, m: more
@@ -776,13 +806,36 @@ mod tests {
                 let m = moving(DVec3::ZERO, 0.0, *speed);
                 let (f, range) = if k % 2 == 0 {
                     let shot = rig.chase(&m, (0.0, 0.0), &FlatGround(0.0), &[], &[], DT);
-                    (shot.fov, 56.0..=68.0)
+                    (shot.fov, 56.0..=68.0 + RUSH_FOV)
                 } else {
                     (rig.driver(&m, EYE, ROOM, (0.0, 0.0), DT).fov, 44.0..=50.0)
                 };
                 assert!(range.contains(&f), "{f}");
             }
         }
+    }
+
+    #[test]
+    fn a_freeways_speed_shows_slowly_and_not_in_a_view_turned_by_hand() {
+        let mut rig = Rig::default();
+        let ground = FlatGround(0.0);
+        let mut run = |speed: f64, look: f64, seconds: f64| {
+            let m = moving(DVec3::ZERO, 0.0, speed);
+            let step = |_| rig.chase(&m, (look, 0.0), &ground, &[], &[], DT);
+            (0..(seconds / DT) as usize).map(step).last().unwrap()
+        };
+        // Up to 45 mph the view is as it was.
+        let street = run(20.0, 0.0, 6.0);
+        assert!((street.fov - chase_fov(20.0)).abs() < 0.01);
+        // At 65 to 70 it is wider, further back and lower, but not at once.
+        let soon = run(31.0, 0.0, 0.5);
+        let freeway = run(31.0, 0.0, 6.0);
+        let wider = |shot: &Shot| shot.fov - chase_fov(31.0);
+        assert!(wider(&soon) < 0.3 * RUSH_FOV && wider(&freeway) > 0.95 * RUSH_FOV);
+        assert!(freeway.at.z > street.at.z + 0.7 && freeway.at.y < street.at.y - 0.25);
+        // Turned by hand, it is as it was.
+        let turned = run(31.0, 0.5, 6.0);
+        assert!(wider(&turned).abs() < 0.01 && turned.at.y > street.at.y - 0.01);
     }
 
     /// Ground rising one in one toward +z from z = 2, and rolling hills along x.
@@ -912,6 +965,31 @@ mod tests {
                 let p = at(f64::from(k) * 5f64.to_radians());
                 assert!(!inside(&car, p), "{k}: {p}");
             }
+        }
+    }
+
+    #[test]
+    fn a_long_truck_close_behind_is_in_reach() {
+        // Its nose 4 m behind the car's tail, where the camera hangs.
+        let (length, width) = Kind::Semi.size();
+        let middle = DVec3::Z * (2.3 + 4.0 + f64::from(length) / 2.0);
+        assert!(in_reach(DVec3::ZERO, middle, length));
+        assert!(!in_reach(DVec3::ZERO, middle * 2.0, length));
+        // The camera stays ahead of it, whatever the speed.
+        let [from, to, height] = cabin(Kind::Semi);
+        let truck = Solid {
+            center: middle,
+            yaw: 0.0,
+            half: DVec2::new(f64::from(width), to - from) / 2.0,
+            height,
+        };
+        for speed in [0.0, 31.0] {
+            let m = moving(DVec3::ZERO, 0.0, speed);
+            let ground = FlatGround(0.0);
+            let at = Rig::default()
+                .chase(&m, (0.0, 0.0), &ground, &[], &[truck], DT)
+                .at;
+            assert!(at.z < 6.3 && at.z > 3.0, "{speed}: {at}");
         }
     }
 
