@@ -164,6 +164,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
 mod lick_1375;
+mod loop_offices;
 mod macquarrie_hall;
 mod main_jail;
 mod market_60;
@@ -292,6 +293,12 @@ const LANDMARKS: &[Landmark] = &[
     plaza_hotel::PLAZA_HOTEL,
     pruneyard_towers::PRUNEYARD_TOWERS,
     king_library::KING_LIBRARY,
+    loop_offices::FIRST,
+    loop_offices::SECOND,
+    loop_offices::THIRD,
+    loop_offices::FOURTH,
+    loop_offices::FIFTH,
+    loop_offices::SIXTH,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
