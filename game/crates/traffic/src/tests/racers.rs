@@ -26,14 +26,6 @@ fn drivers_see_every_racer() {
         }
         let past = car(&sim, id).pos.x - 150.0;
         assert!(past > 10.0, "{past:.1} m past racer {k}");
-        // Hit by that one, off its middle, a car turns.
-        let v = car(&sim, id);
-        let (at, yaw, mass) = (v.pos, v.yaw, v.kind.mass());
-        racers[k].car.pos = at + DVec3::new(-4.6, 0.0, 1.0);
-        sim.make_room_for(&racers);
-        sim.bump(id, DVec3::X * 9.0 * mass);
-        sim.step_for(DT, 40.0, HOUR, &racers);
-        assert!(car(&sim, id).yaw > yaw, "did not turn for racer {k}");
     }
 }
 

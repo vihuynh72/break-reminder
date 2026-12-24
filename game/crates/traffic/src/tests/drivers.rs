@@ -193,7 +193,8 @@ fn bumped_car_recovers() {
     let id = place(&mut sim, 1, 100.0, 8.0, calm(), None);
     run(&mut sim, 0.0, 1.0, &player_far(), |_, _| {});
     // Shoved sideways at 3 m/s.
-    sim.bump(id, DVec3::new(0.0, 0.0, 4500.0));
+    let at = car(&sim, id).pos;
+    sim.bump_at(id, DVec3::new(0.0, 0.0, 4500.0), at);
     let (mut off, mut stopped, mut moved) = (0.0_f64, None, None);
     run(&mut sim, 1.0, 20.0, &player_far(), |sim, t| {
         let v = car(sim, id);
@@ -253,16 +254,17 @@ fn a_car_the_player_leans_on_drives_off() {
     let mut sim = manual(two_lane_road());
     let id = place(&mut sim, 1, 60.0, 0.0, calm(), None);
     run(&mut sim, 0.0, DT, &player_far(), |_, _| {});
-    sim.bump(id, DVec3::new(3000.0, 0.0, 0.0));
-    let from = car(&sim, id).pos.x;
+    let from = car(&sim, id).pos;
+    sim.bump_at(id, DVec3::new(3000.0, 0.0, 0.0), from);
     // About 4,000 N, passed on when it comes to a tenth of a meter a second.
     for k in 0..600 {
         if k % 3 == 0 {
-            sim.bump(id, DVec3::new(200.0, 0.0, 0.0));
+            let at = car(&sim, id).pos;
+            sim.bump_at(id, DVec3::new(200.0, 0.0, 0.0), at);
         }
         run(&mut sim, f64::from(k) * DT, DT, &player_far(), |_, _| {});
     }
-    let gone = car(&sim, id).pos.x - from;
+    let gone = car(&sim, id).pos.x - from.x;
     assert!(gone > 15.0, "{gone:.1} m on after 10 s");
 }
 
@@ -586,7 +588,8 @@ fn a_struck_car_does_not_back_into_the_player_behind_it() {
     let mut sim = manual(g);
     let id = place(&mut sim, 0, 119.0, 0.0, calm(), Some(0));
     run(&mut sim, 5.0, 1.0, &player_far(), |_, _| {});
-    sim.bump(id, DVec3::new(8000.0, 0.0, 0.0));
+    let at = car(&sim, id).pos;
+    sim.bump_at(id, DVec3::new(8000.0, 0.0, 0.0), at);
     run(&mut sim, 6.0, 1.5, &player_far(), |_, _| {});
     let v = car(&sim, id);
     let at = v.pos.x;
