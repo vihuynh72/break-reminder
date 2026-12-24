@@ -1,7 +1,7 @@
 //! Cars that were hit. Knocked out of its lane a car slides, turning with the
-//! blow, until it stands. One merely knocked aside drives on after a while; one
-//! hit hard, or left across the road, stays there with its hazard lights on
-//! until nobody can see it.
+//! blow, until it stands or meets a wall. One merely knocked aside drives on
+//! after a while; one hit hard, or left across the road, stays there with its
+//! hazard lights on until nobody can see it.
 
 use crate::net::{flat, yaw_of, Net};
 use crate::sim::TrafficSim;
@@ -31,6 +31,12 @@ const ASTRAY: f64 = 1.0;
 const FACE: f64 = 0.15;
 /// The player this near a struck car, m, is the one that struck it.
 const NEAR: f64 = 12.0;
+/// How much of its speed into a wall a car keeps, off it again, and how much
+/// of that speed the wall takes from the one along it.
+const BOUNCE: f64 = 0.2;
+const RUB: f64 = 0.4;
+/// A wall further than this into a car, m, was not in its way.
+const THROUGH: f64 = 2.0;
 
 /// The corners of a box on the ground plane, half `half.x` wide and `half.y`
 /// long.
@@ -168,6 +174,49 @@ impl TrafficSim {
         };
         -way * far + across * shared(took, by)
     }
+
+    /// Stops the cars that were hit at walls. `walls` gives the walls within so
+    /// many meters of a point, at its height. Call it after each step.
+    pub fn stop_at_walls(&mut self, walls: impl Fn(DVec3, f64) -> Vec<[DVec2; 2]>) {
+        let sliding = |v: &&mut Vehicle| v.d.knock.is_some() && v.speed > 0.0;
+        for v in self.vehicles.iter_mut().filter(sliding) {
+            for wall in walls(v.pos, v.half().length()) {
+                stop_at(v, wall);
+            }
+        }
+    }
+}
+
+/// Pushes a sliding car back off the wall from `a` to `b`, toward the side it
+/// came from, and takes away its speed into it.
+fn stop_at(v: &mut Vehicle, [a, b]: [DVec2; 2]) {
+    let Some(k) = &mut v.d.knock else { return };
+    let along = (b - a).normalize_or_zero();
+    let (at, vel) = (flat(v.pos), flat(k.vel));
+    let came = (at - vel * 0.05 - a).dot(along.perp());
+    let out = along.perp() * if came < 0.0 { -1.0 } else { 1.0 };
+    let half = DVec2::new(f64::from(v.width), f64::from(v.length)) / 2.0;
+    let corners = corners(at, v.yaw, half);
+    let ends = corners.map(|c| (c - a).dot(along));
+    let past = ends.iter().all(|&e| e <= 0.0) || ends.iter().all(|&e| e >= a.distance(b));
+    let (far, met) = side(corners, -out, along);
+    let depth = far + a.dot(out);
+    if past || !(0.0..THROUGH).contains(&depth) {
+        return;
+    }
+    let point = along * shared(met, [a.dot(along), b.dot(along)]) - out * far;
+    v.pos += DVec3::new(out.x, 0.0, out.y) * depth;
+    let into = -vel.dot(out);
+    if into <= 0.0 {
+        return;
+    }
+    let slide = vel + out * into;
+    let slower = (slide.length() - RUB * into).max(0.0);
+    let after = slide.normalize_or_zero() * slower + out * (BOUNCE * into);
+    k.vel = DVec3::new(after.x, 0.0, after.y);
+    let arm = giving(half, point - at, after - vel);
+    k.spin = (k.spin + turn(half, arm, after - vel)).clamp(-SPIN, SPIN);
+    v.speed = after.length();
 }
 
 /// Moves a struck car: it slides and turns to a stop and waits, then takes up
