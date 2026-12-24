@@ -2,9 +2,10 @@
 
 use glam::{DVec2, DVec3};
 use pitstop_map::fixtures::shaped_city;
-use pitstop_map::graph::{Control, RoadGraph};
+use pitstop_map::graph::Control;
 use pitstop_map::tile::{Area, AreaKind, Building, BuildingKind, HeightGrid};
 
+use super::site::WELL;
 use super::*;
 
 fn square(x: f64, z: f64, side: f64) -> Vec<DVec2> {
@@ -101,7 +102,81 @@ const LISTED: DVec2 = DVec2::new(-300.0, -300.0);
 
 /// Land nothing is known of, but for what `mapped` has.
 fn wild(mapped: Vec<(Vec<DVec2>, Tags)>) -> Wild {
-    Wild { mapped }
+    Wild {
+        mapped,
+        survey: Survey::default(),
+    }
+}
+
+#[test]
+fn surveyed_trees_stand_where_they_are_or_just_off_the_road() {
+    let graph = city();
+    let roads = Roadway::new(&graph);
+    // The street from the origin east, its south curb at 3.3 m, then its
+    // strip to 4.5 m and its walk to 6 m.
+    let survey = Survey {
+        trees: vec![
+            (60.0, 3.9, 12.0, 8.0, Broadleaf),   // in the strip
+            (45.0, 1.5, 11.0, 7.5, Broadleaf),   // over the lane beside it
+            (75.0, 5.2, 10.0, 6.0, Broadleaf),   // over the walk
+            (100.0, 3.9, 9.0, 5.5, Broadleaf),   // hides the signal at 120
+            (139.0, 24.0, 9.0, 5.0, Broadleaf),  // in the wall of a house
+            (180.0, 50.0, 14.0, 4.5, Palm),      // in the open
+            (186.0, 50.0, 13.0, 4.0, Broadleaf), // beside that one
+            (200.0, 50.0, 4.0, 3.0, Broadleaf),  // a bush out of sight
+        ],
+    };
+    let mut wild = wild(Vec::new());
+    wild.survey = survey;
+    let trees = all(&town(), &graph, &roads, &wild);
+    let mut here: Vec<(f32, DVec2)> = (trees.iter())
+        .map(|t| (t.crown, (flat(t.pos) * 100.0).round() / 100.0))
+        .collect();
+    here.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let p = DVec2::new;
+    let there = [
+        (8.0, p(60.0, 3.9)),
+        (7.5, p(45.0, 3.9)),
+        (6.0, p(75.0, 3.9)),
+        (5.5, p(100.0, 6.9)),
+        (5.0, p(137.0, 24.0)),
+        (4.5, p(180.0, 50.0)),
+    ];
+    assert_eq!(here, there);
+}
+
+#[test]
+fn a_tree_before_shops_stands_in_a_well_by_the_curb() {
+    // Downtown's walks, paved from the curb at 3.3 m to the shops at 6.3 m.
+    let graph = shaped_city(6).file();
+    let roads = Roadway::new(&graph);
+    let mut tiles = town();
+    let shops = Building {
+        footprint: vec![
+            DVec2::new(40.0, 6.4),
+            DVec2::new(80.0, 6.4),
+            DVec2::new(80.0, 16.0),
+            DVec2::new(40.0, 16.0),
+        ],
+        base_y: 7.0,
+        height: 5.0,
+        kind: BuildingKind::Retail,
+        name: None,
+    };
+    tiles.iter_mut().for_each(|t| {
+        if (t.tx, t.tz) == (0, 0) {
+            t.buildings.push(shops.clone());
+        }
+    });
+    let mut wild = wild(Vec::new());
+    wild.survey.trees = vec![(60.0, 5.0, 9.0, 6.0, Broadleaf)];
+    let trees = all(&tiles, &graph, &roads, &wild);
+    let at = trees.iter().map(|t| flat(t.pos));
+    let near = at.min_by(|a, b| {
+        let off = |p: &DVec2| p.distance(DVec2::new(60.0, 5.0));
+        off(a).total_cmp(&off(b))
+    });
+    assert!(near.unwrap().distance(DVec2::new(60.0, 3.3 + WELL)) < 1e-6);
 }
 
 #[test]
@@ -120,7 +195,7 @@ fn mapped_trees_come_first_and_keep_their_kind() {
         mapped[0].0[0],
         (ends[0].distance(ends[1]) / ROW) as usize + 1,
     );
-    let trees = all(&town(), &roads, &wild(mapped));
+    let trees = all(&town(), &graph, &roads, &wild(mapped));
     assert_eq!((flat(trees[0].pos), trees[0].kind), (there.0, Palm));
     let row = &trees[1..=there.1];
     assert!(row.iter().all(|t| t.kind == Conifer), "{row:?}");
