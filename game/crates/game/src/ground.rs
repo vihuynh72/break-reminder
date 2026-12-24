@@ -112,15 +112,26 @@ impl TileGround {
     }
 }
 
-/// The signal poles and the posts of the street signs of `tile`'s junctions.
-pub fn street_posts(graph: &RoadGraph, tile: TileId) -> impl Iterator<Item = Post> {
-    let corner = DVec3::new(f64::from(tile.0), 0.0, f64::from(tile.1)) * TILE_SIZE;
-    let heads = signals::heads(graph, &signs::junctions(graph, tile), corner);
-    let poles = heads.into_iter().map(|head| (head.base, SIGNAL_POLE));
-    let posts = signs::of_tile(graph, tile).1.into_iter();
-    let posts = posts.map(|signs::Post(foot)| (foot, SIGN_POST));
+/// The signal poles of `heads` and the posts of street signs at `feet`, both
+/// from their tile's `corner`.
+pub fn street_posts<'a>(
+    corner: DVec3,
+    heads: &'a [signals::Head],
+    feet: &'a [signs::Post],
+) -> impl Iterator<Item = Post> + 'a {
+    let poles = heads.iter().map(|head| (head.base, SIGNAL_POLE));
+    let posts = feet.iter().map(|&signs::Post(foot)| (foot, SIGN_POST));
     let all = poles.chain(posts);
     all.map(move |(foot, (r, high))| Post::standing(corner + foot.as_dvec3(), r, high))
+}
+
+/// Those of `tile`'s junctions, worked out here.
+#[cfg(test)]
+pub fn street_posts_of(graph: &RoadGraph, tile: TileId) -> Vec<Post> {
+    let corner = crate::world::corner(tile);
+    let heads = signals::heads(graph, &signs::junctions(graph, tile), corner);
+    let feet = signs::of_tile(graph, tile).1;
+    street_posts(corner, &heads, &feet).collect()
 }
 
 /// The walls along the closed `outline` of something standing in `tile`.
@@ -264,7 +275,7 @@ impl WorldGround {
             self.ground.tile_part(tile),
             self.ground.graph(),
             tile,
-            street_posts(self.ground.graph(), (tile.tx, tile.tz)).collect(),
+            street_posts_of(self.ground.graph(), (tile.tx, tile.tz)),
         );
         self.file(part);
     }

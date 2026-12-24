@@ -111,7 +111,8 @@ impl Streaming {
                             let built = super::build(&tile, &graph, index, id);
                             let mut posts = built.props.posts();
                             posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
-                            posts.extend(street_posts(&graph, id));
+                            let (heads, feet) = (&built.signals, &built.sign_posts);
+                            posts.extend(street_posts(super::corner(id), heads, feet));
                             let ground =
                                 TileGround::build(planner.part(&tile), &graph, &tile, posts);
                             (built, ground, Arc::new(tile))

@@ -32,6 +32,7 @@ pub(crate) mod trees;
 
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::WorldPos;
+use crate::street_names::signs as street_signs;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::VisibilityRange,
@@ -220,6 +221,8 @@ pub enum Part {
     Marking,
     /// The guide signs of freeways, with their posts.
     Sign,
+    /// The street names at the junctions, with their posts.
+    StreetSign,
     Building,
     /// A landmark's small parts, drawn only near it.
     Detail,
@@ -233,15 +236,18 @@ pub enum Part {
 /// Tiles whose middle is nearer the camera than this draw their near
 /// terrain, so the ground within about 350 m always has every sample.
 const NEAR_TERRAIN: f32 = 700.0;
+/// The same for street signs, which so show from 440 m on at least.
+const STREET_SIGNS: f32 = 800.0;
 
 impl Part {
-    const ALL: [Part; 10] = [
+    const ALL: [Part; 11] = [
         Part::Terrain,
         Part::FarTerrain,
         Part::Road,
         Part::Deck,
         Part::Marking,
         Part::Sign,
+        Part::StreetSign,
         Part::Building,
         Part::Detail,
         Part::Campus,
@@ -252,7 +258,7 @@ impl Part {
     fn shadeless(self) -> bool {
         !matches!(
             self,
-            Part::Deck | Part::Sign | Part::Building | Part::Detail
+            Part::Deck | Part::Sign | Part::StreetSign | Part::Building | Part::Detail
         )
     }
 
@@ -261,6 +267,7 @@ impl Part {
         match self {
             Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
             Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
+            Part::StreetSign => Some(VisibilityRange::abrupt(0.0, STREET_SIGNS)),
             Part::Detail | Part::Mesh => Some(landmarks::DETAIL),
             _ => None,
         }
@@ -276,6 +283,7 @@ pub struct Palette {
     road: Handle<StandardMaterial>,
     marking: Handle<StandardMaterial>,
     sign: Handle<StandardMaterial>,
+    street_sign: Handle<StandardMaterial>,
     building: Handle<StandardMaterial>,
     /// Chain link: unlit, so though it is blended over what lies behind it
     /// it is never shaded as that is.
@@ -294,7 +302,10 @@ impl Palette {
         mut materials: ResMut<Assets<StandardMaterial>>,
         mut images: ResMut<Assets<Image>>,
         mut meshes: ResMut<Assets<Mesh>>,
+        mut reflective: ResMut<glow::Reflective>,
     ) {
+        let street_sign = materials.add(street_signs::material(&mut images));
+        reflective.0.push(street_sign.clone());
         let building = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(buildings::window_texture())),
             perceptual_roughness: 0.7,
@@ -343,6 +354,7 @@ impl Palette {
             road: matte(Color::WHITE),
             marking: matte(Color::WHITE),
             sign,
+            street_sign,
             building,
             sphere: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
             metal: matte(Color::srgb(0.25, 0.26, 0.27)),
@@ -358,6 +370,7 @@ impl Palette {
             Part::Road | Part::Deck => self.road.clone(),
             Part::Marking => self.marking.clone(),
             Part::Sign => self.sign.clone(),
+            Part::StreetSign => self.street_sign.clone(),
             Part::Building | Part::Detail => self.building.clone(),
             Part::Mesh => self.mesh.clone(),
         }
@@ -371,6 +384,8 @@ pub struct BuiltTile {
     meshes: Vec<(Part, Mesh)>,
     props: props::Props,
     signals: Vec<signals::Head>,
+    /// The posts of its street signs.
+    sign_posts: Vec<street_signs::Post>,
     campus: Vec<campus::Placed>,
 }
 
@@ -452,7 +467,16 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     let (mut road, mut decks) = (Geometry::new(middle), Geometry::new(middle));
     roads::build(&mut road, &mut decks, graph, segments, nodes);
     let ground = |x: f64, z: f64| tile.terrain.sample(x - corner.x, z - corner.z);
-    roads::piers(&mut decks, graph, segments, ground);
+    // A bridge may cross into tiles it is not filed in: each draws the piers
+    // that stand on its own ground, and leaves the others as if buried.
+    let over = graph.segments_near(corner.xz(), corner.xz() + TILE_SIZE);
+    roads::piers(&mut decks, graph, &over, |x, z| {
+        if tile_of(x, z) == id {
+            ground(x, z)
+        } else {
+            f64::INFINITY
+        }
+    });
     roads::parapets(&mut decks, &crate::ground::deck_edges(graph, id));
     freeway::rail::build(&mut decks, &freeway::rail::rails(graph, id));
     let barrier = freeway::median::barriers(graph, id);
@@ -475,10 +499,15 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     add(Part::Detail, fine);
     landmarks::build(tile, middle, &mut add);
     campus::build(tile, middle, &mut add);
+    let (names, sign_posts) = street_signs::of_tile(graph, id);
+    let names = street_signs::build(&names, &sign_posts);
+    let names = names.map(|mesh| mesh.translated_by(-MIDDLE.as_vec3()));
+    meshes.extend(names.map(|mesh| (Part::StreetSign, mesh)));
     let mut props = props::Props::new(tile, graph, segments, nodes, corner);
     props.masts = masts;
     BuiltTile {
         meshes,
+        sign_posts,
         props,
         campus: campus::placed(tile),
         signals: signals::heads(graph, nodes, corner),
@@ -498,7 +527,7 @@ pub fn posts(
     let mut posts = props::Props::new(tile, graph, segments, nodes, corner(id)).posts();
     posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
     posts.extend(index.2.beside(id).iter().filter_map(|m| m.post()));
-    posts.extend(crate::ground::street_posts(graph, id));
+    posts.extend(crate::ground::street_posts_of(graph, id));
     posts
 }
 
@@ -694,6 +723,25 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The lowest a part of a built tile reaches, m, if it has that part.
+    fn lowest(built: &BuiltTile, part: Part) -> Option<f32> {
+        let (_, mesh) = built.meshes.iter().find(|(p, _)| *p == part)?;
+        let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+        places.iter().map(|p| p[1]).reduce(f32::min)
+    }
+
+    #[test]
+    fn a_tile_brings_its_street_signs() {
+        let city = demo::DemoWorld::new();
+        let graph = city.graph();
+        let tile = city.tile(0, 0).unwrap();
+        let built = build(&tile, &graph, &TileIndex::new(&graph), (0, 0));
+        // Their posts stand at the feet the car's ground is given.
+        let foot = built.sign_posts.iter().map(|p| p.0.y).reduce(f32::min);
+        assert!(foot.is_some());
+        assert_eq!(lowest(&built, Part::StreetSign), foot);
+    }
+
     #[test]
     fn a_road_is_drawn_as_long_as_the_car_is_on_it() {
         // The longest piece of freeway on the map is a little shorter.
@@ -717,6 +765,52 @@ mod tests {
             ring.update(p, 0.0);
             assert!(ring.wanted.contains(&tile), "gone at {p} m");
         }
+    }
+
+    #[test]
+    fn a_bridges_piers_stand_on_the_ground_of_their_own_tile() {
+        // One bridge from tile (0, 0) into (1, 0), 10 m over ground that is
+        // 6 m lower in the second.
+        let mut graph = RoadGraph::default();
+        let line = [TILE_SIZE - 200.0, TILE_SIZE + 200.0];
+        let line = line.map(|x| DVec3::new(x, 10.0, 200.0)).to_vec();
+        let city = pitstop_map::fixtures::grid_city(1);
+        graph.nodes = line
+            .iter()
+            .map(|&pos| pitstop_map::graph::Node {
+                pos,
+                outline: Vec::new(),
+                segments: vec![0],
+                ..city.nodes[0].clone()
+            })
+            .collect();
+        graph.segments = vec![pitstop_map::graph::Segment {
+            centerline: line,
+            bridge: true,
+            lanes_fwd: Vec::new(),
+            lanes_back: Vec::new(),
+            ..city.segments[0].clone()
+        }];
+        let index = TileIndex::new(&graph);
+        let foot = |tx: i32, height: f32| {
+            let tile = Tile {
+                tx,
+                tz: 0,
+                terrain: pitstop_map::tile::HeightGrid {
+                    n: 2,
+                    cell: TILE_SIZE as f32,
+                    heights: vec![height; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas: Vec::new(),
+                rails: Vec::new(),
+            };
+            lowest(&build(&tile, &graph, &index, (tx, 0)), Part::Deck)
+        };
+        // A meter into the ground each.
+        assert_eq!((foot(0, 0.0), foot(1, -6.0)), (Some(-1.0), Some(-7.0)));
     }
 
     #[test]
