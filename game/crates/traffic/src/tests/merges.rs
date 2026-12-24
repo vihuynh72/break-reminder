@@ -140,6 +140,30 @@ fn a_tight_u_turn_takes_one_car_at_a_time() {
 }
 
 #[test]
+fn nobody_takes_a_dead_end_while_there_is_another_way() {
+    // East to a fork: straight on the road ends, and to the right it leads
+    // back round.
+    let mut g = RoadGraph::default();
+    let (n0, m, n2) = (
+        node(&mut g, 0.0, 0.0),
+        node(&mut g, 100.0, 0.0),
+        node(&mut g, 200.0, 0.0),
+    );
+    let main = lane(&mut g, n0, m, vec![p(0.0, 0.0), p(100.0, 0.0)]);
+    let dead = lane(&mut g, m, n2, vec![p(102.0, 0.0), p(200.0, 0.0)]);
+    let bow = vec![p(100.0, 2.0), p(50.0, 60.0), p(0.0, 2.0)];
+    let round = lane(&mut g, m, n0, bow);
+    connect(&mut g, main, dead, m, vec![p(100.0, 0.0), p(102.0, 0.0)]);
+    let right = connect(&mut g, main, round, m, vec![p(100.0, 0.0), p(100.0, 2.0)]);
+    connect(&mut g, round, main, n0, vec![p(0.0, 2.0), p(0.0, 0.0)]);
+    let net = Net::new(Arc::new(g));
+    assert!(net.doomed[dead as usize] && !net.doomed[main as usize]);
+    let mut rng = fastrand::Rng::with_seed(7);
+    let mut next = |lane| crate::net::pick_next(&net, &mut rng, lane, false, &|_| false);
+    assert!((0..1000).all(|_| next(main) == Some(right)));
+}
+
+#[test]
 fn a_main_road_keeps_most_of_its_traffic_where_it_bends() {
     // An arterial east meets a residential street straight on and turns
     // right as the arterial.

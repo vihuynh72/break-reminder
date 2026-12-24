@@ -145,7 +145,10 @@ impl TrafficSim {
         let leaving = |l: LaneId| freeway.ending(l) || on && freeway.leaving(l);
         let mut best: Option<(f64, LaneId, f64, f64, f64)> = None;
         for (side, target) in self.beside(lane).into_iter().enumerate() {
-            let shut = |l: LaneId| leaving(l) || self.net.closed[l as usize];
+            // Nor into a dead end from a lane that leads on.
+            let dead = |l: LaneId| self.net.doomed[l as usize];
+            let closed = |l: LaneId| self.net.closed[l as usize] || dead(l) && !dead(lane);
+            let shut = |l: LaneId| leaving(l) || closed(l);
             let Some(target) = target.filter(|&l| !shut(l)) else {
                 continue;
             };
