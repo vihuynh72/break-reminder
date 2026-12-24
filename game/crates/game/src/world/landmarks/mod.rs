@@ -116,6 +116,7 @@ mod business_tower;
 mod california_theatre;
 mod campbell_avenue_north;
 mod campbell_avenue_south;
+mod campbell_crossing;
 mod campbell_fronts;
 mod campbell_water_tower;
 mod campus_village_2;
@@ -479,6 +480,8 @@ const LANDMARKS: &[Landmark] = &[
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
     campbell_avenue_south::SOUTH_SIDE,
+    campbell_crossing::BANK_CORNER,
+    campbell_crossing::NORTH_WEST_CORNER,
     campbell_water_tower::CAMPBELL_WATER_TOWER,
     casino_tower::CASINO_TOWER,
     sainte_claire::SAINTE_CLAIRE,
