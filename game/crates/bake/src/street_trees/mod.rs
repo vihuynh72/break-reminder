@@ -14,6 +14,7 @@ mod sorts;
 mod survey;
 #[cfg(test)]
 mod tests;
+mod ways;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -38,6 +39,7 @@ use palms::PALMS;
 use site::{cell, every, flat, Filed, Site, ASIDE, REACH};
 use sorts::{any, key, roll, OAK};
 use survey::Survey;
+pub use ways::Ways;
 
 /// Trees by the `(tx, tz)` of their tile.
 pub type TileTrees = BTreeMap<(i32, i32), Vec<Tree>>;
@@ -240,7 +242,8 @@ fn mapped(site: &mut Site, wild: &Wild) {
         let sort = sorts.find(|s| s.kind == kind).unwrap_or(OAK);
         for p in site.roads.move_off(&points).0 {
             let there = site.stems.near(p).any(|q| p.distance(q) < 2.0);
-            if there || site.listed.contains(&cell(p, REACH)) {
+            let driven = site.ways.across(p).next().is_some();
+            if there || driven || site.listed.contains(&cell(p, REACH)) {
                 continue;
             }
             let near = shown.near(p).filter(|t| t.0.distance(p) < ASIDE);

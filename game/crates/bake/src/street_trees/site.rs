@@ -11,6 +11,7 @@ use pitstop_map::tile::{inside, Area, AreaKind, Building, Tile, Tree, TreeKind};
 
 use super::cover::Cover;
 use super::sorts::Sort;
+use super::ways::Ways;
 use crate::roads::{freeway, Roadway};
 
 pub(super) fn flat(p: DVec3) -> DVec2 {
@@ -142,6 +143,8 @@ fn round(p: DVec2, n: i32) -> impl Iterator<Item = (i32, i32)> {
 /// The ground as it is before anything is planted by rule, and what has been.
 pub(super) struct Site<'a> {
     pub(super) roads: &'a Roadway,
+    /// The lanes and turns; a turn may lead outside its junction's outline.
+    pub(super) ways: Ways,
     pub(super) cover: &'a Cover,
     /// Roads, walks and rails as lines with half their widths.
     pub(super) strips: Filed<(DVec2, DVec2, f64)>,
@@ -169,6 +172,7 @@ impl<'a> Site<'a> {
     ) -> Self {
         let mut site = Site {
             roads,
+            ways: Ways::new(graph),
             cover,
             strips: Filed(HashMap::new()),
             buildings: Filed(HashMap::new()),
@@ -289,6 +293,7 @@ impl<'a> Site<'a> {
         !self.stems.near(p).any(|q| p.distance(q) < space)
             && !self.buildings.near(p).any(built)
             && !self.roads.contains(p)
+            && self.ways.across(p).next().is_none()
     }
 
     /// Where the real tree at `p` stands, `space` m from any other. The lidar

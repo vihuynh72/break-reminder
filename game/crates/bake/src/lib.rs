@@ -32,7 +32,7 @@ use pitstop_map::pack::{
 use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
 use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree, Wanted};
-use street_trees::Wild;
+use street_trees::{Ways, Wild};
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown|ring --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
@@ -261,11 +261,31 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
     let (placed, moved) = roadway.move_off(&points);
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
-    let (tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
+    let (mut tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
+    // No trunk stands where cars drive: the city's are left out, and others
+    // are not to be there.
+    let ways = Ways::new(&graph);
+    let mut left_out = 0;
+    for tile in &mut tiles {
+        let all = tile.trees.len();
+        tile.trees.retain(|t| !ways.blocked(t.pos));
+        left_out += all - tile.trees.len();
+    }
     let others = match &wild {
         Some(wild) => street_trees::plant(&tiles, &graph, &roadway, wild)?,
         None => Default::default(),
     };
+    let others_there = others.values().flatten();
+    let blocking = others_there.filter(|t| ways.blocked(t.pos)).count();
+    println!(
+        "trees in a lane or in the way of a turn: {left_out} of the city's, left out, \
+         and {blocking} others"
+    );
+    if blocking > 0 {
+        return Err(format!(
+            "{blocking} trees not the city's stand where cars drive"
+        ));
+    }
     let over = terrain::over_pavement(&graph, &tiles);
     for (at, by) in &over {
         println!("the land lies {by:.2} m over a road at {at:.0}");

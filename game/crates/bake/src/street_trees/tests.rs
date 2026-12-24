@@ -6,7 +6,7 @@ use glam::{DVec2, DVec3};
 use pitstop_core::geo::to_latlon;
 use pitstop_core::ground::{Ground, Surface};
 use pitstop_map::fixtures::shaped_city;
-use pitstop_map::graph::Control;
+use pitstop_map::graph::{Connection, Control};
 use pitstop_map::ground::MapGround;
 use pitstop_map::tile::{inside, Area, AreaKind, Building, BuildingKind, HeightGrid};
 
@@ -250,6 +250,42 @@ fn surveyed_trees_stand_where_they_are_or_just_off_the_road() {
         (4.5, p(180.0, 50.0)),
     ];
     assert_eq!(here, there);
+}
+
+#[test]
+fn no_tree_stands_in_the_way_of_a_turn() {
+    // Junctions whose outlines do not reach round the turns through them.
+    let mut graph = city();
+    graph.nodes.iter_mut().for_each(|n| n.outline.clear());
+    let graph = graph.file();
+    let roads = Roadway::new(&graph);
+    let way = |c: &Connection| c.path.iter().map(|&p| flat(p)).collect::<Vec<_>>();
+    let mut wild = wild(Vec::new());
+    wild.survey.trees = (graph.connections.iter())
+        .map(|c| (way(c)[2].x, way(c)[2].y, 9.0, 6.0, Broadleaf))
+        .collect();
+    let mut planted = 0;
+    for tree in all(&town(), &graph, &roads, &wild).0 {
+        let p = flat(tree.pos);
+        planted += usize::from(p.length() < 400.0);
+        for line in graph.connections.iter().map(way) {
+            let off = every(&line, 0.1)
+                .iter()
+                .map(|q| q.distance(p))
+                .fold(9.0, f64::min);
+            assert!(off > 1.2, "{p} stands {off:.2} m from the middle of a turn");
+        }
+    }
+    assert!(planted > 100, "{planted}");
+}
+
+#[test]
+fn a_tree_under_a_bridge_blocks_no_lane() {
+    let ways = Ways::new(&city());
+    // The street from the origin east: its south lane is 3.3 m wide.
+    let at = |y: f64, z: f64| ways.blocked(DVec3::new(60.0, y, z));
+    assert!(at(0.0, 0.5) && at(1.0, 3.2));
+    assert!(!at(0.0, 3.4) && !at(-6.0, 0.5));
 }
 
 #[test]
