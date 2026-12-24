@@ -166,12 +166,13 @@ pub(crate) fn chain_to_red(n: u32, piece: f64) -> RoadGraph {
     });
     g.signals.push(Signal {
         node: n,
-        phases: vec![Phase {
+        phases: std::iter::once(Phase {
             green: 30.0,
             yellow: 3.0,
             all_red: 2.0,
             connections: Vec::new(),
-        }],
+        })
+        .collect(),
         offset: 0.0,
     });
     g.nodes[n as usize].control = Control::Signal(0);
