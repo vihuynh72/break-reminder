@@ -100,6 +100,20 @@ pub fn top(style: Style) -> f32 {
     truck(style).cargo[2]
 }
 
+/// What the shader draws on it by its place (see [`super::plan`]): one row
+/// of seats before a wall.
+pub fn plan(style: Style) -> [Vec4; 4] {
+    let t = truck(style);
+    let front = t.kind.size().0 / 2.0;
+    let [_, back, sill, head] = t.window;
+    [
+        Vec4::new(t.cab[0].0 - front, t.cab[4].0 - front, sill, head),
+        Vec4::new(t.half[1], back - 0.15 - front, NO_ROW, 1.0),
+        Vec4::splat(NO_ROW),
+        Vec4::ZERO,
+    ]
+}
+
 /// Its wheels, the steering pair first, and how far the first driven axle is
 /// behind it.
 pub fn wheels(style: Style) -> (Vec<Wheel>, f32) {
@@ -144,7 +158,7 @@ pub fn build(style: Style, near: bool) -> Body {
     let (length, width) = t.kind.size();
     let (front, side) = (length / 2.0, width / 2.0);
     let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z - front);
-    let mut body = Body::default();
+    let mut body = Body::new(style);
     let b = &mut body;
     extrude(b, t.hood, t.half[0], front);
     extrude(b, t.cab, t.half[1], front);
