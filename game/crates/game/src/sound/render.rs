@@ -694,6 +694,39 @@ fn an_upshift_with_the_foot_down_leaves_no_hole() {
 }
 
 #[test]
+fn a_lift_takes_about_12_db_off_every_engine() {
+    for entry in catalogue().iter().filter(|e| !e.fixture) {
+        let (spec, voice) = (entry.spec(), engine::voice(&entry.voice));
+        // Two seconds flat out, then the second after the lift.
+        let drops = [3300.0, 4500.0, 5500.0].map(|rpm| {
+            let step = |i| {
+                let open = f32::from(u8::from(i < 120));
+                let boost = if voice.turbo.is_some() { open } else { 0.0 };
+                Step {
+                    car: synth::Car {
+                        rpm,
+                        throttle: open,
+                        boost,
+                        ..synth::Car::default()
+                    },
+                    ..Step::default()
+                }
+            };
+            let steps: Vec<Step> = (0..180).map(step).collect();
+            let levels = loudness(&render(&steps, true, &spec, voice).0);
+            let middle = |range: std::ops::Range<usize>| {
+                let mut some = levels[range].to_vec();
+                some.sort_by(f32::total_cmp);
+                some[some.len() / 2]
+            };
+            middle(1000..2000) - middle(2300..2950)
+        });
+        let within = drops.iter().all(|d| (7.0..16.0).contains(d));
+        assert!(within, "{}: {drops:?}", entry.id);
+    }
+}
+
+#[test]
 fn a_corner_held_on_the_key_only_scrubs() {
     // How loud an axle is, just as it is, dB.
     let loud = |mut tires: Rubber, axle: &Axle| {

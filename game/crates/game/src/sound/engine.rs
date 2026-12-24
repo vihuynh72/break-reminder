@@ -332,13 +332,11 @@ impl Engine {
 
     /// Called once per block to move what follows the throttle slowly.
     pub fn retune(&mut self, d: &Drive) {
-        // Without a turbo, wide open is as hard as it ever works.
-        let blown = if self.turbo.is_some() {
-            0.6 + 0.4 * self.push
-        } else {
-            0.9
-        };
-        self.hard = d.throttle * blown;
+        // Without a turbo, wide open is as hard as it ever works. Turbos keep
+        // the gas moving after a lift, for as long as they take to run down.
+        let turbo = self.turbo.as_ref();
+        let (blown, blows) = turbo.map_or((0.9, 0.0), |t| (0.6 + 0.4 * self.push, 0.4 * t.spin));
+        self.hard = (d.throttle * blown).max(blows);
         // Pulses sharpen as the throttle opens; at idle they run together.
         self.inv_rise = 1.0 / (0.020 - 0.0165 * self.hard);
         self.inv_fall = 1.0 / (0.075 - 0.038 * self.hard);
