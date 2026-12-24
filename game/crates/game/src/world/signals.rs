@@ -7,23 +7,20 @@
 //! quality level says (see `props::Band`), not to the edge of the loaded
 //! tiles.
 
+mod stand;
+
 use super::decks::Decks;
 use super::furniture::{block, join};
 use super::props::Band;
 use super::sky::Graphics;
 use super::thin::{self, Thins};
 use super::trees::paint_mesh;
-use super::{Palette, Roads};
-use crate::ground::SIGNAL_POLE;
-use bevy::{
-    light::NotShadowCaster,
-    math::{DVec2, DVec3},
-    prelude::*,
-};
-use pitstop_map::graph::{
-    ConnId, Control, LaneId, Light, NodeId, RoadGraph, SegId, SignalId, Turn,
-};
-use pitstop_map::street;
+use super::Roads;
+use crate::clock::Daytime;
+use crate::origin::OriginFocus;
+use bevy::{light::NotShadowCaster, math::DVec3, prelude::*};
+use pitstop_map::graph::{ConnId, Control, Light, NodeId, RoadGraph, SignalId, Turn};
+pub use stand::{mast, Mast};
 
 const POLE: f32 = 6.5;
 const HEAD: f32 = 5.6;
@@ -32,13 +29,16 @@ const LAMP_SPACING: f32 = 0.38;
 /// one, just over them.
 const LENS: f32 = 0.15;
 const LIT: f32 = 0.16;
-/// A pole stands this far behind the curb, at least this far from the
-/// middle of a turning car's path.
-const BEHIND_CURB: f64 = 0.6;
-const TURNING: f64 = 2.5;
-/// The farthest a pole stands past the edge of its road, to keep out of the
-/// lanes of another, m.
-const FARTHER: u32 = 12;
+/// A lit lens is this wide, m. From this far off on it grows with the
+/// distance, as bright things do to the eye, to so many times its size.
+const WIDE: f32 = 0.29;
+const GROWS: f32 = 40.0;
+const GROWN: f32 = 3.0;
+/// The light of a red, a yellow and a green lens by day, and the share of it
+/// after dark, when the camera takes in over three times as much: brighter
+/// than this they pale to orange and white.
+const LIGHTS: [[f32; 3]; 3] = [[1.9, 0.0, 0.0], [1.7, 0.6, 0.0], [0.0, 0.85, 0.2]];
+const AT_NIGHT: f32 = 0.3;
 
 /// A head over the arriving lanes, on a pole at the far right corner.
 pub struct Head {
@@ -63,6 +63,8 @@ pub struct Lamp {
     signal: SignalId,
     conn: ConnId,
     middle: Vec3,
+    /// How many times its size it is drawn.
+    grown: f32,
 }
 
 /// Where the lamp of each color sits, up from the middle one, m.
@@ -72,113 +74,6 @@ fn lamp_height(color: Light) -> f32 {
         Light::Yellow => 0.0,
         Light::Green => -LAMP_SPACING,
     }
-}
-
-/// Where a signalized approach's mast arm stands: its pole past the
-/// intersection on the arriving drivers' right, its arm reaching left over
-/// their lanes.
-pub struct Mast {
-    /// The foot of the pole.
-    pub pole: DVec3,
-    /// The way arriving drivers face, level, and their right.
-    pub ahead: DVec3,
-    pub right: DVec3,
-    /// From the pole to over the lane nearest the centerline, m.
-    pub reach: f64,
-    /// That lane.
-    pub lane: LaneId,
-}
-
-impl Mast {
-    /// Whether it would stand up through one of `decks`.
-    pub fn pierces(&self, decks: &Decks) -> bool {
-        decks.pierced(self.pole, SIGNAL_POLE.1)
-    }
-}
-
-/// The mast arm for traffic arriving at `node` on `segment`, if it has a
-/// lane that goes on. It keeps out of the lanes `decks` knows.
-pub fn mast(graph: &RoadGraph, node: NodeId, segment: SegId, decks: &Decks) -> Option<Mast> {
-    let id = node;
-    let node = &graph.nodes[id as usize];
-    let segment = &graph.segments[segment as usize];
-    let (arriving, end) = if segment.to == id {
-        (
-            &segment.lanes_fwd,
-            segment.centerline[segment.centerline.len() - 1],
-        )
-    } else {
-        (&segment.lanes_back, segment.centerline[0])
-    };
-    let lane = *arriving.first()?;
-    let path = &graph.lanes[lane as usize].path;
-    if graph.lanes[lane as usize].outgoing.is_empty() {
-        return None;
-    }
-    let (last, before) = (path[path.len() - 1], path[path.len() - 2]);
-    let ahead = (last - before).with_y(0.0).normalize();
-    let right = DVec3::new(-ahead.z, 0.0, ahead.x);
-    // On the walk round the corner past the intersection on the drivers'
-    // right, as the street rule lays the curbs, a little behind the curb and
-    // clear of the roads there and of cars turning.
-    let flat = |p: DVec3| DVec2::new(p.x, p.z);
-    let near = |p: DVec2, line: &[DVec3]| {
-        line.windows(2)
-            .map(|w| {
-                let (a, b) = (flat(w[0]), flat(w[1]));
-                let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
-                p.distance(a + (b - a) * t)
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    let turns: Vec<&[DVec3]> = node
-        .segments
-        .iter()
-        .map(|&s| &graph.segments[s as usize])
-        .flat_map(|s| s.lanes_fwd.iter().chain(&s.lanes_back))
-        .flat_map(|&l| &graph.lanes[l as usize].outgoing)
-        .map(|&c| &graph.connections[c as usize])
-        .filter(|c| c.node == id)
-        .map(|c| c.path.as_slice())
-        .collect();
-    let clear = |p: DVec2| {
-        node.segments.iter().all(|&s| {
-            let s = &graph.segments[s as usize];
-            near(p, &s.centerline) > f64::from(s.width) / 2.0 + BEHIND_CURB / 2.0
-        }) && turns.iter().all(|path| near(p, path) > TURNING)
-    };
-    let corner = ahead + right;
-    let mut best: Option<(f64, DVec3)> = None;
-    for (curb, width) in street::corners(graph, id, &graph.walks()) {
-        let Some(stations) = street::stations(&curb) else {
-            continue;
-        };
-        for (p, out) in stations {
-            let foot = p + out * BEHIND_CURB.min(width / 2.0);
-            let past = foot - end;
-            let score = (foot - node.pos).with_y(0.0).dot(corner);
-            let ahead_right = past.dot(ahead) > 0.0 && past.dot(right) > 0.0;
-            let open = || clear(flat(foot)) && !decks.in_lane(foot, SIGNAL_POLE.0, SIGNAL_POLE.1);
-            if ahead_right && best.is_none_or(|b| score > b.0) && open() {
-                best = Some((score, foot));
-            }
-        }
-    }
-    // Where no walk turns that corner, just past the road's edge, or the least
-    // way off to the right, ahead or back where another road runs there.
-    let across = 2.0 * (node.pos - end).dot(ahead);
-    let edge = end + ahead * across + right * (f64::from(segment.width) / 2.0 + 1.0);
-    let ways = [right, right + ahead, right - ahead, ahead];
-    let out = (0..=FARTHER).flat_map(|m| ways.map(|way| edge + way * f64::from(m)));
-    let mut out = out.filter(|&p| !decks.in_lane(p, SIGNAL_POLE.0, SIGNAL_POLE.1));
-    let pole = best.map(|b| b.1).or_else(|| out.next()).unwrap_or(edge);
-    Some(Mast {
-        pole,
-        ahead,
-        right,
-        reach: (pole - last).dot(right),
-        lane,
-    })
 }
 
 pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
@@ -214,8 +109,7 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
     heads
 }
 
-pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &Palette) {
-    let (lens, off) = (palette.sphere.clone(), palette.lamp_off.clone());
+pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity) {
     commands.queue(move |world: &mut World| {
         let kit = SignalKit::get(world);
         let q = world.resource::<Graphics>().0;
@@ -250,11 +144,11 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
             // `light` moves it to the color shown.
             let middle = face + head.toward * LIT;
             world.spawn((
-                Mesh3d(lens.clone()),
-                MeshMaterial3d(off.clone()),
+                Mesh3d(kit.ball.clone()),
+                MeshMaterial3d(kit.dark.clone()),
                 Transform::from_translation(middle)
                     .with_rotation(turn)
-                    .with_scale(Vec3::new(0.27, 0.27, 0.1)),
+                    .with_scale(Vec3::new(WIDE, WIDE, 0.1)),
                 Band::Signal,
                 Band::Signal.range(q),
                 NotShadowCaster,
@@ -263,6 +157,7 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
                     signal: head.signal,
                     conn: head.conn,
                     middle,
+                    grown: 1.0,
                 },
             ));
         }
@@ -271,7 +166,7 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity, palette: &
 
 /// The meshes signals share, colored by vertex, made on first use.
 #[derive(Resource, Clone)]
-struct SignalKit {
+pub struct SignalKit {
     /// The pole on its footing, with a walk signal facing across the road.
     mast: Handle<Mesh>,
     /// The mast arm, a meter long along −x from the pole, stretched.
@@ -279,7 +174,12 @@ struct SignalKit {
     /// The housing with a tunnel visor round each lamp, on a backplate
     /// with a yellow border.
     head: Handle<Mesh>,
+    /// A lit lens, 1 m wide.
+    ball: Handle<Mesh>,
     painted: Handle<StandardMaterial>,
+    /// A lens before it is first lit, then red, yellow and green.
+    dark: Handle<StandardMaterial>,
+    lit: [Handle<StandardMaterial>; 3],
 }
 
 impl SignalKit {
@@ -293,12 +193,27 @@ impl SignalKit {
             meshes.add(arm_model()),
             meshes.add(head_model()),
         );
+        let ball = meshes.add(Sphere::new(0.5).mesh().uv(12, 8));
+        // Black but for its own light, which `light` gives it, and without
+        // gloss, or headlights right before it wash its color out.
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let mut lens = || {
+            materials.add(StandardMaterial {
+                base_color: Color::BLACK,
+                perceptual_roughness: 1.0,
+                reflectance: 0.0,
+                ..default()
+            })
+        };
+        let (dark, lit) = (lens(), [lens(), lens(), lens()]);
         let painted = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial {
                 base_color: Color::WHITE,
-                perceptual_roughness: 0.55,
-                reflectance: 0.35,
+                // Dull, as the headlights of a car waiting before it turn a
+                // glossy black plate white.
+                perceptual_roughness: 0.95,
+                reflectance: 0.0,
                 ..default()
             });
         let mut thins = world.get_resource_or_init::<Thins>();
@@ -307,14 +222,17 @@ impl SignalKit {
             mast,
             arm,
             head,
+            ball,
             painted,
+            dark,
+            lit,
         };
         world.insert_resource(kit.clone());
         kit
     }
 }
 
-const GALVANIZED: [f32; 3] = [0.36, 0.37, 0.38];
+const GALVANIZED: [f32; 3] = [0.26, 0.27, 0.28];
 const BLACK: [f32; 3] = [0.06, 0.06, 0.06];
 
 fn pole_model() -> Mesh {
@@ -378,6 +296,8 @@ fn head_model() -> Mesh {
             Vec3::Z * -0.17,
             [0.86, 0.7, 0.1],
         ),
+        // Black again behind, as those who meet it from the back see it.
+        block(Vec3::new(0.84, 1.58, 0.01), Vec3::Z * -0.185, BLACK),
     ];
     // Unlit lenses are tinted glass, red over yellow over green, each in a
     // round door under a tunnel visor open below.
@@ -445,17 +365,41 @@ fn visor(at: Vec3) -> Mesh {
     paint_mesh(mesh, |_| Color::srgb(BLACK[0], BLACK[1], BLACK[2]))
 }
 
-/// Puts each head's lit lens on the lamp its signal shows now, in its color.
+/// Puts each head's lit lens on the lamp its signal shows now, in its color,
+/// as bright as the hour asks and as large as it shows from the camera.
+#[allow(clippy::too_many_arguments)]
 pub fn light(
     clock: Res<crate::clock::WorldClock>,
     roads: Res<Roads>,
-    palette: Res<Palette>,
-    mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>, &mut Transform)>,
+    daytime: Res<Daytime>,
+    kit: Option<Res<SignalKit>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut strength: Local<f32>,
+    eye: Single<&GlobalTransform, With<OriginFocus>>,
+    mut lamps: Query<(
+        &mut Lamp,
+        &GlobalTransform,
+        &mut MeshMaterial3d<StandardMaterial>,
+        &mut Transform,
+    )>,
 ) {
+    let Some(kit) = kit else {
+        return;
+    };
+    // In steps, as a change to a material has all that wears it drawn afresh.
+    let now = (1.0f32.lerp(AT_NIGHT, daytime.lamps()) * 32.0).round() / 32.0;
+    if now != *strength {
+        *strength = now;
+        for (lens, [r, g, b]) in kit.lit.iter().zip(LIGHTS) {
+            if let Some(mut lens) = materials.get_mut(lens) {
+                lens.emissive = LinearRgba::rgb(r, g, b) * now;
+            }
+        }
+    }
     let t = clock.0;
-    for (lamp, mut material, mut at) in &mut lamps {
+    for (mut lamp, place, mut material, mut at) in &mut lamps {
         let color = roads.0.signals[lamp.signal as usize].light(lamp.conn, t);
-        let wanted = &palette.lamp_on[match color {
+        let wanted = &kit.lit[match color {
             Light::Red => 0,
             Light::Yellow => 1,
             Light::Green => 2,
@@ -464,13 +408,25 @@ pub fn light(
             material.0 = wanted.clone();
             at.translation = lamp.middle + Vec3::Y * lamp_height(color);
         }
+        let grown = grown(place.translation().distance(eye.translation()));
+        if grown != lamp.grown {
+            lamp.grown = grown;
+            at.scale = Vec3::new(WIDE * grown, WIDE * grown, at.scale.z);
+        }
     }
+}
+
+/// How many times its size a lit lens is drawn `far` m off, in steps, as each
+/// change has it placed again.
+fn grown(far: f32) -> f32 {
+    ((far / GROWS).clamp(1.0, GROWN) * 8.0).round() / 8.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use bevy::math::DVec2;
     use pitstop_map::fixtures::shaped_city;
 
     #[test]
@@ -513,5 +469,13 @@ mod tests {
             }
         }
         assert_eq!(masts, 4);
+    }
+
+    #[test]
+    fn a_lit_lens_grows_from_afar_and_no_further_than_its_plate() {
+        assert_eq!([grown(5.0), grown(GROWS)], [1.0, 1.0]);
+        assert!(grown(80.0) >= 2.0 && grown(2000.0) == GROWN);
+        // As wide as the plate it hangs on, at most.
+        assert!(WIDE * GROWN < 0.9);
     }
 }
