@@ -6,6 +6,7 @@ use crate::idm::S0;
 use crate::net::{apart, pick_next};
 use crate::react::{covers, ROOM};
 use crate::sim::TrafficSim;
+use crate::soon::Soon;
 use crate::vehicle::{Edge, Vehicle};
 use glam::DVec3;
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
@@ -16,6 +17,9 @@ use std::iter::empty;
 pub(crate) const B_SAFE: f64 = 3.0;
 /// Braking harder than this for the player's car is being held up by it, m/s².
 const HELD_UP: f64 = 0.5;
+/// Nobody moves over in front of the player when it comes from behind and would
+/// be there within so many seconds.
+const MIRROR: f64 = 5.0;
 /// How far past the ends of a lane a driver looks for other cars, m.
 const NEXT: f64 = 100.0;
 /// How much more acceleration the next lane must offer, m/s².
@@ -204,6 +208,12 @@ impl TrafficSim {
                     (gap, v_lead) = (room, v_p);
                 }
             }
+            let overtaken = |x: &Soon<LaneId>| {
+                let behind = x.far + s_t;
+                let soon = 0.0..(x.speed - speed).max(0.0) * MIRROR;
+                x.on == target && soon.contains(&behind)
+            };
+            let near_player = near_player || self.soon.iter().any(overtaken);
             if gap < S0 + 1.0 || braked < -B_SAFE || near_player || held_up {
                 continue;
             }
