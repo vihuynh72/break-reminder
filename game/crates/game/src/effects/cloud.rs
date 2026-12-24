@@ -1,4 +1,4 @@
-//! The sheets of smoke as the main camera sees them.
+//! The sheets of smoke and dust as the main camera sees them.
 //!
 //! What sheets cost is the pixels they cover, over and over, so they are
 //! rationed by that: all of them together may cover the picture so many
@@ -37,8 +37,8 @@ struct Sheet {
 /// The sheets the eye sees, as deep as they are drawn, the furthest first.
 fn seen(bits: &[Bit], eye: &Eye, most: f32) -> Vec<Sheet> {
     let back = eye.turned.inverse();
-    let mut sheets: Vec<Sheet> = bits
-        .iter()
+    let sheets = bits.iter().filter(|b| b.sheet());
+    let mut sheets: Vec<Sheet> = sheets
         .filter_map(|bit| {
             let to = back * (bit.at - eye.at).as_vec3();
             let (radius, far) = (bit.radius(), -to.z);

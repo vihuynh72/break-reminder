@@ -1,11 +1,13 @@
-//! What tires leave to see: the marks of a wheel that slides and the smoke
-//! over them.
+//! What tires and bodywork leave to see: the marks of a wheel that slides and
+//! the smoke over them, dust and scraps of grass off the road, and sparks
+//! where a body scrapes along something.
 //!
 //! Whatever drives a car writes a [`Tire`] for each of its wheels after each
-//! fixed step; from there on nobody asks whose car it is. All of it is quads
-//! in one kind of material (`effects.wesl`): a mesh for each stretch of marks
-//! (`marks`), and one for all that is in the air (`air`), made afresh each
-//! frame.
+//! fixed step, and a [`Scrape`] for a step in which its body drags along
+//! something or runs into it; from there on nobody asks whose car it is. All
+//! of it is quads in one kind of material (`effects.wesl`): a mesh for each
+//! stretch of marks (`marks`), and one for all that is in the air (`air`),
+//! made afresh each frame.
 //!
 //! `PITSTOP_SLIP=<m/s>` has the player's rear tires act as if their tread ran
 //! that much faster than the road, standing or driving, to look at the smoke
@@ -15,11 +17,13 @@ mod air;
 mod cloud;
 mod grain;
 mod marks;
+mod touch;
 
 use crate::car::Player;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::ipc::READY;
+use crate::traffic_view::Traffic;
 use crate::world::{campus, lamps::LampMap};
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
@@ -35,6 +39,7 @@ use bevy::{
 use pitstop_core::ground::{Contact, Ground, Surface};
 use pitstop_vehicle::{CarSpec, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
+pub use touch::Scrape;
 
 /// One wheel of a car after a fixed step.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -134,6 +139,7 @@ impl Plugin for EffectsPlugin {
         let slip = std::env::var("PITSTOP_SLIP").ok();
         app.add_plugins(MaterialPlugin::<Effect>::default())
             .add_message::<Tire>()
+            .add_message::<Scrape>()
             .insert_resource(Spun(slip.and_then(|s| s.parse().ok())))
             .init_resource::<Grain>()
             .init_resource::<marks::Marks>()
@@ -156,9 +162,11 @@ struct Spun(Option<f32>);
 fn player(
     player: Res<Player>,
     world: Res<WorldGround>,
+    traffic: Res<Traffic>,
     time: Res<Time>,
     spun: Res<Spun>,
     mut tires: MessageWriter<Tire>,
+    mut scrapes: MessageWriter<Scrape>,
 ) {
     if !READY.load(Relaxed) {
         return;
@@ -171,6 +179,13 @@ fn player(
         }
     }
     tires.write_batch(wheels);
+    scrapes.write_batch(touch::touch(
+        &world,
+        traffic.cars(),
+        &player.spec,
+        steps,
+        dt,
+    ));
 }
 
 /// The one material: what each quad is stands in its corners.
@@ -262,16 +277,22 @@ enum Kind {
     /// The shadow of smoke or dust on the ground.
     Shade = 1,
     Smoke = 2,
+    Dust = 3,
+    /// Grass and soil.
+    Scrap = 4,
+    Spark = 5,
 }
 
 /// A corner of a quad, as the shader takes it:
 /// - `at`: a mark's or a shade's own place, else the middle of its bit;
 /// - `size`: a sheet's half width and the height of the ground under it, m,
-///   and how much of the sky's light gets to it;
+///   and how much of the sky's light gets to it; half a streak, from its
+///   middle to its head;
 /// - `uv`: which corner, ±1 either way, but a mark's y is meters along it;
 /// - `look`: its [`Kind`] and, past the point, a number of its own; then a
 ///   mark's birth, s, how straight it slid and how much rubber it is of; a
-///   sheet's age, how much of the sun gets to it and how deep it is.
+///   sheet's age, how much of the sun gets to it and how deep it is; a
+///   streak's age, half its width, m, and how much there is of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Corner {
     at: Vec3,
@@ -449,6 +470,9 @@ mod tests {
             ("MARK", Kind::Mark),
             ("SHADE", Kind::Shade),
             ("SMOKE", Kind::Smoke),
+            ("DUST", Kind::Dust),
+            ("SCRAP", Kind::Scrap),
+            ("SPARK", Kind::Spark),
         ] {
             let line = format!("const {name}: u32 = {}u;", kind as u32);
             assert!(shader.contains(&line), "the shader lacks `{line}`");
