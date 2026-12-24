@@ -1,6 +1,7 @@
 // What tires leave to see (see effects/mod.rs, which says what the corners of
-// each quad hold): marks, which lie on the ground. A pixel says how much it
-// takes of the light behind it and what light it adds.
+// each quad hold). Marks lie on the ground; smoke is balls of billows on
+// sheets turned to the eye. A pixel says how much it takes of the light
+// behind it and what light it adds.
 
 import bevy_pbr::render::{
     clustered_forward::{get_clusterable_object_id, unpack_clusterable_object_index_ranges, view_fragment_cluster_index},
@@ -15,6 +16,9 @@ import bevy_pbr::render::{
 };
 import pitstop_game::world::lamplight::{place, shed};
 
+@if(DEPTH_PREPASS)
+import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+
 @if(ATMOSPHERE)
 import bevy_pbr::{
     atmosphere::functions::{calculate_visible_sun_ratio, clamp_to_surface},
@@ -26,6 +30,9 @@ import bevy_pbr::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var lamp_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var lamp_sampler: sampler;
 
+const MARK: u32 = 0u;
+const SMOKE: u32 = 2u;
+
 // How long a mark lasts and fades, s, as marks.rs has them, and after how
 // long the clock starts over.
 const LIFE: f32 = 900.0;
@@ -34,41 +41,54 @@ const CLOCK: f32 = 3600.0;
 // What lies on the ground is drawn this share of its distance nearer the eye,
 // where it looks the same but wins from the ground, paint and all.
 const TOWARD: f32 = 0.004;
-// What rubber gives back of the light.
+// What rubber and smoke give back of the light.
 const RUBBER: f32 = 0.028;
+const WHITE: vec3<f32> = vec3(0.64, 0.65, 0.66);
 const PI: f32 = 3.14159265;
 
 struct Seen {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    // As the corners have it.
+    // A number of its own, and the rest as the corners have it.
     @location(1) look: vec4<f32>,
-    // Where it is drawn.
+    // Where it is drawn, and in w how high over the ground.
     @location(2) world: vec4<f32>,
     // The streetlights' light there.
     @location(3) lamps: vec3<f32>,
     // How much is left of a mark that goes early.
     @location(4) @interpolate(flat) left: f32,
+    @location(5) @interpolate(flat) kind: u32,
+    @location(6) @interpolate(flat) size: vec3<f32>,
 }
 
 @vertex
 fn vertex(v: Vertex) -> Seen {
     let model = mesh_functions::get_world_from_local(v.instance_index);
     let to_eye = view.world_position - model[3].xyz - v.position;
-    let at = v.position + to_eye * TOWARD;
+    let kind = u32(v.color.r);
+    var at = v.position;
     var out: Seen;
+    out.kind = kind;
     out.uv = v.uv;
-    out.look = v.color;
+    out.look = vec4(fract(v.color.r), v.color.gba);
+    out.size = v.normal;
     out.left = 1.0;
-    let tag = mesh_functions::get_tag(v.instance_index);
-    if tag > 0u {
-        let left = f32(tag - 1u) / 16.0 - globals.time;
-        out.left = saturate(select(left, left + CLOCK, left < -0.5 * CLOCK) / FADE);
+    var reach = 8.0;
+    if kind == MARK {
+        at += to_eye * TOWARD;
+        reach = 4.0;
+        let tag = mesh_functions::get_tag(v.instance_index);
+        if tag > 0u {
+            let left = f32(tag - 1u) / 16.0 - globals.time;
+            out.left = saturate(select(left, left + CLOCK, left < -0.5 * CLOCK) / FADE);
+        }
+    } else {
+        at += (view.world_from_view[0].xyz * v.uv.x + view.world_from_view[1].xyz * v.uv.y) * v.normal.x;
     }
     let world = at + model[3].xyz;
-    out.world = vec4(world, 1.0);
+    out.world = vec4(world, at.y - v.normal.y);
     let map = place(textureLoad(lamp_map, vec2(0), 0), world);
-    out.lamps = shed(textureSampleLevel(lamp_map, lamp_sampler, map, 0.0), world.y, 4.0, world);
+    out.lamps = shed(textureSampleLevel(lamp_map, lamp_sampler, map, 0.0), world.y, reach, world);
     out.position = position_world_to_clip(world);
     return out;
 }
@@ -155,11 +175,63 @@ fn mark(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     return vec4(RUBBER * falls * covers, covers);
 }
 
+// A puff: a ball of billows that comes apart into wisps as it ages, lit by
+// the sun, more round its edge against it, by the sky and by every lamp.
+fn sheet(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let ball = 1.0 - dot(in.uv, in.uv);
+    if ball <= 0.0 {
+        return vec4(0.0);
+    }
+    let radius = in.size.x;
+    let age = in.look.y;
+    // Its own piece of the picture, turned its own way.
+    let turn = in.look.x * 50.0;
+    let c = cos(turn);
+    let s = sin(turn);
+    let part = mat2x2(c, s, -s, c) * (0.13 + 0.07 * radius);
+    let own = vec2(in.look.x * 7.31, in.look.x * 3.77) + age * 0.05;
+    let look = textureSampleGrad(grain, grain_sampler, part * in.uv + own, part * dx, part * dy);
+    let billows = ball + (look.b - 0.55) * 0.9 * sqrt(ball) - mix(0.1, 0.55, age);
+    let thick = smoothstep(0.0, 0.55, billows) * smoothstep(0.0, 0.35, ball);
+    var covers = 1.0 - exp(-in.look.w * thick);
+    // Soft where it meets the ground, and all else there is a depth of to go
+    // by.
+    covers *= smoothstep(0.0, 0.35 * radius + 0.05, in.world.w);
+@if(DEPTH_PREPASS) {
+    let behind = textureLoad(depth_prepass_texture, vec2<i32>(in.position.xy), 0);
+    covers *= smoothstep(0.0, 0.5, view.clip_from_view[3][2] / max(behind, 1e-7) - far);
+}
+    if covers < 0.004 {
+        return vec4(0.0);
+    }
+
+    // The billows' slopes on the ball's own, turned back with the picture;
+    // both they and their folds blur with age.
+    let calm = 0.7 * age;
+    let slope = (look.rg * 2.0 - 1.0) * 1.1 * (1.0 - calm);
+    let lean = in.uv * 0.9 - vec2(c * slope.x + s * slope.y, c * slope.y - s * slope.x);
+    let N = normalize(view.world_from_view[0].xyz * lean.x + view.world_from_view[1].xyz * lean.y
+        + view.world_from_view[2].xyz * sqrt(max(ball, 0.08)));
+    let folds = mix(0.35 + 0.65 * calm, 1.0, saturate(look.b * 1.3));
+    let lit = light(in, far);
+    let ahead = normalize(in.world.xyz - view.world_position);
+    let facing = pow(0.5 * dot(N, lit.toward) + 0.5, 1.4) * folds;
+    let through = pow(saturate(dot(ahead, lit.toward)), 6.0) * (1.0 - covers) * 1.2;
+    let above = 0.5 * N.y + 0.5;
+    let falls = lit.sun * (facing + through)
+        + lit.sky * (0.55 + 0.45 * above) * (0.7 + 0.3 * folds)
+        + in.lamps * (0.35 + 0.65 * above) * folds;
+    return vec4(WHITE * falls * covers, covers);
+}
+
 @fragment
 fn fragment(in: Seen) -> @location(0) vec4<f32> {
     // Derivatives only in uniform control flow, so here.
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
     let far = view.clip_from_view[3][2] / in.position.z;
-    return mark(in, far, dx, dy);
+    if in.kind == MARK {
+        return mark(in, far, dx, dy);
+    }
+    return sheet(in, far, dx, dy);
 }
