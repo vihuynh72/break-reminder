@@ -10,8 +10,6 @@ vertex colors (kit/ao.py).
 import os
 import sys
 
-import bpy
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 sys.dont_write_bytecode = True
@@ -25,31 +23,37 @@ import shell  # noqa: E402
 import trim  # noqa: E402
 import views  # noqa: E402
 import wing  # noqa: E402
-from kit import ao, common, glazing, scene, wheels  # noqa: E402
+from kit import ao, common, glazing, parts, scene, wheels  # noqa: E402
+from kit.lamps import materials as lamp_materials  # noqa: E402
 
 
 def build():
     scene.start()
-    M = wheels.materials(common.materials(), "#6a6c6f", caliper="#a8741e")
+    M = lamp_materials(wheels.materials(common.materials(), "#6a6c6f", caliper="#a8741e"))
     M["gap"] = common.mat("shut_gap", "#070707", rough=0.8)
     body, ref = shell.build(M, front.cutters(M))
     front_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_F, disc=0.162)
     rear_size = dict(layout.TIRE, half_track=layout.HALF_TRACK_R, disc=0.150)
     rims, calipers = wheels.fit(M, front_size, rear_size, layout.AXLE_F, layout.AXLE_R, "twin")
-    glass, lamp_nodes, lamp_parts = lamps.build(body, ref, M)
-    rear_wing, exhaust = wing.build(M)
+    # Everything is cut into the shell while it is whole, windows and all.
+    lamp_nodes, units, covers = lamps.build(body, ref, M)
+    plate = parts.plate(body, ref, 0.545, "RAIJIN", M)
+    tail = parts.valance(body, ref, 0.385, 0.50, 0.075, M)
+    for x in (-0.432, -0.324):
+        tail += parts.exhaust(body, ref, x, 0.368, 0.044, M, both=False)
+    glass = glazing.glass(body, M)
+    rear_wing = wing.build(M)
     quads, mirror_out, mirror_in = views.build(ref, M)
-    parts = front.build(ref, M) + trim.build(ref, M)
+    nose, lying = front.build(ref, M)
     dash_parts, needles, steering, lever = dash.build(M)
     cabin = seats.build(ref, M)
-    common.join("body", [body, glazing.marks(glass)] + calipers + lamp_parts + exhaust + parts + mirror_out)
+    common.join("body", [body] + calipers + tail + nose)
+    common.join("skin", mirror_out + [glazing.marks(glass)] + plate + lying + trim.build(ref, M))
     common.join("interior", mirror_in + dash_parts + cabin)
-    bpy.data.objects.remove(ref)
     scene.driver(layout.EYE, layout.HEAD_ROOM)
 
 
 if __name__ == "__main__":
     build()
-    ao.bake(["body", "wing"], distance=0.3, floor=0.3)
-    ao.bake(["interior", "steering_wheel"], distance=10.0, floor=0.22)
+    ao.shade_car()
     scene.export(os.path.join(HERE, "gt99.glb"))

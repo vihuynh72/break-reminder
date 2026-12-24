@@ -1,9 +1,9 @@
-"""The tall rear wing on its two pedestals, and the twin exhaust tips."""
+"""The tall rear wing on its two pedestals."""
 import math
 
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
-from kit.common import airfoil, join, lathe, loft, mirror_x
+from kit.common import airfoil, join, loft, mirror_x
 
 FOIL = airfoil(14, 0.14)
 
@@ -47,20 +47,7 @@ def pedestal(x, M):
     return loft("pedestal", secs, [M["paint"]], caps=True, sharp_angle=40)
 
 
-def exhaust(M):
-    """Two tips side by side under the left of the bumper."""
-    prof = [(0.036, -2.20), (0.036, -2.345), (0.039, -2.356), (0.044, -2.352), (0.045, -2.33), (0.045, -2.18)]
-    out = []
-    for x in (-0.425, -0.322):
-        tip = lathe("exhaust", prof, 28, [M["chrome"]], axis="Y")
-        inner = lathe("exhaust_in", [(0.0, -2.25), (0.036, -2.25)], 28, [M["trim"]], axis="Y")
-        for o in (tip, inner):
-            o.data.transform(Matrix.Translation((x, 0, 0.275)))
-        out += [tip, inner]
-    return out
-
-
 def build(M):
-    """(wing, parts that join the body)"""
+    """The whole wing, one node."""
     right = pedestal(0.52, M)
-    return join("wing", [blade(M), right, mirror_x(right, "pedestal_l")]), exhaust(M)
+    return join("wing", [blade(M), right, mirror_x(right, "pedestal_l")])

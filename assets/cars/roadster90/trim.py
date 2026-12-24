@@ -1,5 +1,4 @@
-"""Exterior details: shut lines, the rolled door tops, handles, fuel lid,
-plate recess and exhaust.
+"""Exterior details: shut lines, the rolled door tops, handles and fuel lid.
 
 A shut line is a thin strip of the clean shell, cut out by a ribbon drawn in
 a plane and pushed through the body along the plane's normal.
@@ -7,9 +6,9 @@ a plane and pushed through the body along the plane's normal.
 import math
 
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
-from kit.common import closed_mesh, lathe, loft, mirror_x, patch, prism, rounded_rect, surface_frame
+from kit.common import closed_mesh, loft, mirror_x, patch, prism, rounded_rect, surface_frame
 from layout import X_DOOR, Y_OPEN_REAR, Y_SCREEN
 from shape import X, Y, Z
 
@@ -71,7 +70,7 @@ def line(ref, M, path, origin, u, v, n, depth, closed=False):
 
 
 def shut_lines(ref, M):
-    """Doors, hood, headlamp lids, trunk lid, bumpers and fuel lid."""
+    """Doors, hood, trunk lid, bumpers and fuel lid; the headlamps' lids bring their own."""
     right, centre = [], []
     # Doors: front edge behind the arch rising to the door top, rear edge, sill.
     right.append(line(ref, M, [(0.70, 0.19), (0.70, 0.70), (0.60, 0.79), (0.42, 0.84), (0.36, 0.98)],
@@ -81,9 +80,6 @@ def shut_lines(ref, M):
     # Front bumper's seam with the fender, down to the arch; rear bumper's likewise.
     right.append(line(ref, M, [(1.79, 0.552), (1.60, 0.50), (1.47, 0.46)], (0.80, 0, 0), Y, Z, X, 0.12))
     right.append(line(ref, M, [(-1.80, 0.468), (-1.47, 0.458)], (0.80, 0, 0), Y, Z, X, 0.12))
-    # Headlamp lid, in plan on the hood's front corner.
-    right.append(line(ref, M, [(0.405, 1.34), (0.755, 1.30), (0.735, 1.77), (0.395, 1.80)], (0, 0, 0.75),
-                      X, Y, Z, 0.20, closed=True))
     # Fuel lid on the right rear fender top.
     centre.append(line(ref, M, [(0.65, -1.35), (0.75, -1.35), (0.75, -1.25), (0.65, -1.25)], (0, 0, 0.9), X, Y, Z,
                        0.1, closed=True))
@@ -108,21 +104,6 @@ def handles(ref, M):
     p, n, u, v = surface_frame(ref, (2.0, -0.36, 0.735), (-1, 0, 0))
     h = patch(ref, prism(rounded_rect(0.095, 0.024, 0.011), p, u, v, n, 0.1), "handle", M["chrome"], 0.0016)
     return [h, mirror_x(h, "handle_l")]
-
-
-def plate(ref, M):
-    """The dark recess the rear plate sits in."""
-    p, n, u, v = surface_frame(ref, (0, -3.0, 0.60), (0, 1, 0))
-    return patch(ref, prism(rounded_rect(0.335, 0.165, 0.012), p, u, v, n, 0.2), "plate", M["plate"], 0.001)
-
-
-def exhaust(M):
-    tip = lathe("exhaust", [(0.028, -1.78), (0.028, -1.975), (0.031, -1.99), (0.034, -1.985), (0.035, -1.965),
-                            (0.035, -1.82)], 24, [M["chrome"]], axis="Y")
-    inner = lathe("exhaust_in", [(0.0, -1.93), (0.028, -1.93)], 24, [M["trim"]], axis="Y")
-    for o in (tip, inner):
-        o.data.transform(Matrix.Translation((0.40, 0, 0.215)))
-    return [tip, inner]
 
 
 def opening_path(step=0.03):
@@ -159,5 +140,5 @@ def door_tops(ref, M):
 
 
 def build(ref, M):
-    """(strips lying on the paint, parts standing off it), all for the body."""
-    return shut_lines(ref, M) + handles(ref, M) + [plate(ref, M)], [door_tops(ref, M)] + exhaust(M)
+    """(strips lying on the paint, the doors' tops standing off it)"""
+    return shut_lines(ref, M) + handles(ref, M), [door_tops(ref, M)]
