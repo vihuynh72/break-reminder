@@ -1,67 +1,133 @@
-//! The car's paint. The catalogue gives the colors to choose from; the
-//! finish is a rule here that holds for any color, and replaces the model's
-//! own.
-//!
-//! The city's fill light lights the shade from every side at once, and a
-//! paint's reflection of it is the same white veil from every angle, which
-//! turned the red flat salmon. A base coat this low in reflectance takes
-//! almost none of that veil, so its color stays deep in shade, while the sun
-//! still leaves a highlight on it. A full clear coat turned the paint pink
-//! again with the sky's reflection, so it is a thin, smooth one: a glint of
-//! the sky where it lines up, not a sheen over the whole car.
+//! The car's paint: the catalogue's color in a base coat, under a clear one.
+//! How both take the light is the shader's, the same for this car as for
+//! every other (see `shine.wesl`); here is only which colors have flake.
 
 use super::Player;
-use bevy::{gltf::GltfMaterialName, prelude::*, world_serialization::WorldInstanceReady};
+use bevy::{
+    gltf::GltfMaterialName, mesh::MeshTag, prelude::*, world_serialization::WorldInstanceReady,
+};
 
-/// The base coat: reflectance (0.5 is any plain dielectric; under 0.35 the
-/// renderer fades the fill light's reflection out) and how rough it is.
-const BASE_REFLECTANCE: f32 = 0.15;
-const BASE_ROUGHNESS: f32 = 0.3;
-/// The clear coat: how much of it, and how rough.
-const COAT: f32 = 0.12;
-const COAT_ROUGHNESS: f32 = 0.03;
+/// The bit in a part's tag that says it is the player's, as in `lamplit.wesl`.
+const OWN: u32 = 1 << 16;
 
-/// Gives a paint material its finish, whatever its color.
-pub fn finish(paint: &mut StandardMaterial) {
-    paint.reflectance = BASE_REFLECTANCE;
-    paint.perceptual_roughness = BASE_ROUGHNESS;
-    paint.metallic = 0.0;
-    paint.clearcoat = COAT;
-    paint.clearcoat_perceptual_roughness = COAT_ROUGHNESS;
+/// Paint of a color: the shader knows it by its coat, and takes how metallic
+/// it is for its share of flake.
+fn paint(color: Srgba) -> StandardMaterial {
+    StandardMaterial {
+        base_color: color.into(),
+        metallic: if metallic(color.into()) { 1.0 } else { 0.0 },
+        clearcoat: 1.0,
+        clearcoat_perceptual_roughness: 0.04,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    }
 }
 
-/// Paints the model in the player's chosen color, which every painted part
-/// shares, and finishes it.
+/// Whether a color has metal flake in it, as most have: white, black and the
+/// warm ones are plain.
+fn metallic(color: LinearRgba) -> bool {
+    let [r, g, b] = [color.red, color.green, color.blue];
+    let (black, white) = (r.max(g).max(b) < 0.01, r.min(g).min(b) > 0.5);
+    !black && !white && r < 1.6 * b
+}
+
+/// Paints the model in the player's chosen color: in a material of its own,
+/// as the lamplit one in the model's place keeps the color it was made in
+/// (see `lamps::Takes`). Tells the shader that each part is the player's, and
+/// how high its origin is over the car's, mm: a wheel's is at its hub and a
+/// lamp door's on its hinge.
 pub fn tag(
     ready: On<WorldInstanceReady>,
     children: Query<&Children>,
-    surfaces: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    parts: Query<(&GltfMaterialName, &ChildOf)>,
+    nodes: Query<&Transform>,
     player: Res<Player>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
 ) {
-    let paint = children
-        .iter_descendants(ready.entity)
-        .find_map(|e| surfaces.get(e).ok().filter(|(name, _)| name.0 == "paint"));
-    if let Some(mut paint) = paint.and_then(|(_, m)| materials.get_mut(&m.0)) {
-        let chosen = &player.entry.paints[player.paint].color;
-        match Srgba::hex(chosen) {
-            Ok(color) => paint.base_color = color.into(),
-            Err(err) => error!("the paint {chosen}: {err}"),
+    let chosen = &player.entry.paints[player.paint].color;
+    let color = Srgba::hex(chosen).unwrap_or_else(|err| {
+        error!("the paint {chosen}: {err}");
+        Srgba::WHITE
+    });
+    let paint = materials.add(paint(color));
+    for part in children.iter_descendants(ready.entity) {
+        let Ok((name, node)) = parts.get(part) else {
+            continue;
+        };
+        let high = nodes.get(node.parent()).map_or(0.0, |n| n.translation.y);
+        let mut part = commands.entity(part);
+        part.insert(MeshTag::new(OWN | (high * 1000.0) as u32));
+        if name.0 == "paint" {
+            part.insert(MeshMaterial3d(paint.clone()));
         }
-        finish(&mut paint);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::{
+        math::DVec3,
+        world_serialization::{WorldAsset, WorldInstanceSpawner},
+    };
+    use pitstop_vehicle::cars::{self, catalogue};
+
+    #[test]
+    fn a_model_wears_each_color_chosen_and_its_parts_know_how_high_they_are() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .insert_resource(Player::new(DVec3::ZERO, 0.0));
+        let world = app.world_mut();
+        let car = world.spawn_empty().observe(tag).id();
+        let hinge = (Transform::from_xyz(0.5, 0.67, -1.0), ChildOf(car));
+        let hinge = world.spawn(hinge).id();
+        // The model's own material, which every model of the car shares.
+        let own = MeshMaterial3d(Handle::<StandardMaterial>::default());
+        let door = (GltfMaterialName("paint".into()), own, ChildOf(hinge));
+        let door = world.spawn(door).id();
+        for (k, chosen) in cars::first().paints.iter().enumerate() {
+            world.resource_mut::<Player>().paint = k;
+            let instance_id =
+                WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default());
+            world.trigger(WorldInstanceReady {
+                entity: car,
+                instance_id,
+            });
+            world.flush();
+            assert_eq!(
+                world.get::<MeshTag>(door).map(|tag| tag.value),
+                Some(OWN | 670)
+            );
+            let worn = world.get::<MeshMaterial3d<StandardMaterial>>(door).unwrap();
+            let worn = world.resource::<Assets<StandardMaterial>>().get(&worn.0);
+            let worn = worn.unwrap();
+            let color: Color = Srgba::hex(&chosen.color).unwrap().into();
+            assert!(worn.clearcoat > 0.0 && worn.base_color == color, "{k}");
+        }
+    }
 
     #[test]
     fn base_coat_takes_little_of_the_fill_lights_reflection() {
         // The renderer scales the fill light's reflection by 50 times the
         // reflectance head-on, so a paint below 0.02 there fades it out.
-        let head_on = 0.16 * BASE_REFLECTANCE * BASE_REFLECTANCE;
+        let shader = include_str!("../traffic_view/shine.wesl");
+        let after = shader.split("const BASE_REFLECTANCE: f32 = ").nth(1);
+        let reflectance = after.and_then(|s| s.split(';').next()).unwrap();
+        let reflectance: f32 = reflectance.parse().unwrap();
+        let head_on = 0.16 * reflectance * reflectance;
         assert!(head_on * 50.0 < 0.2, "{head_on}");
-        assert!(COAT < 0.2 && COAT_ROUGHNESS < BASE_ROUGHNESS);
+    }
+
+    #[test]
+    fn whites_blacks_and_reds_are_plain_and_the_rest_metallic() {
+        for paint in catalogue().iter().flat_map(|car| &car.paints) {
+            let plain = ["White", "Black", "Red", "Yellow"];
+            let plain = plain.iter().any(|name| paint.name.ends_with(name));
+            let color = Srgba::hex(&paint.color).unwrap();
+            assert_eq!(metallic(color.into()), !plain, "{}", paint.name);
+        }
     }
 }
