@@ -182,6 +182,7 @@ mod mission_santa_clara;
 mod moorhead_hall;
 mod mountain_view_city_hall;
 mod mountain_view_parts;
+mod mountain_view_theater;
 mod murphy_avenue;
 mod murphy_ribbon;
 mod museum_of_art;
@@ -368,6 +369,7 @@ const LANDMARKS: &[Landmark] = &[
     murphy_avenue::EAST_SIDE,
     murphy_ribbon::RIBBON,
     mountain_view_city_hall::CITY_HALL,
+    mountain_view_theater::PERFORMING_ARTS,
     stadium::WEST_STAND,
     stadium_field::STADIUM_FIELD,
     stadium_ends::SOUTH_STAND,
