@@ -180,6 +180,7 @@ pub(super) mod kit;
 mod la_canada;
 mod lens_office;
 mod lick_1375;
+mod lincoln_avenue;
 mod little_saigon;
 mod little_saigon_shops;
 mod loop_offices;
@@ -537,6 +538,8 @@ const LANDMARKS: &[Landmark] = &[
     little_saigon::ARCADED_BUILDING,
     little_saigon_shops::SHOPS,
     garden_theater::GARDEN_THEATER,
+    lincoln_avenue::EAST_SIDE,
+    lincoln_avenue::WEST_SIDE,
 ];
 
 pub struct Landmark {
