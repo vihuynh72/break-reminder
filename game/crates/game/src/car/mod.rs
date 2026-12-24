@@ -91,7 +91,6 @@ impl Plugin for CarPlugin {
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
             .init_resource::<mirrors::MirrorQuality>()
-            .add_plugins(MaterialPlugin::<glass::Glass>::default())
             .add_sample(Sample {
                 show: glass::sample,
                 hide: nothing_to_hide,

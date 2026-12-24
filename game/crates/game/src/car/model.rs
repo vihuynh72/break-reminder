@@ -469,10 +469,10 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<bevy::world_serialization::WorldAsset>()
             .init_asset::<StandardMaterial>()
-            .init_asset::<glass::Glass>()
             .init_asset::<Mesh>()
             .init_asset::<Image>()
             .init_resource::<mirrors::MirrorQuality>()
+            .init_resource::<crate::world::lamps::Takes>()
             .insert_resource(Player::new(DVec3::ZERO, 0.0))
             .insert_resource(Delay(0))
             // The worst order the executor may take: a system that read the
