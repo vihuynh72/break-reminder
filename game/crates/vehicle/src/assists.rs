@@ -29,11 +29,18 @@ const ESC_GAIN: f64 = 3.0;
 /// these speeds, m/s, and less and less of one faster: from the second it
 /// acts at once, as a slide there takes all of the road.
 const LOOSE: [f64; 2] = [15.0, 25.0];
-/// Traction control lets the driven wheels spin more for a slide that is
-/// wanted, from the rear tires' peak slip angle to twice that, and less again
-/// far out: from this many times the slide stability control acts in full at,
-/// to half as much more.
+/// Traction control lets the driven wheels spin more in a slide the driver
+/// asks for, from the rear tires' peak slip angle to twice that, and less
+/// again far out: from this many times the slide stability control acts in
+/// full at, to half as much more.
 const FAR: f64 = 1.5;
+/// It lets one start below the first of these speeds, m/s, and less and less
+/// up to the second.
+const TOWN: [f64; 2] = [12.0, 20.0];
+/// The throttle asks for a slide once it has been down for the first of these
+/// times, s, and no longer the second after it is let go: tapped to hold a
+/// speed through a bend it does not.
+const FLOORED: [f64; 2] = [0.3, 0.15];
 
 /// Each helper switches on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,9 +64,9 @@ pub struct Assists {
     /// while braking and a moment after, and with the throttle held down.
     pub race_shift: bool,
     /// Slip traction control lets the driven wheels reach, as a multiple of
-    /// their tires' peak: with the rear in line, and in a slide the driver
-    /// wants.
-    pub wheelspin: [f64; 2],
+    /// their tires' peak: in a bend at the limit, in line, in a corner floored
+    /// in town, and in the slide that comes of it.
+    pub wheelspin: [f64; 4],
     /// Slide of the rear axle, rad, that stability control starts to act at,
     /// and acts in full at, in town.
     pub slide: [f64; 2],
@@ -107,7 +114,7 @@ impl Assists {
         stability: true,
         pedals: true,
         race_shift: false,
-        wheelspin: [1.0, 1.0],
+        wheelspin: [1.0; 4],
         slide: [0.0, 0.0],
         wanted: None,
         trail: false,
@@ -120,14 +127,14 @@ impl Assists {
         let street = Self {
             auto_shift: true,
             race_shift: true,
-            wheelspin: [1.5, 4.0],
+            wheelspin: [0.375, 1.25, 1.5, 4.0],
             slide: [10.0_f64.to_radians(), 20.0_f64.to_radians()],
             wanted: Some(0.4),
             town: 6.0,
             ..Self::CALM
         };
         let sport = Self {
-            wheelspin: [1.5, 5.0],
+            wheelspin: [0.375, 1.25, 2.0, 5.0],
             slide: [15.0_f64.to_radians(), 30.0_f64.to_radians()],
             wanted: Some(0.5),
             town: 9.0,
@@ -160,12 +167,19 @@ impl Assists {
 
     /// What of [`Assists::wheelspin`] traction control allows with the rear
     /// axle `slide` rad out, `peak` rad the slip angle its tires hold best at,
-    /// and the slide `wanted` this much, 0 to 1.
-    pub fn allowed(&self, slide: f64, peak: f64, wanted: f64) -> f64 {
-        let [line, most] = self.wheelspin;
+    /// in a corner that takes `side` of their grip, at `speed` m/s. `asked`,
+    /// 0 to 1, says how much the driver asks for a slide. It starts only in
+    /// town, but goes on anywhere. Unasked, the tires keep the grip the corner
+    /// needs, or a key held through a long bend would bring the tail round
+    /// however small the throttle.
+    pub fn allowed(&self, slide: f64, peak: f64, side: f64, speed: f64, asked: f64) -> f64 {
+        let [bend, line, floored, most] = self.wheelspin;
+        let held = line + (bend - line) * rise(side, 0.4, 1.0);
         let far = FAR * self.slide[1];
         let out = rise(slide, peak, 2.0 * peak) * (1.0 - rise(slide, far, 1.5 * far));
-        line + (most - line) * wanted * out
+        let slides = floored + (most - floored) * out;
+        let town = 1.0 - rise(speed, TOWN[0], TOWN[1]);
+        held + (slides - held) * asked * town.max(rise(slide, 2.0 * peak, 3.0 * peak))
     }
 
     /// How much of its share stability control takes with the rear axle
@@ -174,6 +188,17 @@ impl Assists {
         let loose = 1.0 - rise(speed, LOOSE[0], LOOSE[1]);
         rise(slide, self.slide[0] * loose, self.slide[1] * loose)
     }
+}
+
+/// How long the `throttle` has been down, as a share of what asks for a slide,
+/// `dt` s after it `was`.
+pub fn floored(was: f64, throttle: f64, dt: f64) -> f64 {
+    let change = if throttle > 0.5 {
+        dt / FLOORED[0]
+    } else {
+        -dt / FLOORED[1]
+    };
+    (was + change).clamp(0.0, 1.0)
 }
 
 /// How far `x` is from `a` to `b`, 0 to 1; there is no way to go if they are
@@ -284,7 +309,7 @@ mod tests {
         for deg in [0.0_f64, 5.0, 25.0, 90.0] {
             let slide = deg.to_radians();
             assert_eq!(calm.minds(slide, 10.0), 1.0);
-            assert_eq!(calm.allowed(slide, peak, 1.0), 1.0);
+            assert_eq!(calm.allowed(slide, peak, 0.9, 15.0, 0.5), 1.0);
         }
         let street = Assists::at(Level::Street);
         let at = |deg: f64, speed: f64| street.minds(deg.to_radians(), speed);
@@ -292,9 +317,32 @@ mod tests {
         // On the highway it minds at once, and more the faster in between.
         assert_eq!(at(0.5, 30.0), 1.0);
         assert!(at(8.0, 20.0) > at(8.0, 16.0));
-        let spin = |deg: f64, wanted: f64| street.allowed(deg.to_radians(), peak, wanted);
-        let [line, most] = street.wheelspin;
-        assert_eq!((spin(3.0, 1.0), spin(20.0, 1.0)), (line, most));
-        assert_eq!((spin(20.0, 0.0), spin(60.0, 1.0)), (line, line));
+        let spin = |deg: f64, side, speed, asked| {
+            street.allowed(deg.to_radians(), peak, side, speed, asked)
+        };
+        let [bend, line, start, most] = street.wheelspin;
+        assert_eq!(spin(0.0, 0.0, 10.0, 0.0), line);
+        assert_eq!(spin(3.0, 1.0, 10.0, 0.0), bend);
+        // Floored in town it starts, and goes on, but not too far.
+        assert_eq!(spin(3.0, 1.0, 10.0, 1.0), start);
+        assert_eq!(spin(20.0, 1.0, 10.0, 1.0), most);
+        assert_eq!(spin(60.0, 1.0, 10.0, 1.0), start);
+        // On the highway only one that is out does.
+        assert_eq!(spin(3.0, 1.0, 30.0, 1.0), bend);
+        assert_eq!(spin(22.0, 1.0, 30.0, 1.0), most);
+    }
+
+    #[test]
+    fn a_throttle_held_down_asks_for_a_slide_and_a_tapped_one_does_not() {
+        let after = |keys: &[(f64, f64)]| {
+            keys.iter().fold(0.0, |was, &(throttle, seconds)| {
+                (0..(seconds * 60.0) as usize)
+                    .fold(was, |was, _| floored(was, throttle, 1.0 / 60.0))
+            })
+        };
+        assert_eq!(after(&[(1.0, 0.4)]), 1.0);
+        assert_eq!(after(&[(0.5, 2.0)]), 0.0);
+        let taps = [(1.0, 0.1), (0.0, 0.1)].repeat(20);
+        assert!(after(&taps) < 0.1);
     }
 }

@@ -174,8 +174,10 @@ pub struct Car {
     /// the helpers held back.
     fed: f64,
     held_back: f64,
-    /// How much the driver wants the slide the car is in, 0 to 1.
+    /// How much the driver wants the slide the car is in, 0 to 1, and how
+    /// long the throttle has been down, as a share of what asks for one.
     wanted: f64,
+    floored: f64,
     /// Slip traction control allows, as a multiple of the tires' peak, and
     /// its running total.
     allowed: f64,
@@ -224,6 +226,7 @@ impl Car {
             fed: 0.0,
             held_back: 0.0,
             wanted: 1.0,
+            floored: 0.0,
             allowed: 1.0,
             cut: 0.0,
             since_shift: 1.0,
@@ -279,7 +282,11 @@ impl Car {
             None => 1.0,
         };
         let peak = self.spec.rear.tire.peak_angle.atan();
-        self.allowed = assists.allowed(rear.abs(), peak, self.wanted);
+        let throttle = if c.handbrake { 1.0 } else { c.throttle };
+        self.floored = assists::floored(self.floored, throttle, dt);
+        let asked = self.wanted * self.floored;
+        let side = (yaw_rate * ahead).abs() / (self.spec.rear.tire.mu_y * GRAVITY);
+        self.allowed = assists.allowed(rear.abs(), peak, side, ahead.abs(), asked);
         let most = self.spec.steering.max_angle;
         self.steer = if assists.steering {
             c.steer * input::lock_in(&self.spec, ahead, assists.town)
@@ -296,7 +303,7 @@ impl Car {
         // Against a sliding rear, unless the driver asks for the slide.
         let sliding = ahead > SLIDE_SPEED && !c.handbrake;
         if assists.counter_steer && sliding {
-            let more = input::counter_steer(&self.spec, rear, self.wanted);
+            let more = input::counter_steer(&self.spec, rear, yaw_rate, self.wanted);
             self.steer = (self.steer + more).clamp(-most, most);
         }
         self.stability = if assists.stability && sliding {

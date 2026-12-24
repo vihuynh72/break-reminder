@@ -28,7 +28,8 @@
 //!   slide steers past it: the automatic counter-steer of open-world driving
 //!   games, and a countersteer limit of "slide angle plus a few degrees".
 //!   Driven hard they follow a slide all the way once the key that asked for
-//!   it is let go, so a corner ends when the driver says so.
+//!   it is let go, and steer against what the car still turns, so a corner
+//!   ends when the driver says so.
 //! - A stability helper damps yaw once the nose turns faster than the grip
 //!   can turn the path, which is when the slide must grow: it brakes the
 //!   outside front wheel and eases the throttle and the other brakes, as the
@@ -72,6 +73,9 @@ const MARGIN: f64 = 0.25;
 /// The slide, over the rear tires' peak slip angle, that the wheels follow
 /// all of once the driver has let go of it.
 const WHOLE: f64 = 1.5;
+/// How far the wheels steer against a turn nobody asks for, rad for each
+/// rad/s. Rear tires that the engine spins hold the tail in line badly.
+const AGAINST: f64 = 0.05;
 
 /// Moves the steering (as a share of the lock) and the pedals from `last`
 /// toward the keys in `raw` at rates a hand and foot could manage, the
@@ -127,11 +131,12 @@ pub fn lock_in(spec: &CarSpec, speed: f64, town: f64) -> f64 {
 /// is going past the rear tires' peak. One that is not they follow from the
 /// start, which straightens the car: little of a small one, so that letting
 /// go of the steering in a bend on the highway does not throw the car the
-/// other way, and all of one `WHOLE` times past the peak.
-pub fn counter_steer(spec: &CarSpec, rear: f64, wanted: f64) -> f64 {
+/// other way, and all of one `WHOLE` times past the peak. They also steer
+/// against what the car still turns, at `yaw_rate` rad/s, positive left.
+pub fn counter_steer(spec: &CarSpec, rear: f64, yaw_rate: f64, wanted: f64) -> f64 {
     let peak = spec.rear.tire.peak_angle.atan();
     let past = rear - rear.clamp(-peak, peak);
-    past * wanted + follow(rear, peak) * (1.0 - wanted)
+    past * wanted + (follow(rear, peak) - AGAINST * yaw_rate) * (1.0 - wanted)
 }
 
 /// How far the front wheels turn by themselves after a slide of `angle` rad
@@ -216,14 +221,16 @@ mod tests {
     fn counter_steers_only_past_the_rear_tires_peak() {
         let spec = coupe90();
         let peak = spec.rear.tire.peak_angle.atan();
-        assert_eq!(counter_steer(&spec, -0.9 * peak, 1.0), 0.0);
-        assert!((counter_steer(&spec, -peak - 0.2, 1.0) + 0.2).abs() < 1e-12);
-        assert!((counter_steer(&spec, peak + 0.1, 1.0) - 0.1).abs() < 1e-12);
+        assert_eq!(counter_steer(&spec, -0.9 * peak, 1.0, 1.0), 0.0);
+        assert!((counter_steer(&spec, -peak - 0.2, 1.0, 1.0) + 0.2).abs() < 1e-12);
+        assert!((counter_steer(&spec, peak + 0.1, 1.0, 1.0) - 0.1).abs() < 1e-12);
         // One the driver has let go of is followed from the start, and
         // wholly once it is far out.
-        let small = counter_steer(&spec, 0.5 * peak, 0.0);
+        let small = counter_steer(&spec, 0.5 * peak, 0.0, 0.0);
         assert!(small > 0.0 && small < 0.25 * peak, "{small}");
-        assert_eq!(counter_steer(&spec, -2.0 * peak, 0.0), -2.0 * peak);
+        assert_eq!(counter_steer(&spec, -2.0 * peak, 0.0, 0.0), -2.0 * peak);
+        // A turn to the left nobody asks for is steered against.
+        assert!(counter_steer(&spec, 0.0, 0.2, 0.0) < 0.0);
     }
 
     #[test]
