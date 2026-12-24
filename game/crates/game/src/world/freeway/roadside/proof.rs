@@ -6,7 +6,7 @@ use super::*;
 use crate::world::freeway::{rail::tests::bridges, signs::signs};
 use crate::world::markings::freeway::tests::exit;
 use crate::world::{source, TileIndex};
-use pitstop_map::tile::{tile_of, Building, HeightGrid};
+use pitstop_map::tile::{tile_of, Building, HeightGrid, Tree};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -94,7 +94,7 @@ fn the_land_tells_what_comes_first_past_an_edge() {
 fn a_wall_stands_before_homes_and_a_fence_where_there_are_none() {
     let graph = bridges(14.0);
     let edges = Edges::new(&graph, std::iter::empty());
-    let plan = |tx| plan(&graph, &edges, &[], &tile(tx)).panels;
+    let plan = |tx| plan(&graph, &edges, &[], &mut tile(tx)).panels;
     let [near, far] = [plan(-1), plan(0)];
     // The two sides end 17 m from the middle, and are on bridges from 210 m
     // to 270 m up it.
@@ -119,7 +119,7 @@ fn a_wall_holds_a_bank_too_steep_to_stand() {
         let x = (k % 129) as f32 * 4.0 - 512.0;
         *y = (-20.0 - x).clamp(0.0, 7.0);
     }
-    let side = plan(&graph, &edges, &[], &tile);
+    let side = plan(&graph, &edges, &[], &mut tile);
     // On all the 260 m of road but for a little at its ends.
     assert!(side.held.len() > 40, "{} panels", side.held.len());
     for held in &side.held {
@@ -133,11 +133,31 @@ fn a_wall_holds_a_bank_too_steep_to_stand() {
 }
 
 #[test]
+fn trees_of_the_map_make_room_for_a_wall() {
+    let graph = bridges(14.0);
+    let edges = Edges::new(&graph, std::iter::empty());
+    let mut tile = tile(-1);
+    let tree = |x| Tree {
+        pos: DVec3::new(x, 0.0, -160.0),
+        height: 9.0,
+        crown: 8.0,
+        kind: Default::default(),
+    };
+    // The wall stands at x = -25: one on it, one close behind, one far off.
+    tile.trees = [-25.3, -27.0, -60.0].map(tree).to_vec();
+    plan(&graph, &edges, &[], &mut tile);
+    let own = tile.trees.iter().filter(|t| t.pos.z == -160.0);
+    let own: Vec<(f64, f32)> = own.map(|t| (t.pos.x, t.crown)).collect();
+    assert_eq!(own.len(), 2, "{own:?}");
+    assert!(own[0].1 < 4.5 && own[1] == (-60.0, 8.0), "{own:?}");
+}
+
+#[test]
 fn a_wall_does_not_hide_a_sign() {
     let graph = bridges(14.0);
     let mut edges = Edges::new(&graph, std::iter::empty());
     let count = |edges: &Edges| {
-        let panels = plan(&graph, edges, &[], &tile(-1)).panels;
+        let panels = plan(&graph, edges, &[], &mut tile(-1)).panels;
         panels.iter().filter(|p| p.top.is_some()).count()
     };
     let all = count(&edges);
@@ -201,6 +221,7 @@ fn roadside_on_the_map() {
         id: TileId,
         /// Of the walls, the fences' posts and links, and the ground cover.
         vertices: [u32; 4],
+        trees: usize,
         took: Duration,
         /// Meters of wall, of fence and of banks held.
         long: [f64; 3],
@@ -219,9 +240,10 @@ fn roadside_on_the_map() {
     let ids: Vec<TileId> = ids.collect::<BTreeSet<_>>().into_iter().collect();
     let mut tiles: Vec<Of> = each(ids.len(), |i| {
         let id = ids[i];
-        let tile = source.tile(id.0, id.1)?;
+        let mut tile = source.tile(id.0, id.1)?;
+        let own: Vec<DVec3> = tile.trees.iter().map(|t| t.pos).collect();
         let start = Instant::now();
-        let side = index.roadside(&graph, &tile);
+        let side = index.roadside(&graph, &mut tile);
         let took = start.elapsed();
         let (land, views) = (Land::new(&graph, &tile), edges.views(id));
         let mut faults = Vec::new();
@@ -241,17 +263,26 @@ fn roadside_on_the_map() {
             long[2] += a.distance(b);
             (0..=10).for_each(|k| check("a bank", a.lerp(b, f64::from(k) / 10.0)));
         }
+        let new = tile.trees.iter().filter(|t| !own.contains(&t.pos));
+        let trees: Vec<&Tree> = new.collect();
+        trees.iter().for_each(|t| check("a tree", t.pos));
         // What stands on the line from the eyes, all the way.
         let hides = |view: &View| {
             (0..=200).find_map(|k| {
                 let p = view.eye.lerp(view.to, f64::from(k) / 200.0);
-                let wall = side.panels.iter().find(|w| {
+                let by_wall = side.panels.iter().find(|w| {
                     let far = off(flat(w.a), flat(w.b), flat(p)).0;
                     w.top.is_some_and(|top| p.y < top) && far < 0.1
-                })?;
+                });
+                let by_tree = trees.iter().find(|t| {
+                    let far = flat(t.pos).distance(flat(p));
+                    far < f64::from(t.crown) / 2.0 && p.y < t.pos.y + f64::from(t.height)
+                });
+                let wall = by_wall.map(|w| format!("a wall at {:.1}, up to {:.1?}", w.a, w.top));
+                let what = wall.or(by_tree.map(|t| format!("{t:.1?}")))?;
                 Some(format!(
-                    "{:.0} is hidden from {:.0} by the wall at {:.1}",
-                    view.to, view.eye, wall.a
+                    "{:.0} is hidden from {:.0} at {p:.1} by {what}",
+                    view.to, view.eye
                 ))
             })
         };
@@ -263,6 +294,7 @@ fn roadside_on_the_map() {
         Some(Of {
             id,
             vertices: [a, b, c, cover],
+            trees: trees.len(),
             took,
             long,
             faults,
@@ -270,20 +302,26 @@ fn roadside_on_the_map() {
     });
     let of = |t: &Of| t.vertices.iter().sum::<u32>();
     tiles.sort_by_key(|t| std::cmp::Reverse(of(t)));
-    println!("tile: vertices of walls, posts, links, cover; plan; m of wall, fence, bank");
+    println!("tile: vertices of walls, posts, links, cover; trees; plan; m of wall, fence, bank");
     for t in tiles.iter().take(8) {
         let long = t.long.map(f64::round);
-        println!("{:?}: {:?}; {:.1?}; {long:?}", t.id, t.vertices, t.took);
+        println!(
+            "{:?}: {:?}; {}; {:.1?}; {long:?}",
+            t.id, t.vertices, t.trees, t.took
+        );
     }
     let n = tiles.len();
     let slowest = tiles.iter().map(|t| t.took).max().unwrap();
     let all: Duration = tiles.iter().map(|t| t.took).sum();
     let long = [0, 1, 2].map(|n| tiles.iter().map(|t| t.long[n]).sum::<f64>() / 1000.0);
+    let trees = tiles.iter().map(|t| t.trees);
     println!(
-        "{n} tiles, {:.1} km of wall, {:.1} of fence and {:.1} of banks, {} vertices in the mean",
+        "{n} tiles, {:.1} km of wall, {:.1} of fence and {:.1} of banks, {} trees, at most {} in one, {} vertices in the mean",
         long[0],
         long[1],
         long[2],
+        trees.clone().sum::<usize>(),
+        trees.max().unwrap(),
         tiles.iter().map(of).sum::<u32>() / n as u32,
     );
     println!(

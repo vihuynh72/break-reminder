@@ -35,8 +35,9 @@ const NEAR: f64 = 16.0;
 pub struct Place {
     /// At the height of the pavement.
     pub at: DVec3,
-    /// Off the pavement.
+    /// Off the pavement, and the way of the traffic.
     pub out: DVec2,
+    pub way: DVec2,
     /// Whether the edge is the left one of a freeway.
     pub inner: bool,
     /// Whether the land is there for something to stand on: it is not on a
@@ -299,6 +300,7 @@ impl Edges {
                             run.push(Place {
                                 at,
                                 out: way.perp() * edge.side,
+                                way,
                                 inner,
                                 open: !bridge
                                     && !segment.bridge

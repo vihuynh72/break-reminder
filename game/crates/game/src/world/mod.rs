@@ -441,8 +441,8 @@ impl TileIndex {
         self.1.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// What stands beside the freeways in `tile`.
-    pub fn roadside(&self, graph: &RoadGraph, tile: &Tile) -> Roadside {
+    /// What stands beside the freeways in `tile`, once its trees are in it.
+    pub fn roadside(&self, graph: &RoadGraph, tile: &mut Tile) -> Roadside {
         let id = (tile.tx, tile.tz);
         let signs = self.signs(id).iter().flat_map(|s| s.posts());
         let masts = self.2.beside(id).iter().filter_map(|m| m.post());
@@ -759,9 +759,9 @@ mod tests {
     fn a_tile_brings_its_street_signs() {
         let city = demo::DemoWorld::new();
         let graph = city.graph();
-        let tile = city.tile(0, 0).unwrap();
+        let mut tile = city.tile(0, 0).unwrap();
         let index = TileIndex::new(&graph);
-        let side = index.roadside(&graph, &tile);
+        let side = index.roadside(&graph, &mut tile);
         let built = build(&tile, &graph, &index, (0, 0), side);
         // Their posts stand at the feet the car's ground is given.
         let foot = built.sign_posts.iter().map(|p| p.0.y).reduce(f32::min);
@@ -820,7 +820,7 @@ mod tests {
         }];
         let index = TileIndex::new(&graph);
         let foot = |tx: i32, height: f32| {
-            let tile = Tile {
+            let mut tile = Tile {
                 tx,
                 tz: 0,
                 terrain: pitstop_map::tile::HeightGrid {
@@ -834,7 +834,7 @@ mod tests {
                 areas: Vec::new(),
                 rails: Vec::new(),
             };
-            let side = index.roadside(&graph, &tile);
+            let side = index.roadside(&graph, &mut tile);
             lowest(&build(&tile, &graph, &index, (tx, 0), side), Part::Deck)
         };
         // A meter into the ground each.
