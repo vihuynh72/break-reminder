@@ -1,6 +1,7 @@
 //! What traffic and parked cars are drawn in: one material and one shader
 //! (`finish.wesl`) for paint, glass, trim, lamps and wheels alike, so a car
-//! is one mesh and any number of them is one batch. A vertex says what its
+//! is one mesh and any number of them is one batch. What their smooth surfaces
+//! give back is the same as on the player's car (`shine.wesl`). A vertex says what its
 //! surface is (see [`body::Surface`]); what differs from car to car is in
 //! its mesh's tag: its paint, a number of its own, the lamps that are lit
 //! and how fast its wheels turn.
@@ -15,7 +16,7 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
-    shader::ShaderRef,
+    shader::{load_shader_library, ShaderRef},
 };
 
 pub type CarMaterial = ExtendedMaterial<StandardMaterial, Finish>;
@@ -95,6 +96,7 @@ pub struct FinishPlugin;
 
 impl Plugin for FinishPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "shine.wesl");
         embedded_asset!(app, "finish.wesl");
         app.add_plugins(MaterialPlugin::<CarMaterial>::default())
             .add_sample(Sample {
