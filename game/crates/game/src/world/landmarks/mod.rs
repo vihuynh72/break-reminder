@@ -286,6 +286,7 @@ mod washburn_hall;
 mod washington_square_hall;
 mod wellness_center;
 mod west_garage;
+mod winchester_dome;
 mod winchester_house;
 mod winchester_house_towers;
 mod winchester_house_wings;
@@ -384,6 +385,7 @@ const LANDMARKS: &[Landmark] = &[
     sweeney_hall::SWEENEY_HALL,
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
+    winchester_dome::DOME,
     winchester_house::FRONT,
     winchester_house_wings::WINGS,
     south_garage::SOUTH_GARAGE,
