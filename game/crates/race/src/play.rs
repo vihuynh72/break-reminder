@@ -1,6 +1,6 @@
 //! A race and a chase together, as each has a say in the other.
 
-use crate::{Ask, Best, CarId, Chase, Event, Race, Rules, Stage, Track};
+use crate::{Ask, Best, Call, CarId, Chase, Event, Facts, Race, Ran, Rules, Stage, Track};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -55,15 +55,28 @@ impl Play {
         };
     }
 
-    /// The police have the player.
-    pub fn caught(&mut self) {
-        self.chase = Chase::default();
+    /// One step of the chase, after all cars have moved. No patrol asks in a
+    /// race, nor for a while after its card.
+    pub fn chased(&mut self, dt: f64, facts: &Facts) -> Option<Call> {
+        if self.race.stage() != Stage::Free {
+            self.chase.call_off();
+            return None;
+        }
+        let may = facts.may && self.may_chase();
+        self.chase.step(dt, &Facts { may, ..*facts })
+    }
+
+    /// The player gives up, or was put elsewhere: that counts as caught, if a
+    /// patrol was after them.
+    pub fn caught(&mut self) -> Option<Ran> {
+        self.chase.catch()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Patrol;
 
     #[test]
     fn nothing_going_on_is_free_roam() {
@@ -83,5 +96,50 @@ mod tests {
         assert!(play.held(CarId(0)) && play.held(CarId(3)));
         play.race.free();
         assert!(play.rules().roam && !play.held(CarId(0)));
+    }
+
+    /// Steps of a tenth of a second, far over the limit with a patrol behind.
+    fn chased(play: &mut Play, seconds: f64) -> Vec<Call> {
+        let patrols = [Patrol {
+            id: CarId(1),
+            far: 20.0,
+            sees: true,
+        }];
+        let facts = Facts {
+            speed: 45.0,
+            limit: 15.0,
+            gas: true,
+            shelter: false,
+            may: true,
+            patrols: &patrols,
+        };
+        let steps = 0..(seconds * 10.0) as u32;
+        steps.filter_map(|_| play.chased(0.1, &facts)).collect()
+    }
+
+    #[test]
+    fn no_patrol_asks_in_a_race_nor_for_two_minutes_after_its_card() {
+        let mut play = Play::default();
+        play.cut(Arc::default(), Track::default(), None);
+        assert!(chased(&mut play, 200.0).is_empty());
+        play.race.free();
+        assert!(chased(&mut play, 119.0).is_empty());
+        assert_eq!(chased(&mut play, 2.0), [Call::Asks(CarId(1))]);
+        // Nor while a start waits.
+        let mut play = Play::default();
+        play.ask(Ask::Start(0));
+        assert!(chased(&mut play, 10.0).is_empty());
+    }
+
+    #[test]
+    fn giving_up_in_a_chase_counts_as_caught_and_ends_it() {
+        let mut play = Play::default();
+        assert_eq!(play.caught(), None);
+        let calls = chased(&mut play, 10.0);
+        assert_eq!(calls, [Call::Asks(CarId(1)), Call::Runs]);
+        assert!(play.rules().chase && !play.rules().roam && !play.ask(Ask::Start(0)));
+        let ran = play.caught().expect("a chase was on");
+        assert!(ran.seconds > 5.0 && play.rules() == Rules::default());
+        assert!(chased(&mut play, 170.0).is_empty());
     }
 }

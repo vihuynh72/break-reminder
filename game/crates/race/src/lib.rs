@@ -14,7 +14,7 @@ mod play;
 mod run;
 
 pub use board::{Board, Heat, Mark, Offer, Outcome, Say};
-pub use chase::Chase;
+pub use chase::{Call, Chase, Facts, Order, Patrol, Ran, NOTICES, OVER};
 pub use event::{Best, Event, Progress, Rival, Win};
 pub use play::Play;
 pub use run::Race;
