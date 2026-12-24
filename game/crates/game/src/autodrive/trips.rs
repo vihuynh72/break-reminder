@@ -205,10 +205,12 @@ impl Map {
             if tiles.contains(&id) {
                 continue;
             }
-            if let Some(tile) = self.source.tile(id.0, id.1) {
+            if let Some(mut tile) = self.source.tile(id.0, id.1) {
+                let beside = self.index.roadside(&self.graph, &mut tile).solids();
                 let posts = posts(&tile, &self.graph, &self.index);
                 let part = self.planner.part(&tile);
-                world.file(TileGround::build(part, &self.graph, &tile, posts));
+                let ground = TileGround::build(part, &self.graph, &tile, posts, beside);
+                world.file(ground);
             }
             tiles.push(id);
         }

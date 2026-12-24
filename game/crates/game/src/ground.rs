@@ -79,14 +79,22 @@ pub struct TileGround {
 
 impl TileGround {
     /// `tile`'s ground, from its part of the paved ground and the posts of
-    /// its parked cars, street furniture, signals and signs.
-    pub fn build(map: TilePart, graph: &RoadGraph, tile: &Tile, posts: Vec<Post>) -> Self {
+    /// its parked cars, street furniture, signals and signs. `beside`: the
+    /// walls and fences beside its freeways.
+    pub fn build(
+        map: TilePart,
+        graph: &RoadGraph,
+        tile: &Tile,
+        posts: Vec<Post>,
+        beside: Vec<Wall>,
+    ) -> Self {
         // Buildings' outlines, but landmarks' own where they declare them.
         let (mut outlines, mut columns) = landmarks::solids(tile);
         let (walls, more) = campus::solids(tile);
         outlines.extend(walls);
         columns.extend(more);
-        let barriers = barriers(graph, (tile.tx, tile.tz));
+        let mut barriers = barriers(graph, (tile.tx, tile.tz));
+        barriers.extend(beside);
         // A pole, a tree or a sign's post at a barrier is part of it, or it
         // would catch a car that slides along.
         let part = |p: &Post| {
@@ -276,6 +284,7 @@ impl WorldGround {
             self.ground.graph(),
             tile,
             street_posts_of(self.ground.graph(), (tile.tx, tile.tz)),
+            Vec::new(),
         );
         self.file(part);
     }
@@ -575,7 +584,7 @@ mod tests {
                 own = posts.clone();
             }
             let part = world.ground.tile_part(&tile);
-            world.file(TileGround::build(part, &graph, &tile, own));
+            world.file(TileGround::build(part, &graph, &tile, own, Vec::new()));
         }
         (graph.clone(), LaneIndex::new(&graph), world)
     }
@@ -687,6 +696,7 @@ mod tests {
             &graph,
             &tile,
             parked.to_vec(),
+            Vec::new(),
         ));
         let id = (tile.tx, tile.tz);
         // The same walls, posts and squares they are filed by.
@@ -1014,7 +1024,13 @@ mod tests {
                 rails: Vec::new(),
             };
             let part = world.ground.tile_part(&tile);
-            world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+            world.file(TileGround::build(
+                part,
+                &graph,
+                &tile,
+                Vec::new(),
+                Vec::new(),
+            ));
         }
         (graph.clone(), LaneIndex::new(&graph), world)
     }
@@ -1071,7 +1087,13 @@ mod tests {
             let near = (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z)));
             for tile in near.filter_map(|(x, z)| pack.tile(x, z)) {
                 let part = world.ground.tile_part(&tile);
-                world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+                world.file(TileGround::build(
+                    part,
+                    &graph,
+                    &tile,
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
             let city = (graph.clone(), LaneIndex::new(&graph), world);
             let found = behind(&city, wall);
@@ -1097,7 +1119,13 @@ mod tests {
             let near = (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z)));
             for tile in near.filter_map(|(x, z)| pack.tile(x, z)) {
                 let part = world.ground.tile_part(&tile);
-                world.file(TileGround::build(part, &graph, &tile, Vec::new()));
+                world.file(TileGround::build(
+                    part,
+                    &graph,
+                    &tile,
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
             let city = (graph.clone(), LaneIndex::new(&graph), world);
             if crosses_over(&city, place) {

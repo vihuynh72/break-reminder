@@ -45,6 +45,7 @@ use bevy::{
     shape::Aabb3d,
 };
 use freeway::lamps::Masts;
+use freeway::roadside::{self, Edges, Roadside};
 use freeway::signs::{self, letters::LETTERS};
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId, Segment},
@@ -394,12 +395,13 @@ pub struct BuiltTile {
 }
 
 /// The segments and nodes each tile draws, those whose middle is in it, and
-/// the freeway signs and lamps that stand in it.
+/// the freeway signs and lamps that stand in it; and the edges of the freeways.
 #[derive(Default)]
 pub struct TileIndex(
     HashMap<TileId, (Vec<SegId>, Vec<NodeId>)>,
     HashMap<TileId, Vec<signs::Sign>>,
     Masts,
+    Edges,
 );
 
 /// The tile that draws `segment`. By its middle, as a freeway can run on for
@@ -413,7 +415,8 @@ impl TileIndex {
     pub fn new(graph: &RoadGraph) -> Self {
         let signs = signs::signs(graph);
         let masts = Masts::new(graph, &signs);
-        let mut index = Self(HashMap::new(), signs, masts);
+        let edges = Edges::new(graph);
+        let mut index = Self(HashMap::new(), signs, masts, edges);
         for (id, segment) in graph.segments.iter().enumerate() {
             index
                 .0
@@ -437,6 +440,15 @@ impl TileIndex {
     fn signs(&self, id: TileId) -> &[signs::Sign] {
         self.1.get(&id).map_or(&[], Vec::as_slice)
     }
+
+    /// What stands beside the freeways in `tile`.
+    pub fn roadside(&self, graph: &RoadGraph, tile: &Tile) -> Roadside {
+        let id = (tile.tx, tile.tz);
+        let signs = self.signs(id).iter().flat_map(|s| s.posts());
+        let masts = self.2.beside(id).iter().filter_map(|m| m.post());
+        let posts: Vec<_> = signs.chain(masts).map(|p| p.at).collect();
+        roadside::plan(graph, &self.3, &posts, tile)
+    }
 }
 
 pub fn corner((tx, tz): TileId) -> DVec3 {
@@ -447,7 +459,13 @@ pub fn corner((tx, tz): TileId) -> DVec3 {
 const MIDDLE: DVec3 = DVec3::new(TILE_SIZE / 2.0, 0.0, TILE_SIZE / 2.0);
 
 /// Builds one tile's meshes. Runs on the worker thread.
-fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> BuiltTile {
+fn build(
+    tile: &Tile,
+    graph: &RoadGraph,
+    index: &TileIndex,
+    id: TileId,
+    side: &Roadside,
+) -> BuiltTile {
     let corner = corner(id);
     let (segments, nodes) = index.0.get(&id).map_or((&[][..], &[][..]), |(s, n)| (s, n));
     let mut meshes = Vec::new();
@@ -497,10 +515,12 @@ fn build(tile: &Tile, graph: &RoadGraph, index: &TileIndex, id: TileId) -> Built
     masts.extend_from_slice(index.2.beside(id));
     freeway::lamps::build(&mut over, &masts, ground);
     add(Part::Sign, over);
-    let mut walls = Geometry::new(middle);
-    let fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
+    let (mut walls, mut links) = (Geometry::new(middle), Geometry::new(middle));
+    let mut fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
+    side.build(&mut fine, &mut links);
     add(Part::Building, walls);
     add(Part::Detail, fine);
+    add(Part::Mesh, links);
     landmarks::build(tile, middle, &mut add);
     campus::build(tile, middle, &mut add);
     let (names, sign_posts) = street_signs::of_tile(graph, id);
@@ -739,7 +759,9 @@ mod tests {
         let city = demo::DemoWorld::new();
         let graph = city.graph();
         let tile = city.tile(0, 0).unwrap();
-        let built = build(&tile, &graph, &TileIndex::new(&graph), (0, 0));
+        let index = TileIndex::new(&graph);
+        let side = index.roadside(&graph, &tile);
+        let built = build(&tile, &graph, &index, (0, 0), &side);
         // Their posts stand at the feet the car's ground is given.
         let foot = built.sign_posts.iter().map(|p| p.0.y).reduce(f32::min);
         assert!(foot.is_some());
@@ -811,7 +833,8 @@ mod tests {
                 areas: Vec::new(),
                 rails: Vec::new(),
             };
-            lowest(&build(&tile, &graph, &index, (tx, 0)), Part::Deck)
+            let side = index.roadside(&graph, &tile);
+            lowest(&build(&tile, &graph, &index, (tx, 0), &side), Part::Deck)
         };
         // A meter into the ground each.
         assert_eq!((foot(0, 0.0), foot(1, -6.0)), (Some(-1.0), Some(-7.0)));
