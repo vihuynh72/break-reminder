@@ -90,7 +90,8 @@ impl TrafficSim {
         let leaving = |l: LaneId| freeway.ending(l) || on && freeway.leaving(l);
         let mut best: Option<(f64, LaneId, f64, f64, f64)> = None;
         for (side, target) in self.beside(lane).into_iter().enumerate() {
-            let Some(target) = target.filter(|&l| !leaving(l)) else {
+            let shut = |l: LaneId| leaving(l) || self.net.closed[l as usize];
+            let Some(target) = target.filter(|&l| !shut(l)) else {
                 continue;
             };
             // Trucks keep to the two right lanes.

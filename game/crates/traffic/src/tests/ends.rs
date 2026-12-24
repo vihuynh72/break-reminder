@@ -365,3 +365,42 @@ fn lanes_that_end() {
         slow[2]
     );
 }
+
+/// The lanes that stay empty as the map has another on top of them.
+#[test]
+#[ignore]
+fn closed_lanes() {
+    let Some(g) = downtown() else { return };
+    let net = crate::net::Net::new(g.clone());
+    let (mut n, mut long) = (0, 0.0);
+    for (l, lane) in g.lanes.iter().enumerate().filter(|&(l, _)| net.closed[l]) {
+        let s = &g.segments[lane.segment as usize];
+        let p = lane.path[0];
+        println!(
+            "lane {l} {:?} {} of way {} {}, {:.0} m from ({:.0}, {:.0})",
+            s.class,
+            lane.index + 1,
+            s.way_id,
+            s.name,
+            lane.length,
+            p.x,
+            p.z
+        );
+        (n, long) = (n + 1, long + lane.length);
+    }
+    println!("{n} lanes, {long:.0} m");
+    let used = |l: LaneId| !net.closed[l as usize];
+    for (a, b) in crate::net::stacked(&g) {
+        if used(a) && used(b) {
+            let [a, b] = [a, b].map(|l| {
+                let s = &g.segments[g.lanes[l as usize].segment as usize];
+                let p = g.lanes[l as usize].path[0];
+                format!(
+                    "lane {l} of way {} {} from ({:.0}, {:.0})",
+                    s.way_id, s.name, p.x, p.z
+                )
+            });
+            println!("still on one another: {a} and {b}");
+        }
+    }
+}

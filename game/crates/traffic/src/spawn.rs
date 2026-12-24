@@ -152,7 +152,8 @@ impl TrafficSim {
         let at = flat(player.pos);
         for id in g.lanes_near(at - reach, at + reach) {
             let (lane, id) = (&g.lanes[id as usize], id as usize);
-            let avoided = self.net.doomed[id] || self.net.pocket[id];
+            let net = &self.net;
+            let avoided = net.doomed[id] || net.pocket[id] || net.closed[id];
             if lane.kind != LaneKind::Drive || lane.path.len() < 2 || avoided {
                 continue;
             }
@@ -241,9 +242,12 @@ impl TrafficSim {
                 }
                 Edge::Conn(_) => false,
             };
-            // Where the freeway leaves the map a car drives out of it, near
-            // enough unseen, rather than stop for good.
-            let gone = stuck && pool == 0 && flat_dist(p, player.pos) > 160.0;
+            // Where the freeway leaves the map a car drives out of it, watched
+            // or not: the road is gone there too.
+            let gone = match d.edge {
+                Edge::Lane(l) => self.net.leaves(l) && d.s >= self.net.len(d.edge),
+                Edge::Conn(_) => false,
+            };
             let lost = pool == 1 && self.vehicles[i].kind.is_truck();
             let unseen = !visible(player, p, self.spawn.freeway);
             if gone || (far || extra[pool] || stuck || lost) && unseen {
@@ -409,7 +413,7 @@ impl TrafficSim {
             .iter()
             .filter(open)
             .peekable();
-        if ways.peek().is_none() {
+        if ways.peek().is_none() && !self.net.leaves(lane) {
             *best = (to_go, 0.0);
         }
         for &c in ways {
