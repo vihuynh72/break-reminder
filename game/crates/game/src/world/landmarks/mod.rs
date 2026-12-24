@@ -166,6 +166,7 @@ mod hammer_theatre;
 mod hangar_one;
 mod hangar_two;
 mod heritage_plaza;
+mod history_park;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_corner;
@@ -540,6 +541,8 @@ const LANDMARKS: &[Landmark] = &[
     garden_theater::GARDEN_THEATER,
     lincoln_avenue::EAST_SIDE,
     lincoln_avenue::WEST_SIDE,
+    history_park::HISTORY_PARK,
+    history_park::LIGHT_TOWER,
 ];
 
 pub struct Landmark {
