@@ -19,8 +19,11 @@ const LOOK: f64 = 40.0;
 const HARD: f64 = 4.0;
 /// How fast a pushed car slides to a stop, m/s².
 const SLIDE: f64 = 6.0;
-/// How long a pushed car waits before driving on, s.
+/// How long a pushed car waits before driving on, s, and the least a push
+/// must change its speed by for that, m/s: a player who leans on it at the
+/// throttle does not keep it there.
 const WAIT: f64 = 5.0;
+const NUDGE: f64 = 0.5;
 /// How long a driver stands behind the player's car, stopped for nothing
 /// ahead of it, before making way, s.
 pub(crate) const PATIENCE: f64 = 4.0;
@@ -50,16 +53,20 @@ pub(crate) fn covers(p: &PlayerObs, at: DVec3, q: DVec3, pad: f64) -> bool {
 impl TrafficSim {
     /// Pushes a car the player hit, with `impulse` in newton-seconds. It
     /// slides off its path, stops, waits, and then drives back onto its lane.
+    /// One merely leaned on drives as it would, or waits no longer for it.
     pub fn bump(&mut self, id: u32, impulse: DVec3) {
         let Some(v) = self.vehicles.iter_mut().find(|v| v.id == id) else {
             return;
         };
-        let moving = match v.d.bumped {
-            Some((vel, _)) => vel,
-            None => DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed,
+        let push = DVec3::new(impulse.x, 0.0, impulse.z) / v.kind.mass();
+        let leans = push.length() < NUDGE;
+        let (moving, wait) = match v.d.bumped {
+            Some((vel, wait)) => (vel, if leans { wait } else { WAIT }),
+            None if leans => return,
+            None => (DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed, WAIT),
         };
-        let vel = moving + DVec3::new(impulse.x, 0.0, impulse.z) / v.kind.mass();
-        v.d.bumped = Some((vel, WAIT));
+        let vel = moving + push;
+        v.d.bumped = Some((vel, wait));
         (v.d.from_lane, v.d.claim) = (None, None);
         v.speed = vel.length();
         v.braking = true;
@@ -350,13 +357,8 @@ pub(crate) fn slide(net: &Net, v: &mut Vehicle, dt: f64) {
     let s = net.project(v.d.edge, v.pos + fwd * (f64::from(v.length) / 2.0));
     v.d.odo += s - v.d.s;
     v.d.s = s;
-    v.d.bumped = if slower > 0.0 {
-        Some((vel * scale, wait))
-    } else if wait > dt {
-        Some((DVec3::ZERO, wait - dt))
-    } else {
-        None
-    };
+    let wait = if slower < NUDGE { wait - dt } else { wait };
+    v.d.bumped = (slower > 0.0 || wait > 0.0).then_some((vel * scale, wait));
     if v.d.bumped.is_none() {
         let rest = v.pos;
         (v.d.offset, v.d.acc) = (DVec3::ZERO, 0.0);

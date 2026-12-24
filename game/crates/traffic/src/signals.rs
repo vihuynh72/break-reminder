@@ -595,10 +595,24 @@ impl TrafficSim {
             k + 1,
         );
         loop {
+            // Where a track crosses, the room is before it or past it.
+            let track = match edge {
+                Edge::Lane(l) => self.tracks.over(l).first().copied(),
+                Edge::Conn(_) => None,
+            };
+            let before = track.is_some_and(|[from, _]| room + from >= need);
             if let Some(e) = self.range(edge).last() {
                 let car = self.car(e);
                 let stops_in = car.speed * car.speed / (2.0 * B_COMF);
-                return room + e.s - f64::from(car.length) + stops_in >= need;
+                let rear = e.s - f64::from(car.length) + stops_in;
+                return match track {
+                    Some([from, to]) if !before && rear > from => rear - to >= need,
+                    _ => room + rear >= need,
+                };
+            }
+            if let (Edge::Lane(l), Some([from, to]), false) = (edge, track, before) {
+                let len = self.net.len(edge);
+                return !self.tracks.shut(l, 0.0, from + 1.0) && len - to >= need;
             }
             room += self.net.len(edge);
             at += self.net.len(edge);
@@ -651,7 +665,7 @@ impl TrafficSim {
 
     /// Gives up the reservation of `c`, which the car has not reached, and of
     /// every connection after it.
-    fn unreserve(&mut self, i: usize, c: ConnId) {
+    pub(crate) fn unreserve(&mut self, i: usize, c: ConnId) {
         let Self {
             vehicles,
             net,

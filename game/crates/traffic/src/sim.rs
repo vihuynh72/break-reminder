@@ -7,6 +7,7 @@ use crate::personality::Personality;
 use crate::react::{PATIENCE, ROOM};
 use crate::rush::busy;
 use crate::spawn::Spawner;
+use crate::tracks::Tracks;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
@@ -93,6 +94,7 @@ pub struct TrafficSim {
     /// Connections held as a red light holds them, and which they are.
     pub(crate) held: Vec<bool>,
     holding: Vec<ConnId>,
+    pub(crate) tracks: Tracks,
     pub(crate) spawn: Spawner,
     /// The player's car as of this step, the time and how much of a rush
     /// there is.
@@ -120,6 +122,7 @@ impl TrafficSim {
             claims: Vec::new(),
             held: vec![false; graph.connections.len()],
             holding: Vec::new(),
+            tracks: Tracks::new(graph.lanes.len()),
             spawn: Spawner::default(),
             player: PlayerObs::default(),
             steps: 0,
@@ -419,7 +422,22 @@ impl TrafficSim {
         }
         // Slowing at 1.5 m/s² from this speed reaches `v` within `dist` meters.
         let slow_for = |v: f64, dist: f64| (v * v + 3.0 * dist.max(0.0)).sqrt();
-        while dist < gap && dist < far {
+        if let Edge::Lane(l) = edge {
+            let left = self.wait(i, l, -self.vehicles[i].d.s, 0);
+            if let Some(left) = left.filter(|&left| left < gap) {
+                (gap, speed, cause) = (left, 0.0, Cause::End);
+            }
+        }
+        loop {
+            // A car ahead may be past the line at the end of the lane and not
+            // past the end.
+            let line = match edge {
+                Edge::Lane(l) => dist - self.net.back[l as usize],
+                Edge::Conn(_) => dist,
+            };
+            if line >= gap || dist >= far {
+                break;
+            }
             let next = match edge {
                 Edge::Conn(c) => Edge::Lane(self.net.to(c)),
                 Edge::Lane(l) => {
@@ -457,8 +475,14 @@ impl TrafficSim {
                 let car = self.car(e);
                 nearer(&mut best, dist + e.s - f64::from(car.length), car);
             }
-            if let Edge::Conn(c) = next {
-                self.blockers(c, dist, f64::NEG_INFINITY, &mut best);
+            match next {
+                Edge::Conn(c) => self.blockers(c, dist, f64::NEG_INFINITY, &mut best),
+                Edge::Lane(l) => {
+                    let left = self.wait(i, l, dist, k);
+                    if let Some(left) = left.filter(|&left| left < best.0) {
+                        best = (left, 0.0, Cause::End);
+                    }
+                }
             }
             (gap, speed, cause) = best;
             dist += self.net.len(next);
@@ -471,6 +495,18 @@ impl TrafficSim {
             cap,
             merge,
         }
+    }
+
+    /// How far car `i` may go before a track across lane `l` that is not clear,
+    /// `before` meters ahead. Waiting there it leaves the way at the end of the
+    /// lane, the `k`th on its route, to others.
+    fn wait(&mut self, i: usize, l: LaneId, before: f64, k: usize) -> Option<f64> {
+        let left = self.track_ahead(i, l, before)?;
+        let next = self.vehicles[i].d.route.get(k).copied();
+        if let Some(c) = next.filter(|&c| self.vehicles[i].d.holds(c)) {
+            self.unreserve(i, c);
+        }
+        Some(left)
     }
 
     /// Cars that took a connection from the same lane as `c`, on it or just
