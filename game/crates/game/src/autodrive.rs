@@ -8,7 +8,8 @@
 //! by those who go first, and stops for what stands in the road (see
 //! `sight`). With no route it drives about, not down a road that only ends
 //! while there is another; where one ends it turns round (see `turning`), or
-//! hands the car over.
+//! hands the car over. At its route's end it stops, clear of every crossing,
+//! and hands it over there.
 
 mod sight;
 mod track;
@@ -20,6 +21,7 @@ use crate::car::Player;
 use crate::ground::WorldGround;
 use crate::input::{takes_over, Switches};
 use crate::route;
+use crate::world::parked;
 use bevy::{math::DVec3, prelude::*};
 use pitstop_map::{
     graph::{ConnId, LaneId, LaneKind, RoadClass, RoadGraph, Turn},
@@ -79,6 +81,12 @@ const FOR_ROOM: f64 = 5.0;
 /// this near, if something stands in the way there.
 const AT_END: f64 = 7.0;
 const NEAR_END: f64 = 30.0;
+/// It slows down this gently for the end of its route, m/s², and stops no
+/// further before it or past it than this, m, if there it stands in nobody's
+/// way. It has stopped there within `STOPPED`.
+const GENTLY: f64 = 1.5;
+const BY_IT: (f64, f64) = (15.0, 60.0);
+const STOPPED: f64 = 0.8;
 /// Seconds two cars may stand before each other until this one goes on, and
 /// for how long it then does.
 const STANDOFF: f64 = 8.0;
@@ -103,6 +111,8 @@ pub struct Autodrive {
     turns: usize,
     /// The lanes from which there is no way on but back.
     no_way_out: Vec<bool>,
+    /// Where it stops for the end of its route, once it slows down for it.
+    stops: Option<f64>,
     /// Turning round where the road ends.
     turning: Option<Turning>,
     /// It has handed the car over where the road ends, until its driver takes
@@ -164,14 +174,14 @@ impl Autodrive {
     }
 
     /// Gives it a route to follow: the lanes of each leg from left to right,
-    /// or none to drive about.
-    pub fn follow(&mut self, legs: Vec<Vec<LaneId>>) {
-        (self.guide, self.led) = (Guide(legs), true);
+    /// to stop `goal` meters along the last; or none to drive about.
+    pub fn follow(&mut self, legs: Vec<Vec<LaneId>>, goal: Option<f64>) {
+        (self.guide, self.led) = (Guide { legs, goal }, true);
     }
 
     /// The lanes of the route it follows; none where it drives about.
     pub fn route(&self) -> HashSet<LaneId> {
-        self.guide.0.iter().flatten().copied().collect()
+        self.guide.legs.iter().flatten().copied().collect()
     }
 
     /// The lane the driver has the car in and meters along it, once it has a
@@ -265,6 +275,17 @@ impl Autodrive {
         let stands = self.wall.is_some() && me.speed < 0.3;
         self.stuck = if stands { self.stuck + DT } else { 0.0 };
         self.blocks.extend(self.wall.map(sight::wall));
+        self.stops = self.stops.or_else(|| self.arrives(graph, track, &me));
+        let here = |s: &f64| track.step(*s) == track.step(me.s);
+        if let Some(s) = self.stops.filter(here) {
+            self.blinker = Some(true);
+            let there = s - me.s < STOPPED && me.speed < 0.1;
+            if there || stands {
+                (self.on, self.gave_up) = (false, !there);
+                (self.stops, self.guide) = (None, Guide::default());
+            }
+            return;
+        }
         let end = track.length() - me.s;
         let ends = track.end == End::Dead && (end < AT_END || stands && end < NEAR_END);
         if ends && me.speed < 0.3 {
@@ -292,6 +313,34 @@ impl Autodrive {
         self.change_lane(graph, &me, at, &cars);
     }
 
+    /// Where to stop for the end of the route, once it is time to slow down for
+    /// it: at the place nearest to it that keeps junctions, crosswalks and
+    /// driveways clear, or right there if none does.
+    fn arrives(&self, graph: &RoadGraph, track: &Track, me: &Me) -> Option<f64> {
+        let last = Some(self.guide.legs.len().checked_sub(1)?);
+        let k = track.steps.iter().position(|step| step.leg == last)?;
+        // It is the middle of the car that comes to stand there.
+        let middle = me.nose - me.length / 2.0;
+        let goal = track.line.legs[k].0 + self.guide.goal? - middle;
+        let from = me.s + me.speed * me.speed / (2.0 * GENTLY);
+        if goal - BY_IT.0 > from || track.changing(me.s) {
+            return None;
+        }
+        let ends = if track.end == End::On { 0.0 } else { AT_END };
+        let to = track.length() - ends;
+        let clear = |s: &f64| {
+            let s = s + middle;
+            let k = track.step(s);
+            let (lane, along) = (track.steps[k].lane, s - track.line.legs[k].0);
+            along > 0.0 && !parked::kept_clear(graph, &graph.lanes[lane as usize], along)
+        };
+        let near = (0..=BY_IT.1 as u32).map(f64::from);
+        let mut near = near.flat_map(|d| [goal - d, goal + d]);
+        let within = from.max(goal - BY_IT.0)..to;
+        let place = near.find(|s| within.contains(s) && clear(s));
+        place.or(Some(goal.max(from).min(to)))
+    }
+
     /// Swings the path out round something, and has it looked over again.
     fn go_round(&mut self, graph: &RoadGraph, dodge: Option<Dodge>) {
         if let (Some(dodge), Some(track)) = (dodge, &mut self.track) {
@@ -315,7 +364,7 @@ impl Autodrive {
         let beside = |k: usize| {
             let step = track.steps.get(k)?;
             let leg = step.leg?;
-            let lanes = &self.guide.0[leg];
+            let lanes = &self.guide.legs[leg];
             let i = lanes.iter().position(|&l| l == step.lane)?;
             let goes = self.guide.goes(graph, leg);
             let better = |m: &usize| goes.get(*m).is_some_and(|g| g.cost < goes[i].cost);
@@ -353,6 +402,7 @@ impl Autodrive {
         let room = on.last().map_or(end, |(_, leg)| leg.1) - me.s;
         // Whether it is here or never.
         let (last, own) = (left < room + 0.1, track.steps[k].lane);
+        let leaves = track.end == End::Leaves;
         let room = room.min(left) / goes.now.max(1) as f64;
         let long = (DRAWN.0 * me.speed).max(DRAWN.1).min(room);
         if long < SQUEEZED || long < 1.8 * me.speed {
@@ -380,7 +430,8 @@ impl Autodrive {
                 }
             }
         }
-        let on = last && !graph.lanes[own as usize].outgoing.is_empty();
+        // One that is only not beside the curb leads there all the same.
+        let on = last && leaves && !graph.lanes[own as usize].outgoing.is_empty();
         let late = freeway(graph, own) && left < 1.5 * me.speed + TO_CHANGE;
         let stands = me.speed < HELD && (self.waited > PATIENCE || long < SQUEEZED);
         if on && (late || stands) {
@@ -407,7 +458,7 @@ impl Autodrive {
         let rules = (first..next.steps.len()).filter_map(|k| Rule::of(graph, &next, k));
         self.rules = rules.collect();
         (self.clear, self.wall, self.waited) = (over.0, None, 0.0);
-        self.track = Some(next);
+        (self.track, self.stops) = (Some(next), None);
     }
 
     /// The controls for this step.
@@ -547,6 +598,9 @@ impl Autodrive {
             Some(track) if self.led => self.lead(graph, track),
             on => on,
         };
+        if self.led || on.is_none() {
+            self.stops = None;
+        }
         self.led = false;
         let mut track = match on {
             Some(track) => track,
@@ -579,7 +633,7 @@ impl Autodrive {
     fn lead(&mut self, graph: &RoadGraph, mut track: Track) -> Option<Track> {
         let k = track.step(self.s);
         let leg = self.guide.find(track.steps[k].lane);
-        if leg.is_none() && !self.guide.0.is_empty() {
+        if leg.is_none() && !self.guide.legs.is_empty() {
             return None;
         }
         let start = track.line.legs[k].0;
@@ -606,7 +660,7 @@ impl Autodrive {
 
     /// The way on after `last`, or why there is none.
     fn next(&mut self, graph: &RoadGraph, last: Step) -> Result<Step, End> {
-        let legs = &self.guide.0;
+        let legs = &self.guide.legs;
         if let Some(leg) = last.leg.filter(|k| k + 1 < legs.len()) {
             let lane = legs[leg].iter().position(|&l| l == last.lane);
             let on = lane.and_then(|i| self.guide.goes(graph, leg)[i].on);
@@ -662,12 +716,16 @@ impl Autodrive {
             let room = (s - self.s).max(0.0);
             ((2.0 * BRAKING * room).sqrt(), LANES_END)
         });
+        let stop = self.stops.map(|s| {
+            let room = (s - self.s).max(0.0);
+            ((2.0 * GENTLY * room).sqrt(), "the route's end")
+        });
         let keeps = self.blocks.iter();
         let keeps = keeps.map(|b| (b.keeps(self.s + nose), b.what));
         let pace = self.pace.map(|v| (v, "a gap"));
         let road = (track.cap(self.s, reach, BRAKING), "the road");
         let least = |a: (f64, _), b: (f64, _)| if b.0 < a.0 { b } else { a };
-        keeps.chain(pace).chain(end).fold(road, least)
+        keeps.chain(pace).chain(end).chain(stop).fold(road, least)
     }
 }
 
@@ -896,13 +954,17 @@ mod tests {
     #[test]
     fn a_lane_is_worth_as_much_as_it_goes_the_routes_way() {
         let graph = fork();
-        let goes = Guide(legs()).goes(&graph, 0);
+        let guide = |goal| Guide { legs: legs(), goal };
+        let goes = guide(None).goes(&graph, 0);
         assert_eq!((goes[0].cost, goes[1].cost), (1, 0));
         // The left one leads on, but only to the end of the second stretch.
         assert!(goes[0].on.is_some() && (goes[0].run - 400.0).abs() < 0.1);
         assert!(goes[1].run > 1e6);
-        let goes = Guide(legs()).goes(&graph, 1);
+        let goes = guide(None).goes(&graph, 1);
         assert!(goes[0].on.is_none() && goes[1].on.is_some());
+        // To stop, the one beside the curb is the better one.
+        let goes = guide(Some(80.0)).goes(&graph, 2);
+        assert_eq!((goes[0].cost, goes[1].cost), (1, 0));
     }
 
     /// Drives down `fork` from its left lane with `cars` about, each at its
@@ -916,7 +978,7 @@ mod tests {
         player.arrived = true;
         player.assists.auto_shift = true;
         let mut auto = Autodrive::new(true);
-        auto.follow(legs());
+        auto.follow(legs(), None);
         let (mut run, mut switches) = (Vec::new(), Switches::default());
         for k in 0..(seconds / DT) as usize {
             let mut controls = auto.drive(&player, &graph, &lanes);
@@ -1023,7 +1085,7 @@ mod tests {
         let mut player = Player::new(DVec3::X * -290.0, route::yaw_of(DVec3::X));
         (player.arrived, player.assists.auto_shift) = (true, true);
         let mut auto = Autodrive::new(true);
-        auto.follow(vec![vec![0], vec![2, 3], vec![5]]);
+        auto.follow(vec![vec![0], vec![2, 3], vec![5]], None);
         let mut stood = 0.0;
         for k in 0..60 * 60 {
             let mut controls = auto.drive(&player, &graph, &lanes);
@@ -1039,6 +1101,63 @@ mod tests {
         assert!(player.now.pos.x > 0.0, "it stands at {}", player.now.pos);
         // Not at once, which is for the lane changes it does come to look at.
         assert!((STANDS - 1.0..STANDS + 3.0).contains(&stood), "{stood} s");
+    }
+
+    /// Drives down `graph`, a `fork`, from its left lane to stop `goal` meters
+    /// along the second stretch: where the car is when it is handed over.
+    fn stops_down(graph: RoadGraph, goal: f64) -> DVec3 {
+        let graph = std::sync::Arc::new(graph);
+        let lanes = LaneIndex::new(&graph);
+        let world = WorldGround::level(graph.clone());
+        let mut player = Player::new(DVec3::X * -290.0, route::yaw_of(DVec3::X));
+        (player.arrived, player.assists.auto_shift) = (true, true);
+        let mut auto = Autodrive::new(true);
+        auto.follow(vec![vec![0, 1], vec![2, 3]], Some(goal));
+        let (mut switches, mut signalled) = (Switches::default(), false);
+        for k in 0..60 * 90 {
+            if !auto.on {
+                break;
+            }
+            let mut controls = auto.drive(&player, &graph, &lanes);
+            (controls.shift_up, controls.shift_down) = (false, false);
+            player.step(DT, controls, &world, &lanes, &graph);
+            auto.see(&player, &[], &world, &graph, f64::from(k) * DT);
+            // As they were until it was handed over.
+            signalled = switches.signal_right;
+            auto.signal(&mut switches);
+        }
+        let at = player.now.pos;
+        assert!(!auto.on && !auto.gave_up, "it goes on at {at}");
+        assert!(player.now.speed < 0.1 && signalled && !switches.signal_right);
+        at
+    }
+
+    #[test]
+    fn stops_by_the_curb_where_its_route_ends_and_hands_over() {
+        let at = stops_down(fork(), 150.0);
+        assert!(
+            (at.x - 50.0).abs() < 1.5 && (at.z - 3.6).abs() < 0.3,
+            "{at}"
+        );
+    }
+
+    #[test]
+    fn stops_clear_of_junctions_and_driveways() {
+        // The route ends in the junction after the stretch, at 100 m.
+        let at = stops_down(fork(), 200.0);
+        assert!((90.0..94.5).contains(&at.x), "{at}");
+        // And before a driveway.
+        let mut graph = fork();
+        graph.driveways.push(pitstop_map::graph::Driveway {
+            from: DVec3::new(50.0, 0.0, 6.0),
+            to: DVec3::new(50.0, 0.0, 12.0),
+            width: 6.0,
+        });
+        let at = stops_down(graph, 150.0);
+        assert!(
+            (at.x - 50.0).abs() > 5.0 && (at.x - 50.0).abs() < 15.0,
+            "{at}"
+        );
     }
 
     #[test]
