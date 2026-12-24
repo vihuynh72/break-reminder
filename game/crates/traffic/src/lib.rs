@@ -7,6 +7,7 @@ mod lanechange;
 mod net;
 mod personality;
 mod react;
+mod rush;
 mod signals;
 mod sim;
 mod spawn;

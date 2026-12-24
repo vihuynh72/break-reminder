@@ -7,6 +7,8 @@ pub(crate) const A_MAX: f64 = 1.5;
 pub(crate) const B_COMF: f64 = 2.0;
 /// Gap kept when stopped, m.
 pub(crate) const S0: f64 = 2.0;
+/// How hard drivers brake to open a gap that is too short, m/s².
+const GENTLE: f64 = 2.5;
 /// The hardest a car can brake, m/s².
 pub(crate) const DECEL_MAX: f64 = 8.0;
 
@@ -24,6 +26,17 @@ pub(crate) fn accel(v: f64, v0: f64, time_gap: f64, gap: f64, v_lead: f64) -> f6
 pub(crate) fn cruise(v: f64, v0: f64, time_gap: f64, gap: f64, v_lead: f64) -> f64 {
     let (free, wanted) = terms(v, v0, time_gap, v_lead);
     (A_MAX * free.min(1.0 - (wanted / gap.max(0.1)).powi(2))).max(-DECEL_MAX)
+}
+
+/// `acc` as a person on a freeway brakes: behind a car that is no slower a
+/// short gap is opened gently, and otherwise with twice what just avoids it.
+/// Bumper to bumper it stays as it is.
+pub(crate) fn soften(acc: f64, v: f64, gap: f64, v_lead: f64) -> f64 {
+    if gap < 2.0 * S0 {
+        return acc;
+    }
+    let closing = (v - v_lead).max(0.0);
+    acc.max(-(closing * closing / (gap - S0)).clamp(GENTLE, DECEL_MAX))
 }
 
 /// How much of its usual acceleration a free road leaves a car, and the gap

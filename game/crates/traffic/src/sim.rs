@@ -1,10 +1,11 @@
 //! The simulation: who is on which edge, car following, and moving every
 //! car one step.
 
-use crate::idm::{B_COMF, S0};
+use crate::idm::{self, B_COMF, S0};
 use crate::net::{flat_dist, pick_next, Net};
 use crate::personality::Personality;
 use crate::react::{PATIENCE, ROOM};
+use crate::rush::busy;
 use crate::spawn::Spawner;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
@@ -93,8 +94,11 @@ pub struct TrafficSim {
     pub(crate) held: Vec<bool>,
     holding: Vec<ConnId>,
     pub(crate) spawn: Spawner,
-    /// The player's car as of this step.
+    /// The player's car as of this step, the time and how much of a rush
+    /// there is.
     pub(crate) player: PlayerObs,
+    now: f64,
+    pub(crate) busy: f64,
     steps: u64,
 }
 
@@ -119,6 +123,8 @@ impl TrafficSim {
             spawn: Spawner::default(),
             player: PlayerObs::default(),
             steps: 0,
+            now: 0.0,
+            busy: 0.0,
         }
     }
 
@@ -145,6 +151,7 @@ impl TrafficSim {
         self.events.clear();
         self.steps += 1;
         self.player = *player;
+        (self.now, self.busy) = (t, busy(hour));
         let put = self.was_put(player);
         self.maintain(player, hour);
         self.plan();
@@ -443,7 +450,7 @@ impl TrafficSim {
                 }
             };
             if let Edge::Lane(_) = next {
-                cap = cap.min(slow_for(self.net.limit(next, 0.0) * taste, dist));
+                cap = cap.min(slow_for(self.limit(next, 0.0) * taste, dist));
             }
             let mut best = (gap, speed, cause);
             if let Some(e) = self.range(next).last() {
@@ -488,11 +495,22 @@ impl TrafficSim {
         }
     }
 
+    /// The speed limit `s` meters along an edge, or the pace of the evening
+    /// rush there.
+    pub(crate) fn limit(&self, e: Edge, s: f64) -> f64 {
+        let (lane, along) = match e {
+            Edge::Lane(l) => (l, s),
+            Edge::Conn(c) => (self.net.to(c), s - self.net.len(e)),
+        };
+        let pace = self.net.rush.pace(lane, along, self.now, self.busy);
+        self.net.limit(e, s).min(pace)
+    }
+
     /// The speed this driver wants on its edge: the limit to taste, and slow
     /// enough for the turn it is in.
     pub(crate) fn desired(&self, v: &Vehicle) -> f64 {
         let d = &v.d;
-        let v0 = self.net.limit(d.edge, d.s) * d.me.speed;
+        let v0 = self.limit(d.edge, d.s) * d.me.speed;
         match d.edge {
             Edge::Conn(c) => v0.min(self.net.v_turn[c as usize]),
             Edge::Lane(_) => v0,
@@ -519,7 +537,11 @@ impl TrafficSim {
             (v0, me.time_gap)
         };
         let follow = self.net.follow(v.d.edge);
-        let mut acc = follow(speed, v0, time_gap, sight.gap, sight.speed).min(sight.merge);
+        let mut acc = follow(speed, v0, time_gap, sight.gap, sight.speed);
+        if self.net.on_freeway(v.d.edge) {
+            acc = idm::soften(acc, speed, sight.gap, sight.speed);
+        }
+        acc = acc.min(sight.merge);
         let mut room = sight.gap;
         let ahead = self.player_ahead(i, player);
         // About every half second, see whether the next lane over is better.

@@ -5,6 +5,7 @@ use crate::freeway::{is_freeway, EXITS};
 use crate::idm::{self, B_COMF, S0};
 use crate::net::{apart, flat, flat_dist};
 use crate::personality::Personality;
+use crate::rush::PACKED;
 use crate::sim::TrafficSim;
 use crate::vehicle::{Driver, Edge, Kind, Vehicle};
 use crate::PlayerObs;
@@ -169,6 +170,8 @@ impl TrafficSim {
             for from in (0..n as u32).map(|k| f64::from(k) * long) {
                 let middle = self.net.at(edge, from + long / 2.0).0;
                 if self.within(player, middle, class, 0.0) {
+                    let slow = net.rush.slow(id as LaneId, from + long / 2.0, self.busy);
+                    let full = if slow { full * PACKED } else { full };
                     pool.target += full * long / 1000.0;
                     let stretch = [from, from + long];
                     pool.lanes.push((id as LaneId, stretch, pool.target));
@@ -346,7 +349,7 @@ impl TrafficSim {
     fn fits(&self, lane: LaneId, s: f64, length: f64, me: &Personality) -> Option<f64> {
         let freeway = self.net.class(lane) == RoadClass::Motorway;
         let lane_len = self.net.len(Edge::Lane(lane));
-        let wanted = self.net.limit(Edge::Lane(lane), s) * me.speed;
+        let wanted = self.limit(Edge::Lane(lane), s) * me.speed;
         // The room to what is ahead and its speed: on a freeway nothing
         // stops at a lane's end, but cars may stand past it.
         let mut ahead = match freeway {
@@ -362,7 +365,9 @@ impl TrafficSim {
         }
         if freeway {
             let stopping = S0 + wanted * wanted / (2.0 * B_COMF);
-            self.past(lane, lane_len - s, stopping, &mut ahead);
+            // Its rear may be a truck's length back from its front.
+            let far = stopping + f64::from(Kind::Semi.size().0);
+            self.past(lane, lane_len - s, far, &mut ahead);
         }
         let (room, lead) = ahead;
         let speed = wanted.min((lead * lead + 2.0 * B_COMF * (room - S0).max(0.0)).sqrt());

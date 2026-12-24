@@ -446,6 +446,7 @@ impl TrafficSim {
                         false => needed.clamp(B_COMF, DECEL_MAX),
                     };
                     let behind = idm::cruise(v.speed, v0, v.d.me.time_gap, gap, car.speed);
+                    let behind = idm::soften(behind, v.speed, gap, car.speed);
                     acc = acc.min(behind.max(-hardest));
                 }
             }
@@ -455,14 +456,17 @@ impl TrafficSim {
 }
 
 impl Net {
+    pub fn on_freeway(&self, e: Edge) -> bool {
+        is_freeway(self.class(match e {
+            Edge::Lane(l) => l,
+            Edge::Conn(c) => self.to(c),
+        }))
+    }
+
     /// How a car on edge `e` follows the one ahead: `idm::accel`, or its form
     /// for freeways there.
     pub fn follow(&self, e: Edge) -> fn(f64, f64, f64, f64, f64) -> f64 {
-        let lane = match e {
-            Edge::Lane(l) => l,
-            Edge::Conn(c) => self.to(c),
-        };
-        match is_freeway(self.class(lane)) {
+        match self.on_freeway(e) {
             true => idm::cruise,
             false => idm::accel,
         }
