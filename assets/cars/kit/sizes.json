@@ -1,0 +1,6 @@
+{
+  "coupe90": { "length": 4.520, "width": 1.810, "height": 1.275, "wheelbase": 2.550, "front_track": 1.520, "rear_track": 1.525 },
+  "roadster90": { "length": 3.975, "width": 1.675, "height": 1.230, "wheelbase": 2.265, "front_track": 1.410, "rear_track": 1.430 },
+  "wedge91": { "length": 4.430, "width": 1.810, "height": 1.170, "wheelbase": 2.530, "front_track": 1.510, "rear_track": 1.530 },
+  "gt99": { "length": 4.600, "width": 1.785, "height": 1.360, "wheelbase": 2.665, "front_track": 1.480, "rear_track": 1.490 }
+}

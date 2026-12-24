@@ -136,6 +136,14 @@ Principled BSDF only; colors as in `kit/common.py`.
 
 ## Checking a car
 
+- `blender -b -P assets/cars/kit/render.py -- <out dir> <id>` draws the finished
+  model from the game's chase camera, close up behind it, three-quarter from
+  both ends, square from the side, one wheel, the driver's seat and both ends
+  after dark, always from the same places, so that two versions can be laid
+  side by side; it takes the path of any `.glb` too. Its last picture lays the
+  car's silhouettes over the published size of the kind of car it stands for
+  (`kit/sizes.json`: length, width without mirrors, height with the roof up)
+  and lists what differs, in millimeters.
 - `cd game && cargo test -p pitstop-vehicle -p pitstop-game` checks every
   catalogue entry: a spec for each id, the wheels where the spec puts them,
   the eye inside a clear head room, the nodes and materials above.
