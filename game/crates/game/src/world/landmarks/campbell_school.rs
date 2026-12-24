@@ -58,28 +58,38 @@ pub(super) fn block([x0, x1]: [f64; 2], [z0, z1]: [f64; 2]) -> [[f64; 2]; 4] {
     [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
 }
 
-/// White walls over `plan` up to `eave` under a tiled roof that slopes up
-/// `deep` m in from its overhanging eaves to a flat top at `top`.
-pub(super) fn tiled(kit: &mut Kit, plan: &[[f64; 2]], [eave, top]: [f64; 2], deep: f64) {
+/// This school's walls, roofs and eaves.
+pub(super) const SPANISH: [Finish; 3] = [WHITE, TILE, EAVES];
+
+/// Walls over `plan` up to `eave` under a roof that slopes up `deep` m in
+/// from its overhanging eaves to a flat top at `top`, in [walls, roof,
+/// eaves].
+pub(super) fn tiled(
+    kit: &mut Kit,
+    plan: &[[f64; 2]],
+    [eave, top]: [f64; 2],
+    deep: f64,
+    [walls, roof, eaves]: [Finish; 3],
+) {
     kit.solid(plan);
     let b = &mut kit.body;
-    b.extrude(plan, 0.0, eave, WHITE, FLAT_ROOF);
+    b.extrude(plan, 0.0, eave, walls, FLAT_ROOF);
     let (edge, crest) = (inset(plan, -0.55), inset(plan, deep));
     let n = edge.len();
     for k in 0..n {
         let j = (k + 1) % n;
         let [a, c] = [edge[k], edge[j]];
         let up = super::kit::bearing(a, c) + 90.0;
-        b.slab(&[a, c, crest[j], crest[k]], [eave, top], up, 0.12, TILE);
+        b.slab(&[a, c, crest[j], crest[k]], [eave, top], up, 0.12, roof);
     }
-    b.extrude(&crest, eave - 0.1, top, TILE, FLAT_ROOF);
+    b.extrude(&crest, eave - 0.1, top, roof, FLAT_ROOF);
     bands(
         b,
         &inset(plan, -0.35),
         [eave - 0.3, eave - 0.02],
         0.35,
         -0.15,
-        EAVES,
+        eaves,
     );
 }
 
@@ -178,7 +188,7 @@ fn main_building(kit: &mut Kit) {
         [-14.5, 9.5],
         [-23.2, 9.5],
     ];
-    tiled(kit, &plan, [9.0, 10.5], 3.5);
+    tiled(kit, &plan, [9.0, 10.5], 3.5, SPANISH);
     pavilion(kit, [-23.2, -14.5], [3.0, 18.8], [9.5, 11.1]);
     pavilion(kit, [14.4, 21.3], [3.0, 16.6], [9.5, 11.0]);
     // The blank end past the east pavilion, and the west side's windows.
@@ -336,7 +346,7 @@ fn low_building(kit: &mut Kit) {
         [69.2, 18.9],
         [42.2, 18.9],
     ];
-    tiled(kit, &plan, [4.8, 6.4], 3.6);
+    tiled(kit, &plan, [4.8, 6.4], 3.6, SPANISH);
     let face = Face {
         left: [42.2, 18.9],
         facing: SOUTH,
