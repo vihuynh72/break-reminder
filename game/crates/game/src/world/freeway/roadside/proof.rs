@@ -176,8 +176,8 @@ fn each<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
 fn roadside_on_the_map() {
     struct Of {
         id: TileId,
-        /// Of the walls, and the fences' posts and links.
-        vertices: [u32; 3],
+        /// Of the walls, the fences' posts and links, and the ground cover.
+        vertices: [u32; 4],
         took: Duration,
         /// Meters of wall and of fence.
         long: [f64; 2],
@@ -230,10 +230,11 @@ fn roadside_on_the_map() {
         faults.extend(views.iter().filter_map(hides));
         let mut parts = [0; 3].map(|_| Geometry::new(corner(id)));
         let [walls, posts, links] = &mut parts;
-        side.build(walls, posts, links);
+        let cover = side.build(walls, posts, links).vertex_count();
+        let [a, b, c] = parts.map(|g| g.vertex_count());
         Some(Of {
             id,
-            vertices: parts.map(|g| g.vertex_count()),
+            vertices: [a, b, c, cover],
             took,
             long,
             faults,
@@ -241,7 +242,7 @@ fn roadside_on_the_map() {
     });
     let of = |t: &Of| t.vertices.iter().sum::<u32>();
     tiles.sort_by_key(|t| std::cmp::Reverse(of(t)));
-    println!("tile: vertices of walls, posts, links; plan; m of wall, fence");
+    println!("tile: vertices of walls, posts, links, cover; plan; m of wall, fence");
     for t in tiles.iter().take(8) {
         let long = t.long.map(f64::round);
         println!("{:?}: {:?}; {:.1?}; {long:?}", t.id, t.vertices, t.took);

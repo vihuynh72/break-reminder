@@ -4,13 +4,14 @@
 //! under `roadside/` to say what stands there. `plan` puts that together
 //! once a tile, for drawing it and for the car to meet.
 
+mod cover;
 mod edges;
 #[cfg(test)]
 mod proof;
 mod walls;
 
 use super::rail::flat;
-use crate::world::{corner, roads, Geometry, TileId};
+use crate::world::{corner, roads, Geometry, TileId, MIDDLE};
 use bevy::math::{DVec2, DVec3};
 pub use edges::Edges;
 use edges::{Place, View};
@@ -19,7 +20,7 @@ use pitstop_map::{
     tile::{inside, tile_of, AreaKind, BuildingKind, Tile, TILE_SIZE},
 };
 use pitstop_vehicle::collide::Wall;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use walls::{End, Panel};
 
 /// How far past a tile its edges are followed, m: what stands at one place
@@ -84,8 +85,11 @@ struct Past {
 /// What lies around a tile: the roads, and the tile's own buildings.
 #[derive(Default)]
 struct Land {
-    shapes: Vec<(What, Shape)>,
+    /// Each with whether it is a bridge.
+    shapes: Vec<(What, bool, Shape)>,
     cells: HashMap<(i32, i32), Vec<u32>>,
+    /// The squares with a freeway or a ramp near.
+    fast: HashSet<(i32, i32)>,
 }
 
 /// How far `p` is from the line from `a` to `b`, and how far along it is the
@@ -113,7 +117,7 @@ impl Land {
             let walk = walks.of(segment).map_or(0.0, |(grass, walk)| grass + walk);
             let half = f64::from(segment.width) / 2.0 + walk;
             for w in segment.centerline.windows(2) {
-                land.add(what, Shape::Strip(w[0], w[1], half));
+                land.add(what, segment.bridge, Shape::Strip(w[0], w[1], half));
             }
         }
         for id in graph.nodes_near(lo, hi) {
@@ -121,29 +125,35 @@ impl Land {
                 true => What::Fast,
                 false => What::Street,
             };
+            let mut arms = graph.nodes[id as usize].segments.iter();
+            let bridge = arms.all(|&s| graph.segments[s as usize].bridge);
             let outline = roads::outline(graph, id as NodeId);
-            land.add(what, Shape::Ring(outline, graph.nodes[id as usize].pos.y));
+            land.add(
+                what,
+                bridge,
+                Shape::Ring(outline, graph.nodes[id as usize].pos.y),
+            );
         }
         for building in &tile.buildings {
             let what = match building.kind {
                 BuildingKind::House | BuildingKind::Apartments => What::House,
                 _ => What::Other,
             };
-            land.add(what, Shape::Ring(building.footprint.clone(), 0.0));
+            land.add(what, false, Shape::Ring(building.footprint.clone(), 0.0));
         }
         for area in &tile.areas {
             if matches!(area.kind, AreaKind::Water | AreaKind::Parking) {
-                land.add(What::Other, Shape::Ring(area.outline.clone(), 0.0));
+                land.add(What::Other, false, Shape::Ring(area.outline.clone(), 0.0));
             }
         }
         let on = |p: DVec2| DVec3::new(p.x, 0.0, p.y);
         for w in tile.rails.iter().flat_map(|r| r.path.windows(2)) {
-            land.add(What::Other, Shape::Strip(on(w[0]), on(w[1]), 2.0));
+            land.add(What::Other, false, Shape::Strip(on(w[0]), on(w[1]), 2.0));
         }
         land
     }
 
-    fn add(&mut self, what: What, shape: Shape) {
+    fn add(&mut self, what: What, bridge: bool, shape: Shape) {
         let (lo, hi) = match &shape {
             Shape::Strip(a, b, half) => {
                 let (a, b) = (flat(*a), flat(*b));
@@ -160,17 +170,26 @@ impl Land {
         let id = self.shapes.len() as u32;
         for at in (lo.x..=hi.x).flat_map(|x| (lo.y..=hi.y).map(move |z| (x, z))) {
             self.cells.entry(at).or_default().push(id);
+            if what == What::Fast {
+                self.fast.insert(at);
+            }
         }
-        self.shapes.push((what, shape));
+        self.shapes.push((what, bridge, shape));
     }
 
-    /// What is near `p`: what it is, how far off, m, less than 0 inside it, and
-    /// how high.
-    fn near(&self, p: DVec2) -> impl Iterator<Item = (What, f64, f64)> + '_ {
+    /// Whether a freeway or a ramp may be within `SEE` of `p`.
+    fn fast_near(&self, p: DVec2) -> bool {
+        let cell = (p / CELL).floor().as_ivec2();
+        self.fast.contains(&(cell.x, cell.y))
+    }
+
+    /// What is near `p`: what it is, whether a bridge, how far off, m, less
+    /// than 0 inside it, and how high.
+    fn near(&self, p: DVec2) -> impl Iterator<Item = (What, bool, f64, f64)> + '_ {
         let cell = (p / CELL).floor().as_ivec2();
         let ids = self.cells.get(&(cell.x, cell.y)).into_iter().flatten();
         ids.map(move |&id| {
-            let (what, shape) = &self.shapes[id as usize];
+            let (what, bridge, shape) = &self.shapes[id as usize];
             let (far, y) = match shape {
                 Shape::Strip(a, b, half) => {
                     let (far, t) = off(flat(*a), flat(*b), p);
@@ -183,7 +202,7 @@ impl Land {
                     (if within { -edge } else { edge }, *y)
                 }
             };
-            (*what, far, y)
+            (*what, *bridge, far, y)
         })
     }
 
@@ -197,7 +216,7 @@ impl Land {
             other: SEE,
         };
         let mut street = (false, 0.0);
-        for (what, far, y) in self.near(p) {
+        for (what, _, far, y) in self.near(p) {
             let least = match what {
                 What::Fast => &mut room.fast,
                 What::Homes | What::Street => {
@@ -216,6 +235,20 @@ impl Land {
 
     fn room(&self, p: DVec2) -> Room {
         self.look(p).0
+    }
+
+    /// How far off `p` the nearest bridge is, and the nearest road that is
+    /// none.
+    fn under(&self, p: DVec2) -> (f64, f64) {
+        let (mut over, mut road) = (SEE, SEE);
+        for (what, bridge, far, _) in self.near(p) {
+            match (what, bridge) {
+                (What::House | What::Other, _) => {}
+                (_, true) => over = over.min(far),
+                (_, false) => road = road.min(far),
+            }
+        }
+        (over, road)
     }
 
     /// What comes first straight off the edge at `place`, within `FAR`.
@@ -297,9 +330,9 @@ impl Verge<'_> {
 }
 
 /// What stands beside the freeways in one tile.
-#[derive(Default)]
 pub struct Roadside {
     panels: Vec<Panel>,
+    cover: Geometry,
 }
 
 /// Works out what stands beside the freeways in `tile`, clear of `posts`:
@@ -307,9 +340,13 @@ pub struct Roadside {
 pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> Roadside {
     let id = (tile.tx, tile.tz);
     let lo = flat(corner(id));
+    let mut side = Roadside {
+        panels: Vec::new(),
+        cover: Geometry::new(corner(id) + MIDDLE),
+    };
     let runs = edges.runs(graph, lo - PAST, lo + TILE_SIZE + PAST);
     if runs.is_empty() {
-        return Roadside::default();
+        return side;
     }
     let verge = Verge {
         land: Land::new(graph, tile),
@@ -319,9 +356,9 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
         views: edges.views(id),
     };
     let ends: Vec<End> = verge.runs.iter().map(|r| End::new(&verge, r)).collect();
-    Roadside {
-        panels: walls::walls(&verge, &ends),
-    }
+    side.panels = walls::walls(&verge, &ends);
+    cover::build(&mut side.cover, &verge);
+    side
 }
 
 impl Roadside {
@@ -331,10 +368,17 @@ impl Roadside {
     }
 
     /// Draws it: the walls with the buildings, the posts of the fences with
-    /// what shows only from near, and their chain link.
-    pub fn build(&self, walls: &mut Geometry, posts: &mut Geometry, links: &mut Geometry) {
+    /// what shows only from near, and their chain link; and gives what lies on
+    /// the ground.
+    pub fn build(
+        self,
+        walls: &mut Geometry,
+        posts: &mut Geometry,
+        links: &mut Geometry,
+    ) -> Geometry {
         for panel in &self.panels {
             panel.build(walls, posts, links);
         }
+        self.cover
     }
 }
