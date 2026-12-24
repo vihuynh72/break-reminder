@@ -497,6 +497,32 @@ mod tests {
     }
 
     #[test]
+    fn the_building_code_skips_replaced_buildings_only() {
+        let (name, hall) = landmarks::sights()
+            .find(|(name, _)| *name == "San José City Hall")
+            .unwrap();
+        let named = |at: DVec2, name: Option<&str>| Building {
+            name: name.map(String::from),
+            ..building(
+                &[(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)]
+                    .map(|(x, z)| (at.x + x, at.y + z)),
+                12.0,
+            )
+        };
+        let hall_and_more = [
+            named(hall, Some(name)),
+            named(hall + DVec2::X * 100.0, None),
+            named(hall + DVec2::X * 3_000.0, Some(name)),
+        ];
+        let draw = |buildings: &[Building]| {
+            let mut g = Geometry::new(DVec3::ZERO);
+            build(&mut g, buildings, &slope(), DVec3::ZERO);
+            g.positions
+        };
+        assert_eq!(draw(&hall_and_more), draw(&hall_and_more[1..]));
+    }
+
+    #[test]
     fn floors_fill_the_walls() {
         let office = Kind::Office.style();
         let (floor, ground) = floors(&office, 40.0);

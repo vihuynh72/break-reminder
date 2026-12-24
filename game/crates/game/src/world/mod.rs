@@ -16,7 +16,6 @@ mod ground;
 mod horizon;
 pub mod lamps;
 mod landcover;
-pub mod landmarks;
 mod markings;
 mod materials;
 pub(crate) mod parked;
@@ -47,7 +46,7 @@ use freeway::lamps::Masts;
 use freeway::roadside::{self, Edges, Roadside};
 use freeway::signs::{self, letters::LETTERS};
 use pitstop_landmarks::shape;
-pub use pitstop_landmarks::{corner, Geometry, Part, TileId};
+pub use pitstop_landmarks::{corner, landmarks, Geometry, Part, TileId};
 use pitstop_map::{
     graph::{NodeId, RoadGraph, SegId, Segment},
     pack::Pack,
@@ -222,7 +221,12 @@ fn range(part: Part) -> Option<VisibilityRange> {
         Part::Terrain | Part::Campus => Some(VisibilityRange::abrupt(0.0, NEAR_TERRAIN)),
         Part::FarTerrain => Some(VisibilityRange::abrupt(NEAR_TERRAIN, f32::INFINITY)),
         Part::StreetSign => Some(VisibilityRange::abrupt(0.0, STREET_SIGNS)),
-        Part::Detail | Part::Mesh => Some(landmarks::DETAIL),
+        // At once rather than fading: the shader measures a fade from the
+        // mesh's origin, the middle of its tile, not from the parts.
+        Part::Detail | Part::Mesh => Some(VisibilityRange {
+            use_aabb: true,
+            ..VisibilityRange::abrupt(0.0, landmarks::DETAIL)
+        }),
         _ => None,
     }
 }
