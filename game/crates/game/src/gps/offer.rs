@@ -11,6 +11,7 @@ use super::search::{font, key_cap, GREY};
 use super::{choose, Nav, RoadWays, Trip, LANDMARK};
 use crate::car::{Lanes, Player};
 use crate::coach::{Coach, Floor, Voice};
+use crate::notch::Hangs;
 use crate::rescue::Rescue;
 use crate::session::{self, Phase, Session};
 use crate::sound::{CueKind, SoundCue};
@@ -80,9 +81,9 @@ pub(super) fn spawn(mut commands: Commands) {
     commands
         .spawn((
             Card,
+            Hangs(18.0),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(18.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 display: Display::None,

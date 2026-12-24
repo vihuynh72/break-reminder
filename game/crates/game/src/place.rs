@@ -195,7 +195,7 @@ fn place(
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use bevy::window::RawHandleWrapper;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
@@ -206,7 +206,7 @@ mod mac {
     use pitstop_core::ipc::Place;
     use raw_window_handle::RawWindowHandle;
 
-    fn window(
+    pub(crate) fn window(
         handle: &RawHandleWrapper,
     ) -> Option<(MainThreadMarker, impl std::ops::Deref<Target = NSWindow>)> {
         let Some(mtm) = MainThreadMarker::new() else {
