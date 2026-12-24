@@ -202,8 +202,8 @@ mod tests {
 
     /// A model's JSON chunk and binary chunk.
     fn glb(id: &str) -> (Value, Vec<u8>) {
-        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/");
-        let glb = std::fs::read(format!("{assets}{}", path(id))).unwrap();
+        // Cargo runs a crate's tests in the crate's folder.
+        let glb = std::fs::read(format!("../../../assets/{}", path(id))).unwrap();
         let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json = serde_json::from_slice(&glb[20..20 + len]).unwrap();
         (json, glb[28 + len..].to_vec())
