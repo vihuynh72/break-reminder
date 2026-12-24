@@ -12,8 +12,8 @@ WHEELBASE = 2.265
 AXLE_F = WHEELBASE / 2
 AXLE_R = -WHEELBASE / 2
 RIM_R = 14 * 0.0254 / 2
-TIRE_F = dict(half_track=0.7025, width=0.185, radius=RIM_R + 0.185 * 0.60)
-TIRE_R = dict(half_track=0.710, width=0.185, radius=RIM_R + 0.185 * 0.60)
+TIRE_F = dict(half_track=0.7025, width=0.185, radius=RIM_R + 0.185 * 0.60, rim=RIM_R, disc=0.1175)
+TIRE_R = dict(half_track=0.710, width=0.185, radius=RIM_R + 0.185 * 0.60, rim=RIM_R, disc=0.1155)
 
 Y_NOSE, Y_TAIL = 1.9375, -2.0125
 HALF_WIDTH = 0.8375

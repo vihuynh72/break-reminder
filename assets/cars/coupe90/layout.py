@@ -9,8 +9,8 @@ WHEELBASE = 2.55
 AXLE_F = WHEELBASE / 2
 AXLE_R = -WHEELBASE / 2
 RIM_R = 17 * 0.0254 / 2
-TIRE_F = dict(half_track=0.760, width=0.235, radius=RIM_R + 0.235 * 0.45)
-TIRE_R = dict(half_track=0.7625, width=0.255, radius=RIM_R + 0.255 * 0.40)
+TIRE_F = dict(half_track=0.760, width=0.235, radius=RIM_R + 0.235 * 0.45, rim=RIM_R)
+TIRE_R = dict(half_track=0.7625, width=0.255, radius=RIM_R + 0.255 * 0.40, rim=RIM_R)
 
 # Driver's eye, left seat, low enough that the windscreen fills the view ahead.
 EYE = Vector((-0.37, -0.70, 1.07))

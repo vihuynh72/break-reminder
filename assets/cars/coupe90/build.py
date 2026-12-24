@@ -24,15 +24,14 @@ import dials  # noqa: E402
 import glass_lights  # noqa: E402
 import layout  # noqa: E402
 import mirrors  # noqa: E402
-import wheels  # noqa: E402
-from kit import ao, common, glazing, scene  # noqa: E402
+from kit import ao, common, glazing, scene, wheels  # noqa: E402
 
 
 def build():
     scene.start()
-    M = common.materials()
+    M = wheels.materials(common.materials(), "#b2b5b9")
     shell, ref = body.build(M)
-    rims, calipers = wheels.build(M)
+    rims, calipers = wheels.fit(M, layout.TIRE_F, layout.TIRE_R, layout.AXLE_F, layout.AXLE_R, "star")
     glass, lamps, lamp_parts = glass_lights.build(shell, ref, M)
     wing, detail_parts = details.build(ref, M)
     quads, mirror_out, mirror_in = mirrors.build(M)

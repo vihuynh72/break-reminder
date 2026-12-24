@@ -7,7 +7,7 @@ WHEELBASE = 2.665
 AXLE_F = WHEELBASE / 2
 AXLE_R = -WHEELBASE / 2
 RIM_R = 18 * 0.0254 / 2
-TIRE = dict(width=0.245, radius=RIM_R + 0.245 * 0.40)
+TIRE = dict(width=0.245, radius=RIM_R + 0.245 * 0.40, rim=RIM_R)
 HALF_TRACK_F, HALF_TRACK_R = 0.740, 0.745
 
 LENGTH, WIDTH, HEIGHT = 4.60, 1.785, 1.36

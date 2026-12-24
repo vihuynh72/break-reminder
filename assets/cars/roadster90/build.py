@@ -20,19 +20,18 @@ import dash  # noqa: E402
 import dials  # noqa: E402
 import lamps  # noqa: E402
 import layout  # noqa: E402
-import rims  # noqa: E402
 import screen  # noqa: E402
 import shape  # noqa: E402
 import trim  # noqa: E402
 import tub  # noqa: E402
-from kit import ao, common, glazing, scene  # noqa: E402
+from kit import ao, common, glazing, scene, wheels  # noqa: E402
 
 
 def build():
     scene.start()
-    M = layout.materials()
+    M = wheels.materials(layout.materials(), "#c6c8ca", caliper="#6f7174")
     body, ref = shape.build(M)
-    wheels, calipers = rims.build(M)
+    rims, calipers = wheels.fit(M, layout.TIRE_F, layout.TIRE_R, layout.AXLE_F, layout.AXLE_R, "club", nuts=4)
     lamp_nodes, lamp_parts = lamps.build(ref, M)
     glass, quads, frame, screen_inside = screen.build(ref, M)
     strips, details = trim.build(ref, M)
