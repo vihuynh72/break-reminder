@@ -212,6 +212,7 @@ mod san_pedro_square;
 mod san_pedro_towers;
 mod santa_clara_160;
 mod santa_clara_333;
+mod santa_clara_halls;
 mod science_building;
 mod scottish_rite;
 mod second_street;
@@ -428,6 +429,10 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
     mission_santa_clara::MISSION,
+    santa_clara_halls::NOBILI,
+    santa_clara_halls::OCONNOR,
+    santa_clara_halls::ST_JOSEPHS,
+    santa_clara_halls::OBSERVATORY,
     california_theatre::CALIFORNIA_THEATRE,
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
