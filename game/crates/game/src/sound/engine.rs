@@ -371,14 +371,17 @@ impl Engine {
             self.bang.go(loud, &mut self.noise);
         }
         self.cut = d.cut;
-        let pulls = self.hard > 0.5 && d.rpm > RICH;
-        let k = pole(if pulls { 0.8 } else { 1.5 } / BLOCK as f32);
-        ease(&mut self.pulled, f32::from(u8::from(pulls)), k);
+        let pulls = f32::from(u8::from(self.hard > 0.5 && d.rpm > RICH));
+        ease(&mut self.pulled, pulls, pole(0.8 / BLOCK as f32));
         let shut = d.throttle < 0.4;
-        if shut && self.open >= 0.4 && self.pulled > 0.35 {
-            let most = 2.5 + 4.0 * voice.pops * self.pulled;
-            self.pops = draw(&mut self.noise, [2.0, most]) as u32;
-            (self.wait, self.gap) = (draw(&mut self.noise, [0.04, 0.14]), 1.0);
+        if shut && self.open >= 0.4 {
+            if self.pulled > 0.5 {
+                let most = 2.5 + 4.0 * voice.pops * self.pulled;
+                self.pops = draw(&mut self.noise, [2.0, most]) as u32;
+                (self.wait, self.gap) = (draw(&mut self.noise, [0.04, 0.14]), 1.0);
+            }
+            // A key tapped to hold a speed never pulls for long enough.
+            self.pulled = 0.0;
         }
         self.open = d.throttle;
         self.wait -= BLOCK_DT;
@@ -731,22 +734,21 @@ mod tests {
 
     #[test]
     fn a_lift_from_a_hard_pull_pops_a_few_times() {
-        // The bangs in the second and a half after a lift, and how far the
-        // loudest hundredth of a second then stands over the rest.
-        let lift = |throttle: f32| {
+        // The bangs of an engine at 5,500 rpm with the throttle as told, and
+        // after two seconds how far the loudest hundredth of a second stands
+        // over the rest.
+        let run = |throttle: fn(f32) -> f32| {
             let mut engine = Engine::new(&VOICES[0]);
-            let mut d = Drive {
-                rpm: 5500.0,
-                throttle,
-                boost: throttle,
-                limiting: false,
-                cut: 0.0,
-            };
             let (mut bangs, mut last, mut sound) = (0, 0.0, Vec::new());
             for i in 0..(3.5 * RATE) as u32 {
-                if i == 2 * RATE as u32 {
-                    (d.throttle, d.boost) = (0.0, 0.0);
-                }
+                let throttle = throttle(i as f32 * DT);
+                let d = Drive {
+                    rpm: 5500.0,
+                    throttle,
+                    boost: throttle,
+                    limiting: false,
+                    cut: 0.0,
+                };
                 if i.is_multiple_of(BLOCK) {
                     engine.retune(&d);
                 }
@@ -761,9 +763,12 @@ mod tests {
             loud.sort_by(f32::total_cmp);
             (bangs, loud[loud.len() - 1] / loud[loud.len() / 2])
         };
-        let (hard, light) = (lift(1.0), lift(0.5));
+        let hard = run(|t| if t < 2.0 { 1.0 } else { 0.0 });
         assert!((2..=6).contains(&hard.0) && hard.1 > 2.5, "{hard:?}");
+        let light = run(|t| if t < 2.0 { 0.5 } else { 0.0 });
         assert!(light.0 == 0 && light.1 < 2.0, "{light:?}");
+        let tapped = run(|t| if t % 0.4 < 0.25 { 1.0 } else { 0.0 });
+        assert_eq!(tapped.0, 0);
     }
 
     #[test]
