@@ -171,6 +171,7 @@ mod market_60;
 mod market_square;
 mod miro_towers;
 mod moorhead_hall;
+mod murphy_avenue;
 mod museum_of_art;
 mod music;
 mod new_century_block;
@@ -336,6 +337,8 @@ const LANDMARKS: &[Landmark] = &[
     administration::ADMINISTRATION,
     uchida_hall::UCHIDA_HALL,
     moorhead_hall::MOORHEAD_HALL,
+    murphy_avenue::WEST_SIDE,
+    murphy_avenue::EAST_SIDE,
     stadium::WEST_STAND,
     stadium_field::STADIUM_FIELD,
     stadium_ends::SOUTH_STAND,
