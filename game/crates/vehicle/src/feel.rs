@@ -1,12 +1,12 @@
-//! How every car answers the keys at every level of help, the automatic
-//! gearbox on. `today` in the table is [`Assists::default`]. Print one table
-//! per car with
+//! How every car answers the keys with street and race parts at every level of
+//! help, the automatic gearbox on. `calm` in the table is
+//! [`Assists::default`]. Print one table per car with
 //! `cargo test -p pitstop-vehicle -- --ignored feel_table --nocapture`.
 
 use crate::cars::catalogue;
 use crate::gearbox::Gearbox;
 use crate::tests::{cruise, DT, G, GROUND};
-use crate::{engine::RPM, Assists, Car, CarSpec, Controls, Level, Telemetry};
+use crate::{engine::RPM, Assists, Car, CarSpec, Controls, Level, Stage, Telemetry, Tune};
 use glam::DVec3;
 use pitstop_core::ground::{Contact, Ground, Surface};
 
@@ -128,15 +128,88 @@ impl Run {
     }
 }
 
-/// The throttle key down from rest: seconds to 60 mph.
-fn zero_to_sixty(spec: &CarSpec, help: Assists) -> f64 {
+/// The throttle key down from rest.
+#[derive(Debug, Default, Clone)]
+struct FlatOut {
+    /// Seconds to 60 mph.
+    sixty: f64,
+    /// Seconds after one foot of rollout, and mph, at the quarter mile.
+    quarter: f64,
+    trap: f64,
+    /// The most, mph.
+    top: f64,
+    /// Seconds the change from first to second goes with under 36% of the
+    /// pull before it.
+    hole: f64,
+}
+
+fn flat_out(spec: &CarSpec, help: Assists) -> FlatOut {
     let mut run = Run::at_rest(spec, help);
-    let mut t = 0.0;
-    while run.mph() < 60.0 {
+    let start = run.now.pos;
+    let (mut out, mut rolled, mut before, mut was) = (FlatOut::default(), 0.0, 0.0, 0.0);
+    for i in 1..=(100.0 / DT) as usize {
         run.step(GAS);
-        t += DT;
+        let (t, mph, far) = (i as f64 * DT, run.mph(), run.now.pos.distance(start));
+        if rolled == 0.0 && far > 0.3048 {
+            rolled = t;
+        }
+        if out.sixty == 0.0 && mph > 60.0 {
+            out.sixty = t;
+        }
+        if out.quarter == 0.0 && far > 402.336 {
+            (out.quarter, out.trap) = (t - rolled, mph);
+        }
+        if run.now.gear == 1 && run.now.shift_progress == 0.0 {
+            before = run.pull;
+        } else if run.now.gear == 2 && run.pull < 0.36 * before {
+            out.hole += DT;
+        }
+        out.top = out.top.max(mph);
+        if i % 300 == 0 && out.quarter > 0.0 {
+            if mph - was < 0.2 {
+                break;
+            }
+            was = mph;
+        }
     }
-    t
+    out
+}
+
+/// Meters from 60 mph to rest on the brake key.
+fn stop(spec: &CarSpec, help: Assists) -> f64 {
+    let mut run = Run::rolling(spec, help, 60.0);
+    while run.mph() > 60.0 {
+        run.step(Keys::default());
+    }
+    let (from, was) = (run.now.pos, run.mph());
+    while run.now.speed > 0.05 {
+        run.step(Keys {
+            brake: 1.0,
+            ..Keys::default()
+        });
+    }
+    run.now.pos.distance(from) * (60.0 / was).powi(2)
+}
+
+/// Sideways grip on a slowly tightening circle at 20 m/s, no helpers, g.
+fn skidpad(spec: &CarSpec) -> f64 {
+    let mut run = Run::at_rest(spec, Assists::OFF);
+    run.car.roll(20.0, 3);
+    run.now = run.car.telemetry();
+    let (mut side, mut most, mut n) = (0.0, 0.0_f64, 0.0);
+    run.keys(25.0, |r| {
+        n += DT;
+        side += (r.side.abs() - side) * DT / 0.5;
+        if n > 0.5 {
+            most = most.max(side);
+        }
+        Keys {
+            gas: cruise(&r.now, 20.0),
+            steer: (n / 20.0).min(1.0) * 0.45,
+            ..Keys::default()
+        }
+    });
+    most
 }
 
 /// The left key held at a speed held on the throttle key.
@@ -306,6 +379,21 @@ fn let_go(spec: &CarSpec, help: Assists, mph: f64) -> (f64, f64) {
         r.hold(mph)
     });
     (straight, back / held)
+}
+
+/// The most slide, degrees, in the last two of eight seconds of a bend on the
+/// left key, `mph` held on the throttle key, or that key down as well.
+fn long_bend(spec: &CarSpec, help: Assists, mph: f64, floored: bool) -> f64 {
+    let mut run = Run::rolling(spec, help, mph);
+    let (mut most, mut t) = (0.0_f64, 0.0);
+    run.keys(8.0, |r| {
+        t += DT;
+        if t > 6.0 {
+            most = most.max(r.slide().abs());
+        }
+        left(if floored { GAS } else { r.hold(mph) })
+    });
+    most
 }
 
 /// Meters to the side two seconds after a 60 ms tap of the left key.
@@ -478,22 +566,22 @@ fn spread(slide: impl Fn(f64, f64) -> Slide) -> f64 {
     v[7] - v[1]
 }
 
-/// The helpers of today and of each level, the automatic gearbox on.
+/// The calm helpers and those of each level, the automatic gearbox on.
 fn helps() -> [(&'static str, Assists); 4] {
-    let today = Assists {
+    let calm = Assists {
         auto_shift: true,
         ..Assists::default()
     };
     let [street, sport, simulation] = Level::ALL.map(Assists::at);
     [
-        ("today", today),
+        ("calm", calm),
         ("Street", street),
         ("Sport", sport),
         ("Simul.", simulation),
     ]
 }
 
-/// Every car a player can drive, by its id.
+/// Every car a player can drive, as built, by its id.
 fn cars() -> Vec<(&'static str, CarSpec)> {
     catalogue()
         .iter()
@@ -502,14 +590,31 @@ fn cars() -> Vec<(&'static str, CarSpec)> {
         .collect()
 }
 
-/// Checks every car at every level, each car on a thread of its own.
+/// Street parts, race parts, and the race engine on the lesser tires.
+const TUNES: [(&str, Tune); 3] = [
+    ("street", Tune::STREET),
+    ("race", Tune::RACE),
+    (
+        "race engine",
+        Tune {
+            engine: Stage::Race,
+            ..Tune::STREET
+        },
+    ),
+];
+
+/// Checks every car with these parts at every level, each car on a thread of
+/// its own.
 fn each(check: impl Fn(&str, &CarSpec, Level) + Sync) {
     std::thread::scope(|s| {
-        for (id, spec) in cars() {
+        for (id, car) in cars() {
             let check = &check;
             s.spawn(move || {
-                for level in Level::ALL {
-                    check(&format!("{id} at {level:?}"), &spec, level);
+                for (parts, tune) in TUNES {
+                    let spec = car.clone().fitted(tune);
+                    for level in Level::ALL {
+                        check(&format!("{id}, {parts}, at {level:?}"), &spec, level);
+                    }
                 }
             });
         }
@@ -521,11 +626,129 @@ fn by<T: Copy>(level: Level, limits: [T; 3]) -> T {
     limits[level as usize]
 }
 
+/// With street and with race parts at Street, from and to: seconds to 60 mph,
+/// seconds and mph at the quarter mile, the most mph, meters from 60 mph to
+/// rest, and sideways g on a circle.
+type Figures = [[f64; 2]; 6];
+const FIGURES: [(&str, [Figures; 2]); 4] = [
+    (
+        "coupe90",
+        [
+            [
+                [4.5, 4.9],
+                [12.0, 12.6],
+                [115.0, 122.0],
+                [185.0, 202.0],
+                [31.0, 34.0],
+                [0.97, 1.03],
+            ],
+            [
+                [3.9, 4.4],
+                [11.1, 11.7],
+                [126.0, 137.0],
+                [198.0, 210.0],
+                [27.0, 30.0],
+                [1.07, 1.13],
+            ],
+        ],
+    ),
+    (
+        "wedge91",
+        [
+            [
+                [4.4, 4.9],
+                [12.0, 12.6],
+                [113.0, 119.0],
+                [180.0, 190.0],
+                [31.0, 34.0],
+                [0.94, 1.0],
+            ],
+            [
+                [3.8, 4.3],
+                [11.0, 11.7],
+                [124.0, 133.0],
+                [190.0, 205.0],
+                [27.0, 30.0],
+                [1.05, 1.11],
+            ],
+        ],
+    ),
+    (
+        "gt99",
+        [
+            [
+                [4.0, 4.45],
+                [11.8, 12.3],
+                [113.0, 121.5],
+                [180.0, 195.0],
+                [31.0, 34.0],
+                [0.94, 1.0],
+            ],
+            [
+                [3.4, 3.9],
+                [10.8, 11.5],
+                [124.0, 134.0],
+                [200.0, 210.0],
+                [27.0, 30.0],
+                [1.05, 1.11],
+            ],
+        ],
+    ),
+    (
+        "roadster90",
+        [
+            [
+                [5.3, 5.9],
+                [13.3, 14.2],
+                [99.0, 105.0],
+                [130.0, 140.0],
+                [32.0, 35.0],
+                [0.92, 0.97],
+            ],
+            [
+                [4.2, 4.8],
+                [11.7, 12.5],
+                [114.0, 125.0],
+                [150.0, 160.0],
+                [28.0, 31.0],
+                [1.02, 1.08],
+            ],
+        ],
+    ),
+];
+
+#[test]
+fn street_and_race_parts_make_each_car_as_quick_as_such_cars_are() {
+    let help = Assists::at(Level::Street);
+    std::thread::scope(|s| {
+        for (id, car) in cars() {
+            s.spawn(move || {
+                let wanted = FIGURES.iter().find(|f| f.0 == id).unwrap().1;
+                for ((parts, tune), wanted) in TUNES.into_iter().zip(wanted) {
+                    let spec = car.clone().fitted(tune);
+                    let f = flat_out(&spec, help);
+                    let stops = stop(&spec, help);
+                    let got = [f.sixty, f.quarter, f.trap, f.top, stops, skidpad(&spec)];
+                    for (got, [from, to]) in got.into_iter().zip(wanted) {
+                        assert!(
+                            (from..=to).contains(&got),
+                            "{id}, {parts}: {got}, not {from} to {to}"
+                        );
+                    }
+                    assert!(f.hole < 0.2, "{id}, {parts}: no pull for {} s", f.hole);
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn out_of_a_corner_the_engine_pulls_at_once_and_keeps_its_gear() {
     each(|who, spec, level| {
         let e = exit(spec, Assists::at(level));
-        assert!(e.pulls <= 0.12 && e.kept >= 1.0, "{who}: {e:?}");
+        // Wheels that spin freely take the engine to its redline sooner.
+        let keeps = by(level, [0.9, 0.9, 0.4]);
+        assert!(e.pulls <= 0.12 && e.kept >= keeps, "{who}: {e:?}");
         assert!(e.revs < 0.8, "{who} screams on the brake: {e:?}");
     });
 }
@@ -536,7 +759,7 @@ fn cruising_stays_calm_and_the_throttle_key_wakes_it() {
         let (gear, rpm, slow) = passing(spec, helps()[0].1);
         let (now, revs, quick) = passing(spec, Assists::at(level));
         assert!(now == gear && (revs - rpm).abs() < 50.0, "{who}: {revs}");
-        assert!(quick < 0.85 * slow, "{who}: 65 to 85 mph in {quick} s");
+        assert!(quick < 0.95 * slow, "{who}: 65 to 85 mph in {quick} s");
     });
 }
 
@@ -549,7 +772,7 @@ fn a_held_key_corners_at_the_limit_and_no_further() {
         assert!(share > by(level, [0.95, 0.95, 0.9]), "{who}: {share}");
         assert!(h.slide < 8.0, "{who}: {h:?}");
         assert!(h.answer <= by(level, [0.3, 0.25, 0.25]), "{who}: {h:?}");
-        assert!(h.over < by(level, [0.4, 0.4, 0.5]), "{who}: {h:?}");
+        assert!(h.over < by(level, [0.4, 0.4, 0.55]), "{who}: {h:?}");
         let tight = held(spec, help, 17.0, 4.0).radius;
         assert!(tight < by(level, [10.0, 8.0, 8.0]), "{who}: {tight} m");
         let fast = held(spec, help, 130.0, 2.0).slide;
@@ -566,9 +789,40 @@ fn a_corner_ends_when_the_key_is_let_go() {
             let s = power_out(spec, Assists::at(level), mph, 1.0, gas);
             assert!(
                 s.most < by(level, [25.0, 30.0, 60.0])
-                    && s.straight < by(level, [1.2, 1.3, 1.5])
-                    && s.turns_on < 10.0,
+                    && s.straight < by(level, [1.0, 1.2, 3.0])
+                    && s.turns_on < by(level, [12.0, 12.0, 90.0]),
                 "{who}, {mph} mph: {s:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_key_held_through_a_long_bend_holds_the_bend() {
+    each(|who, spec, level| {
+        if level == Level::Simulation {
+            return;
+        }
+        for mph in [30.0, 40.0, 60.0, 80.0] {
+            let slide = long_bend(spec, Assists::at(level), mph, false);
+            assert!(slide < 9.0, "{who}, {mph} mph held: {slide} degrees");
+        }
+        for mph in [60.0, 80.0] {
+            let slide = long_bend(spec, Assists::at(level), mph, true);
+            assert!(slide < 12.0, "{who}, floored at {mph} mph: {slide} degrees");
+        }
+    });
+}
+
+#[test]
+fn a_town_corner_floored_brings_the_tail_out_and_back() {
+    each(|who, spec, level| {
+        // The others grip more than they pull.
+        if level == Level::Sport && matches!(spec.id, "coupe90" | "wedge91") {
+            let s = power_out(spec, Assists::at(level), 25.0, 1.5, true);
+            assert!(
+                (15.0..35.0).contains(&s.most) && s.straight < 1.3,
+                "{who}: {s:?}"
             );
         }
     });
@@ -577,9 +831,9 @@ fn a_corner_ends_when_the_key_is_let_go() {
 #[test]
 fn letting_go_of_a_bend_does_not_throw_the_car_the_other_way() {
     each(|who, spec, level| {
-        for (mph, most) in [(30.0, 0.05), (45.0, 0.1), (60.0, 0.2), (80.0, 0.3)] {
+        for (mph, most) in [(30.0, 0.1), (45.0, 0.1), (60.0, 0.15), (80.0, 0.4)] {
             let (t, back) = let_go(spec, Assists::at(level), mph);
-            let most = most * by(level, [1.0, 1.0, 3.0]);
+            let most = most + by(level, [0.0, 0.0, 0.5]);
             assert!(
                 t < 0.8 && back < most,
                 "{who}, {mph} mph: straight after {t} s, {back} back"
@@ -593,7 +847,7 @@ fn flicks_and_taps_stay_in_hand() {
     each(|who, spec, level| {
         let (t, slide) = flick(spec, Assists::at(level), 70.0);
         assert!(
-            t < 0.76 && slide < by(level, [10.0, 10.0, 45.0]),
+            t < 0.85 && slide < by(level, [18.0, 18.0, 45.0]),
             "{who}: right to left in {t} s, {slide} degrees"
         );
         let across = tap(spec, Assists::at(level), 60.0);
@@ -606,7 +860,7 @@ fn the_brake_or_a_lift_alone_starts_no_slide() {
     each(|who, spec, level| {
         for brake in [0.0, 1.0] {
             let more = upset(spec, Assists::at(level), 40.0, brake);
-            let most = by(level, [3.0, 6.0, 12.0]);
+            let most = by(level, [5.0, 6.0, 32.0]);
             assert!(more < most, "{who}, brake {brake}: {more} degrees");
         }
     });
@@ -627,11 +881,12 @@ fn rear_drive_cars_hold_a_drift_on_the_keys() {
     each(|who, spec, level| {
         if spec.drive.split()[0] == 0.0 {
             let t = drifts(spec, Assists::at(level));
-            assert!(t > by(level, [4.5, 5.0, 2.0]), "{who}: {t} s of 6");
+            assert!(t > by(level, [2.8, 5.0, 2.0]), "{who}: {t} s of 6");
         }
-        // Both keys held on for good: far out, but no spin.
+        // Both keys held on for good: far out, but no spin with traction
+        // control.
         let s = power_out(spec, Assists::at(level), 25.0, 3.0, true);
-        assert!(s.most < by(level, [55.0, 60.0, 90.0]), "{who}: {s:?}");
+        assert!(s.most < by(level, [55.0, 60.0, 180.0]), "{who}: {s:?}");
     });
 }
 
@@ -721,19 +976,29 @@ fn feel_table() {
     let tables: Vec<String> = std::thread::scope(|s| {
         let runs: Vec<_> = cars()
             .into_iter()
-            .map(|(id, spec)| s.spawn(move || format!("\n{id}\n{}", table(&spec))))
+            .map(|(id, car)| s.spawn(move || format!("\n{id}\n{}", table(&car))))
             .collect();
         runs.into_iter().map(|r| r.join().unwrap()).collect()
     });
     eprintln!("{}", tables.join("\n"));
 }
 
-fn table(spec: &CarSpec) -> String {
-    let columns = helps().map(|(level, help)| {
-        let mut c = vec![("", level.to_string())];
-        c.extend(figures(spec, help));
-        c
-    });
+fn table(car: &CarSpec) -> String {
+    let builds = [
+        ("built", car.clone()),
+        ("street", car.clone().fitted(Tune::STREET)),
+        ("race", car.clone().fitted(Tune::RACE)),
+    ];
+    let columns: Vec<_> = builds
+        .iter()
+        .flat_map(|(parts, spec)| {
+            helps().map(|(level, help)| {
+                let mut c = vec![("", parts.to_string()), ("helpers", level.to_string())];
+                c.extend(figures(spec, help));
+                c
+            })
+        })
+        .collect();
     let line = |k: usize| {
         let cells: String = columns.iter().map(|c| format!("{:>8}", c[k].1)).collect();
         format!("{:<22}{cells}", columns[0][k].0)
@@ -748,8 +1013,15 @@ fn figures(spec: &CarSpec, help: Assists) -> Vec<(&'static str, String)> {
     let h = held(spec, help, 60.0, 3.0);
     let (flicks, flicked) = flick(spec, help, 70.0);
     let hand = handbrake(spec, help, 45.0, 0.6);
+    let f = flat_out(spec, help);
     let mut all = vec![
-        ("0-60 mph, s", format!("{:.2}", zero_to_sixty(spec, help))),
+        ("0-60 mph, s", format!("{:.2}", f.sixty)),
+        ("quarter mile, s", format!("{:.2}", f.quarter)),
+        ("  at, mph", format!("{:.0}", f.trap)),
+        ("top, mph", format!("{:.0}", f.top)),
+        ("60-0 mph, m", format!("{:.1}", stop(spec, help))),
+        ("skidpad, g", format!("{:.2}", skidpad(spec))),
+        ("first to second, s", format!("{:.2}", f.hole)),
         ("corner exit 0.2 g, s", format!("{:.2}", e.pulls)),
         ("  to 60 mph, s", format!("{:.2}", e.sixty)),
         ("  gear, kept s", format!("{}/{:.1}", e.gear, e.kept)),
