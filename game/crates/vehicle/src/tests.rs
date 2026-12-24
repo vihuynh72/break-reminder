@@ -2,8 +2,8 @@
 
 use crate::engine::RPM;
 use crate::gearbox::Gearbox;
-use crate::{coupe90, Assists, Car, Controls, Telemetry};
-use glam::DVec3;
+use crate::{cars::catalogue, coupe90, input, Assists, Car, CarSpec, Controls, Telemetry, Tune};
+use glam::{DQuat, DVec3};
 use pitstop_core::ground::{Contact, FlatGround, Ground, Surface};
 use std::cell::Cell;
 
@@ -309,6 +309,133 @@ fn the_game_steps_the_car_as_these_tests_do() {
         car.step(dt, &Controls::default(), &Assists::default(), &ground);
         // Ten times, four wheels, four looks each.
         assert_eq!(ground.looks.get(), 160, "{dt} s");
+    }
+}
+
+/// A road north over a curb 12 cm high and, 3 m on, down again, a crest at
+/// 6%, and a hairpin round (-12, -190) back south.
+struct Course;
+
+impl Course {
+    fn height(z: f64) -> f64 {
+        const ROUND: f64 = 0.32;
+        let off = (z + 40.0).max(-43.0 - z).max(0.0);
+        let edge = 0.12 - ROUND + (ROUND * ROUND - off * off).max(0.0).sqrt();
+        let crest = (-70.0 - z).clamp(0.0, 40.0) - (-110.0 - z).clamp(0.0, 40.0);
+        edge.max(0.0) + 0.06 * crest
+    }
+
+    /// The point `s` m along it.
+    fn at(s: f64) -> DVec3 {
+        let round = 12.0 * std::f64::consts::PI;
+        let (x, z) = if s < 190.0 {
+            (0.0, -s)
+        } else if s < 190.0 + round {
+            let a = (s - 190.0) / 12.0;
+            (-12.0 + 12.0 * a.cos(), -190.0 - 12.0 * a.sin())
+        } else {
+            (-24.0, s - round - 380.0)
+        };
+        DVec3::new(x, 0.0, z)
+    }
+}
+
+impl Ground for Course {
+    fn contact(&self, x: f64, z: f64, _: f64) -> Option<Contact> {
+        // Only the way north has a curb and a crest.
+        let height = |z| if x > -12.0 { Self::height(z) } else { 0.0 };
+        let slope = (height(z + 0.01) - height(z - 0.01)) / 0.02;
+        Some(Contact {
+            height: height(z),
+            normal: DVec3::new(0.0, 1.0, -slope).normalize(),
+            surface: Surface::Asphalt,
+        })
+    }
+}
+
+/// Seconds a car needs for the course, flat out but for the hairpin, and the
+/// most looks at the ground of a step.
+fn lap(spec: &CarSpec, sparing: bool) -> (f64, usize) {
+    let ground = Counted {
+        ground: &Course,
+        looks: Cell::new(0),
+    };
+    let help = Assists {
+        auto_shift: true,
+        ..Assists::default()
+    };
+    let mut car = Car::new(spec.clone(), DVec3::ZERO, 0.0);
+    car.sparing = sparing;
+    car.roll(20.0, 2);
+    let (mut s, mut t, mut most) = (0.0, 0.0, 0);
+    while s < 380.0 {
+        let now = car.telemetry();
+        while Course::at(s + 0.1).distance(now.pos.with_y(0.0))
+            < Course::at(s).distance(now.pos.with_y(0.0))
+        {
+            s += 0.1;
+        }
+        let to = Course::at(s + 3.0 + 0.35 * now.speed) - now.pos.with_y(0.0);
+        let to = now.rot.inverse() * to;
+        let turn = (2.0 * -to.x / to.length_squared() * spec.steering.wheelbase).atan();
+        // 9 m/s round the hairpin, braking at 6 m/s² for it.
+        let most_speed = (81.0 + 12.0 * (188.0 - s).max(0.0)).sqrt();
+        let slow = if s > 225.0 { f64::INFINITY } else { most_speed };
+        let keys = Controls {
+            throttle: (slow - now.speed).clamp(0.0, 1.0),
+            brake: (0.5 * (now.speed - slow)).clamp(0.0, 1.0),
+            steer: (turn / input::lock(spec, now.speed)).clamp(-1.0, 1.0),
+            ..Default::default()
+        };
+        ground.looks.set(0);
+        car.step(DT, &keys, &help, &ground);
+        most = most.max(ground.looks.get());
+        t += DT;
+        assert!(t < 60.0, "{} lost at {s} m: {now:?}", spec.id);
+    }
+    (t, most)
+}
+
+#[test]
+fn a_sparing_car_drives_as_the_full_one_and_looks_at_the_ground_less() {
+    for entry in catalogue() {
+        let spec = entry.spec().fitted(Tune::STREET);
+        let ((full, _), (sparing, looks)) = (lap(&spec, false), lap(&spec, true));
+        let off = (sparing / full - 1.0).abs();
+        assert!(off < 0.005, "{}: {sparing} s, {full} s", spec.id);
+        assert!(looks <= 118, "{}: {looks} looks", spec.id);
+    }
+}
+
+#[test]
+fn a_sparing_car_on_its_roof_or_hanging_looks_no_more_and_does_not_sink() {
+    for (ground, over) in [(&GROUND as &dyn Ground, 3.0), (&GROUND, 1.6), (&Pits, 0.0)] {
+        let ends = [false, true].map(|sparing| {
+            let ground = Counted {
+                ground,
+                looks: Cell::new(0),
+            };
+            let mut car = Car::new(
+                coupe90(),
+                DVec3::Y * if over > 0.0 { 1.5 } else { 0.0 },
+                0.0,
+            );
+            car.sparing = sparing;
+            car.body.rot = DQuat::from_rotation_z(over);
+            car.body.vel = DVec3::NEG_Z * 10.0;
+            for _ in 0..180 {
+                ground.looks.set(0);
+                car.step(DT, &Controls::default(), &Assists::default(), &ground);
+                let looks = ground.looks.get();
+                assert!(!sparing || looks <= 118, "{looks} looks");
+            }
+            car.body.pos
+        });
+        let apart = ends[0] - ends[1];
+        assert!(
+            apart.y.abs() < 0.05 && apart.length() < 2.0,
+            "turned {over} rad: {ends:?}"
+        );
     }
 }
 
