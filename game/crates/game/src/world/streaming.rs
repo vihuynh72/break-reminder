@@ -108,8 +108,8 @@ impl Streaming {
                     };
                     let load = |id: TileId| -> Option<Loaded> {
                         let (index, planner) = shared();
-                        let tile = source.tile(id.0, id.1)?;
-                        let side = index.roadside(&graph, &tile);
+                        let mut tile = source.tile(id.0, id.1)?;
+                        let side = index.roadside(&graph, &mut tile);
                         let beside = side.solids();
                         let built = super::build(&tile, &graph, index, id, side);
                         let mut posts = built.props.posts();
@@ -372,7 +372,7 @@ mod tests {
 
         let ids = Ring::default().update(at.x, at.z).0;
         eprintln!("around the car, {} tiles:", ids.len());
-        let tiles: Vec<Tile> = cost("reading them", || {
+        let mut tiles: Vec<Tile> = cost("reading them", || {
             ids.iter().filter_map(|t| source.tile(t.0, t.1)).collect()
         });
         let all = |f: &dyn Fn(TileId) -> usize| ids.iter().map(|&id| f(id)).sum::<usize>();
@@ -387,7 +387,7 @@ mod tests {
         });
         // One at a time: drawn, they are the most of the game's memory.
         cost("drawing them, and their ground", || {
-            for tile in &tiles {
+            for tile in &mut tiles {
                 let id = (tile.tx, tile.tz);
                 let side = index.roadside(&graph, tile);
                 let beside = side.solids();

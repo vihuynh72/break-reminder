@@ -1370,23 +1370,21 @@ fn far_stem() -> Build {
     b
 }
 
-/// A conifer from far off: two crossed cards narrowing to its tip.
+/// A conifer from far off: three tiers of two crossed cards, each narrowing to
+/// its top. On one card to the tip its leaves would thin out to nothing.
 fn far_cone() -> Build {
     let middle = Vec3::Y * 0.45;
     let mut b = Build::default();
-    for side in [Vec3::X * 0.5, Vec3::Z * 0.5] {
-        let (foot, tip) = (Vec3::Y * 0.03, Vec3::Y * 1.0);
-        b.quad(
-            [
-                foot - side,
-                foot + side,
-                tip + side * 0.06,
-                tip - side * 0.06,
-            ],
-            CLUSTERS[0],
-            |p| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.3,
-            |p| 0.55 + 0.4 * p.y,
-        );
+    for side in [Vec3::X, Vec3::Z] {
+        for (low, high, wide) in [(0.03, 0.48, 0.5), (0.32, 0.75, 0.36), (0.6, 1.0, 0.21)] {
+            let (foot, top, side) = (Vec3::Y * low, Vec3::Y * high, side * wide);
+            b.quad(
+                [foot - side, foot + side, top + side * 0.3, top - side * 0.3],
+                CLUSTERS[0],
+                |p| (p - middle).normalize_or(Vec3::Y) + Vec3::Y * 0.3,
+                |p| 0.55 + 0.4 * p.y,
+            );
+        }
     }
     b
 }

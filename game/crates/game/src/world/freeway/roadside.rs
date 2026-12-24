@@ -7,6 +7,7 @@
 mod banks;
 mod cover;
 mod edges;
+mod plants;
 #[cfg(test)]
 mod proof;
 mod walls;
@@ -339,8 +340,8 @@ pub struct Roadside {
 }
 
 /// Works out what stands beside the freeways in `tile`, clear of `posts`:
-/// where those of the signs and lamps in it stand.
-pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> Roadside {
+/// where those of the signs and lamps in it stand. Its trees join the tile's.
+pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &mut Tile) -> Roadside {
     let id = (tile.tx, tile.tz);
     let lo = flat(corner(id));
     let mut side = Roadside {
@@ -366,11 +367,14 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
     let ends: Vec<End> = ends.collect();
     side.panels = walls::walls(&verge, &ends);
     cover::build(&mut side.cover, &verge);
+    let plants = plants::plants(&verge, &ends, &side.panels);
+    plants::prune(&mut tile.trees, &side.panels);
+    tile.trees.extend(plants);
     side
 }
 
 impl Roadside {
-    /// What the car meets of it.
+    /// What the car meets of it, but for the trees.
     pub fn solids(&self) -> Vec<Wall> {
         let panels = self.panels.iter().map(Panel::wall);
         panels.chain(self.held.iter().map(Held::wall)).collect()

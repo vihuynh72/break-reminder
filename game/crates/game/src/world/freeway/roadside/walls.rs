@@ -91,8 +91,8 @@ pub struct Panel {
 /// Where the freeway's land ends beside each place of a run: how far off, if
 /// it does there, and whether homes lie close behind.
 pub struct End {
-    far: Vec<Option<f64>>,
-    homes: Vec<bool>,
+    pub far: Vec<Option<f64>>,
+    pub homes: Vec<bool>,
 }
 
 impl End {
