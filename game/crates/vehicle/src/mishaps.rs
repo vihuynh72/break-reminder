@@ -278,6 +278,20 @@ fn mishaps(spec: &CarSpec) -> Vec<Mishap> {
         0.2 - track,
         |x, z| x > 0.0 && z > 0.0,
     ));
+    // A dip under one driven wheel, so that it and the one across from it
+    // carry next to nothing.
+    let axle = if Drivetrain::new(spec).driven()[0] {
+        front
+    } else {
+        rear
+    };
+    for (deep, long) in [(0.18, 0.8), (0.18, 3.0), (0.25, 3.0)] {
+        let there = move |x: f64, z: f64| x.abs() < long / 2.0 && z > track - 0.4;
+        let name = format!("a driven wheel in a dip {deep} m deep, {long} m long");
+        let mut m = Mishap::new(name, block(-deep, there), 0.0);
+        (m.at.x, m.keys) = (-axle, Keys::None);
+        all.push(m);
+    }
     for (mph, keys) in [(0.0, Keys::None), (10.0, Keys::Hold), (30.0, Keys::Hold)] {
         let there = |x: f64, z: f64| (0.0..0.7).contains(&x) && z > 0.0;
         let name = format!("wheel in a 0.3 m slot {mph} mph");

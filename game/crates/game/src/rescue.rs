@@ -538,6 +538,13 @@ pub(crate) mod tests {
         }
     }
 
+    impl City {
+        /// Moves `player` on by `dt` s with `controls`.
+        pub fn step(&self, player: &mut Player, dt: f64, controls: pitstop_vehicle::Controls) {
+            player.step(dt, controls, &self.world, &self.lanes, &self.graph);
+        }
+    }
+
     pub const ALL: [(i32, i32); 4] = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
 
     /// Runs the move under way to its end, the ground having `loaded` or

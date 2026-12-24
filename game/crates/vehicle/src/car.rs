@@ -17,6 +17,10 @@ const AIR_DENSITY: f64 = 1.225;
 /// Helpers read slip speed over at least this road speed, m/s, so that
 /// pulling away allows some slip, as real wheel speed systems do.
 const SLIP_FLOOR: f64 = 5.0;
+/// Below this speed, m/s, traction control brakes a driven wheel that carries
+/// less than this share of what the other one on its axle does.
+const BRAKES_ONE: f64 = 8.0;
+const LIGHT: f64 = 0.25;
 /// The speed limiter closes the throttle over this much speed, m/s.
 const LIMITER_BAND: f64 = 0.5;
 /// Below this speed, m/s, the throttle in neutral selects first.
@@ -55,7 +59,7 @@ const BODY: [(f64, f64, [&[f64]; 2]); 2] = [
 ];
 /// The body comes out of the ground at `RISE` m/s for each meter it is in,
 /// never faster than `MAX_RISE` m/s, so the ground never throws the car.
-const RISE: f64 = 10.0;
+const RISE: f64 = 1.0;
 const MAX_RISE: f64 = 1.0;
 
 /// What the driver does this frame.
@@ -508,6 +512,22 @@ impl Car {
         let t = self.drivetrain.step(h, throttle, engagement, spins);
         for (i, torque) in t.into_iter().enumerate() {
             self.wheels[i].omega += torque / self.axle(i).wheel_inertia * h;
+        }
+
+        // At low speed traction control brakes a driven wheel that carries
+        // little down to the speed of the other one on its axle, or it would
+        // spin and take all the torque.
+        if assists.traction_control && self.body.vel.length() < BRAKES_ONE {
+            let driven = self.drivetrain.driven();
+            for (light, other) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+                let carries = self.wheels[light].load;
+                if driven[light] && carries < LIGHT * self.wheels[other].load {
+                    let axle = self.axle(light);
+                    let most = axle.brake_torque / axle.wheel_inertia * h;
+                    let faster = self.wheels[light].omega - self.wheels[other].omega;
+                    self.wheels[light].omega -= faster.clamp(-most, most);
+                }
+            }
         }
 
         // Brakes, which can hold a wheel still, with ABS letting off.
