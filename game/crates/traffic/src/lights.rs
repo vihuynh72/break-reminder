@@ -123,6 +123,8 @@ pub(crate) struct Lights {
     stood: Option<(usize, f64)>,
     /// Every light keeps to its plan (tests).
     pub fixed: bool,
+    /// The car that stands in for the player's (tests).
+    pub stand_in: Option<u32>,
 }
 
 impl Lights {
@@ -153,6 +155,7 @@ impl Lights {
             walks: Vec::new(),
             stood: None,
             fixed: false,
+            stand_in: None,
         }
     }
 
@@ -497,8 +500,15 @@ impl TrafficSim {
         let reach = cars.max(SEEN);
         let at = flat(player.pos);
         let (net, signals) = (&self.net, &self.net.g.signals);
-        let queued = self.lights.players(net, player);
-        let stands = player.vel.length() < 0.5;
+        let car = |id: u32| self.vehicles.iter().find(|v| v.id == id);
+        let queued = match self.lights.stand_in.and_then(car) {
+            Some(v) => self.lights.line(net, v, QUEUE),
+            None => self.lights.players(net, player),
+        };
+        let stands = match self.lights.stand_in.and_then(car) {
+            Some(v) => v.speed < 0.5,
+            None => player.vel.length() < 0.5,
+        };
         let here = |s: &(usize, f64)| queued.is_some_and(|((j, _), _)| j == s.0);
         let stood = self.lights.stood.filter(here);
         let stood = stood.or(queued.filter(|_| stands).map(|((j, _), _)| (j, t)));
