@@ -1,8 +1,8 @@
 //! Draws the traffic simulation's vehicles in the world. The simulation steps
 //! in the fixed 60 Hz schedule around the player's car, which shoves the
 //! cars it hits; the cars are drawn between its last two steps, pitched with
-//! the road, with wheels that roll and steer, brake lamps, turn signals and
-//! head lamp flashes. Horns and hits go to the sound as cues.
+//! the road, with wheels that roll and steer, brake lamps, turn signals, head
+//! lamp flashes and all lamps on after dark. Horns and hits go to the sound as cues.
 
 pub(crate) mod body;
 pub(crate) mod finish;
@@ -16,7 +16,7 @@ use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
 use crate::rescue::Rescue;
 use crate::sound::{CueKind, SoundCue};
-use crate::world::{glow::CarLamps, lamps::Takes, parked::CarKit, Roads};
+use crate::world::{glow::CarLamps, parked::CarKit, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
     light::NotShadowCaster,
@@ -127,8 +127,12 @@ struct Car {
     flash: f64,
     /// World time the player last struck it, to sound each hit once.
     struck: f64,
-    /// Head, tail, left and right lamps.
-    lamps: [Entity; 4],
+    /// Its paint, as its meshes' tags have it with all lamps out, and the tag
+    /// they wear now.
+    tag: u32,
+    worn: u32,
+    /// The parts of its body near by, and all of it further out.
+    bodies: Vec<Entity>,
     /// Front left, front right, then the rear ones.
     wheels: Vec<Entity>,
     radius: f32,
@@ -178,7 +182,8 @@ fn kit(world: &mut World) {
     CarKit::get(world);
 }
 
-/// The shared meshes and materials every car is drawn from.
+/// The meshes the cars in traffic are drawn from, beside those they share
+/// with parked ones.
 #[derive(Resource)]
 struct Looks {
     /// Each style's meshes, by part.
@@ -188,49 +193,10 @@ struct Looks {
     wheels: Vec<([Handle<Mesh>; 2], Vec<Wheel>, f32)>,
     /// Where each style's lamps glow after dark.
     lamps: Vec<CarLamps>,
-    /// One per entry of `body::PAINTS`.
-    paints: Vec<Handle<StandardMaterial>>,
-    /// Glass and bright trim, colored by vertex.
-    gloss: Handle<StandardMaterial>,
-    /// Black trim, plates and the wheels, colored by vertex.
-    matte: Handle<StandardMaterial>,
-    /// Head, tail and signal lamps, unlit and lit.
-    head: [Handle<StandardMaterial>; 2],
-    tail: [Handle<StandardMaterial>; 2],
-    signal: [Handle<StandardMaterial>; 2],
 }
 
 impl Looks {
-    fn setup(
-        mut commands: Commands,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut takes: ResMut<Takes>,
-    ) {
-        let paints: Vec<_> = (0..body::PAINTS.len())
-            .map(|k| materials.add(body::paint_material(k)))
-            .collect();
-        let gloss = materials.add(body::gloss_material());
-        // Not the trim, whose material the unlit lenses share.
-        takes.add(paints.iter().chain([&gloss]));
-        // An unlit lens takes its color from the mesh, matte, so the sky's
-        // reflection does not pale it.
-        let matte = materials.add(body::matte_material());
-        let mut lamp = |glow: [f32; 3]| {
-            // Emissive ignores exposure: near 1.5 keeps its color on screen,
-            // and a pure red needs less to stay red rather than salmon.
-            // A matte black base keeps the sky's reflection from paling it.
-            let lit = materials.add(StandardMaterial {
-                base_color: Color::BLACK,
-                emissive: LinearRgba::rgb(glow[0], glow[1], glow[2]),
-                perceptual_roughness: 1.0,
-                ..default()
-            });
-            [matte.clone(), lit]
-        };
-        let head = lamp([1.5, 1.45, 1.3]);
-        let tail = lamp([0.8, 0.0, 0.0]);
-        let signal = lamp([1.5, 0.6, 0.0]);
+    fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
         let mut lamps = Vec::new();
         let looks = Looks {
             meshes: STYLES
@@ -256,12 +222,6 @@ impl Looks {
                 })
                 .collect(),
             lamps,
-            paints,
-            gloss,
-            matte,
-            head,
-            tail,
-            signal,
         };
         commands.insert_resource(looks);
     }
@@ -278,27 +238,24 @@ impl Looks {
                 Visibility::default(),
             ))
             .id();
-        commands.spawn((
-            Mesh3d(kit.far[style as usize].clone()),
-            MeshMaterial3d(kit.finish.clone()),
-            MeshTag::new(finish::tag(paint) | finish::DRIVEN),
-            VisibilityRange::abrupt(NEAR, f32::INFINITY),
-            NotShadowCaster,
-            ChildOf(root),
-        ));
-        let mut lamps = [root; 4];
+        let tag = finish::tag(paint) | finish::DRIVEN;
+        let (finish, tagged) = (MeshMaterial3d(kit.finish.clone()), MeshTag::new(tag));
+        let far = commands
+            .spawn((
+                Mesh3d(kit.far[style as usize].clone()),
+                finish.clone(),
+                tagged.clone(),
+                VisibilityRange::abrupt(NEAR, f32::INFINITY),
+                NotShadowCaster,
+                ChildOf(root),
+            ))
+            .id();
+        let mut bodies = vec![far];
         for (part, mesh) in &self.meshes[style as usize] {
-            let material = match part {
-                Part::Paint => self.paints[paint].clone(),
-                Part::Gloss => self.gloss.clone(),
-                Part::Matte => self.matte.clone(),
-                Part::Head => self.head[0].clone(),
-                Part::Tail => self.tail[0].clone(),
-                Part::Left | Part::Right => self.signal[0].clone(),
-            };
             let mut entity = commands.spawn((
                 Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
+                finish.clone(),
+                tagged.clone(),
                 near.clone(),
                 ChildOf(root),
             ));
@@ -306,12 +263,7 @@ impl Looks {
             if !matches!(part, Part::Paint | Part::Gloss | Part::Matte) {
                 entity.insert(NotShadowCaster);
             }
-            let lamp = [Part::Head, Part::Tail, Part::Left, Part::Right]
-                .iter()
-                .position(|p| p == part);
-            if let Some(k) = lamp {
-                lamps[k] = entity.id();
-            }
+            bodies.push(entity.id());
         }
         let (meshes, places, base) = &self.wheels[style as usize];
         let wheel = |w: &Wheel| {
@@ -319,7 +271,8 @@ impl Looks {
             commands
                 .spawn((
                     Mesh3d(mesh),
-                    MeshMaterial3d(self.matte.clone()),
+                    finish.clone(),
+                    tagged.clone(),
                     Transform::from_translation(w.at),
                     NotShadowCaster,
                     near.clone(),
@@ -338,7 +291,9 @@ impl Looks {
             signal: v.signal,
             flash: f64::NEG_INFINITY,
             struck: f64::NEG_INFINITY,
-            lamps,
+            tag,
+            worn: tag,
+            bodies,
             wheels,
             radius: places[0].radius,
             base: *base,
@@ -566,28 +521,26 @@ fn place(
     }
 }
 
-/// Lights brake lamps while braking, blinks turn signals, and lights the
-/// head lamps after dark and twice at a driver's flash.
+/// Lights brake lamps while braking, blinks turn signals and flashes the head
+/// lamps twice after a driver's flash.
+/// The shader lights the head and tail lamps after dark.
 fn lamps(
     clock: Res<WorldClock>,
-    daytime: Res<Daytime>,
-    looks: Res<Looks>,
-    mut cars: Query<(&Car, &mut CarLamps)>,
-    mut lit: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut cars: Query<(&mut Car, &mut CarLamps)>,
+    mut tags: Query<&mut MeshTag>,
 ) {
-    for (car, mut glow) in &mut cars {
-        let mut on = car.lit(clock.0);
-        on[0] |= daytime.lamps() > 0.0;
+    for (mut car, mut glow) in &mut cars {
         if glow.braking != car.braking {
             glow.braking = car.braking;
         }
-        let sets = [&looks.head, &looks.tail, &looks.signal, &looks.signal];
-        for k in 0..4 {
-            let wanted = &sets[k][usize::from(on[k])];
-            if let Ok(mut material) = lit.get_mut(car.lamps[k]) {
-                if material.0 != *wanted {
-                    material.0 = wanted.clone();
-                }
+        let wanted = car.tag | finish::lit(car.lit(clock.0));
+        if wanted == car.worn {
+            continue;
+        }
+        car.worn = wanted;
+        for &e in &car.bodies {
+            if let Ok(mut tag) = tags.get_mut(e) {
+                tag.value = wanted;
             }
         }
     }
@@ -630,7 +583,9 @@ mod tests {
             signal: Blinker::Left,
             flash: f64::NEG_INFINITY,
             struck: f64::NEG_INFINITY,
-            lamps: [Entity::PLACEHOLDER; 4],
+            tag: 0,
+            worn: 0,
+            bodies: Vec::new(),
             wheels: Vec::new(),
             radius: 0.32,
             base: 2.8,

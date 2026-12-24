@@ -3,8 +3,9 @@
 //! holds the pool under every lamp, and the ground and the walls near it
 //! read their light from there (`lamplight.wesl`). A worker thread paints
 //! it, afresh when the car enters another tile and as the dusk goes on. The
-//! lamps themselves glow by `glow`. Cars and people wear [`Lamplit`], which
-//! reads the map too, so they pass from pool to pool as the road does.
+//! lamps themselves glow by `glow`. The player's car and people wear
+//! [`Lamplit`], which reads the map too, as other cars' finish does, so they
+//! pass from pool to pool as the road does.
 
 use super::{
     glow::{self, Spot},
@@ -14,7 +15,6 @@ use super::{
 use crate::clock::Daytime;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::{OriginFocus, RenderOrigin, WorldPos};
-use crate::traffic_view::body::paint_material;
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
     camera::visibility::VisibilityRange,
@@ -244,7 +244,7 @@ impl MaterialExtension for UnderLamps {
     }
 }
 
-/// The plain materials of cars, people and street furniture, each with the lamplit one drawn in
+/// The plain materials of the player's car, people and street furniture, each with the lamplit one drawn in
 /// its place, once one is.
 #[derive(Resource, Default)]
 pub struct Takes(HashMap<AssetId<StandardMaterial>, Option<Handle<Lamplit>>>);
@@ -294,11 +294,10 @@ fn dress(
         .insert(MeshMaterial3d(wears.clone()));
 }
 
-/// A speck in the lamplit material on each stand, plain and under the clear
-/// coat of a car's paint, once as what fades with distance is drawn and once
-/// as what does not. The engine passes over a mesh
-/// that has not reached the graphics card the frame it is first seen, as the
-/// cars' large ones at times have not, and a speck has.
+/// A speck in the lamplit material on each stand, once as what fades with
+/// distance is drawn and once as what does not. The engine passes over a mesh
+/// that has not reached the graphics card the frame it is first seen, as large
+/// ones at times have not, and a speck has.
 fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
     let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let speck = Mesh::new(PrimitiveTopology::TriangleList, default())
@@ -307,17 +306,18 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0; 4]; 3])
         .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
     let speck = world.resource_mut::<Assets<Mesh>>().add(speck);
-    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-    let looks = [Color::WHITE.into(), paint_material(0)].map(|look| materials.add(look));
-    world.resource_mut::<Takes>().add(&looks);
+    let plain = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(Color::WHITE);
+    world.resource_mut::<Takes>().add([&plain]);
     for stand in stands {
-        for (look, fade) in looks.iter().flat_map(|look| [(look, 0.0), (look, 5.0)]) {
+        for fade in [0.0, 5.0] {
             let range = VisibilityRange {
                 start_margin: 0.0..0.0,
                 end_margin: 50.0 - fade..50.0,
                 use_aabb: false,
             };
-            let speck = (Mesh3d(speck.clone()), MeshMaterial3d(look.clone()));
+            let speck = (Mesh3d(speck.clone()), MeshMaterial3d(plain.clone()));
             world.spawn((speck, range, ChildOf(stand)));
         }
     }

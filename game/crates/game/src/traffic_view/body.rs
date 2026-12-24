@@ -158,39 +158,6 @@ pub fn paint(style: Style, roll: u32) -> usize {
     0
 }
 
-/// Paint `k` under the finish every car's paint takes: a low base coat and
-/// a thin clear one that catches the sky.
-pub fn paint_material(k: usize) -> StandardMaterial {
-    let [r, g, b] = PAINTS[k].1;
-    let mut paint = StandardMaterial {
-        base_color: Color::srgb(r, g, b),
-        ..default()
-    };
-    crate::car::paint::finish(&mut paint);
-    paint
-}
-
-/// The glass, mirrors and bright trim of every body, colored by vertex. The
-/// sky is all the renderer gives it to reflect, so a lower reflectance and a
-/// little roughness keep tinted glass dark with a sheen of sky rather than
-/// pale all over.
-pub fn gloss_material() -> StandardMaterial {
-    StandardMaterial {
-        perceptual_roughness: 0.15,
-        reflectance: 0.3,
-        ..default()
-    }
-}
-
-/// Black trim, liners, plates and wheels, colored by vertex.
-pub fn matte_material() -> StandardMaterial {
-    StandardMaterial {
-        perceptual_roughness: 0.6,
-        reflectance: 0.3,
-        ..default()
-    }
-}
-
 /// How a body is trimmed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trim {
