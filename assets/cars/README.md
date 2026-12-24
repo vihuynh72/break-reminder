@@ -67,10 +67,11 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 | `glazing` | The windows, taken out of the body, with their black band and heater lines. |
 | `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
 | `gauges` | Dials with ticks and numerals, and their needles. |
-| `cabin` | The roof's lining, seat sections, the six-speed gear lever. |
+| `cabin` | The roof's lining, seat sections, the six-speed gear lever, and the driver of the lighter versions. |
 | `wheels` | One tire, five rims, hub, disc and caliper; `fit` makes a car's four wheel nodes and its calipers. Its own shade is baked into each wheel. |
 | `lamps` | Pockets cut into the body along its skin; reflectors, projectors, round rear lamps and ribbed strips to set in them; clear and smoked covers; headlamps that pop up. `finish` makes the nodes the game lights. |
 | `parts` | A plate in its recess, a finned recess under the bumper, exhaust tips. |
+| `light` | The three lighter versions of a finished car (below), with `simplify`, which takes triangles away but keeps the lines between colors. |
 
 The same scripts build the same file every time: walk Blender's faces and
 edges in the mesh's own order, never in that of a Python set.
@@ -107,6 +108,32 @@ custom properties below), the active vertex colors on.
 
 Every other node is drawn as it is; name them as you like (`body`,
 `interior`, `glass`, ...).
+
+### Lighter versions, for cars that others drive
+
+`light.export` in `build.py` writes them beside the model, from the finished
+car and its uncut skin:
+
+| File | Triangles | Meshes | What it shows |
+|---|---|---|---|
+| `<id>-near.glb` | 20,000 | `body`, `glass`, `wheel_fl` ... `wheel_rr` | The car as it is, with seats, a dash and a driver behind real windows; most triangles at the tail and in the lamps. |
+| `<id>-mid.glb` | 6,000 | `body`, `wheel_fl` ... `wheel_rr` | The skin with its lamps, plate, openings and windows painted on; wheels whose spokes the shader draws. |
+| `<id>-far.glb` | 1,500 | `body` | The same with fewer, on its wheels. |
+
+Headlamps that pop up are two more meshes in the first two, `popup_left` and
+`popup_right`, which turn as the full model's do; in the last they are raised.
+From the chase camera, in a picture 1,200 pixels high, `mid` looks like `near`
+past 25 m and `far` like `mid` past 40 m.
+
+They are laid out as traffic's cars are (`traffic_view/body.rs`), to be drawn
+in the same material: one named `car`, positions, normals, uv, and colors as
+floats, a corner's alpha being its surface's number there. Wheels stand where
+the full model has them. The `body` node's custom property `plan` is the car's
+line of the shader's table: its cabin, the doors' lines and the trunk's gap;
+every mesh has body number 0. Only `glass`, the near version's windows, needs a
+material one can see through, for that shader draws a cabin of its own behind
+glass. A car's `layout.py` gives what `light` cannot see for itself: `WHEELS`,
+`ARCH`, `DOORS`, `GATE` and `EYE`.
 
 ### Rims on their own
 
@@ -160,10 +187,10 @@ Principled BSDF only; colors as in `kit/common.py`.
   model from the game's chase camera, close up behind it, three-quarter from
   both ends, square from the side, one wheel, the driver's seat and both ends
   after dark, always from the same places, so that two versions can be laid
-  side by side; it takes the path of any `.glb` too. Its last picture lays the
-  car's silhouettes over the published size of the kind of car it stands for
-  (`kit/sizes.json`: length, width without mirrors, height with the roof up)
-  and lists what differs, in millimeters.
+  side by side; it takes the path of any `.glb` too, a lighter version's as
+  well. Its last picture lays the car's silhouettes over the published size of
+  the kind of car it stands for (`kit/sizes.json`: length, width without
+  mirrors, height with the roof up) and lists what differs, in millimeters.
 - `cd game && cargo test -p pitstop-vehicle -p pitstop-game` checks every
   catalogue entry: a spec for each id, the wheels where the spec puts them,
   the eye inside a clear head room, the nodes and materials above.
