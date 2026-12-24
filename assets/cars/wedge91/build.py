@@ -26,10 +26,10 @@ import nose  # noqa: E402
 import skin  # noqa: E402
 import tail  # noqa: E402
 import trim  # noqa: E402
-from kit import ao, glazing, scene, wheels  # noqa: E402
+from kit import ao, glazing, light, scene, wheels  # noqa: E402
 from kit.cabin import smoothstep  # noqa: E402
 from kit.common import copy_object, join, mat, mirror_x, tint  # noqa: E402
-from kit.panels import Skin, drop_slots, finish, keep_only  # noqa: E402
+from kit.panels import Skin, carve, drop_slots, finish, keep_only  # noqa: E402
 
 
 def gather(name, parts, uv=False):
@@ -140,7 +140,7 @@ def build():
         pane = join(name, group)
         drop_slivers(pane)
         finish(pane)
-    _, calipers = wheels.fit(M, layout.TIRE_F, layout.TIRE_R, layout.AXLE_F, layout.AXLE_R, "blade")
+    _, calipers = wheels.fit(M, **layout.WHEELS)
     gather("paintwork", paint)
     gather("body", body + calipers)
     gather("lamp_units", units)
@@ -167,7 +167,20 @@ def bake():
     finish(join("body", [have["body"], have["paintwork"], have["lamp_units"]]))
 
 
+def uncut():
+    """The skin with nothing cut into it, body and canopy one closed piece, for the lighter versions."""
+    body, body_fine = skin.build(mat("paint"))
+    top, top_fine = canopy.build(mat("canopy_black"))
+    canopy.close_foot(top, mat("_slot"))
+    carve(body, top, "UNION")
+    for ob in (body_fine, top_fine):
+        bpy.data.objects.remove(ob)
+    return body
+
+
 if __name__ == "__main__":
     build()
     bake()
-    scene.export(sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(HERE, "wedge91.glb"))
+    path = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(HERE, "wedge91.glb")
+    scene.export(path)
+    light.export(path[:-4], uncut(), layout)
