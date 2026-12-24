@@ -26,6 +26,7 @@ use crate::car::{mirrors, Player};
 use crate::ground::WorldGround;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::rescue::spot::flat;
+use crate::step::Step;
 use crate::traffic_view::{cabin, Traffic};
 use crate::{route, Args};
 use bevy::{
@@ -212,7 +213,7 @@ impl Plugin for CameraPlugin {
             let view = follow.before(mirrors::follow_quality);
             app.init_resource::<pointer::Pointer>()
                 .add_systems(Update, (pointer::take, view).chain())
-                .add_systems(FixedUpdate, shake::feel.after(crate::car::drive));
+                .add_systems(FixedPostUpdate, shake::feel.in_set(Step::Tell));
         }
     }
 }

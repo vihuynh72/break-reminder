@@ -14,8 +14,10 @@ use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::{Received, WORLD_LOADED};
 use crate::origin::WorldPos;
+use crate::race::Racing;
 use crate::rescue::Rescue;
 use crate::sound::{CueKind, SoundCue};
+use crate::step::Step;
 use crate::world::{glow::CarLamps, parked::CarKit, Roads};
 use bevy::{
     camera::visibility::VisibilityRange,
@@ -27,7 +29,7 @@ use bevy::{
 use body::{mix, Style, Surface, Wheel};
 use finish::FinishPlugin;
 use pitstop_core::ipc::{ToGame, TrafficLevel};
-use pitstop_map::graph::RoadGraph;
+use pitstop_map::graph::{ConnId, RoadGraph};
 use pitstop_traffic::{Blinker, Event, Kind, TrafficConfig, TrafficSim, Vehicle};
 use pitstop_vehicle::collide::{self, OtherBox, Touch};
 use std::collections::HashMap;
@@ -55,7 +57,7 @@ impl Plugin for TrafficViewPlugin {
             .insert_resource(Traffic::new(graph, TrafficLevel::default()))
             .init_resource::<Drawn>()
             .add_systems(Startup, (kit, Looks::setup).chain())
-            .add_systems(FixedPostUpdate, step)
+            .add_systems(FixedPostUpdate, step.in_set(Step::Traffic))
             .add_systems(Update, (settings, place, lamps));
     }
 }
@@ -393,11 +395,18 @@ fn step(
     mut cars: Query<&mut Car>,
     mut cues: MessageWriter<SoundCue>,
     (mut auto, roads, world): (ResMut<Autodrive>, Res<Roads>, Res<WorldGround>),
-    rescue: Res<Rescue>,
+    (rescue, racing): (Res<Rescue>, Res<Racing>),
+    mut shut: Local<Arc<[ConnId]>>,
 ) {
     // Traffic fills in around the car once the ground there has loaded.
     if !WORLD_LOADED.load(Relaxed) {
         return;
+    }
+    let rules = racing.rules();
+    traffic.sim.set_density(rules.traffic);
+    if *shut != rules.shut {
+        traffic.sim.shut(&rules.shut);
+        *shut = rules.shut;
     }
     let (dt, t, real_hour) = (time.delta_secs_f64(), clock.0, daytime.hour);
     if let Some(level) = traffic.level.take() {

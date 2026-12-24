@@ -20,6 +20,7 @@ mod turning;
 use crate::car::Player;
 use crate::ground::WorldGround;
 use crate::input::{takes_over, Switches};
+use crate::race::Racing;
 use crate::route;
 use crate::world::parked;
 use bevy::{math::DVec3, prelude::*};
@@ -789,9 +790,15 @@ fn right_of(graph: &RoadGraph, lane: LaneId, at: DVec3) -> Option<bool> {
 pub fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
+    racing: Res<Racing>,
     mut auto: ResMut<Autodrive>,
 ) {
-    if keys.just_pressed(KeyCode::KeyP) {
+    if !racing.rules().roam {
+        // Races and chases are the player's to drive.
+        if auto.on {
+            (auto.on, auto.gave_up, auto.turning) = (false, false, None);
+        }
+    } else if keys.just_pressed(KeyCode::KeyP) {
         auto.on = !auto.on;
         (auto.gave_up, auto.turning) = (false, None);
     } else if !time.is_paused() && takes_over(&keys) {
@@ -809,6 +816,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Time<Virtual>>()
+            .init_resource::<Racing>()
             .insert_resource(Autodrive::new(false))
             .add_systems(Update, toggle);
         let mut press = |key: KeyCode, paused: bool| {

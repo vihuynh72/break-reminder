@@ -21,11 +21,13 @@ use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::input::{self, Switches};
 use crate::ipc::{self, READY};
+use crate::race::{on_the_grid, Racing};
 use crate::rescue::{
     spot::{self, Place, Want, AHEAD, FAR},
     Rescue,
 };
 use crate::session::{curbside, Spot};
+use crate::step::Step;
 use crate::world::Roads;
 use crate::Args;
 use crate::{route, save};
@@ -40,6 +42,7 @@ use pitstop_map::{
     graph::{RoadClass, RoadGraph},
     index::LaneIndex,
 };
+use pitstop_race::CarId;
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
 use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Level, Telemetry};
@@ -101,7 +104,7 @@ impl Plugin for CarPlugin {
                 show: glass::sample,
                 hide: nothing_to_hide,
             })
-            .add_systems(FixedUpdate, drive)
+            .add_systems(FixedUpdate, drive.in_set(Step::Player))
             .add_systems(
                 Update,
                 (
@@ -526,7 +529,7 @@ pub(crate) fn drive(
     roads: Res<Roads>,
     mut switches: ResMut<Switches>,
     mut state: ResMut<PlayerState>,
-    rescue: Res<Rescue>,
+    (rescue, racing): (Res<Rescue>, Res<Racing>),
     mut braking: Local<Option<f64>>,
 ) {
     // Nothing moves until the ground around the car has loaded, nor while
@@ -551,6 +554,10 @@ pub(crate) fn drive(
         // The autopilot's shifts too are the gearbox's to make.
         (controls.shift_up, controls.shift_down) = (false, false);
     }
+    let held = racing.held(CarId(0));
+    if held {
+        controls = on_the_grid(controls);
+    }
     let was_parked = player.parked();
     let own = player.assists;
     if auto.on {
@@ -559,7 +566,7 @@ pub(crate) fn drive(
     }
     player.step(dt, controls, &world, &lanes.0, &roads.0);
     player.assists = own;
-    if player.parked() && !was_parked {
+    if player.parked() && !was_parked && !held {
         save::store(&player);
     }
     state.0 = player.observe(&switches);

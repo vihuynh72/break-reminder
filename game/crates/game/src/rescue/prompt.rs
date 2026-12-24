@@ -13,6 +13,7 @@ use crate::coach::{cap, words, Floor, Voice};
 use crate::ground::WorldGround;
 use crate::hud::PANEL;
 use crate::ipc::READY;
+use crate::race::Racing;
 use crate::session::Spot;
 use crate::traffic_view::Traffic;
 use crate::world::Roads;
@@ -25,6 +26,7 @@ use pitstop_map::{
     graph::{Control, Light, RoadGraph},
     index::LaneIndex,
 };
+use pitstop_race::CarId;
 use pitstop_traffic::Vehicle;
 use std::ops::Range;
 use std::sync::atomic::Ordering::Relaxed;
@@ -259,13 +261,14 @@ pub(super) fn press(
     keys: Res<ButtonInput<KeyCode>>,
     (player, auto, world): (Res<Player>, Res<Autodrive>, Res<WorldGround>),
     (lanes, roads, clock): (Res<Lanes>, Res<Roads>, Res<WorldClock>),
+    racing: Res<Racing>,
     (mut hold, mut floor): (ResMut<Hold>, ResMut<Floor>),
     mut rescue: ResMut<Rescue>,
     mut lines: Query<&mut Node, (With<Line>, Without<Stuck>, Without<Mark>)>,
     mut stuck: Query<&mut Node, (With<Stuck>, Without<Line>, Without<Mark>)>,
     mut marks: Query<&mut Node, (With<Mark>, Without<Line>, Without<Stuck>)>,
 ) {
-    let free = !drive.is_paused() && !rescue.busy();
+    let free = !drive.is_paused() && !rescue.busy() && !racing.held(CarId(0));
     let pressed = player.controls.throttle > 0.5 && player.now.gear != 0;
     let trying = free && !auto.on && pressed && !hold.behind;
     let at = player.now.pos;
@@ -274,8 +277,8 @@ pub(super) fn press(
     let held = hold.tick(dt, keys.pressed(KeyCode::KeyR), at, off, trying);
     // Pushing on behind another car is no trying to get out either.
     let back = pushes(&player).filter(|&back| free && !auto.on && (back || !hold.behind));
-    // A stutter is no trying.
-    let for_good = hold.gives_up(dt.min(0.1), at, back);
+    // A stutter is no trying. In a chase a move is the end, so only by the key.
+    let for_good = hold.gives_up(dt.min(0.1), at, back) && !racing.rules().chase;
     if (held || for_good) && free {
         rescue.back_on_road();
         (hold.tried, hold.off, hold.pushed) = default();
@@ -480,6 +483,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Hold>()
             .init_resource::<Floor>()
+            .init_resource::<Racing>()
             .add_systems(Update, press);
         app.world_mut().resource_mut::<Hold>().behind = case.behind;
         if case.paused {

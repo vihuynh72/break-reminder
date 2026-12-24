@@ -23,6 +23,7 @@ use crate::car::Player;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::ground::WorldGround;
 use crate::ipc::READY;
+use crate::step::Step;
 use crate::traffic_view::Traffic;
 use crate::world::{campus, lamps::LampMap};
 use bevy::{
@@ -145,7 +146,7 @@ impl Plugin for EffectsPlugin {
                 hide: nothing_to_hide,
             })
             .add_systems(Startup, air::setup)
-            .add_systems(FixedPostUpdate, player)
+            .add_systems(FixedPostUpdate, player.in_set(Step::Tell))
             .add_systems(Update, (marks::lay, air::show).after(crate::camera::follow));
     }
 }
