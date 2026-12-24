@@ -1,10 +1,11 @@
-//! The player as an obstacle and a road user: braking for the player's car,
-//! honking when cut off, making room, or not, when the player signals, and
-//! recovering after being hit.
+//! What is on the road besides the cars in their lanes, as an obstacle and a
+//! road user: braking for the player's car and for cars knocked out of their
+//! lanes, honking when cut off, and making room, or not, when the player
+//! signals.
 
 use crate::idm::{self, B_COMF, S0};
 use crate::lanechange::B_SAFE;
-use crate::net::{apart, flat, flat_dist, Net, LEVEL};
+use crate::net::{apart, flat, flat_dist, LEVEL};
 use crate::sim::{ease, TrafficSim};
 use crate::vehicle::{Cause, Edge, Vehicle};
 use crate::{Event, PlayerObs};
@@ -17,13 +18,6 @@ const NEAR: f64 = 70.0;
 const LOOK: f64 = 40.0;
 /// Braking at least this hard is a hard stop, m/s².
 const HARD: f64 = 4.0;
-/// How fast a pushed car slides to a stop, m/s².
-const SLIDE: f64 = 6.0;
-/// How long a pushed car waits before driving on, s, and the least a push
-/// must change its speed by for that, m/s: a player who leans on it at the
-/// throttle does not keep it there.
-const WAIT: f64 = 5.0;
-const NUDGE: f64 = 0.5;
 /// How long a driver stands behind the player's car, stopped for nothing
 /// ahead of it, before making way, s.
 pub(crate) const PATIENCE: f64 = 4.0;
@@ -51,38 +45,24 @@ pub(crate) fn covers(p: &PlayerObs, at: DVec3, q: DVec3, pad: f64) -> bool {
 }
 
 impl TrafficSim {
-    /// Pushes a car the player hit, with `impulse` in newton-seconds. It
-    /// slides off its path, stops, waits, and then drives back onto its lane.
-    /// One merely leaned on drives as it would, or waits no longer for it.
-    pub fn bump(&mut self, id: u32, impulse: DVec3) {
-        let Some(v) = self.vehicles.iter_mut().find(|v| v.id == id) else {
-            return;
-        };
-        let push = DVec3::new(impulse.x, 0.0, impulse.z) / v.kind.mass();
-        let leans = push.length() < NUDGE;
-        let (moving, wait) = match v.d.bumped {
-            Some((vel, wait)) => (vel, if leans { wait } else { WAIT }),
-            None if leans => return,
-            None => (DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * v.speed, WAIT),
-        };
-        let vel = moving + push;
-        v.d.bumped = Some((vel, wait));
-        (v.d.from_lane, v.d.claim) = (None, None);
-        v.speed = vel.length();
-        v.braking = true;
+    /// The nearest of the `things` on car `i`'s way, now or in a second: which
+    /// one, the gap to it and its speed along the way.
+    pub(crate) fn thing_ahead(&self, i: usize) -> Option<(usize, (f64, f64))> {
+        let things = self.things.iter().enumerate();
+        let met = things.filter_map(|(k, p)| Some((k, self.player_ahead(i, p)?)));
+        met.min_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
     }
 
-    /// Adjusts car `i`'s acceleration and room for the player and raises the
-    /// events its driver makes. `merging` is the player signalling into this
-    /// car's lane, when the driver is willing to make room. Returns the gap to
-    /// the player and its speed along the lane when it is the nearest thing
-    /// ahead. `ahead` is the player on this car's way (see `player_ahead`).
+    /// Adjusts car `i`'s acceleration and room for a thing on its way and
+    /// raises the events its driver makes. `merging` is the player signalling
+    /// into this car's lane, when the driver is willing to make room. Returns
+    /// the gap to the thing and its speed along the lane when nothing is
+    /// nearer. `ahead` is that gap and speed (see `thing_ahead`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn react(
         &mut self,
         i: usize,
         t: f64,
-        p: &PlayerObs,
         ahead: Option<(f64, f64)>,
         (v0, time_gap): (f64, f64),
         merging: Option<(f64, f64)>,
@@ -112,7 +92,8 @@ impl TrafficSim {
             *acc = acc.min(idm::accel(speed, v0, time_gap, gap, v_p).max(-B_COMF));
         }
         // An aggressive driver honks back at a player honking from behind.
-        honk |= p.horn && me.politeness < 0.4 && self.player_behind(i, p);
+        let horn = self.player.horn && me.politeness < 0.4;
+        honk |= horn && self.player_behind(i, &self.player);
         let d = &mut self.vehicles[i].d;
         if honk && t - d.honked > 4.0 {
             self.events.push(Event::Honk(id));
@@ -128,15 +109,15 @@ impl TrafficSim {
         first
     }
 
-    /// Whether car `i` stands behind the player's car or a car making way for
-    /// it, and backs up: since when the player is in its way, and how fast it
-    /// goes back. `first` is the player as the nearest thing ahead, and
-    /// `ahead` the next thing beyond.
+    /// Whether car `i` stands behind the player's car, or another of the
+    /// `things`, or a car making way for one, and backs up: since when that is
+    /// in its way, and how fast it goes back. `first` is thing `by` as the
+    /// nearest ahead, and `beyond` how far off the next car is.
     pub(crate) fn make_way(
         &self,
         i: usize,
         t: f64,
-        p: &PlayerObs,
+        by: usize,
         first: Option<(f64, f64)>,
         (beyond, cause): (f64, Cause),
     ) -> (Option<f64>, f64) {
@@ -148,13 +129,14 @@ impl TrafficSim {
             // The car ahead comes back toward this one.
             let backing = |id| self.vehicles.iter().any(|o| o.id == id && o.d.back > 0.0);
             let pushed = beyond < 0.8 * S0 && matches!(cause, Cause::Car(id) if backing(id));
-            let back = if pushed && self.clear_behind(i, p) {
+            let back = if pushed && self.clear_behind(i) {
                 BACKING
             } else {
                 0.0
             };
             return (None, back);
         };
+        let p = &self.things[by];
         let lane = flat(self.net.at(v.d.edge, v.d.s).1).normalize_or_zero();
         let sideways = axes(p.yaw).0.dot(lane) < 0.8;
         // Waiting for something itself, such as a light, the player needs no
@@ -166,7 +148,7 @@ impl TrafficSim {
         }
         let since = v.d.blocked.unwrap_or(t);
         let asked = reversing || t - since > PATIENCE;
-        let back = if asked && gap < ROOM && self.clear_behind(i, p) {
+        let back = if asked && gap < ROOM && self.clear_behind(i) {
             BACKING.max(0.5 - v_p)
         } else {
             0.0
@@ -176,12 +158,13 @@ impl TrafficSim {
 
     /// Whether car `i` has room to back up on the edge it is on, with no car
     /// there and not the player's.
-    fn clear_behind(&self, i: usize, p: &PlayerObs) -> bool {
+    fn clear_behind(&self, i: usize) -> bool {
         let v = &self.vehicles[i];
         // From where the car really is: a bump may have put it off its path.
         let back = DVec3::new(v.yaw.sin(), 0.0, v.yaw.cos());
         let past = v.pos + back * (f64::from(v.length) / 2.0 + 1.0);
-        if covers(p, p.pos, past, f64::from(v.width) / 2.0 + 0.3) {
+        let pad = f64::from(v.width) / 2.0 + 0.3;
+        if self.things.iter().any(|p| covers(p, p.pos, past, pad)) {
             return false;
         }
         let (d, k) = (&v.d, self.slot[i]);
@@ -249,6 +232,7 @@ impl TrafficSim {
     /// Makes room for the player's car if it was put where it is since the last
     /// step. `step` does so too: this is for looking for contact before it.
     pub fn make_room(&mut self, player: &PlayerObs) {
+        self.player = *player;
         if self.was_put(player) {
             self.clear_way(player);
         }
@@ -338,32 +322,5 @@ impl TrafficSim {
             s += further;
             dist += further;
         }
-    }
-}
-
-/// Moves a pushed car: it slides to a stop and waits, then takes up its lane
-/// again from where it came to rest.
-pub(crate) fn slide(net: &Net, v: &mut Vehicle, dt: f64) {
-    let Some((vel, wait)) = v.d.bumped else {
-        return;
-    };
-    let speed = vel.length();
-    let slower = (speed - SLIDE * dt).max(0.0);
-    let scale = if speed > 0.0 { slower / speed } else { 0.0 };
-    v.pos += vel * (0.5 * (1.0 + scale) * dt);
-    v.speed = slower;
-    // Cars behind stop for it where it now is along the edge.
-    let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos());
-    let s = net.project(v.d.edge, v.pos + fwd * (f64::from(v.length) / 2.0));
-    v.d.odo += s - v.d.s;
-    v.d.s = s;
-    let wait = if slower < NUDGE { wait - dt } else { wait };
-    v.d.bumped = (slower > 0.0 || wait > 0.0).then_some((vel * scale, wait));
-    if v.d.bumped.is_none() {
-        let rest = v.pos;
-        (v.d.offset, v.d.acc) = (DVec3::ZERO, 0.0);
-        net.pose(v);
-        v.d.offset = rest - v.pos;
-        v.pos = rest;
     }
 }

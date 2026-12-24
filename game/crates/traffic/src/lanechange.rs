@@ -7,7 +7,6 @@ use crate::net::{apart, pick_next};
 use crate::react::{covers, ROOM};
 use crate::sim::TrafficSim;
 use crate::vehicle::{Edge, Vehicle};
-use crate::PlayerObs;
 use glam::DVec3;
 use pitstop_map::graph::{LaneId, LaneKind, RoadClass};
 use std::iter::empty;
@@ -114,7 +113,6 @@ impl TrafficSim {
         i: usize,
         follow_acc: f64,
         blocked: bool,
-        p: &PlayerObs,
     ) -> Option<(f64, f64)> {
         let v = &self.vehicles[i];
         let Edge::Lane(lane) = v.d.edge else {
@@ -122,7 +120,7 @@ impl TrafficSim {
         };
         let (speed, s, len, me) = (v.speed, v.d.s, f64::from(v.length), v.d.me);
         let lane_len = self.net.len(v.d.edge);
-        let settled = v.d.offset.length() < 0.3 && v.d.held.is_empty() && v.d.bumped.is_none();
+        let settled = v.d.offset.length() < 0.3 && v.d.held.is_empty() && v.d.knock.is_none();
         // Ramps are short, and their lanes fill unevenly.
         let left = match self.net.class(lane) {
             RoadClass::Ramp => 20.0,
@@ -183,21 +181,23 @@ impl TrafficSim {
             }
             let at = |s| self.net.at(Edge::Lane(target), s).0;
             // Going round the player's car takes a lane it leaves free.
-            let near_player = match blocked {
+            let near_player = self.things.iter().any(|p| match blocked {
                 true => (0..12).any(|k| covers(p, p.pos, at(s_t + 2.0 * f64::from(k)), 1.2)),
                 false => [0.0, 0.5, 1.0]
                     .iter()
                     .any(|k| apart(at(s_t - k * len), p.pos) < 12.0),
-            };
+            });
             // Nor does it start one that would not take its front, and its rear
             // after it, clear of the player's car.
             let off = self.net.at(v.d.edge, s).0 - at(s_t);
-            let met = [0.0, len].map(|back| {
-                let from = (Edge::Lane(target), s_t - back);
-                self.meets(v, from, empty(), off, p)
+            let met = self.things.iter().flat_map(|p| {
+                [0.0, len].map(|back| {
+                    let from = (Edge::Lane(target), s_t - back);
+                    self.meets(v, from, empty(), off, p)
+                })
             });
             let mut held_up = false;
-            for (room, v_p) in met.into_iter().flatten() {
+            for (room, v_p) in met.flatten() {
                 let closing = (speed - v_p).max(0.0);
                 held_up |= closing * closing > 2.0 * HELD_UP * room;
                 if room < gap {

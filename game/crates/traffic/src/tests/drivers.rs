@@ -497,7 +497,7 @@ fn a_struck_car_does_not_back_into_the_player_behind_it() {
     let mut sim = manual(g);
     let id = place(&mut sim, 0, 119.0, 0.0, calm(), Some(0));
     run(&mut sim, 5.0, 1.0, &player_far(), |_, _| {});
-    sim.bump(id, DVec3::new(9000.0, 0.0, 0.0));
+    sim.bump(id, DVec3::new(8000.0, 0.0, 0.0));
     run(&mut sim, 6.0, 1.5, &player_far(), |_, _| {});
     let v = car(&sim, id);
     let at = v.pos.x;
@@ -524,11 +524,12 @@ fn a_car_does_not_back_into_the_player() {
     let find = |id| sim.vehicles.iter().position(|v| v.id == id).unwrap();
     let (i, first) = (find(id), find(ahead));
     sim.vehicles[first].d.back = 1.5;
-    let back = |player: &PlayerObs| {
-        let ahead = (1.0, crate::vehicle::Cause::Car(ahead));
-        sim.make_way(i, 1.0, player, None, ahead).1
-    };
     let rear = 100.0 - f64::from(sim.vehicles[i].length);
+    let mut back = |player: &PlayerObs| {
+        let ahead = (1.0, crate::vehicle::Cause::Car(ahead));
+        sim.things = vec![*player];
+        sim.make_way(i, 1.0, 0, None, ahead).1
+    };
     assert!(back(&player_far()) > 0.0);
     assert!(back(&player_east(rear - 8.0, 1.65, 0.0)) > 0.0);
     for aside in [-1.7, -0.9, 0.0, 0.9, 1.7] {
