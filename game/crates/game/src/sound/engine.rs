@@ -329,8 +329,10 @@ impl Engine {
     pub fn next(&mut self, d: &Drive) -> Out {
         let hard = self.hard;
         // Cylinder pressure follows the manifold: vacuum with the throttle
-        // shut, the atmosphere when open, more under boost.
-        let pressure = (0.35 + 0.65 * d.throttle) * (1.0 + 0.6 * d.boost) / 1.6;
+        // shut, the atmosphere when open, more under boost. An unblown engine
+        // has no turbos to fill the gap while a gear changes, so it falls less.
+        let shut = if self.turbo.is_some() { 0.35 } else { 0.45 };
+        let pressure = (shut + (1.0 - shut) * d.throttle) * (1.0 + 0.6 * d.boost) / 1.6;
         // Fewer pulses a second at low revs carry less sound; lift them a little.
         let running =
             smoothstep(150.0, 450.0, d.rpm) * (1.3 - 0.3 * smoothstep(800.0, 2500.0, d.rpm));

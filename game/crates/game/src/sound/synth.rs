@@ -367,9 +367,10 @@ impl Synth {
         // Rounds the corners between steps.
         ease(&mut self.rpm, rpm.max(0.0), pole(0.004));
         let k = if c.throttle > self.throttle {
-            pole(0.010) * (self.rpm / BREATHES).min(1.0).powi(3)
+            pole(0.016) * (self.rpm / BREATHES).min(1.0).powi(3)
         } else {
-            pole(0.035)
+            // Slowly enough that a gear change dips rather than cuts out.
+            pole(0.12)
         };
         ease(&mut self.throttle, c.throttle, k);
         ease(&mut self.boost, c.boost, pole(0.03));

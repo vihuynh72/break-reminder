@@ -569,12 +569,10 @@ fn drives() {
     }
 }
 
-#[test]
-fn tapping_the_key_and_stopping_do_not_bang() {
-    let spec = coupe90();
-    // From just before the first tap.
-    let (sound, _) = render(&tapped(&spec)[480..], false, &spec, &VOICES[0]);
-    // Its level above the rumble over each twentieth of a second, dB.
+/// How far a drive's level above the rumble jumps from one twentieth of a
+/// second to the next, dB.
+fn jumps(steps: &[Step], chase: bool, spec: &CarSpec, voice: &'static EngineVoice) -> Vec<f32> {
+    let (sound, _) = render(steps, chase, spec, voice);
     let mut high = dsp::Svf::new(200.0, 0.7);
     let levels: Vec<f32> = sound
         .chunks(dsp::RATE as usize / 20)
@@ -585,13 +583,24 @@ fn tapping_the_key_and_stopping_do_not_bang() {
         })
         .map(|power| 10.0 * power.log10())
         .collect();
-    let jump = |from: usize, to: usize| {
-        let steps = levels[from * 20..to * 20].windows(2);
-        steps.map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
-    };
-    let (taps, stop) = (jump(1, 5), jump(7, 12));
+    levels.windows(2).map(|w| (w[1] - w[0]).abs()).collect()
+}
+
+#[test]
+fn tapping_the_key_changing_gear_and_stopping_do_not_bang() {
+    let most = |jumps: &[f32]| jumps.iter().copied().fold(0.0, f32::max);
+    let spec = coupe90();
+    // From just before the first tap.
+    let first = jumps(&tapped(&spec)[480..], false, &spec, &VOICES[0]);
+    let (taps, stop) = (most(&first[20..100]), most(&first[140..239]));
     assert!(taps < 8.5, "a tap jumps {taps} dB");
     assert!(stop < 4.5, "slowing to a stop jumps {stop} dB");
+    // No turbo fills the gaps in this one, which are plainest from behind.
+    let entry = catalogue().iter().find(|e| e.id == "roadster90").unwrap();
+    let spec = entry.spec();
+    let gears = jumps(&tapped(&spec), true, &spec, engine::voice(&entry.voice));
+    let gears = most(&gears[70..]);
+    assert!(gears < 8.8, "a gear change jumps {gears} dB");
 }
 
 /// A place to listen at for a minute: where, latitude and longitude, whether
