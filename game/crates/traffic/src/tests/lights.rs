@@ -1,11 +1,11 @@
-//! Lights that notice who comes: a car at a red light, and every signal of
-//! the baked road graph. Those are not run in CI, since they need the pack:
+//! Lights that notice who comes: a car and the player at a red light, and
+//! every signal of the baked road graph. Those are not run in CI, since they need the pack:
 //!
 //! `PITSTOP_ROADS=<osm/roads.bin> cargo test --release -p pitstop-traffic lights_on -- --ignored --nocapture`
 
 use super::real::downtown;
 use super::*;
-use crate::lights::tests::clashes;
+use crate::lights::{tests::clashes, NOTICED};
 use crate::net::Net;
 use crate::vehicle::Edge;
 use pitstop_map::fixtures::grid_city;
@@ -42,6 +42,26 @@ fn a_light_turns_for_a_car_when_nobody_crosses() {
     // The street across has the green for 20 s in the plan.
     assert!(waited(true) > 24.0);
     assert!(waited(false) < 14.0, "{:.1} s", waited(false));
+}
+
+#[test]
+fn a_light_turns_for_the_player_from_40_m_before_the_line() {
+    let green_at = |before: f64| {
+        let mut sim = manual(grid_city(2));
+        let (lane, on) = from_the_north(&sim.net.g);
+        let end = sim.net.g.lanes[lane as usize].path[1];
+        let mut player = player_at(end.x, end.z - before - 2.3);
+        player.yaw = std::f64::consts::PI;
+        let mut green = None;
+        run(&mut sim, 0.0, 19.0, &player, |sim, t| {
+            if sim.net.g.signals[0].light(on, t) == Light::Green {
+                green = green.or(Some(t));
+            }
+        });
+        green
+    };
+    assert!(green_at(NOTICED - 1.0).is_some_and(|t| t < 12.0));
+    assert_eq!(green_at(NOTICED + 1.0), None);
 }
 
 /// Every signal of the map through ten minutes.

@@ -5,7 +5,7 @@
 //! car at the speed limit still meets green after green. What a junction
 //! shows is told to its signals (see `Signal::show`), where everyone reads it.
 
-use crate::net::{flat, Net};
+use crate::net::{flat, flat_dist, Net, LEVEL};
 use crate::sim::TrafficSim;
 use crate::spawn::{share, FREEWAY_AHEAD, FREEWAY_RADIUS};
 use crate::vehicle::{Edge, Vehicle};
@@ -16,6 +16,11 @@ use std::collections::BTreeMap;
 
 /// A car is noticed this far before its line, m.
 pub(crate) const NOTICED: f64 = 40.0;
+/// The player's car is known to queue for a light this far before it, m, and
+/// once it has stood for so long, s, that light goes to it next, until it is
+/// through or somebody else has waited as long as anybody may.
+pub(crate) const QUEUE: f64 = 150.0;
+const PATIENCE: f64 = 40.0;
 /// A green unused for this long ends when somebody waits elsewhere, and no
 /// green is shorter than that, s.
 const UNUSED: f64 = 3.0;
@@ -37,6 +42,9 @@ const TOGETHER: f64 = 60.0;
 const SEEN: f64 = 600.0;
 /// The lights look around every so many steps.
 const EVERY: u64 = 6;
+/// The player's car is in a lane when no further than this from its middle, m.
+const IN_LANE: f64 = 2.5;
+
 /// A set of phases, one bit each.
 type Set = u32;
 
@@ -82,6 +90,9 @@ struct Junction {
     offset: f64,
     /// The longest anybody waits here, s.
     wait: f64,
+    /// Lanes on which the player queues here: how far each one's end is from
+    /// the line, m, and the phases that let it on from there.
+    lanes: Vec<(LaneId, f64, Set)>,
     run: Option<Run>,
 }
 
@@ -98,6 +109,8 @@ struct Run {
     /// The phases somebody waits for, and since when.
     calls: Set,
     waits: Vec<f64>,
+    /// The phases that would let the player on who has stood for long.
+    owed: Set,
 }
 
 pub(crate) struct Lights {
@@ -106,6 +119,8 @@ pub(crate) struct Lights {
     of: Vec<usize>,
     phases: Vec<Set>,
     walks: Vec<Walk>,
+    /// The junction whose light the player stands at, and since when.
+    stood: Option<(usize, f64)>,
     /// Every light keeps to its plan (tests).
     pub fixed: bool,
 }
@@ -130,12 +145,13 @@ impl Lights {
                 of[s as usize] = j;
             }
         }
-        let junction = |signals| Junction::new(net, signals);
+        let junction = |signals| Junction::new(net, &phases, signals);
         Self {
             junctions: together.into_iter().map(junction).collect(),
             of,
             phases,
             walks: Vec::new(),
+            stood: None,
             fixed: false,
         }
     }
@@ -153,23 +169,53 @@ impl Lights {
         }
     }
 
-    /// The line a car is about to reach: its junction and the phases that let
-    /// it on.
-    fn line(&self, net: &Net, v: &Vehicle) -> Option<(usize, Set)> {
+    /// The line a car comes to within `far` meters: its junction and the phases
+    /// that let it on, and how far it is.
+    fn line(&self, net: &Net, v: &Vehicle, far: f64) -> Option<((usize, Set), f64)> {
         let mut left = net.len(v.d.edge) - v.d.s;
         if let Edge::Conn(c) = v.d.edge {
             left += net.len(Edge::Lane(net.to(c)));
         }
         for &c in &v.d.route {
-            if left > NOTICED {
+            if left > far {
                 return None;
             }
             if let Some(lit) = self.lit(net, c) {
-                return Some(lit);
+                return Some((lit, left));
             }
             left += net.len(Edge::Conn(c)) + net.len(Edge::Lane(net.to(c)));
         }
         None
+    }
+
+    /// The line the player's car queues for, in the lane it is in, and how far
+    /// it is.
+    fn players(&self, net: &Net, p: &PlayerObs) -> Option<((usize, Set), f64)> {
+        let (at, fwd) = (flat(p.pos), DVec2::new(-p.yaw.sin(), -p.yaw.cos()));
+        let mut best = ((IN_LANE, 0.0), None);
+        for (id, j) in self.junctions.iter().enumerate() {
+            if j.at.distance(at) > QUEUE + 2.0 * TOGETHER {
+                continue;
+            }
+            for &(lane, beyond, set) in &j.lanes {
+                let edge = Edge::Lane(lane);
+                // No lane is shorter than the straight line to its end.
+                let end = net.at(edge, net.len(edge)).0;
+                if flat_dist(end, p.pos) > QUEUE - beyond + p.half_extents.z + IN_LANE {
+                    continue;
+                }
+                let s = net.project(edge, p.pos);
+                let (q, dir) = net.at(edge, s);
+                let left = beyond + net.len(edge) - s - p.half_extents.z;
+                let along = fwd.dot(flat(dir).normalize_or_zero()) > 0.7;
+                let aside = flat_dist(q, p.pos);
+                let level = (q.y - p.pos.y).abs() < LEVEL;
+                if left < QUEUE && along && level && (aside, left) < best.0 {
+                    best = ((aside, left), Some(((id, set), left)));
+                }
+            }
+        }
+        best.1
     }
 }
 
@@ -196,7 +242,7 @@ fn together(g: &RoadGraph) -> Vec<Vec<SignalId>> {
 }
 
 impl Junction {
-    fn new(net: &Net, signals: Vec<SignalId>) -> Self {
+    fn new(net: &Net, phases: &[Set], signals: Vec<SignalId>) -> Self {
         let g = &net.g;
         let plan = &g.signals[signals[0] as usize];
         let class = |l: LaneId| g.segments[g.lanes[l as usize].segment as usize].class;
@@ -246,6 +292,24 @@ impl Junction {
         lines.sort_unstable();
         lines.dedup();
 
+        // Back from each line to where a queue for it may end.
+        let on = |&lane: &LaneId| {
+            let ways = g.lanes[lane as usize].outgoing.iter();
+            let set = ways.fold(0, |set, &c| set | phases[c as usize]);
+            (lane, 0.0, set)
+        };
+        let mut todo: Vec<(LaneId, f64, Set)> = lines.iter().map(on).collect();
+        let mut lanes = Vec::new();
+        while let Some((lane, beyond, set)) = todo.pop() {
+            lanes.push((lane, beyond, set));
+            for &c in &net.into[lane as usize] {
+                let before = beyond + net.len(Edge::Lane(lane)) + net.len(Edge::Conn(c));
+                if before < QUEUE && phases[c as usize] == 0 {
+                    todo.push((g.connections[c as usize].from, before, set));
+                }
+            }
+        }
+
         // The most a green may last so that nobody waits too long for the
         // others, all shorter by one share of what they have to spare.
         let big = (lines.len() as f64 - LANES[0]) / (LANES[1] - LANES[0]);
@@ -271,6 +335,7 @@ impl Junction {
             cycle: at,
             offset: f64::from(plan.offset),
             wait,
+            lanes,
             run: None,
             stages,
             signals,
@@ -301,6 +366,7 @@ impl Junction {
             least: LEAST,
             calls: 0,
             waits: vec![f64::INFINITY; self.stages.len()],
+            owed: 0,
             now,
         });
     }
@@ -363,6 +429,15 @@ impl Junction {
         if let Some(j) = called.clone().find(|&j| limit(j) <= t) {
             return (Some(j), t);
         }
+        // Then the player who has stood for long.
+        let theirs = |j: &usize| run.owed & 1 << j != 0;
+        if theirs(&k) {
+            let until = called.clone().map(limit).fold(f64::INFINITY, f64::min);
+            return (called.next(), until);
+        }
+        if let Some(j) = (0..n).find(theirs) {
+            return (Some(j), t);
+        }
         let Some((w, from, to)) = self.wave(t).filter(|_| busy) else {
             return match called.next() {
                 Some(j) => (Some(j), if unused <= t { t } else { latest }),
@@ -422,6 +497,11 @@ impl TrafficSim {
         let reach = cars.max(SEEN);
         let at = flat(player.pos);
         let (net, signals) = (&self.net, &self.net.g.signals);
+        let queued = self.lights.players(net, player);
+        let stands = player.vel.length() < 0.5;
+        let here = |s: &(usize, f64)| queued.is_some_and(|((j, _), _)| j == s.0);
+        let stood = self.lights.stood.filter(here);
+        let stood = stood.or(queued.filter(|_| stands).map(|((j, _), _)| (j, t)));
         let mut lights = std::mem::take(&mut self.lights.junctions);
         for j in &mut lights {
             let near = j.at.distance_squared(at) < reach * reach;
@@ -434,7 +514,7 @@ impl TrafficSim {
                 }
             }
             if let Some(run) = &mut j.run {
-                run.calls = 0;
+                (run.calls, run.owed) = (0, 0);
             }
         }
         // Everyone within sight of a line uses its green or waits for one.
@@ -450,10 +530,19 @@ impl TrafficSim {
             }
         };
         for v in &self.vehicles {
-            if let Some(line) = self.lights.line(net, v) {
+            if let Some((line, _)) = self.lights.line(net, v, NOTICED) {
                 notice(line, v.speed > 0.5);
             }
         }
+        if let Some((line, _)) = queued.filter(|q| q.1 < NOTICED) {
+            notice(line, true);
+        }
+        if let (Some((j, since)), Some(((_, set), _))) = (stood, queued) {
+            if let Some(run) = lights[j].run.as_mut().filter(|_| t - since > PATIENCE) {
+                run.owed = set;
+            }
+        }
+        self.lights.stood = stood;
         let busy = share(hour) >= 1.0;
         for (id, j) in lights.iter_mut().enumerate().filter(|j| j.1.run.is_some()) {
             let walks = self.lights.walks.iter().filter(|w| w.junction == id);
@@ -593,6 +682,29 @@ pub(crate) mod tests {
             },
         );
         assert!((50.0..WAIT[0] + 0.3).contains(&longest), "{longest:.1} s");
+    }
+
+    #[test]
+    fn a_player_who_stood_long_goes_next_for_as_long_as_the_others_can_wait() {
+        let (net, mut j) = one(RoadClass::Collector, [20.0; 3]);
+        j.start(net.g.signals[0].planned(0.0), 0.0);
+        let mut side = Vec::new();
+        for k in 0..1000 {
+            let t = f64::from(k) * TICK;
+            let run = j.run.as_mut().unwrap();
+            // Every phase is asked for and used all the time.
+            (run.calls, run.used, run.owed) = (7, t, 1 << SIDE);
+            j.go(t, k % 2 == 0, &[]);
+            let run = j.run.as_ref().unwrap();
+            if run.now.phase == SIDE && !run.ending {
+                side.push(t);
+            }
+        }
+        // The left turns are passed over, and wait since the start.
+        assert!((side[0] - LEAST - 5.0).abs() < 0.3, "from {:.1} s", side[0]);
+        let gap = side.windows(2).position(|w| w[1] - w[0] > 1.0).unwrap();
+        let until = WAIT[0] - 5.0;
+        assert!((side[gap] - until).abs() < 0.3, "to {:.1} s", side[gap]);
     }
 
     #[test]
