@@ -223,6 +223,7 @@ mod santa_clara_333;
 mod santa_clara_convention;
 mod santa_clara_freeway;
 mod santa_clara_halls;
+mod santa_clara_palm_drive;
 mod science_building;
 mod scottish_rite;
 mod second_street;
@@ -247,6 +248,7 @@ mod stadium_field;
 mod storefront;
 mod student_union;
 mod sweeney_hall;
+mod swig_hall;
 mod tank_farm;
 mod tech_museum;
 mod technology_services;
@@ -458,6 +460,13 @@ const LANDMARKS: &[Landmark] = &[
     santa_clara_halls::OCONNOR,
     santa_clara_halls::ST_JOSEPHS,
     santa_clara_halls::OBSERVATORY,
+    santa_clara_palm_drive::GATE,
+    santa_clara_palm_drive::VARI,
+    santa_clara_palm_drive::CHARNEY,
+    santa_clara_palm_drive::LUCAS,
+    santa_clara_palm_drive::ADMISSION,
+    santa_clara_palm_drive::SCIENCE,
+    swig_hall::SWIG_HALL,
     california_theatre::CALIFORNIA_THEATRE,
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
