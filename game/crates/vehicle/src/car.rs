@@ -101,11 +101,20 @@ pub struct Telemetry {
     /// the helpers eased and cut it, and none while the automatic clutch
     /// shifts up.
     pub throttle: f64,
+    /// Share of the pedal's throttle that traction control and stability
+    /// control held back over the last step, 0 to 1. A gear change is not in
+    /// it.
+    pub cut: f64,
     /// Boost pressure above the atmosphere, bar.
     pub boost: f64,
     /// Road wheel angle, rad, positive left.
     pub steer: f64,
     pub steering_wheel: f64,
+    /// How far the car slides: the rear axle's direction of travel against
+    /// the nose, rad, positive left, so negative with the tail out in a left
+    /// turn. Nothing in a turn the tires roll through, however tight, nor at
+    /// rest.
+    pub slide: f64,
     pub stalled: bool,
     /// Front left, front right, rear left, rear right.
     pub wheels: [WheelTelemetry; 4],
@@ -123,6 +132,9 @@ pub struct WheelTelemetry {
     pub slip_ratio: f64,
     /// rad
     pub slip_angle: f64,
+    /// Both as a share of the slip the tire grips best at: at 1 it does, and
+    /// beyond it slides.
+    pub slip: f64,
     /// Load on the tire, N.
     pub load: f64,
     pub contact: bool,
@@ -158,8 +170,10 @@ pub struct Car {
     /// Controls as given, and as the keyboard helpers eased them, at the last step.
     last: Controls,
     smoothed: Controls,
-    /// The throttle the engine got over the last step.
+    /// The throttle the engine got over the last step, and the share of it
+    /// the helpers held back.
     fed: f64,
+    held_back: f64,
     /// How much the driver wants the slide the car is in, 0 to 1.
     wanted: f64,
     /// Slip traction control allows, as a multiple of the tires' peak, and
@@ -204,6 +218,7 @@ impl Car {
             last: Controls::default(),
             smoothed: Controls::default(),
             fed: 0.0,
+            held_back: 0.0,
             wanted: 1.0,
             allowed: 1.0,
             cut: 0.0,
@@ -293,9 +308,11 @@ impl Car {
         };
         let before = self.body.clone();
         let n = (dt / MAX_SUBSTEP).ceil();
-        self.fed = 0.0;
+        (self.fed, self.held_back) = (0.0, 0.0);
         for _ in 0..n as usize {
-            self.fed += self.substep(dt / n, &c, assists, ground) / n;
+            let [fed, held_back] = self.substep(dt / n, &c, assists, ground);
+            self.fed += fed / n;
+            self.held_back += held_back / n;
         }
         self.keep_upright(dt);
         self.bound(&before, dt);
@@ -405,8 +422,15 @@ impl Car {
         }
     }
 
-    /// Returns the throttle the engine got.
-    fn substep(&mut self, h: f64, c: &Controls, assists: &Assists, ground: &dyn Ground) -> f64 {
+    /// Returns the throttle the engine got, and the share the helpers held
+    /// back.
+    fn substep(
+        &mut self,
+        h: f64,
+        c: &Controls,
+        assists: &Assists,
+        ground: &dyn Ground,
+    ) -> [f64; 2] {
         let up = self.body.rot * DVec3::Y;
         let steering = &self.spec.steering;
         let (left, right) = ackermann(self.steer, steering.wheelbase, self.spec.front.half_track);
@@ -507,8 +531,8 @@ impl Car {
         } else {
             self.cut = 0.0;
         }
-        let mut throttle =
-            c.throttle.clamp(0.0, 1.0) * limiter * (1.0 - cut) * (1.0 - self.stability.0);
+        let leaves = (1.0 - cut) * (1.0 - self.stability.0);
+        let mut throttle = c.throttle.clamp(0.0, 1.0) * limiter * leaves;
         let rpm = self.drivetrain.engine.rpm();
         let gearbox_rpm = Gearbox::ratio_of(&self.spec.gearbox, gearbox.gear()) * carrier / RPM;
         let engagement = if !assists.auto_clutch {
@@ -600,7 +624,7 @@ impl Car {
         if !self.wheels.iter().all(held) {
             self.rest_body(ground);
         }
-        throttle
+        [throttle, 1.0 - leaves]
     }
 
     /// Stops the body where it touches the ground, as it can once a wheel
@@ -654,13 +678,16 @@ impl Car {
             shift_from: gearbox.shifting_from().unwrap_or(gear),
             shift_progress: gearbox.progress(&self.spec.gearbox),
             throttle: self.fed,
+            cut: self.held_back,
             boost: self.drivetrain.turbo.bar(&self.spec.turbo),
             steer: self.steer,
             steering_wheel: self.steer * self.spec.steering.ratio,
+            slide: self.travel(self.spec.rear.z) * (self.body.vel.length() / SLIDE_SPEED).min(1.0),
             stalled: self.drivetrain.engine.stalled,
             wheels: std::array::from_fn(|i| {
                 let w = &self.wheels[i];
-                let (slip_ratio, slip_angle) = w.tire.slip(&self.axle(i).tire);
+                let tire = &self.axle(i).tire;
+                let (slip_ratio, slip_angle) = w.tire.slip(tire);
                 WheelTelemetry {
                     center: self.mount(i) - up * w.length,
                     steer: w.steer,
@@ -668,6 +695,7 @@ impl Car {
                     omega: w.omega,
                     slip_ratio,
                     slip_angle,
+                    slip: w.tire.share(tire).length(),
                     load: w.load,
                     contact: w.contact,
                 }

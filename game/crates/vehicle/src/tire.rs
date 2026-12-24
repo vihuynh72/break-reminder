@@ -64,10 +64,7 @@ impl Tire {
 
         let mu = grip * (1.0 - spec.load_sensitivity * (load / spec.nominal_load - 1.0)).max(0.5);
         let limit = DVec2::new(spec.mu_x, spec.mu_y) * mu * load;
-        let slip = DVec2::new(
-            self.u / spec.relax_x / spec.peak_slip,
-            self.w / spec.relax_y / spec.peak_angle,
-        );
+        let slip = self.share(spec);
         let rho = slip.length();
         let mut force = if rho > 1e-12 {
             limit * slip * (shape(rho, spec.slide) / rho)
@@ -80,6 +77,14 @@ impl Tire {
             force /= over;
         }
         force
+    }
+
+    /// Slip along and across the tire, each as a share of where it peaks.
+    pub fn share(&self, spec: &TireSpec) -> DVec2 {
+        DVec2::new(
+            self.u / spec.relax_x / spec.peak_slip,
+            self.w / spec.relax_y / spec.peak_angle,
+        )
     }
 
     /// Slip ratio and slip angle (rad) the force comes from.
