@@ -283,6 +283,42 @@ fn missed_shift_with_manual_clutch() {
     assert_eq!(car.telemetry().gear, 3);
 }
 
+/// Level ground but for two pits, under the front right and the rear left
+/// wheel of a car at the origin and on ahead of them.
+struct Pits;
+
+impl Ground for Pits {
+    fn contact(&self, x: f64, z: f64, _: f64) -> Option<Contact> {
+        let pit = x < -0.4 && z > -0.5 || x > 0.4 && z < 0.0;
+        Some(Contact {
+            height: if pit { -0.6 } else { 0.0 },
+            normal: DVec3::Y,
+            surface: Surface::Asphalt,
+        })
+    }
+}
+
+#[test]
+fn a_car_on_two_wheels_drives_on_whatever_helps_it() {
+    let bare = Assists {
+        auto_clutch: true,
+        ..Assists::OFF
+    };
+    for assists in [Assists::default(), bare] {
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        let mut far = 0.0_f64;
+        for _ in 0..180 {
+            let go = Controls {
+                throttle: 0.5,
+                ..Default::default()
+            };
+            car.step(DT, &go, &assists, &Pits);
+            far = far.max(car.telemetry().pos.length());
+        }
+        assert!(far > 3.0, "{far} m in 3 s with {assists:?}");
+    }
+}
+
 /// A step `h` m high along x = `at`, square-edged, or felt through a ball of
 /// radius `round` as the map's curbs are.
 pub struct Curb {
