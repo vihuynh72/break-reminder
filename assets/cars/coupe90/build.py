@@ -10,6 +10,8 @@ wheel carry baked ambient occlusion as vertex colors (kit/ao.py).
 import os
 import sys
 
+import bpy
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 sys.dont_write_bytecode = True
@@ -22,7 +24,7 @@ import dials  # noqa: E402
 import lamps  # noqa: E402
 import layout  # noqa: E402
 import mirrors  # noqa: E402
-from kit import ao, common, glazing, scene, wheels  # noqa: E402
+from kit import ao, common, glazing, light, scene, wheels  # noqa: E402
 from kit.lamps import materials as lamp_materials  # noqa: E402
 
 
@@ -49,3 +51,4 @@ if __name__ == "__main__":
     build()
     ao.shade_car()
     scene.export(os.path.join(HERE, "coupe90.glb"))
+    light.export(os.path.join(HERE, "coupe90"), bpy.data.objects["ref"], layout)

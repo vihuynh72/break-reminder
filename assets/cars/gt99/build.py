@@ -10,6 +10,8 @@ vertex colors (kit/ao.py).
 import os
 import sys
 
+import bpy
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 sys.dont_write_bytecode = True
@@ -23,7 +25,7 @@ import shell  # noqa: E402
 import trim  # noqa: E402
 import views  # noqa: E402
 import wing  # noqa: E402
-from kit import ao, common, glazing, parts, scene, wheels  # noqa: E402
+from kit import ao, common, glazing, light, parts, scene, wheels  # noqa: E402
 from kit.lamps import materials as lamp_materials  # noqa: E402
 
 
@@ -55,3 +57,4 @@ if __name__ == "__main__":
     build()
     ao.shade_car()
     scene.export(os.path.join(HERE, "gt99.glb"))
+    light.export(os.path.join(HERE, "gt99"), bpy.data.objects["ref"], layout)
