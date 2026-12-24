@@ -6,6 +6,7 @@ use super::dsp::*;
 use super::engine::{Drive, Engine, EngineVoice};
 use super::jet::{Engines, Jet};
 use super::knock::{Knock, Struck};
+use super::outdoors::{Air, Outdoors};
 use super::playhead::Playhead;
 use super::rolling::{Bumps, Echo, Road, Rolling, Tires};
 use super::traffic::{Passer, Wash, VOICES};
@@ -81,7 +82,8 @@ pub struct Frame {
     /// traffic and of a freeway some way off, at each ear.
     pub traffic: [Passer; VOICES],
     pub bed: [f32; 2],
-    /// A plane coming in to land.
+    /// What else is around, and a plane coming in to land.
+    pub air: Air,
     pub jet: Jet,
     /// The volume setting, 0 while the game is out of sight.
     pub gain: f32,
@@ -188,6 +190,7 @@ pub struct Synth {
     /// The traffic beyond those: its level at each ear.
     bed: [f32; 2],
     crowd: [Svf; 2],
+    outdoors: Outdoors,
     jet: Engines,
     noise: Noise,
     bay: Svf,
@@ -229,6 +232,7 @@ impl Synth {
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
             bed: [0.0; 2],
             crowd: [Svf::new(420.0, 0.5); 2],
+            outdoors: Outdoors::new(),
             jet: Engines::new(),
             noise: Noise::new(83),
             bay: Svf::new(1700.0, 0.7),
@@ -437,11 +441,14 @@ impl Synth {
         // tires', which goes out to the sides, and less of the rest.
         let rest = 0.5 * (chase[0] + chase[1]) - rolling;
         let back = self.echo.next(rolling + 0.2 * rest);
+        let around = self.outdoors.next();
         let mut window = [0.0; 2];
         for ear in 0..2 {
             let bed = self.crowd[ear].low(self.noise.next()) * self.bed[ear];
-            window[ear] += 0.6 * bed + 1.3 * back[ear];
-            chase[ear] += 0.6 * bed + 1.6 * back[ear];
+            window[ear] += 0.6 * bed + 1.3 * back[ear] + 0.4 * around[ear];
+            chase[ear] += 0.6 * bed + 1.6 * back[ear] + around[ear];
+            // The high notes come in by the vents.
+            inside[ear] += 0.35 * around[ear];
         }
         let jet = self.jet.next();
         add(&mut window, 0.5 * jet, self.jet.at);
@@ -468,6 +475,7 @@ impl Synth {
         self.tires
             .retune(self.speed, self.car.grounded, &self.car.road);
         self.echo.retune(&self.car.road);
+        self.outdoors.retune(&self.frame.air);
         self.jet.retune(&self.frame.jet);
         for (wash, car) in self.washes.iter_mut().zip(&self.frame.traffic) {
             wash.retune(car);
