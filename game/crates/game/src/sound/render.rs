@@ -6,6 +6,7 @@ use super::engine::{EngineVoice, VOICES};
 use super::rolling::Road;
 use super::*;
 use crate::car::Player;
+use crate::route;
 use pitstop_core::ground::FlatGround;
 use pitstop_map::{
     fixtures::shaped_city,
@@ -31,10 +32,7 @@ struct Step {
     car: synth::Car,
     cues: Vec<Cue>,
     gear: i8,
-    horn: bool,
-    traffic: [traffic::Passer; traffic::VOICES],
-    /// Seconds since the turn signals came on.
-    flasher: Option<f32>,
+    frame: Frame,
 }
 
 /// Drives a car on flat ground, the script choosing controls from the
@@ -125,7 +123,7 @@ fn ride(
     seconds: f64,
     brake_after: f64,
 ) -> Vec<Step> {
-    let mut player = Player::new(world.settle(from), crate::route::yaw_of(dir));
+    let mut player = Player::new(world.settle(from), route::yaw_of(dir));
     player.step(STEP, Controls::default(), world, lanes, graph);
     let cg = player.now.pos + player.now.rot * DVec3::Y * player.spec.cg_height;
     let mass = player.spec.mass;
@@ -195,11 +193,8 @@ fn render(
             synth.set(Frame {
                 chase,
                 pan,
-                horn: last.horn,
-                traffic: last.traffic,
                 gain: 1.0,
-                flasher: last.flasher,
-                ..Frame::default()
+                ..last.frame
             });
             for (i, step) in steps.iter().enumerate().take(done).skip(sent) {
                 let t = (i + 1) as f64 * STEP;
@@ -315,13 +310,17 @@ fn tapped(spec: &CarSpec) -> Vec<Step> {
     })
 }
 
+/// Where the WAV files go.
+fn folder() -> std::path::PathBuf {
+    let dir = std::env::var_os("PITSTOP_SOUND_OUT").expect("set PITSTOP_SOUND_OUT to a folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.into()
+}
+
 #[test]
 #[ignore = "writes WAV files; run by hand"]
 fn drives() {
-    let Some(dir) = std::env::var_os("PITSTOP_SOUND_OUT").map(std::path::PathBuf::from) else {
-        panic!("set PITSTOP_SOUND_OUT to a folder");
-    };
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder();
     let spec = coupe90();
 
     // Idle, then flat out through the gears: a second on the limiter in
@@ -392,7 +391,7 @@ fn drives() {
         cruise(3, 30.0 * 0.44704, 3000.0),
     );
     for step in &mut thirty[1500..1560] {
-        step.horn = true;
+        step.frame.horn = true;
     }
     let mut seventy = record(
         &spec,
@@ -454,7 +453,10 @@ fn drives() {
                     ..synth::Car::default()
                 },
                 cues,
-                flasher,
+                frame: Frame {
+                    flasher,
+                    ..Frame::default()
+                },
                 ..Step::default()
             }
         })
@@ -492,7 +494,10 @@ fn drives() {
                     ..synth::Car::default()
                 },
                 gear: 4,
-                traffic: heard,
+                frame: Frame {
+                    traffic: heard,
+                    ..Frame::default()
+                },
                 ..Step::default()
             }
         })
@@ -618,6 +623,7 @@ fn cost() {
                 strip: [1.0; 2],
                 wall: [0.7; 2],
                 roof: 0.5,
+                away: [4.0, 4.0, 6.0],
                 ..Road::default()
             },
         },

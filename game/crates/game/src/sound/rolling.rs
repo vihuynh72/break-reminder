@@ -6,7 +6,7 @@ use super::dsp::*;
 use super::traffic::SOUND;
 
 /// How far off a wall beside the car or a bridge overhead is still heard, m.
-pub const OPEN: f32 = 10.0;
+pub const OPEN: f32 = 14.0;
 
 /// The road under and around the car; pairs are its left and its right.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,10 +18,12 @@ pub struct Road {
     /// cut into the shoulder.
     pub dots: [f32; 2],
     pub strip: [f32; 2],
-    /// How near a wall beside the car and a bridge overhead are, 0 at `OPEN`
-    /// or beyond to 1 right against it.
+    /// How much of the car's noise a wall beside it and a bridge overhead
+    /// send back, 0 at `OPEN` or beyond to 1 right against it, and how far
+    /// off the three are, m.
     pub wall: [f32; 2],
     pub roof: f32,
+    pub away: [f32; 3],
 }
 
 impl Road {
@@ -36,6 +38,7 @@ impl Road {
             strip: pair(self.strip, b.strip),
             wall: pair(self.wall, b.wall),
             roof: m(self.roof, b.roof),
+            away: std::array::from_fn(|i| m(self.away[i], b.away[i])),
         }
     }
 }
@@ -215,18 +218,18 @@ impl Echo {
 
     /// Called once per block.
     pub fn retune(&mut self, road: &Road) {
-        let near = [road.wall[0], road.wall[1], road.roof];
-        for (i, near) in near.into_iter().enumerate() {
+        let much = [road.wall[0], road.wall[1], road.roof];
+        for (i, much) in much.into_iter().enumerate() {
             // One left behind fades from where it was, and a new one is
             // heard from where it is.
-            if near > 0.0 {
-                let there = 2.0 * OPEN * (1.0 - near) / SOUND * RATE;
+            if much > 0.0 {
+                let there = 2.0 * road.away[i] / SOUND * RATE;
                 if self.gain[i] < 1e-3 {
                     self.back[i] = there;
                 }
                 ease(&mut self.back[i], there, pole(0.08 / BLOCK as f32));
             }
-            ease(&mut self.gain[i], near, pole(0.05 / BLOCK as f32));
+            ease(&mut self.gain[i], much, pole(0.05 / BLOCK as f32));
         }
     }
 
@@ -240,6 +243,8 @@ impl Echo {
         });
         // Between the road and a bridge it goes up and down a few times.
         self.line.push(noise + 0.7 * over);
+        // A wall's comes round the car to the other side too.
+        let [left, right] = [2.2 * left + 0.7 * right, 2.2 * right + 0.7 * left];
         [left + 1.4 * over, right + 1.4 * over]
     }
 }
@@ -297,17 +302,19 @@ mod tests {
                 (at as f32 * DT * SOUND / 2.0, ears[at][ear])
             })
         };
-        let wall = |near| Road {
-            wall: [0.0, near],
+        let wall = |much, away| Road {
+            wall: [0.0, much],
+            away: [0.0, away, 0.0],
             ..Road::default()
         };
         // 2 m and 7 m off to the right.
-        let ([left, close], [_, far]) = (back(wall(0.8)), back(wall(0.3)));
+        let ([left, close], [_, far]) = (back(wall(0.8, 2.0)), back(wall(0.3, 7.0)));
         assert!((close.0 - 2.0).abs() < 0.1 && (far.0 - 7.0).abs() < 0.1);
-        assert!(close.1 > 2.0 * far.1 && left.1 == 0.0);
+        assert!(close.1 > 2.0 * far.1 && close.1 > 2.0 * left.1);
         // A bridge comes back to both ears.
         let [left, right] = back(Road {
             roof: 0.5,
+            away: [0.0, 0.0, 5.0],
             ..Road::default()
         });
         assert!(left.1 > 0.0 && left == right);

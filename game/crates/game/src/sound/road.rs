@@ -30,6 +30,10 @@ const THUMP: [f64; 2] = [3.0, 32.0];
 const POINTS: f64 = 60.0;
 const FAR: f64 = 700.0;
 const AGAIN: f64 = 0.5;
+/// A wall this much higher than the road sends back all it can, m.
+const TALL: f64 = 3.0;
+/// The heights of a chain-link fence, which sends back nothing, m.
+const FENCE: std::ops::Range<f64> = 1.3..2.4;
 
 pub struct Roadside {
     /// Points along the freeways.
@@ -41,10 +45,25 @@ pub struct Roadside {
     /// and how far it has gone since its last joint, m.
     span: Option<(SegId, u32)>,
     since: f64,
+    /// How far off the last walls to its left and right and the last bridge
+    /// overhead were, m.
+    away: [f32; 3],
 }
 
 fn flat(p: DVec3) -> DVec2 {
     DVec2::new(p.x, p.z)
+}
+
+/// The share of the car's noise a wall so `high` over the road, m, sends
+/// back.
+fn sends(high: f64) -> f64 {
+    // shortcut: a fence is known by its height alone, so a wall that low is
+    // silent too; let `Wall` say what it is once there are such walls.
+    if FENCE.contains(&high) {
+        return 0.0;
+    }
+    // The tires are near the ground, so even a barrier counts.
+    (high / TALL).clamp(0.0, 1.0).sqrt()
 }
 
 impl Roadside {
@@ -66,6 +85,7 @@ impl Roadside {
             wait: 0.0,
             span: None,
             since: 0.0,
+            away: [OPEN; 3],
         }
     }
 
@@ -154,20 +174,22 @@ impl Roadside {
 
         let right = flat(fwd.cross(DVec3::Y)).normalize_or_zero();
         let here = flat(p);
-        let mut walls = [f64::from(OPEN); 2];
+        let near = |d: f64| (1.0 - d as f32 / OPEN).max(0.0);
         for wall in world.walls_near(here.x, here.y, f64::from(OPEN)) {
-            let d = wall.b - wall.a;
-            let t = ((here - wall.a).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
-            let to = wall.a + d * t - here;
+            let to = wall.nearest(here) - here;
             // Beside the car, not ahead of it or behind.
             if wall.meets(p.y) && to.dot(right).abs() > 0.7 * to.length() {
-                let side = &mut walls[usize::from(to.dot(right) > 0.0)];
-                *side = side.min(to.length());
+                let side = usize::from(to.dot(right) > 0.0);
+                let much = near(to.length()) * sends(wall.top - p.y) as f32;
+                if much > road.wall[side] {
+                    (road.wall[side], self.away[side]) = (much, to.length() as f32);
+                }
             }
         }
-        let near = |d: f64| (1.0 - d as f32 / OPEN).max(0.0);
-        road.wall = walls.map(near);
-        road.roof = world.ground.overhead(p.x, p.z, p.y).map_or(0.0, near);
+        if let Some(clear) = world.ground.overhead(p.x, p.z, p.y) {
+            (road.roof, self.away[2]) = (near(clear), clear as f32);
+        }
+        road.away = self.away;
 
         self.wait -= dt;
         if self.wait <= 0.0 {
@@ -280,13 +302,18 @@ mod tests {
         let road = mid(&heard);
         assert_eq!((road.dots, road.strip), ([0.0; 2], [0.0; 2]));
         assert!(road.concrete > 0.9 && road.grass == 0.0);
-        assert!(road.wall[1] > road.wall[0] && (road.wall[1] - 0.6).abs() < 0.05);
+        assert!(road.wall[1] > road.wall[0] && (road.away[1] - 4.0).abs() < 0.5);
         // Its three spans have two joints between them.
         assert_eq!(joints, 2);
         // The left wheels on the line between the lanes, then the right ones
         // past the edge line.
         assert_eq!(mid(&drive(half).0).dots, [1.0, 0.0]);
         assert_eq!(mid(&drive(3.3 + 0.4 - half).0).strip, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_wall_sends_noise_back_and_a_fence_does_not() {
+        assert!(sends(1.0) > 0.5 && sends(1.8) == 0.0 && sends(3.6) == 1.0);
     }
 
     #[test]
