@@ -63,12 +63,14 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 |---|---|
 | `scene` | An empty scene to start from, the driver's eye and head room, the export. |
 | `common` | Materials; meshes, lofts, lathes, prisms and outlines; parts cut from the body's surface; curves. |
-| `ao` | The bake of ambient occlusion into vertex colors. |
+| `ao` | The bake of ambient occlusion into vertex colors; `shade_car` does a whole car. |
 | `glazing` | The windows, taken out of the body, with their black band and heater lines. |
 | `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
 | `gauges` | Dials with ticks and numerals, and their needles. |
 | `cabin` | The roof's lining, seat sections, the six-speed gear lever. |
 | `wheels` | One tire, five rims, hub, disc and caliper; `fit` makes a car's four wheel nodes and its calipers. Its own shade is baked into each wheel. |
+| `lamps` | Pockets cut into the body along its skin; reflectors, projectors, round rear lamps and ribbed strips to set in them; clear and smoked covers; headlamps that pop up. `finish` makes the nodes the game lights. |
+| `parts` | A plate in its recess, a finned recess under the bumper, exhaust tips. |
 
 The same scripts build the same file every time: walk Blender's faces and
 edges in the mesh's own order, never in that of a Python set.
@@ -100,7 +102,7 @@ custom properties below), the active vertex colors on.
 | `gear_lever` | no | Origin at the pivot, local +y up the lever, the knob about 0.17 m above the pivot. The game leans it through an H gate: reverse far left and forward, 1-2 left, 3-4 middle, 5-6 right, odd gears forward. |
 | `needle_tach` `needle_speed` `needle_boost` | no | Gauge needles reading rpm / 1000, miles per hour and boost in bar. Origin on the pivot, pointing at the dial's lowest mark, local +z out of the dial towards the driver. Custom properties `min`, `max` and `sweep_deg`: a reading turns the needle clockwise as the driver sees it by `(value - min) / (max - min) * sweep_deg`. A car without a turbo has no boost gauge. |
 | `mirror_left` `mirror_right` `mirror_center` | no | Each one flat quad of four corners, origin at its middle, facing the driver's eye and aimed so the eye sees behind the car (see `aim` in `kit/mirrors.py`). UVs from 0 to 1, u to the right and v up as the driver sees the glass. The game replaces its material with the live view; the left one shows twice and the right one three and a half times as wide as a flat mirror would. Housings are separate meshes. |
-| `popup_left` `popup_right` | no | Pop-up headlamps, with their lenses (`lamp_head`) in them. Origin on the hinge, local +x along it, closed at rest. Custom property `open_deg`: while the headlights are on the game turns the node about its local x by that much (positive lifts its front), over 0.7 s, and back when they go off. |
+| `popup_left` `popup_right` | no | Pop-up headlamps, with their lenses (`lamp_head`) in them. Origin on the hinge, local +x along it, closed at rest, with vertex colors like the body. Custom property `open_deg`: while the headlights are on the game turns the node about its local x by that much (positive lifts its front), over 0.7 s, and back when they go off. |
 | `lights_head` `lights_tail` `lights_brake` `lights_turn_left` `lights_turn_right` | yes | Lamp lenses, lit by their materials (below). The left turn signals must be in `lights_turn_left`. |
 
 Every other node is drawn as it is; name them as you like (`body`,
@@ -122,13 +124,15 @@ Principled BSDF only; colors as in `kit/common.py`.
 - `paint`: the body color, shared by every painted part. The game sets its
   finish and its color from the catalogue's paints.
 - `lamp_head`, `lamp_tail`, `lamp_brake`, `lamp_reverse`, `lamp_turn`: lamp
-  lenses. Give them no emission; the game lights each lens on its own.
+  lenses. Give them no emission; the game lights each lens on its own, in one
+  even color, so what divides a lens or caps a bulb wears another material.
   Reverse lamps may be part of any node.
 - `glass`: the windows, 0.45 alpha (at least 0.4: from outside a window
   lets through no more than 60% of the cabin), its tint the base color.
   One single-sided pane per window with its front face outward: the game
   gives the outside a reflection and the inside a faint tint, so a pane
   facing the driver, or a box of glass, looks wrong from both sides.
+  A lamp's cover wears it too: its vertex colors' alpha thins the tint.
 - `frit` and `heater_line`: the black band round the windscreen and the
   rear window, and the heater lines across the rear window, just inside
   the glass and seen from outside only. `glazing.marks(glass)` in `kit/glazing.py` makes them
@@ -140,7 +144,13 @@ Principled BSDF only; colors as in `kit/common.py`.
 
 - Bake ambient occlusion into vertex colors with `kit/ao.py`, or the
   cabin is lit as brightly as the street.
-- About 70,000 triangles in all, as `coupe90`; no image textures.
+- Cut lamps, plate and exhausts into the shell while it is whole, before the
+  windows are taken out. Keep an uncut copy as the object `ref`, what lies on
+  the paint as `skin` and what stands in the lamps as `lamp_units`:
+  `ao.shade_car` bakes each by itself and joins them to `body`, with the uncut
+  skin's normals, so that no cut shows in the paint's reflections.
+- 70,000 to 80,000 triangles in all, a quarter of them in the wheels; no image
+  textures.
 - The cockpit is what the player looks at most: dash, gauges, wheel, lever,
   seats, pillars and mirrors must hold up from `driver_eye`.
 
