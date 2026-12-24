@@ -21,6 +21,7 @@ mod markings;
 mod materials;
 pub(crate) mod parked;
 pub(crate) mod props;
+pub(crate) mod prune;
 mod roads;
 mod roofs;
 mod shape;
@@ -28,6 +29,7 @@ pub mod signals;
 pub mod sky;
 pub mod streaming;
 mod terrain;
+pub(crate) mod thin;
 pub(crate) mod trees;
 
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
@@ -148,7 +150,7 @@ impl Plugin for WorldPlugin {
                 (glow::GlowPlugin, lamps::LampsPlugin),
                 facade::FacadePlugin,
                 ground::GroundPlugin,
-                trees::TreePlugin,
+                (trees::TreePlugin, thin::ThinPlugin),
                 horizon::HorizonPlugin,
                 materials::MaterialsPlugin,
                 bevy::post_process::auto_exposure::AutoExposurePlugin,
@@ -303,6 +305,7 @@ impl Palette {
         mut images: ResMut<Assets<Image>>,
         mut meshes: ResMut<Assets<Mesh>>,
         mut reflective: ResMut<glow::Reflective>,
+        mut thins: ResMut<thin::Thins>,
     ) {
         let street_sign = materials.add(street_signs::material(&mut images));
         reflective.0.push(street_sign.clone());
@@ -317,6 +320,7 @@ impl Palette {
             reflectance: 0.3,
             ..default()
         });
+        thins.add([&sign, &street_sign], thin::SIGN);
         let mut lamp = |r: f32, g: f32, b: f32| {
             materials.add(StandardMaterial {
                 base_color: Color::BLACK,

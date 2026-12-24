@@ -19,10 +19,12 @@
 use super::decks::Decks;
 use super::freeway::lamps::Mast;
 use super::furniture::{self, FurnitureKit, Placed};
-use super::lamps::{Lamp, Takes};
+use super::lamps::Lamp;
 use super::parked::{self, CarKit, Parked};
+use super::prune;
 use super::roads::hash;
 use super::sky::Graphics;
+use super::thin::{self, Thins};
 pub(crate) use super::trees::Grove;
 use super::trees::{self, paint_mesh};
 use super::{Palette, Roads};
@@ -354,9 +356,11 @@ impl Props {
                 && !posts
                     .any(|(q, r)| decks.in_lane(DVec3::new(q.x, p.at.y, q.y), r.into(), height))
         });
+        let mut plants = trees::plants(tile, corner);
+        prune::over_lanes(&mut plants, graph, corner);
         Self {
             corner,
-            groves: trees::groves(trees::plants(tile, corner)),
+            groves: trees::groves(plants),
             poles: tile
                 .lights
                 .iter()
@@ -408,8 +412,8 @@ impl Props {
         let street = street.map(|(&(foot, height), &yaw)| Lamp::street(foot, height, yaw));
         let tall = self.masts.iter().flat_map(|m| m.lamps(self.corner));
         super::lamps::hang(world, root, street.chain(tall).collect());
-        let mut takes = world.get_resource_or_init::<Takes>();
-        takes.add([&kit.painted, &palette.metal]);
+        let mut thins = world.get_resource_or_init::<Thins>();
+        thins.add([&kit.painted, &palette.metal], thin::POST);
         let mut parts = Vec::new();
         let cars = CarKit::get(world);
         for car in &self.cars {
