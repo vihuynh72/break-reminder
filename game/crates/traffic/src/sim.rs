@@ -107,6 +107,8 @@ pub struct TrafficSim {
 }
 
 impl TrafficSim {
+    /// The graph's signals show from now on what this simulation has them
+    /// show: two that run at once need a graph each.
     pub fn new(graph: Arc<RoadGraph>, cfg: TrafficConfig) -> Self {
         let net = Net::new(graph.clone());
         Self {
@@ -448,10 +450,11 @@ impl TrafficSim {
                 Edge::Lane(l) => {
                     // Stay clear of a crossing path that passes close to the line.
                     let me = &self.vehicles[i].d;
-                    let used =
-                        |&&(k, _): &&(ConnId, f64)| self.holders[k as usize] > 0 && !me.holds(k);
+                    let used = |&&(k, _, past): &&(ConnId, f64, f64)| {
+                        !me.holds(k) && self.in_use(k, past, i)
+                    };
                     let near = self.net.brushed_by[l as usize].iter().filter(used);
-                    let keep = near.map(|&(_, depth)| depth).fold(0.0, f64::max);
+                    let keep = near.map(|&(_, depth, _)| depth).fold(0.0, f64::max);
                     let next = self.vehicles[i].d.route.get(k).copied();
                     if next.is_none() && self.net.leaves(l) {
                         break;
