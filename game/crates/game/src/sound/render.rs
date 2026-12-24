@@ -768,6 +768,28 @@ fn flat_out_the_engine_stays_over_the_wind() {
     }
 }
 
+#[test]
+fn a_crash_sounds_as_hard_as_it_is() {
+    let (spec, voice) = (coupe90(), &VOICES[0]);
+    // Against a wall at these speeds, mph, standing still after it.
+    let loudest = [5.0, 10.0, 30.0, 60.0, 80.0].map(|mph: f64| {
+        let mut steps: Vec<Step> = (0..60).map(|_| Step::default()).collect();
+        steps[20].cues.push(Cue::Hit {
+            what: Struck::Wall,
+            strength: watch::force(mph * 0.44704),
+            pan: 0.0,
+        });
+        let levels = loudness(&render(&steps, true, &spec, voice).0);
+        levels.into_iter().fold(f32::MIN, f32::max)
+    });
+    let steps: Vec<f32> = loudest.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps[..3].iter().all(|s| *s > 3.0), "{loudest:?}");
+    assert!(
+        steps[3] > 0.5 && loudest[4] > loudest[0] + 18.0,
+        "{loudest:?}"
+    );
+}
+
 /// A place to listen at for a minute: where, latitude and longitude, whether
 /// the car drives the freeway there in the lane nearest a sound wall or stands at
 /// the curb, the hour, the sun's height, degrees, the day of the year, and

@@ -6,11 +6,14 @@ use super::knock::Struck;
 use super::rolling::Road;
 use super::rubber::Axle;
 use super::synth::{Car, Cue};
-use bevy::math::DVec3;
-use pitstop_vehicle::{CarSpec, Telemetry};
+use bevy::math::{DVec2, DVec3};
+use pitstop_vehicle::{collide::Wall, CarSpec, Telemetry};
 
-/// A change of velocity over one step beyond this is a hit, m/s².
-const HIT: f64 = 30.0;
+/// A step that changes the car's velocity by more than the first is a hit, and
+/// one by the second, m/s, sounds as hard as any: 80 mph gone at once.
+const HIT: [f64; 2] = [0.5, 36.0];
+/// Its side this near a wall, m, is on it.
+const ON: f64 = 0.03;
 /// A wheel's load rising this much in one step, as a share of the tire's
 /// nominal load, is a strike on a curb, or the ground after a drop; a rise of
 /// `CURB_FULL` sounds as hard as a strike can.
@@ -21,6 +24,27 @@ const CURB_FULL: f64 = 8.0;
 /// of the throttle it had, or after this long whatever it is given, s.
 const DRIVES: f64 = 0.5;
 const LONGEST: f64 = 0.5;
+
+/// How hard a hit that changes the car's velocity by `change` m/s sounds, 0 to
+/// 1: ten times the change is as many steps up anywhere on the way.
+pub fn force(change: f64) -> f32 {
+    ((change / HIT[0]).ln() / (HIT[1] / HIT[0]).ln()).clamp(0.0, 1.0) as f32
+}
+
+/// How fast the left and the right side of the car drag along one of `walls`,
+/// m/s.
+pub fn drags(spec: &CarSpec, now: &Telemetry, walls: &[Wall]) -> [f32; 2] {
+    let flat = |v: DVec3| DVec2::new(v.x, v.z);
+    let [right, ahead] = [DVec3::X, DVec3::NEG_Z].map(|a| flat(now.rot * a).normalize_or_zero());
+    let (half, middle) = (spec.half_extents, flat(now.pos) - ahead * spec.box_offset);
+    [-1.0, 1.0].map(|side| {
+        let corners = [-1.0, 1.0].map(|end| middle + right * side * half.x + ahead * end * half.y);
+        let met = walls.iter().filter(|w| w.meets(now.pos.y));
+        let on = met.filter(|w| corners.iter().any(|c| w.nearest(*c).distance(*c) < ON));
+        on.map(|w| flat(now.vel).dot((w.b - w.a).normalize_or_zero()).abs())
+            .fold(0.0, f64::max) as f32
+    })
+}
 
 /// How hard the axle whose left wheel is `left` works, a share `grass` of it
 /// on grass: each of its wheels counts by the weight on it.
@@ -156,14 +180,13 @@ impl Watch {
             }
         }
         let change = now.vel - before.vel;
-        let jolt = change.length() / dt;
-        if jolt > HIT && self.quiet <= 0.0 {
+        if change.length() > HIT[0] && self.quiet <= 0.0 {
             self.quiet = 0.25;
             // What was hit pushed the car away from it.
             let side = -change.normalize().dot(now.rot * DVec3::X);
             send(Cue::Hit {
                 what: Struck::Unknown,
-                strength: ((jolt - HIT) / 250.0).min(1.0) as f32,
+                strength: force(change.length()),
                 pan: side as f32,
             });
         }

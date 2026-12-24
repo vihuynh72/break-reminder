@@ -6,6 +6,7 @@
 
 use super::rolling::{Road, OPEN};
 use super::synth::Cue;
+use super::watch;
 use crate::ground::WorldGround;
 use crate::route;
 use bevy::math::{DVec2, DVec3};
@@ -175,7 +176,9 @@ impl Roadside {
         let right = flat(fwd.cross(DVec3::Y)).normalize_or_zero();
         let here = flat(p);
         let near = |d: f64| (1.0 - d as f32 / OPEN).max(0.0);
-        for wall in world.walls_near(here.x, here.y, f64::from(OPEN)) {
+        let near_by = world.walls_near(here.x, here.y, f64::from(OPEN));
+        road.drags = watch::drags(spec, now, &near_by);
+        for wall in near_by {
             let to = wall.nearest(here) - here;
             // Beside the car, not ahead of it or behind.
             if wall.meets(p.y) && to.dot(right).abs() > 0.7 * to.length() {

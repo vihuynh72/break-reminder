@@ -27,6 +27,8 @@ pub struct Road {
     pub away: [f32; 3],
     /// How wet the road is, 0 to 1.
     pub wet: f32,
+    /// How fast each side of the car drags along a wall, m/s.
+    pub drags: [f32; 2],
 }
 
 impl Road {
@@ -43,6 +45,7 @@ impl Road {
             roof: m(self.roof, b.roof),
             away: std::array::from_fn(|i| m(self.away[i], b.away[i])),
             wet: m(self.wet, b.wet),
+            drags: pair(self.drags, b.drags),
         }
     }
 }
@@ -231,6 +234,72 @@ impl Bumps {
                 *kick += road.strip[side] * hard * 1.4;
             }
             self.thump[side].band(*kick) + 0.7 * self.slap[side].band(*kick)
+        })
+    }
+}
+
+/// The car's side dragging along a wall: sheet metal that catches and lets go
+/// hundreds of times a second, more often the faster it goes.
+pub struct Grind {
+    /// How fast each side drags, m/s, and how hard it catches just now.
+    drags: [f32; 2],
+    catch: [f32; 2],
+    uneven: Wander,
+    noise: Noise,
+    rub: [Svf; 2],
+    sheet: [[Svf; 3]; 2],
+}
+
+/// The rings of the sheet metal, Hz, and how long and loud each is.
+const SHEET: [(f32, f32, f32); 3] = [(430.0, 5.0, 1.0), (1180.0, 9.0, 0.8), (2650.0, 7.0, 0.5)];
+/// Its level at `FAST` m/s.
+const GRIND: f32 = 0.5;
+const FAST: f32 = 25.0;
+
+impl Grind {
+    pub fn new() -> Self {
+        Self {
+            drags: [0.0; 2],
+            catch: [0.0; 2],
+            uneven: Wander::new(59, 13.0, DT),
+            noise: Noise::new(61),
+            rub: [Svf::new(900.0, 0.5); 2],
+            sheet: [SHEET.map(|(hz, q, _)| Svf::new(hz, q)); 2],
+        }
+    }
+
+    /// Called once per block with how fast each side drags, m/s.
+    pub fn retune(&mut self, drags: [f32; 2]) {
+        for (drag, to) in self.drags.iter_mut().zip(drags) {
+            let k = pole(if to > *drag { 0.01 } else { 0.06 } / BLOCK as f32);
+            ease(drag, to, k);
+        }
+    }
+
+    /// The left and the right side's.
+    pub fn next(&mut self) -> [f32; 2] {
+        if self.drags[0].max(self.drags[1]) < 0.05 {
+            return [0.0; 2];
+        }
+        let uneven = 1.0 + 0.6 * self.uneven.next();
+        std::array::from_fn(|side| {
+            let drag = self.drags[side];
+            let level = GRIND * (drag / FAST).min(1.4).sqrt() * smoothstep(0.3, 4.0, drag) * uneven;
+            let n = self.noise.next();
+            // Each catch rings the sheet; between them it rubs.
+            let often = (60.0 + 22.0 * drag) * DT;
+            let catches = 0.5 + 0.5 * self.noise.next() < often;
+            self.catch[side] = if catches {
+                1.0
+            } else {
+                self.catch[side] * (1.0 - DT / 0.0012)
+            };
+            let hit = n * self.catch[side];
+            let rings = self.sheet[side].iter_mut().zip(SHEET);
+            let rings: f32 = rings
+                .map(|(ring, (_, _, loud))| loud * ring.band(hit))
+                .sum();
+            level * (2.6 * rings + 0.5 * self.rub[side].band(n))
         })
     }
 }
