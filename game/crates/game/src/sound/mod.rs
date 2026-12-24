@@ -16,6 +16,7 @@ mod playhead;
 mod render;
 mod road;
 mod rolling;
+mod street;
 mod synth;
 mod tap;
 mod traffic;
@@ -209,7 +210,7 @@ impl Around {
         Frame {
             traffic,
             bed,
-            air: self.place.heard(day, ear.at, vel.length()),
+            air: self.place.heard(day, (ear.at, ear.right), vel.length()),
             jet: loudest,
             ..Frame::default()
         }
