@@ -241,6 +241,7 @@ mod santa_clara_freeway;
 mod santa_clara_halls;
 mod santa_clara_palm_drive;
 mod santana_row_corner;
+mod santana_row_garage;
 mod santana_row_parts;
 mod science_building;
 mod scottish_rite;
@@ -388,6 +389,7 @@ const LANDMARKS: &[Landmark] = &[
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
     santana_row_corner::CORNER,
+    santana_row_garage::GARAGE,
     winchester_dome::DOME,
     winchester_house::FRONT,
     winchester_house_wings::WINGS,
