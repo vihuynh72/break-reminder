@@ -12,6 +12,7 @@ use crate::tracks::Tracks;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
 use crate::{Event, PlayerObs, TrafficConfig};
 use glam::DVec3;
+use pitstop_core::ipc::TrafficLevel;
 use pitstop_map::graph::{ConnId, LaneId, RoadClass, RoadGraph};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -155,20 +156,23 @@ impl TrafficSim {
     }
 
     /// Moves the traffic `dt` seconds on. `t` is the world time that drives the
-    /// signals and `hour` the time of day that sets how busy the roads are.
-    pub fn step(&mut self, dt: f64, t: f64, hour: f32, player: &PlayerObs) -> &[Event] {
+    /// signals. `real_hour` is the time of day on the city's clocks, whatever
+    /// hour the light shows: it says how busy real traffic is.
+    pub fn step(&mut self, dt: f64, t: f64, real_hour: f32, player: &PlayerObs) -> &[Event] {
         self.events.clear();
         self.steps += 1;
         self.player = *player;
-        (self.now, self.busy) = (t, busy(hour));
+        // The evening's queues are a part of real traffic alone.
+        let real = self.cfg.level == TrafficLevel::Real;
+        (self.now, self.busy) = (t, if real { busy(real_hour) } else { 0.0 });
         let put = self.was_put(player);
-        self.maintain(player, hour);
+        self.maintain(player, real_hour);
         self.plan();
         if put {
             self.clear_way(player);
         }
         self.build_index();
-        self.run_lights(t, hour, player, self.steps);
+        self.run_lights(t, real_hour, player, self.steps);
         for i in 0..self.vehicles.len() {
             if self.due(i) {
                 self.decide(i, t, player);

@@ -398,7 +398,7 @@ fn step(
     if !WORLD_LOADED.load(Relaxed) {
         return;
     }
-    let (dt, t) = (time.delta_secs_f64(), clock.0);
+    let (dt, t, real_hour) = (time.delta_secs_f64(), clock.0, daytime.hour);
     if let Some(level) = traffic.level.take() {
         traffic.sim.set_level(level);
     }
@@ -429,11 +429,11 @@ fn step(
         let steps = (WARM_UP / dt) as u32;
         for k in 0..steps {
             let before = f64::from(steps - k) * dt;
-            traffic.sim.step(dt, t - before, daytime.hour, &me);
+            traffic.sim.step(dt, t - before, real_hour, &me);
         }
     }
     let start = std::time::Instant::now();
-    let events = traffic.sim.step(dt, t, daytime.hour, &me).to_vec();
+    let events = traffic.sim.step(dt, t, real_hour, &me).to_vec();
     traffic.took += start.elapsed();
     auto.see(&player, traffic.sim.vehicles(), &world, &roads.0, t);
     drawn.stamp += 1;

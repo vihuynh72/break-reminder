@@ -19,7 +19,8 @@ const RHYTHM: [f64; 24] = [
     1.25, 1.0, 0.75, 0.6, 0.5, 0.4, 0.25,
 ];
 
-/// Cars per lane-kilometer.
+/// Cars per lane-kilometer. Real traffic comes and goes with the hour; the
+/// other levels mean the same by day and by night.
 pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
     let base = match class {
         RoadClass::Motorway => 20.0,
@@ -32,10 +33,10 @@ pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
     let level = match level {
         TrafficLevel::None => 0.0,
         TrafficLevel::Light => 0.4,
-        TrafficLevel::Real => 1.0,
+        TrafficLevel::Real => share(hour),
         TrafficLevel::Heavy => 1.8,
     };
-    base * level * share(hour)
+    base * level
 }
 
 /// How much traffic there is at `hour`, as a share of the usual daytime level.
