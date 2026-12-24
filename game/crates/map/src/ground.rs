@@ -76,13 +76,13 @@ const PAST_END: f64 = 1e3;
 pub struct MapGround {
     graph: Arc<RoadGraph>,
     terrain: HashMap<(i32, i32), HeightGrid>,
-    pieces: Vec<Piece>,
+    pieces: Arc<Vec<Piece>>,
     /// Pieces, by their boxes widened by half the road width and `REACH`.
-    roads: Grid,
+    roads: Arc<Grid>,
     /// One per node.
-    patches: Vec<Patch>,
+    patches: Arc<Vec<Patch>>,
     /// Nodes with an outline, by its box widened by `REACH`.
-    junction_grid: Grid,
+    junction_grid: Arc<Grid>,
     /// The walks, on ground that is paved.
     paving: Option<Paving>,
 }
@@ -366,13 +366,27 @@ impl MapGround {
             }
         }
         MapGround {
-            roads: Grid::new(16.0, &boxes),
-            junction_grid: Grid::new(32.0, &outlines),
-            pieces,
-            patches,
+            roads: Arc::new(Grid::new(16.0, &boxes)),
+            junction_grid: Arc::new(Grid::new(32.0, &outlines)),
+            pieces: Arc::new(pieces),
+            patches: Arc::new(patches),
             graph,
             terrain: HashMap::new(),
             paving: None,
+        }
+    }
+
+    /// Another ground of the same roads, which it shares with this one, with
+    /// no tiles loaded yet.
+    pub fn another(&self) -> MapGround {
+        MapGround {
+            graph: self.graph.clone(),
+            terrain: HashMap::new(),
+            pieces: self.pieces.clone(),
+            roads: self.roads.clone(),
+            patches: self.patches.clone(),
+            junction_grid: self.junction_grid.clone(),
+            paving: self.paving.as_ref().map(Paving::another),
         }
     }
 
@@ -907,6 +921,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn another_ground_answers_the_same_from_tiles_of_its_own() {
+        // Every third street a bridge, 6 m up.
+        let mut graph = crate::fixtures::shaped_city(3);
+        for street in graph.segments.iter_mut().step_by(3) {
+            street.bridge = true;
+            street.centerline.iter_mut().for_each(|p| p.y = 6.0);
+        }
+        let ids = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
+        let mut first = MapGround::paved(Arc::new(graph));
+        ids.map(|(tx, tz)| first.add_tile(&flat_tile(tx, tz)));
+        let mut another = first.another();
+        assert!(Arc::ptr_eq(&first.pieces, &another.pieces));
+        assert_eq!(another.contact(0.0, 0.0, 0.0), None);
+        ids.map(|(tx, tz)| another.add_tile(&flat_tile(tx, tz)));
+        let (mut decks, mut curbs) = (0, 0);
+        for k in 0..10_000 {
+            // Every 4 m, now from the street, now from the bridges.
+            let (x, z) = (f64::from(k % 100) - 50.0, f64::from(k / 100) - 50.0);
+            let (x, z, y) = (4.0 * x + 0.3, 4.0 * z + 0.7, f64::from(k % 2) * 6.0);
+            let felt = first.contact(x, z, y).unwrap();
+            assert_eq!(another.contact(x, z, y), Some(felt), "{x},{z}");
+            assert_eq!(another.drawn(x, z, y), first.drawn(x, z, y), "{x},{z}");
+            decks += u32::from(felt.height > 5.0);
+            curbs += u32::from(felt.surface == Surface::Sidewalk);
+        }
+        assert!(decks > 100 && curbs > 100, "{decks} and {curbs}");
+        // What one lets go the other keeps.
+        another.remove_tile(0, 0);
+        assert_eq!(another.contact(9.0, 9.0, 0.0), None);
+        assert!(first.contact(9.0, 9.0, 0.0).is_some());
     }
 
     #[test]
