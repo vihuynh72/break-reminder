@@ -21,15 +21,13 @@ use bevy::{
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
-    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages,
-    },
-    shader::{load_shader_library, ShaderRef},
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+    shader::load_shader_library,
     tasks::{block_on, poll_once, AsyncComputeTaskPool, Task},
 };
 use pitstop_map::tile::{tile_of, TILE_SIZE};
+pub use pitstop_materials::lamps::{Lamplit, UnderLamps};
 use std::collections::HashMap;
 
 /// Pixels a side of the map, and meters a pixel. It repeats after four
@@ -151,7 +149,7 @@ impl Plugin for LampsPlugin {
         embedded_asset!(app, "lamplit.wesl");
         app.init_resource::<LampMap>()
             .init_resource::<Takes>()
-            .add_plugins(MaterialPlugin::<Lamplit>::default())
+            .add_plugins(pitstop_materials::lamps::plugin)
             .add_observer(dress)
             .add_sample(Sample {
                 show: sample,
@@ -224,23 +222,6 @@ fn mark(origin: Res<RenderOrigin>, mut map: ResMut<LampMap>, mut images: ResMut<
         let up = map.holds.1.min(15);
         data[3] = (x.rem_euclid(tiles) + tiles * z.rem_euclid(tiles)) as u8 + 16 * up;
         map.marked = true;
-    }
-}
-
-/// A plain material that takes the streetlights' light too.
-pub type Lamplit = ExtendedMaterial<StandardMaterial, UnderLamps>;
-
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[bindless(index_table(range(50..52), binding(100)))]
-pub struct UnderLamps {
-    #[texture(50)]
-    #[sampler(51)]
-    map: Handle<Image>,
-}
-
-impl MaterialExtension for UnderLamps {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/lamplit.wesl".into()
     }
 }
 

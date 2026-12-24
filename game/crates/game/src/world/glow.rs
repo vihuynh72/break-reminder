@@ -11,29 +11,18 @@ use bevy::{
     camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
     math::{vec2, DVec3},
-    mesh::{MeshTag, MeshVertexBufferLayoutRef},
-    pbr::{MaterialPipeline, MaterialPipelineKey},
+    mesh::MeshTag,
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    },
-    shader::ShaderRef,
 };
+pub use pitstop_materials::glow::Glow;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default, PartialEq)]
-pub struct Glow {
-    /// x: how far the city's lamps are up, 0 to 1; y: how far the night sky
-    /// is; z: how much of the dusk is left in it, where the sun went down.
-    /// The sun's glare has its color here, and w: how much of it is haze.
-    #[uniform(0)]
-    up: Vec4,
-    /// The way to the sun on the level: east and south. The glare has the
-    /// way itself, and w: how wide it is, as a slope from its middle.
-    #[uniform(0)]
-    sun: Vec4,
+/// What the material is at an hour of the day.
+trait ByHour {
+    fn at(daytime: &Daytime) -> Self;
+    fn glare(daytime: &Daytime) -> Self;
 }
 
-impl Glow {
+impl ByHour for Glow {
     /// In steps, as a change to a material has everything that wears it
     /// looked over again.
     fn at(daytime: &Daytime) -> Self {
@@ -60,30 +49,6 @@ impl Glow {
             up: (color * left).extend(0.35.lerp(2.0, low)),
             sun: daytime.sun.extend(0.25.lerp(0.6, low)),
         }
-    }
-}
-
-impl Material for Glow {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/glow.wesl".into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/glow.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Add
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = None;
-        Ok(())
     }
 }
 
@@ -198,7 +163,7 @@ pub struct GlowPlugin;
 impl Plugin for GlowPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "glow.wesl");
-        app.add_plugins(MaterialPlugin::<Glow>::default())
+        app.add_plugins(pitstop_materials::glow::plugin)
             .init_resource::<Glows>()
             .init_resource::<Reflective>()
             .add_sample(Sample {

@@ -15,12 +15,11 @@ use bevy::{
     asset::embedded_asset,
     light::{NotShadowCaster, NotShadowReceiver},
     math::{DVec2, DVec3},
-    pbr::{ExtendedMaterial, MaterialExtension},
+    pbr::ExtendedMaterial,
     prelude::*,
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
 };
 use pitstop_core::geo::to_local;
+use pitstop_materials::horizon::{Hills, HillsMaterial};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -34,28 +33,12 @@ const CORNER: DVec3 = DVec3::new(-48_780.0, 0.0, -46_080.0);
 const STEP: f64 = 0.05;
 const BASE: f64 = -400.0;
 
-type HillsMaterial = ExtendedMaterial<StandardMaterial, Hills>;
-
-/// The shader's part of the material: the land's relief and woods.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct Hills {
-    #[texture(100)]
-    #[sampler(101)]
-    relief: Handle<Image>,
-}
-
-impl MaterialExtension for Hills {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/horizon.wesl".into()
-    }
-}
-
 pub struct HorizonPlugin;
 
 impl Plugin for HorizonPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "horizon.wesl");
-        app.add_plugins(MaterialPlugin::<HillsMaterial>::default())
+        app.add_plugins(pitstop_materials::horizon::plugin)
             .add_systems(Startup, spawn);
     }
 }

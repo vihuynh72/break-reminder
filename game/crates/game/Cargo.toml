@@ -12,6 +12,7 @@ pitstop-vehicle.workspace = true
 pitstop-traffic.workspace = true
 pitstop-crowd.workspace = true
 pitstop-landmarks.workspace = true
+pitstop-materials.workspace = true
 bevy.workspace = true
 rodio.workspace = true
 serde_json.workspace = true

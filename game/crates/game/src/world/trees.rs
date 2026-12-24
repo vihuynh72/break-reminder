@@ -23,13 +23,11 @@ use bevy::{
     asset::embedded_asset,
     camera::visibility::VisibilityRange,
     math::{DVec2, DVec3},
-    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
 };
 use pitstop_core::ipc::Quality;
 use pitstop_map::tile::{inside, Tile, Tree, TreeKind};
+pub use pitstop_materials::trees::{Thin, TreeMaterial};
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
@@ -42,49 +40,18 @@ pub const TALLEST_TREE: f32 = 30.0;
 pub const CROWN_PER_HEIGHT: f32 = 1.2;
 pub const WIDEST_CROWN: f32 = 20.0;
 
-/// What trees are drawn with: see `foliage.wesl`.
-pub type TreeMaterial = ExtendedMaterial<StandardMaterial, Thin>;
-
-/// How a tree thins out before the camera behind the car.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub struct Thin {
-    /// The near plane that view is known by, how near a tree is gone, from
-    /// where on it is whole, and how far off the way to the car is kept
-    /// clear, m.
-    #[uniform(100)]
-    pub off: Vec4,
-    /// Where the car is in that view and how far round it is kept clear, as
-    /// slopes from straight ahead; and 1 on what is no plant.
-    #[uniform(100)]
-    pub car: Vec4,
-    /// The streetlights' light (see `lamps`).
-    #[texture(101)]
-    #[sampler(102)]
-    pub lamps: Option<Handle<Image>>,
-}
-
 pub const THIN: Thin = Thin {
     off: Vec4::new(CHASE_NEAR, 2.0, 5.0, 7.0),
     car: Vec4::new(0.0, -0.2, 0.36, 0.0),
     lamps: None,
 };
 
-impl MaterialExtension for Thin {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/foliage.wesl".into()
-    }
-
-    fn prepass_fragment_shader() -> ShaderRef {
-        Self::fragment_shader()
-    }
-}
-
 pub struct TreePlugin;
 
 impl Plugin for TreePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "foliage.wesl");
-        app.add_plugins(MaterialPlugin::<TreeMaterial>::default());
+        app.add_plugins(pitstop_materials::trees::plugin);
     }
 }
 

@@ -4574,6 +4574,7 @@ dependencies = [
  "pitstop-crowd",
  "pitstop-landmarks",
  "pitstop-map",
+ "pitstop-materials",
  "pitstop-traffic",
  "pitstop-vehicle",
  "raw-window-handle",
@@ -4603,6 +4604,13 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pitstop-materials"
+version = "0.1.0"
+dependencies = [
+ "bevy",
 ]
 
 [[package]]

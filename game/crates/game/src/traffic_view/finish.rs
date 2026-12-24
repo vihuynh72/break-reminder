@@ -10,40 +10,14 @@ use super::body::{self, Style, PAINTS};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::world::parked::CarKit;
 use bevy::{
-    asset::embedded_asset,
-    camera::visibility::VisibilityRange,
-    mesh::MeshTag,
-    pbr::{ExtendedMaterial, MaterialExtension},
-    prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
-    shader::{load_shader_library, ShaderRef},
+    asset::embedded_asset, camera::visibility::VisibilityRange, mesh::MeshTag,
+    pbr::ExtendedMaterial, prelude::*, shader::load_shader_library,
 };
+pub use pitstop_materials::cars::{CarMaterial, Finish};
+use pitstop_materials::cars::{Looks, PLANS};
 
-pub type CarMaterial = ExtendedMaterial<StandardMaterial, Finish>;
-
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub struct Finish {
-    #[uniform(100)]
-    looks: Looks,
-    /// The streetlights' light (see `lamps`).
-    #[texture(50)]
-    #[sampler(51)]
-    lamps: Handle<Image>,
-}
-
-/// The shader's tables: each paint's color, linear, with its share of
-/// flake, and each body's cabin and gaps (see [`body::plan`]).
-#[derive(ShaderType, Reflect, Debug, Clone)]
-struct Looks {
-    paints: [Vec4; PAINTS.len()],
-    plans: [Vec4; 4 * Style::ALL.len()],
-}
-
-impl MaterialExtension for Finish {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/traffic_view/finish.wesl".into()
-    }
-}
+/// The shader's table holds four rows a body, no more and no fewer.
+const _: () = assert!(4 * Style::ALL.len() == PLANS);
 
 /// The material every car is drawn in, under the streetlights of `lamps`.
 pub fn material(lamps: Handle<Image>) -> CarMaterial {
@@ -98,7 +72,7 @@ impl Plugin for FinishPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "shine.wesl");
         embedded_asset!(app, "finish.wesl");
-        app.add_plugins(MaterialPlugin::<CarMaterial>::default())
+        app.add_plugins(pitstop_materials::cars::plugin)
             .add_sample(Sample {
                 show: sample,
                 hide: nothing_to_hide,
