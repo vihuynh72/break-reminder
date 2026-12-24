@@ -1,6 +1,7 @@
 //! The car: a rigid body on four wheels with a drivetrain, stepped together.
 
 use crate::assists::{self, Assists, ABS_MIN_SPEED};
+use crate::automatic::Asked;
 use crate::body::Body;
 use crate::drivetrain::Drivetrain;
 use crate::engine::RPM;
@@ -233,10 +234,13 @@ impl Car {
         {
             self.drivetrain.request(1, true);
         }
-        let lateral = self.rear_travel().1 * ahead;
+        let asked = Asked {
+            throttle: c.throttle,
+            lateral: self.rear_travel().1 * ahead,
+        };
         let next = self
             .drivetrain
-            .next_gear(assists.auto_shift, dt, c.throttle, lateral);
+            .next_gear(assists.auto_shift, dt, asked, ahead);
         if let Some(g) = next {
             self.drivetrain.request(g, clutch_free);
         }

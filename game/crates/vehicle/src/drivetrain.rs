@@ -1,6 +1,6 @@
 //! Engine, turbo, clutch, gearbox and differentials, solved together.
 
-use crate::automatic::{self, Automatic};
+use crate::automatic::{self, Asked, Automatic};
 use crate::differential;
 use crate::engine::{Engine, RPM};
 use crate::gearbox::Gearbox;
@@ -19,8 +19,8 @@ pub struct Drivetrain {
     pub turbo: Turbo,
     pub gearbox: Gearbox,
     spec: CarSpec,
-    /// Wheel speeds at the last step, rad/s: front left, front right, rear
-    /// left, rear right.
+    /// Wheel speeds after the last step, rad/s: front left, front right,
+    /// rear left, rear right.
     wheels: [f64; 4],
     automatic: Automatic,
     /// The least the clutch carries in gear, as the automatic's converter
@@ -47,21 +47,20 @@ impl Drivetrain {
 
     /// The gear to ask for this step, if any: one waiting for the car to
     /// slow, and with the automatic `on`, first from neutral on the
-    /// throttle, and up and down as the `throttle` and the car's `lateral`
-    /// m/s² of cornering ask.
-    /// The automatic also creeps in gear at rest.
-    pub fn next_gear(&mut self, on: bool, dt: f64, throttle: f64, lateral: f64) -> Option<i8> {
+    /// throttle, and up and down as the driver and the road ask with the car
+    /// going `ahead` m/s. The automatic also creeps in gear at rest.
+    pub fn next_gear(&mut self, on: bool, dt: f64, asked: Asked, ahead: f64) -> Option<i8> {
         self.creep = if on {
             automatic::creep(&self.spec)
         } else {
             0.0
         };
         let gear = self.gearbox.gear();
-        let shaft = self.shaft(self.wheels);
+        // Wheels locked by a brake say nothing of the speed.
+        let road = ahead / self.spec.driven_axle().tire.radius;
+        let shaft = self.shaft(self.wheels).max(road);
         let rpm = Gearbox::ratio_of(&self.spec.gearbox, gear) * shaft / RPM;
-        let next = self
-            .automatic
-            .decide(&self.spec, gear, rpm, throttle, lateral, dt);
+        let next = self.automatic.decide(&self.spec, gear, rpm, asked, dt);
         if self.gearbox.shifting_from().is_some() {
             None
         } else if self.waiting.is_some() {
@@ -71,7 +70,7 @@ impl Drivetrain {
         } else if gear == 0 {
             // A car left in neutral, as one set down at rest is, stays put
             // until the throttle asks it to go, as if in park.
-            (throttle > 0.0).then_some(1)
+            (asked.throttle > 0.0).then_some(1)
         } else {
             next
         }
@@ -132,7 +131,6 @@ impl Drivetrain {
         let ie = spec.engine.inertia;
         let inertia = [spec.front.wheel_inertia, spec.rear.wheel_inertia];
         let split = spec.drive.split();
-        self.wheels = wheels;
         self.gearbox.update(&spec.gearbox, dt);
         let g = self.gearbox.ratio(&spec.gearbox);
         let rpm = self.engine.rpm();
@@ -194,6 +192,7 @@ impl Drivetrain {
         }
 
         self.engine.omega = we;
+        self.wheels = w;
         let rpm = self.engine.rpm();
         if self.engine.stalled {
             self.engine.stalled = rpm < spec.engine.stall_rpm + RESTART_MARGIN;
@@ -391,11 +390,11 @@ mod tests {
         assert!(!d.request(-1, true));
         run(&mut d, 0.5, 0.0, 0.0, [20.0; 4]);
         assert_eq!(d.gearbox.gear(), 0);
-        assert_eq!(d.next_gear(false, DT, 0.0, 0.0), Some(-1));
+        assert_eq!(d.next_gear(false, DT, Asked::default(), 0.0), Some(-1));
         // Rolling forward slowly, it goes in, for the clutch to slip round.
         run(&mut d, 0.1, 0.0, 0.0, [1.0; 4]);
         assert!(d.request(-1, true));
-        assert_eq!(d.next_gear(false, DT, 0.0, 0.0), None);
+        assert_eq!(d.next_gear(false, DT, Asked::default(), 0.0), None);
         let mut d = in_gear(4);
         run(&mut d, 0.1, 0.0, 0.0, [120.0; 4]);
         assert!(!d.request(1, true));
