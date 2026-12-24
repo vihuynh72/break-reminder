@@ -1,7 +1,7 @@
 [
   {
     "id": "coupe90",
-    "name": "Supero 3.0",
+    "name": "Kohaku",
     "voice": "six-twin-turbo-90s",
     "paints": [
       { "name": "Red", "color": "#8a0a0a" },
@@ -36,7 +36,7 @@
   },
   {
     "id": "gt99",
-    "name": "Raijin 26",
+    "name": "Nemuro",
     "voice": "six-twin-turbo-awd",
     "paints": [
       { "name": "Deep Blue", "color": "#1c3f8c" },
