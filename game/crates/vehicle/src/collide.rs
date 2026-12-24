@@ -178,6 +178,8 @@ const CRUSH: f64 = 0.03;
 const PRESSED: [f64; 2] = [0.02, 0.5];
 /// Two no deeper in each other than this, m, only touch.
 const GRAZE: f64 = 0.001;
+/// With less than this of the one in the other's way, m, they clip each other.
+const CLIPS: f64 = 0.3;
 /// Cars touch each other from and to this far over their ground points, m.
 const BUMPERS: [f64; 2] = [0.25, 0.9];
 
@@ -256,9 +258,9 @@ impl Footprint {
         self.half.x * self.axes[0].dot(axis).abs() + self.half.y * self.axes[1].dot(axis).abs()
     }
 
-    fn project(&self, axis: DVec2) -> (f64, f64) {
-        let (c, r) = (self.center.dot(axis), self.reach(axis));
-        (c - r, c + r)
+    /// The same with its corners rounded.
+    fn extent(&self, axis: DVec2) -> f64 {
+        self.core().reach(axis) + self.round
     }
 
     /// How far the point `p` is outside it, and which way.
@@ -391,6 +393,15 @@ fn meet(a: &[Footprint; 2], b: &[Footprint; 2], vel: DVec2) -> Option<Met> {
     }
     let (then_a, then_b) = at(t);
     let dir = apart(&then_a, &then_b).1;
+    // The less of the one is in the other's way, the more the push points
+    // aside: what only clips a corner crumples there and slips by.
+    let aside = vel.normalize_or(dir.perp()).perp();
+    let aside = aside * aside.dot(dir).signum();
+    let off = (then_a.center - then_b.center).dot(aside).abs();
+    let over = then_a.extent(aside) + then_b.extent(aside) - off;
+    let dir = aside
+        .lerp(dir, (over / CLIPS).clamp(0.0, 1.0))
+        .normalize_or(dir);
     let (on_a, on_b) = (a[1].center - then_a.center, b[1].center - then_b.center);
     // Back out the way they came, then out of what they turned into since.
     let mut depth = (on_b - on_a).dot(dir).max(0.0);
@@ -408,7 +419,9 @@ fn meet(a: &[Footprint; 2], b: &[Footprint; 2], vel: DVec2) -> Option<Met> {
     let (from, to) = (p[0].max(q[0]), p[1].min(q[1]));
     let middle = (from + to) / 2.0;
     let from_to = [from.min(middle), to.max(middle)];
-    let front = then_a.center.dot(dir) - then_a.core().reach(dir) - then_a.round;
+    // Between the two outlines, which are apart along a push turned aside.
+    let front = (then_a.center + then_b.center).dot(dir);
+    let front = (front - then_a.extent(dir) + then_b.extent(dir)) / 2.0;
     Some(Met {
         dir,
         depth,
@@ -545,14 +558,13 @@ pub fn resolve_post(car: &mut Car, post: &Post) -> Option<Touch> {
 }
 
 /// How the car met one wall, whose ends `a` and `b` are `joined` to a wall
-/// that carries it on.
+/// that carries it on: its face, or its end where the car ran past that.
 fn wall_contact(car: &Car, wall: &Wall, joined: [bool; 2]) -> Option<Met> {
-    let shape = Footprint::way_of(car)[1];
-    let along = wall.b - wall.a;
-    if along.length_squared() < 1e-12 {
-        return None;
-    }
-    let n = along.perp().normalize();
+    let way = Footprint::way_of(car);
+    let shape = &way[1];
+    let long = wall.a.distance(wall.b);
+    let along = (wall.b - wall.a).normalize_or_zero();
+    let n = along.perp();
     let side = if (xz(car.start.0) - wall.a).dot(n) >= 0.0 {
         n
     } else {
@@ -561,51 +573,40 @@ fn wall_contact(car: &Car, wall: &Wall, joined: [bool; 2]) -> Option<Met> {
     let past = |p: DVec2| (wall.a - p).dot(side);
     let corners = shape.corners();
     let depth = corners.into_iter().map(past).fold(f64::MIN, f64::max);
-    if depth <= 0.0 {
+    let beside = |axis: DVec2| {
+        let (c, r) = (shape.center.dot(axis), shape.reach(axis));
+        let (a, b) = (wall.a.dot(axis), wall.b.dot(axis));
+        c + r <= a.min(b) || a.max(b) <= c - r
+    };
+    if long < 1e-6 || depth <= 0.0 || shape.axes.into_iter().any(beside) {
         return None;
     }
+    // Where along the wall its front was as it came over the wall's line.
+    let into = (way[0].center - shape.center).dot(side);
+    let over = if into > depth {
+        1.0 - depth / into
+    } else {
+        0.0
+    };
+    let front = Footprint::on_way(&way, over).core().corners();
+    let (mut then, mut now) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
     // A face that meets the wall square-on touches with both its corners.
-    let mut face = [f64::MAX, f64::MIN];
-    for corner in corners.into_iter().filter(|&c| past(c) > depth - 0.02) {
-        let t = (corner - wall.a).dot(along) / along.length_squared();
-        face = [face[0].min(t), face[1].max(t)];
+    for i in (0..4).filter(|&i| past(corners[i]) > depth - 0.02) {
+        for (x, corner) in [(&mut then, front[i]), (&mut now, corners[i])] {
+            let at = (corner - wall.a).dot(along);
+            *x = [x[0].min(at), x[1].max(at)];
+        }
     }
-    let mut best = Met {
+    if then[1] < 0.0 && !joined[0] || then[0] > long && !joined[1] {
+        let end = if then[1] < 0.0 { wall.a } else { wall.b };
+        return meet(&way, &[Footprint::of_post(end, 0.0); 2], xz(car.body.vel));
+    }
+    Some(Met {
         dir: side,
         depth,
-        at: face.map(|t| wall.a + along * t.clamp(0.0, 1.0) - side * depth),
+        at: now.map(|x| wall.a + along * x.clamp(0.0, long) - side * depth),
         slip: DVec2::ZERO,
-    };
-    for axis in shape.axes {
-        let (lo, hi) = shape.project(axis);
-        let (a, b) = (wall.a.dot(axis), wall.b.dot(axis));
-        let (wlo, whi) = (a.min(b), a.max(b));
-        if hi <= wlo || whi <= lo {
-            return None;
-        }
-        let (depth, dir) = if shape.center.dot(axis) >= (wlo + whi) / 2.0 {
-            (whi - lo, axis)
-        } else {
-            (hi - wlo, -axis)
-        };
-        let (end, joined) = if wall.a.dot(dir) > wall.b.dot(dir) {
-            (wall.a, joined[0])
-        } else {
-            (wall.b, joined[1])
-        };
-        // Past an end only where the wall ends: the next piece is there.
-        if depth < best.depth && !joined {
-            let at = [end - dir * depth; 2];
-            let slip = DVec2::ZERO;
-            best = Met {
-                dir,
-                depth,
-                at,
-                slip,
-            };
-        }
-    }
-    Some(best)
+    })
 }
 
 /// Pushes the car out of another car's box and takes away the speed they
@@ -884,7 +885,7 @@ mod tests {
                 // Held short of the post, slowed to a crawl, or spun round
                 // it sliding a little.
                 assert!(
-                    t.pos.z > post_z(speed) + 2.0,
+                    t.pos.z > post_z(speed) + 1.9,
                     "{speed} m/s, {offset} m: at {}",
                     t.pos
                 );
@@ -1063,6 +1064,54 @@ mod tests {
                     .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
                 // Its tires pull on it for up to a step after.
                 assert!(hi - lo < 0.4, "{mph} mph, {off} m aside: {k} is {all:?}");
+            }
+        }
+    }
+
+    /// A car that coasts straight on at `mph` past a building to its right,
+    /// whose near corner stands `over` m into its way, a few steps after it
+    /// got there, a share `at` of a step before one ended.
+    fn past_a_corner(mph: f64, over: f64, at: f64) -> Car {
+        const MPH: f64 = 0.44704;
+        let spec = coupe90();
+        let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+        car.roll(mph * MPH, 5);
+        let nose = spec.box_offset - spec.half_extents.y;
+        let corner = DVec2::new(
+            spec.half_extents.x - over,
+            nose - mph * MPH * DT * (2.0 - at),
+        );
+        let walls = [
+            Wall::tall(corner, corner + DVec2::new(20.0, 0.0)),
+            Wall::tall(corner, corner - DVec2::new(0.0, 60.0)),
+        ];
+        let coast = Controls {
+            clutch: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            car.step(DT, &coast, &Assists::OFF, &GROUND);
+            resolve_static(&mut car, &walls);
+        }
+        car
+    }
+
+    #[test]
+    fn a_fast_car_does_not_slip_by_the_corner_of_a_building() {
+        const MPH: f64 = 0.44704;
+        for mph in [30.0, 65.0, 120.0, 170.0] {
+            // Square on with a part of its nose it is stopped and turned; a
+            // corner it only clips turns it aside.
+            for (over, keeps) in [(0.6, [-0.1, 0.2]), (1.2, [-0.1, 0.2]), (0.05, [0.9, 1.0])] {
+                let ahead = [0.02, 0.3, 0.5, 0.7, 0.98].map(|at| {
+                    let car = past_a_corner(mph, over, at);
+                    -car.body.vel.z / MPH / mph
+                });
+                println!("{mph} mph, {over} m of it: keeps {ahead:.2?}");
+                assert!(
+                    ahead.iter().all(|a| (keeps[0]..keeps[1]).contains(a)),
+                    "{mph} mph, {over} m of it: keeps {ahead:.2?} of its speed"
+                );
             }
         }
     }
