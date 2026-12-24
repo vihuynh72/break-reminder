@@ -139,7 +139,7 @@ pub struct Marks {
 
 impl FromWorld for Marks {
     fn from_world(world: &mut World) -> Self {
-        Self::new(Effect::new(world, AFTER))
+        Self::new(super::effect(world, AFTER))
     }
 }
 

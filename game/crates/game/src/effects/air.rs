@@ -202,7 +202,7 @@ pub struct Air {
 
 impl FromWorld for Air {
     fn from_world(world: &mut World) -> Self {
-        Self::new(Effect::new(world, AFTER))
+        Self::new(super::effect(world, AFTER))
     }
 }
 

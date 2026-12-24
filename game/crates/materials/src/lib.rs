@@ -5,6 +5,7 @@
 //! shader stays in the game, beside what fills it.
 
 pub mod cars;
+pub mod effects;
 pub mod facade;
 pub mod glow;
 pub mod ground;
