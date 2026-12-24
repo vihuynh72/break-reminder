@@ -102,6 +102,7 @@ mod airport_terminal_b;
 mod airport_tower;
 mod almaden_111;
 mod almaden_150;
+mod almaden_303;
 mod almaden_488;
 mod almaden_boulevard;
 mod arena;
@@ -153,6 +154,7 @@ mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
 mod macquarrie_hall;
+mod main_jail;
 mod market_60;
 mod market_square;
 mod miro_towers;
@@ -384,6 +386,8 @@ const LANDMARKS: &[Landmark] = &[
     city_heights::CITY_HEIGHTS,
     market_square::MARKET_SQUARE,
     san_fernando_50::SAN_FERNANDO_50,
+    almaden_303::ALMADEN_303,
+    main_jail::MAIN_JAIL,
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
 ];
