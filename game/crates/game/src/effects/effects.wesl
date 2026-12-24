@@ -1,0 +1,150 @@
+// What tires leave to see (see effects/mod.rs, which says what the corners of
+// each quad hold): marks, which lie on the ground. A pixel says how much it
+// takes of the light behind it and what light it adds.
+
+import bevy_pbr::render::{
+    clustered_forward::{get_clusterable_object_id, unpack_clusterable_object_index_ranges, view_fragment_cluster_index},
+    forward_io::Vertex,
+    mesh_functions,
+    mesh_view_bindings::{clustered_lights, lights, view},
+    mesh_view_types::{DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE},
+    pbr_lighting::getDistanceAttenuation,
+    shadow_sampling::sample_shadow_map_hardware,
+    shadows::{get_cascade_index, world_to_directional_light_local},
+    view_transformations::position_world_to_clip,
+};
+import pitstop_game::world::lamplight::{place, shed};
+
+@if(ATMOSPHERE)
+import bevy_pbr::{
+    atmosphere::functions::{calculate_visible_sun_ratio, clamp_to_surface},
+    render::{mesh_view_bindings::atmosphere, pbr_lighting::sample_transmittance_lut},
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var grain: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var grain_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var lamp_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var lamp_sampler: sampler;
+
+// What lies on the ground is drawn this share of its distance nearer the eye,
+// where it looks the same but wins from the ground, paint and all.
+const TOWARD: f32 = 0.004;
+// What rubber gives back of the light.
+const RUBBER: f32 = 0.028;
+const PI: f32 = 3.14159265;
+
+struct Seen {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    // As the corners have it.
+    @location(1) look: vec4<f32>,
+    // Where it is drawn.
+    @location(2) world: vec4<f32>,
+    // The streetlights' light there.
+    @location(3) lamps: vec3<f32>,
+}
+
+@vertex
+fn vertex(v: Vertex) -> Seen {
+    let model = mesh_functions::get_world_from_local(v.instance_index);
+    let to_eye = view.world_position - model[3].xyz - v.position;
+    let at = v.position + to_eye * TOWARD;
+    var out: Seen;
+    out.uv = v.uv;
+    out.look = v.color;
+    let world = at + model[3].xyz;
+    out.world = vec4(world, 1.0);
+    let map = place(textureLoad(lamp_map, vec2(0), 0), world);
+    out.lamps = shed(textureSampleLevel(lamp_map, lamp_sampler, map, 0.0), world.y, 4.0, world);
+    out.position = position_world_to_clip(world);
+    return out;
+}
+
+// The light there: the sun's on what faces it, the way to the sun, and the
+// sky's and the ground's from all round, all as they come out of white.
+struct Light {
+    sun: vec3<f32>,
+    toward: vec3<f32>,
+    sky: vec3<f32>,
+}
+
+fn light(in: Seen, far: f32) -> Light {
+    var out: Light;
+    let sun = &lights.directional_lights[0];
+    out.toward = (*sun).direction_to_light;
+    out.sky = lights.ambient_color.rgb * view.exposure;
+    out.sun = (*sun).color.rgb * view.exposure / PI;
+    let cascade = get_cascade_index(0u, -far);
+    if ((*sun).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u && cascade < (*sun).num_cascades {
+        // One look at the shadow map: what is soft needs no soft edges.
+        let off = vec3(0.0, (*sun).shadow_normal_bias * (*sun).cascades[cascade].texel_size, 0.0);
+        let at = in.world.xyz + off + (*sun).shadow_depth_bias * out.toward;
+        let on = world_to_directional_light_local(0u, cascade, vec4(at, 1.0));
+        if on.w != 0.0 {
+            out.sun *= sample_shadow_map_hardware(on.xy, on.z, i32((*sun).depth_texture_base_index + cascade));
+        }
+    }
+@if(ATMOSPHERE) {
+    // As the engine tints it (pbr_lighting.wesl).
+    let air = atmosphere;
+    let here = clamp_to_surface(air, (air.world_to_atmosphere * vec4(in.world.xyz, 1.0)).xyz);
+    let high = dot(out.toward, normalize(here));
+    out.sun *= sample_transmittance_lut(length(here), high)
+        * calculate_visible_sun_ratio(air, length(here), high, (*sun).sun_disk_angular_size);
+}
+    return out;
+}
+
+// The headlights' light on level ground.
+fn beams(in: Seen, far: f32) -> vec3<f32> {
+    let cluster = view_fragment_cluster_index(in.position.xy, -far, false);
+    let found = unpack_clusterable_object_index_ranges(cluster);
+    var sum = vec3(0.0);
+    for (var i = found.first_spot_light_index_offset; i < found.first_rect_light_index_offset; i++) {
+        let lamp = &clustered_lights.data[get_clusterable_object_id(i)];
+        let to = (*lamp).position_radius.xyz - in.world.xyz;
+        let way = normalize(to);
+        let cone = (*lamp).light_custom_data;
+        var aim = vec3(cone.x, sqrt(max(1.0 - cone.x * cone.x - cone.y * cone.y, 0.0)), cone.y);
+        if ((*lamp).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+            aim.y = -aim.y;
+        }
+        let inside = saturate(dot(-aim, way) * cone.z + cone.w);
+        let left = getDistanceAttenuation(dot(to, to), (*lamp).color_inverse_square_range.w);
+        sum += (*lamp).color_inverse_square_range.rgb * inside * inside * left * max(way.y, 0.0);
+    }
+    return sum * view.exposure / PI;
+}
+
+// Rubber on the road: ragged at its edges and patchy, with the grooves of the
+// tread in it where the tire slid the way it points.
+fn mark(in: Seen, far: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    // Meters across and along it, on a picture of this size, m.
+    let on = vec2(0.13, 1.0) / 0.7;
+    let look = textureSampleGrad(grain, grain_sampler, in.uv * on, dx * on, dy * on);
+    let wide = vec2(0.05, 0.19);
+    let patches = textureSampleGrad(grain, grain_sampler, in.uv * wide + 0.37, dx * wide, dy * wide).b;
+    let across = abs(in.uv.x);
+    let edge = 1.0 - smoothstep(0.60, 1.0, across + 0.45 * (look.a - 0.5));
+    // Gone where a pixel is as wide as a groove.
+    let near = 1.0 - smoothstep(0.12, 0.4, abs(dx.x) + abs(dy.x));
+    let grooves = smoothstep(0.35, 0.95, cos(in.uv.x * 15.7 + 1.2 * patches)) * in.look.z * near;
+    let left = 1.0 - smoothstep(110.0, 180.0, far);
+    let much = in.look.w * edge * (1.0 - 0.4 * grooves) * (0.55 + 0.6 * patches) * (0.8 + 0.4 * look.a);
+    let covers = min(0.86 * much, 0.86) * left;
+    if covers < 0.004 {
+        return vec4(0.0);
+    }
+    let lit = light(in, far);
+    let falls = lit.sun * max(lit.toward.y, 0.0) + lit.sky + beams(in, far) + in.lamps;
+    return vec4(RUBBER * falls * covers, covers);
+}
+
+@fragment
+fn fragment(in: Seen) -> @location(0) vec4<f32> {
+    // Derivatives only in uniform control flow, so here.
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    let far = view.clip_from_view[3][2] / in.position.z;
+    return mark(in, far, dx, dy);
+}
