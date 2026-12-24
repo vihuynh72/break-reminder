@@ -54,8 +54,11 @@ const READY: f64 = 1.5;
 const TAP: f64 = 0.25;
 const BETWEEN: f64 = 0.25;
 /// The lowest gear of use still pulls flat out this long before the redline,
-/// s, with `CARRIED` of the car on two driven tires.
+/// s, with `CARRIED` of the car on two driven tires, and leaves at least
+/// `ROOM` of the redline, or fast, where a gear lasts long, the speed a shift
+/// costs would call for the last gear back.
 const PULL: f64 = 1.0;
+const ROOM: f64 = 0.1;
 const CARRIED: f64 = 0.7;
 
 #[derive(Debug, Clone, Default)]
@@ -229,7 +232,8 @@ fn pulls_on(spec: &CarSpec, gear: i8, rpm: f64) -> bool {
         1.0
     };
     let pull = engine.min(carried * tire.mu_x * GRAVITY);
-    rpm + PULL * pull / tire.radius * ratio / RPM < spec.engine.redline_rpm
+    let red = spec.engine.redline_rpm;
+    rpm + (PULL * pull / tire.radius * ratio / RPM).max(ROOM * red) < red
 }
 
 /// The engine speed of its most torque, the lowest at which it makes
@@ -285,6 +289,33 @@ mod tests {
                 (t, side.dot(t.rot * DVec3::X))
             })
             .collect()
+    }
+
+    #[test]
+    fn driven_hard_flat_out_every_car_gets_as_fast_and_never_hunts() {
+        for entry in catalogue().iter().filter(|e| !e.fixture) {
+            let flat_out = |race_shift: bool| {
+                let help = Assists {
+                    auto_shift: true,
+                    race_shift,
+                    ..Assists::default()
+                };
+                let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+                let mut order: Vec<i8> = Vec::new();
+                for _ in 0..(75.0 / DT) as usize {
+                    car.step(DT, &pedals(1.0, 0.0), &help, &GROUND);
+                    let gear = car.telemetry().gear;
+                    if order.last() != Some(&gear) {
+                        order.push(gear);
+                    }
+                }
+                (car.telemetry().speed / MPH, order)
+            };
+            let ((calm, _), (hard, order)) = (flat_out(false), flat_out(true));
+            let id = &entry.id;
+            assert!(order.windows(2).all(|w| w[1] > w[0]), "{id}: {order:?}");
+            assert!(hard > calm - 1.0, "{id}: {hard} mph, {calm} before");
+        }
     }
 
     #[test]
