@@ -45,7 +45,7 @@ use pitstop_map::{
 use pitstop_race::CarId;
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
-use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Level, Telemetry};
+use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Level, Telemetry, Tune};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Seconds with no wheel on the ground before the car is set back on its
@@ -133,9 +133,11 @@ pub struct PlayerState(pub PlayerObs);
 
 #[derive(Resource)]
 pub struct Player {
-    /// The car's place in the catalogue, the paint chosen from it, and its spec.
+    /// The car's place in the catalogue, the paint chosen from it, the parts on
+    /// it, none on a car as it was built, and its spec with them.
     pub entry: &'static Entry,
     pub paint: usize,
+    pub tune: Option<Tune>,
     pub spec: CarSpec,
     /// Where the driver sits, once the model has said.
     cabin: model::Cabin,
@@ -168,13 +170,21 @@ pub struct Player {
 }
 
 impl Player {
-    /// As [`Player::new`], for the player to drive: an automatic at the first
-    /// level of help.
+    /// As [`Player::new`], for the player to drive: an automatic on street
+    /// parts at the first level of help.
     pub fn to_drive(pos: DVec3, yaw: f64) -> Self {
         let mut player = Self::new(pos, yaw);
         player.assists.auto_shift = true;
         player.set_level(Level::default());
+        player.set_tune(Tune::STREET);
         player
+    }
+
+    /// Puts other parts on the car, on the move too.
+    pub fn set_tune(&mut self, tune: Tune) {
+        self.tune = Some(tune);
+        self.spec = self.entry.spec().fitted(tune);
+        self.car.fit(self.spec.clone());
     }
 
     /// Changes how much the car helps, on the move too. The gearbox and the
@@ -198,6 +208,7 @@ impl Player {
         Self {
             entry,
             paint: 0,
+            tune: None,
             spec,
             cabin: model::Cabin::default(),
             car,
@@ -218,10 +229,10 @@ impl Player {
     }
 
     /// Swaps to the catalogue's car `id` in its `paint` (the first if there
-    /// is no such paint), where the car stands, if it is at rest. A test car
-    /// is never swapped to, only repainted. Returns whether it did; the
-    /// model follows and the choice is saved. This and [`cars::catalogue`]
-    /// are what a menu needs.
+    /// is no such paint), where the car stands, if it is at rest; it comes on
+    /// street parts if this one has any. A test car is never swapped to, only
+    /// repainted. Returns whether it did; the model follows and the choice is
+    /// saved. This and [`cars::catalogue`] are what a menu needs.
     pub fn choose(&mut self, id: &str, paint: usize) -> bool {
         let here = self.entry.id == id;
         cars::entry(id)
@@ -254,6 +265,9 @@ impl Player {
         self.paint = if paint < entry.paints.len() { paint } else { 0 };
         if entry.id != self.entry.id {
             (self.entry, self.spec) = (entry, entry.spec());
+            if self.tune.is_some() {
+                self.set_tune(Tune::STREET);
+            }
             self.place(self.now.pos, self.yaw());
         }
         true
@@ -906,6 +920,19 @@ mod tests {
         // Another level leaves the gearbox the player's.
         player.set_level(Level::Sport);
         assert!(!player.assists.auto_shift && player.assists.abs);
+        // Its parts stay on it on the move, and another car comes on street
+        // parts.
+        let built = player.entry.spec();
+        let grip = |p: &Player| p.spec.rear.tire.mu_y;
+        assert_eq!(player.tune, Some(Tune::STREET));
+        assert!(grip(&player) > built.rear.tire.mu_y);
+        let street = grip(&player);
+        player.now.speed = 30.0;
+        player.set_tune(Tune::RACE);
+        assert!(grip(&player) > street);
+        player.now.speed = 0.0;
+        assert!(player.choose("wedge91", 0));
+        assert_eq!((player.tune, grip(&player)), (Some(Tune::STREET), street));
         // The self-driving car takes only the switches.
         let calm = Assists {
             auto_shift: false,
