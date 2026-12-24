@@ -7,6 +7,7 @@ use crate::net::{flat_dist, pick_next, Net};
 use crate::personality::Personality;
 use crate::react::{PATIENCE, ROOM};
 use crate::rush::busy;
+use crate::soon::Soon;
 use crate::spawn::Spawner;
 use crate::tracks::Tracks;
 use crate::vehicle::{Blinker, Cause, Driver, Edge, Kind, Vehicle};
@@ -108,6 +109,8 @@ pub struct TrafficSim {
     /// What is on the road besides the cars in their lanes: the player's car,
     /// then those knocked out of theirs.
     pub(crate) things: Vec<PlayerObs>,
+    /// The lanes the player's car will be on soon.
+    pub(crate) soon: Vec<Soon<LaneId>>,
     now: f64,
     pub(crate) busy: f64,
     steps: u64,
@@ -139,6 +142,7 @@ impl TrafficSim {
             spawn: Spawner::default(),
             player: PlayerObs::default(),
             things: Vec::new(),
+            soon: Vec::new(),
             steps: 0,
             now: 0.0,
             busy: 0.0,
@@ -182,6 +186,7 @@ impl TrafficSim {
         self.things.push(*player);
         let astray = self.vehicles.iter().filter_map(Vehicle::astray);
         self.things.extend(astray);
+        self.look_ahead();
         self.build_index();
         self.run_lights(t, real_hour, player, self.steps);
         for i in 0..self.vehicles.len() {

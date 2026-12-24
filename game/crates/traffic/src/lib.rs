@@ -12,6 +12,7 @@ mod react;
 mod rush;
 mod signals;
 mod sim;
+mod soon;
 mod spawn;
 mod tracks;
 mod vehicle;

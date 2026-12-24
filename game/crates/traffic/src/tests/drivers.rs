@@ -216,6 +216,36 @@ fn bumped_car_recovers() {
     );
 }
 
+/// A car held up by a slow one goes round it, but not in front of somebody who
+/// comes from behind at 170 mph, in its lane or the next. One coming the other
+/// way, or no faster than the car, keeps it from nothing.
+#[test]
+fn nobody_moves_over_in_front_of_a_fast_car() {
+    // Whether it moved over within 4 s, and if so whether the player, from `x`
+    // on, was past it by then.
+    let after = |x: f64, z: f64, speed: f64| {
+        let mut sim = manual(two_lane_road());
+        place(&mut sim, 1, 460.0, 5.0, calm(), None);
+        let id = place(&mut sim, 1, 400.0, 13.0, calm(), None);
+        let mut player = player_east(x, z, speed);
+        for k in 0..240 {
+            sim.step(DT, f64::from(k) * DT, HOUR, &player);
+            player.pos += player.vel * DT;
+            let v = car(&sim, id);
+            if v.d.from_lane.is_some() {
+                return Some(player.pos.x > v.pos.x);
+            }
+        }
+        None
+    };
+    assert!(after(-5000.0, 1.65, 0.0).is_some(), "alone");
+    for z in [-1.65, 1.65] {
+        assert_ne!(after(130.0, z, 76.0), Some(false), "in front of one at {z}");
+        assert!(after(330.0, z, 13.0).is_some(), "for one as fast as itself");
+    }
+    assert!(after(900.0, -1.65, -60.0).is_some(), "for one coming at it");
+}
+
 /// A player who runs into a car and stays on the throttle behind it keeps it
 /// from nothing: it waits its time and drives off.
 #[test]
