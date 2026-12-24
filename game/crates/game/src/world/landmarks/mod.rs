@@ -144,8 +144,10 @@ mod first_church;
 mod first_street;
 mod first_street_675;
 mod first_unitarian;
+mod football_stadium;
 mod gillis_hall;
 mod hammer_theatre;
+mod hangar_one;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_corner;
@@ -218,6 +220,7 @@ mod the_88;
 mod the_axis;
 mod the_fay;
 mod the_grad;
+mod theme_park;
 mod tower;
 mod tower_hall;
 mod trim;
@@ -353,7 +356,10 @@ const LANDMARKS: &[Landmark] = &[
     st_james_square::POST_OFFICE,
     st_james_square::EAGLES_HALL,
     first_street::HOTEL_MONTGOMERY,
+    football_stadium::FOOTBALL_STADIUM,
+    football_stadium::WEST_TOWER,
     hammer_theatre::HAMMER_THEATRE,
+    hangar_one::HANGAR_ONE,
     new_century_block::NEW_CENTURY_BLOCK,
     second_street::JOSE_THEATRE,
     security_building::SECURITY_BUILDING,
@@ -385,6 +391,13 @@ const LANDMARKS: &[Landmark] = &[
     the_88::THE_88,
     one_south_market::ONE_SOUTH_MARKET,
     the_grad::THE_GRAD,
+    theme_park::TOWERS,
+    theme_park::TAN_COASTER,
+    theme_park::RED_COASTER,
+    theme_park::ORANGE_COASTER,
+    theme_park::BROWN_COASTER,
+    theme_park::DARK_COASTER,
+    theme_park::DROP_TOWER,
     market_60::MARKET_60,
     county_center::COUNTY_CENTER,
     almaden_488::ALMADEN_488,

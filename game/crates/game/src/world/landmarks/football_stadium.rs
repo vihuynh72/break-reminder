@@ -20,7 +20,7 @@ use crate::world::facade::Room;
 use bevy::math::DVec2;
 
 pub const FOOTBALL_STADIUM: Landmark = Landmark {
-    name: "the football stadium",
+    name: "Football Stadium",
     at: AT,
     replaces: OUTLINE,
     bounds: [[-157.0, -1.5, -153.0], [137.0, 62.0, 183.0]],
@@ -28,7 +28,7 @@ pub const FOOTBALL_STADIUM: Landmark = Landmark {
 };
 
 pub const WEST_TOWER: Landmark = Landmark {
-    name: "the football stadium, west tower",
+    name: "Football Stadium, west tower",
     at: AT,
     replaces: OUTLINE,
     bounds: [[-155.0, -1.5, -30.0], [-24.0, 54.0, 154.0]],
@@ -38,7 +38,7 @@ pub const WEST_TOWER: Landmark = Landmark {
 /// By the middle of the field, at its level: every height is from it.
 const AT: (f64, f64) = (37.4033, -121.9697);
 /// The map's outline carries a sponsor's name, so it is picked by place.
-const OUTLINE: &[Replace] = &[Replace::Containing(37.4033, -121.9697)];
+const OUTLINE: &[Replace] = &[Replace::Containing(37.40316, -121.96863)];
 /// The middle of the stadium from its point, and the bearing down the field
 /// from north to south.
 const MIDDLE: DVec2 = DVec2::new(0.0, 14.0);
