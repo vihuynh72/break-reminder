@@ -205,6 +205,7 @@ mod miro_towers;
 mod mission_santa_clara;
 mod moorhead_hall;
 mod mountain_view_city_hall;
+mod mountain_view_depot;
 mod mountain_view_parts;
 mod mountain_view_theater;
 mod murphy_avenue;
@@ -444,6 +445,8 @@ const LANDMARKS: &[Landmark] = &[
     murphy_avenue::EAST_SIDE,
     murphy_ribbon::RIBBON,
     mountain_view_city_hall::CITY_HALL,
+    mountain_view_depot::STATION,
+    mountain_view_depot::ADOBE,
     mountain_view_theater::PERFORMING_ARTS,
     stadium::WEST_STAND,
     stadium_field::STADIUM_FIELD,
