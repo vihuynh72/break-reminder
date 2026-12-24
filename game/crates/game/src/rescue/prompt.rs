@@ -2,17 +2,32 @@
 //! nothing by accident, and the line that says so: with a mark filling
 //! while the key is down, and by itself to a driver who gets nowhere or is
 //! off the road. One who goes on trying both ways and stays where they are
-//! is put back without the key.
+//! is put back without the key, and so is a car that drives itself against
+//! something. Neither is stuck that waits behind another car.
 
-use super::Rescue;
+use super::{spot, Rescue};
 use crate::autodrive::Autodrive;
-use crate::car::Player;
+use crate::car::{Lanes, Player};
+use crate::clock::WorldClock;
 use crate::coach::{cap, words, Floor, Voice};
 use crate::ground::WorldGround;
 use crate::hud::PANEL;
-use bevy::{math::DVec3, prelude::*};
+use crate::ipc::READY;
+use crate::session::Spot;
+use crate::traffic_view::Traffic;
+use crate::world::Roads;
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use pitstop_core::ground::{Ground, Surface};
+use pitstop_map::{
+    graph::{Control, Light, RoadGraph},
+    index::LaneIndex,
+};
+use pitstop_traffic::Vehicle;
 use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Held this long the key moves the car, s; and the line stays this long
 /// after a tap.
@@ -31,6 +46,14 @@ const FOR_GOOD: f64 = 8.0;
 const EACH_WAY: f64 = 1.5;
 const FAR: f64 = 1.0;
 const HARDLY: f64 = 0.5;
+/// A car that drives itself is put on past what stands within so far before
+/// it, m, when it has got nowhere for so long, s.
+const BEFORE: f64 = 4.0;
+const BLOCKED: f64 = 5.0;
+/// It waits at a light no further than this from the line, m, and a driver
+/// behind a car that stands no further than that before them.
+const AT_LINE: f64 = 12.0;
+const BEHIND: f64 = 3.0;
 
 #[derive(Resource, Default)]
 pub(super) struct Hold {
@@ -46,6 +69,56 @@ pub(super) struct Hold {
     /// moving it, and from where.
     pushed: [f64; 2],
     from: DVec3,
+    /// How long the car has driven itself against something, and where.
+    blocked: (f64, DVec3),
+    /// Whether another car stands right before it.
+    behind: bool,
+}
+
+/// Whether one of `cars` stands right before the player's.
+fn behind(player: &Player, cars: &[Vehicle]) -> bool {
+    let (t, half) = (&player.now, player.spec.half_extents);
+    let nose = half.y - player.spec.box_offset;
+    cars.iter().any(|v| {
+        let fwd = DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()) * f64::from(v.length) / 2.0;
+        let side = DVec3::new(-fwd.z, 0.0, fwd.x).normalize() * f64::from(v.width) / 2.0;
+        // Its corners from the middle of the player's bumper: right, and ahead.
+        let corners = [fwd + side, fwd - side, -fwd + side, -fwd - side].map(|c| {
+            let q = t.rot.inverse() * (v.pos + c - t.pos);
+            DVec2::new(q.x, -q.z - nose)
+        });
+        let lo = corners.iter().fold(DVec2::INFINITY, |a, &c| a.min(c));
+        let hi = corners.iter().fold(DVec2::NEG_INFINITY, |a, &c| a.max(c));
+        v.speed < HARDLY
+            && (v.pos.y - t.pos.y).abs() < 2.5
+            && (lo.x < half.x && hi.x > -half.x)
+            && (lo.y < BEHIND && hi.y > 0.0)
+    })
+}
+
+/// Notes the car the player waits behind, if any.
+pub(super) fn look(traffic: Res<Traffic>, player: Res<Player>, mut hold: ResMut<Hold>) {
+    if READY.load(Relaxed) {
+        hold.behind = behind(&player, traffic.sim.vehicles());
+    }
+}
+
+/// Whether the car at `spot` is at the line of a light that is not green for
+/// every way on, at world time `t`.
+fn at_a_light(graph: &RoadGraph, lanes: &LaneIndex, spot: Spot, t: f64) -> bool {
+    lanes
+        .nearest(spot.pos, spot.yaw)
+        .is_some_and(|(id, along)| {
+            let lane = &graph.lanes[id as usize];
+            lane.length - along < AT_LINE as f32
+                && lane.outgoing.iter().any(|&c| {
+                    let node = graph.connections[c as usize].node;
+                    match graph.nodes[node as usize].control {
+                        Control::Signal(s) => graph.signals[s as usize].light(c, t) != Light::Green,
+                        _ => false,
+                    }
+                })
+        })
 }
 
 /// Whether the car at `at` is off the road and off any paving.
@@ -87,7 +160,8 @@ impl Hold {
     }
 
     /// Moves on by `dt` s, the car at `at` and the driver pushing it forward,
-    /// back or not. Returns whether it is stuck for good.
+    /// back or not. Returns whether it is stuck for good, while they push it
+    /// forward: on the road with S down it would set off backward.
     pub(super) fn gives_up(&mut self, dt: f64, at: DVec3, back: Option<bool>) -> bool {
         if self.from.distance(at) > FAR {
             (self.pushed, self.from) = ([0.0; 2], at);
@@ -96,8 +170,19 @@ impl Hold {
             Some(back) => self.pushed[usize::from(back)] += dt,
             None => self.pushed = self.pushed.map(|s| (s - dt / 2.0).max(0.0)),
         }
-        let [on, back] = self.pushed;
-        on + back >= FOR_GOOD && on.min(back) >= EACH_WAY
+        let [on, off] = self.pushed;
+        on + off >= FOR_GOOD && on.min(off) >= EACH_WAY && back == Some(false)
+    }
+
+    /// Moves on by `dt` s, the car at `at` driving itself against something
+    /// or not. Returns whether it gets nowhere there.
+    fn gets_nowhere(&mut self, dt: f64, at: DVec3, against: bool) -> bool {
+        let (time, from) = &mut self.blocked;
+        if !against || from.distance(at) > FAR {
+            (*time, *from) = (0.0, at);
+        }
+        *time += dt;
+        *time >= BLOCKED
     }
 
     pub(super) fn stuck(&self) -> bool {
@@ -173,6 +258,7 @@ pub(super) fn press(
     (time, drive): (Res<Time<Real>>, Res<Time<Virtual>>),
     keys: Res<ButtonInput<KeyCode>>,
     (player, auto, world): (Res<Player>, Res<Autodrive>, Res<WorldGround>),
+    (lanes, roads, clock): (Res<Lanes>, Res<Roads>, Res<WorldClock>),
     (mut hold, mut floor): (ResMut<Hold>, ResMut<Floor>),
     mut rescue: ResMut<Rescue>,
     mut lines: Query<&mut Node, (With<Line>, Without<Stuck>, Without<Mark>)>,
@@ -180,26 +266,42 @@ pub(super) fn press(
     mut marks: Query<&mut Node, (With<Mark>, Without<Line>, Without<Stuck>)>,
 ) {
     let free = !drive.is_paused() && !rescue.busy();
-    let trying = free && !auto.on && player.controls.throttle > 0.5 && player.now.gear != 0;
+    let pressed = player.controls.throttle > 0.5 && player.now.gear != 0;
+    let trying = free && !auto.on && pressed && !hold.behind;
     let at = player.now.pos;
     let off = free && !auto.on && off_road(&world, at);
     let dt = time.delta_secs_f64();
     let held = hold.tick(dt, keys.pressed(KeyCode::KeyR), at, off, trying);
-    let back = pushes(&player).filter(|_| free && !auto.on);
+    // Pushing on behind another car is no trying to get out either.
+    let back = pushes(&player).filter(|&back| free && !auto.on && (back || !hold.behind));
     // A stutter is no trying.
     let for_good = hold.gives_up(dt.min(0.1), at, back);
     if (held || for_good) && free {
         rescue.back_on_road();
         (hold.tried, hold.off, hold.pushed) = default();
     }
+    let here = Spot {
+        pos: at,
+        yaw: player.yaw(),
+    };
+    let against = free
+        && auto.on
+        && !hold.behind
+        && spot::blocked(&world, &player.spec, here, BEFORE)
+        && !at_a_light(&roads.0, &lanes.0, here, clock.0);
+    if hold.gets_nowhere(dt.min(0.1), at, against) {
+        rescue.past(&roads.0, &lanes.0, &auto.route(), here);
+        hold.blocked.0 = 0.0;
+    }
     let show = |on: bool| if on { Display::Flex } else { Display::None };
-    let wants = free && (hold.stuck() || hold.linger > 0.0);
+    let stuck_now = hold.stuck() && !hold.behind;
+    let wants = free && (stuck_now || hold.linger > 0.0);
     let speaks = floor.ask(Voice::Stuck, wants);
     for mut line in &mut lines {
         line.display = show(speaks);
     }
     for mut words in &mut stuck {
-        words.display = show(hold.stuck());
+        words.display = show(stuck_now);
     }
     for mut mark in &mut marks {
         mark.width = Val::Percent((hold.held / HOLD) as f32 * 100.0);
@@ -211,8 +313,11 @@ mod tests {
     use super::*;
     use crate::input;
     use crate::rescue::tests::{city, City, ALL};
-    use bevy::math::DVec2;
-    use pitstop_map::tile::Building;
+    use pitstop_map::{
+        graph::{Phase, Signal},
+        tile::Building,
+    };
+    use pitstop_traffic::{PlayerObs, TrafficConfig, TrafficSim};
     use pitstop_vehicle::Controls;
     use std::time::Duration;
 
@@ -348,36 +453,136 @@ mod tests {
         assert!(gave_up(&|t| 0.01 * (t * std::f64::consts::TAU / 4.0).sin()));
     }
 
-    #[test]
-    fn a_car_is_put_back_only_while_the_drive_runs_and_a_person_drives() {
-        // As the menu, the map and the search stop it.
-        for (paused, itself) in [(false, false), (true, false), (false, true)] {
-            let City { graph, world, .. } = between(0.1, 0.1);
-            let mut app = App::new();
-            app.insert_resource(Rescue::new(&graph))
-                .insert_resource(Player::new(STANDS, 0.0))
-                .insert_resource(Autodrive::new(itself))
-                .insert_resource(world)
-                .init_resource::<Time<Real>>()
-                .init_resource::<Time<Virtual>>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<Hold>()
-                .init_resource::<Floor>()
-                .add_systems(Update, press);
-            if paused {
-                app.world_mut().resource_mut::<Time<Virtual>>().pause();
-            }
-            for k in 0..1_200 {
-                let mut player = app.world_mut().resource_mut::<Player>();
-                player.controls.throttle = 1.0;
-                player.now.gear = if k % 300 < 150 { 1 } else { -1 };
-                let mut time = app.world_mut().resource_mut::<Time<Real>>();
-                time.advance_by(Duration::from_secs_f64(DT));
-                app.update();
-            }
-            let put_back = app.world().resource::<Rescue>().busy();
-            assert_eq!(put_back, !paused && !itself, "{paused} {itself}");
+    /// What a case of the test below has: the drive stopped, the car driving
+    /// itself, its yaw, and another car before it.
+    #[derive(Clone, Copy, Default)]
+    struct Case {
+        paused: bool,
+        itself: bool,
+        yaw: f64,
+        behind: bool,
+    }
+
+    /// When the car, held between two walls east and west of it with a foot
+    /// on the throttle, is put somewhere else in 20 s, if it is.
+    fn moved(case: Case) -> Option<f64> {
+        let City { graph, world, .. } = between(0.1, 0.1);
+        let mut app = App::new();
+        app.insert_resource(Rescue::new(&graph))
+            .insert_resource(Player::new(STANDS, case.yaw))
+            .insert_resource(Autodrive::new(case.itself))
+            .insert_resource(world)
+            .insert_resource(Lanes(LaneIndex::new(&graph)))
+            .insert_resource(Roads(graph))
+            .init_resource::<WorldClock>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<Time<Virtual>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Hold>()
+            .init_resource::<Floor>()
+            .add_systems(Update, press);
+        app.world_mut().resource_mut::<Hold>().behind = case.behind;
+        if case.paused {
+            app.world_mut().resource_mut::<Time<Virtual>>().pause();
         }
+        (0..1_200).map(|k| f64::from(k) * DT).find(|t| {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            player.controls.throttle = 1.0;
+            player.now.gear = if t % 5.0 < 2.5 || case.itself { 1 } else { -1 };
+            let mut time = app.world_mut().resource_mut::<Time<Real>>();
+            time.advance_by(Duration::from_secs_f64(DT));
+            app.update();
+            app.world().resource::<Rescue>().busy()
+        })
+    }
+
+    #[test]
+    fn a_car_is_moved_only_while_the_drive_runs_and_not_behind_another() {
+        let east = -std::f64::consts::FRAC_PI_2;
+        let person = Case::default();
+        let itself = Case {
+            itself: true,
+            yaw: east,
+            ..person
+        };
+        let after = |case| moved(case).unwrap_or(f64::INFINITY);
+        // After 8 s, when the foot is on the throttle forward again.
+        assert!((9.9..10.1).contains(&after(person)));
+        assert!((4.9..5.1).contains(&after(itself)));
+        // As the menu, the map and the search stop the drive, and with a car
+        // before it.
+        for case in [person, itself] {
+            let (paused, behind) = (
+                Case {
+                    paused: true,
+                    ..case
+                },
+                Case {
+                    behind: true,
+                    ..case
+                },
+            );
+            assert_eq!((moved(paused), moved(behind)), (None, None));
+        }
+        // The walls beside it are in nobody's way.
+        assert_eq!(moved(Case { yaw: 0.0, ..itself }), None);
+    }
+
+    #[test]
+    fn a_car_waits_at_a_light_that_is_not_green() {
+        let City { graph, .. } = between(0.1, 0.1);
+        let mut graph = (*graph).clone();
+        let all: Vec<u32> = (0..graph.connections.len() as u32).collect();
+        // Green for all from 10 s to 20 s of every 20.
+        let phase = |connections| Phase {
+            green: 10.0,
+            yellow: 0.0,
+            all_red: 0.0,
+            connections,
+        };
+        graph.signals = vec![Signal {
+            node: 0,
+            phases: vec![phase(Vec::new()), phase(all)],
+            offset: 0.0,
+        }];
+        graph
+            .nodes
+            .iter_mut()
+            .for_each(|n| n.control = Control::Signal(0));
+        let lanes = LaneIndex::new(&graph);
+        // The street ends at x = -68.
+        let at = |x: f64, t: f64| {
+            let pos = STANDS.with_x(x);
+            let yaw = -std::f64::consts::FRAC_PI_2;
+            at_a_light(&graph, &lanes, Spot { pos, yaw }, t)
+        };
+        assert!(at(-74.0, 5.0) && !at(-74.0, 15.0) && !at(-120.0, 5.0));
+    }
+
+    #[test]
+    fn only_a_car_that_stands_right_before_it_holds_a_driver_up() {
+        let graph = between(0.1, 0.1).graph;
+        let mut sim = TrafficSim::new(graph, TrafficConfig::default());
+        let aside = PlayerObs {
+            pos: DVec3::new(60.0, 0.0, 60.0),
+            ..default()
+        };
+        while sim.vehicles().is_empty() {
+            sim.step(DT, 0.0, 14.0, &aside);
+        }
+        let mut other = sim.vehicles()[0].clone();
+        let player = Player::new(STANDS, 0.0);
+        let nose = player.spec.half_extents.y - player.spec.box_offset;
+        // `ahead` m from bumper to bumper, `aside` m to the right, at `speed`.
+        let mut held = |ahead: f64, aside: f64, speed: f64| {
+            let middle = nose + ahead + f64::from(other.length) / 2.0;
+            other.pos = STANDS + DVec3::new(aside, 0.0, -middle);
+            (other.yaw, other.speed) = (0.0, speed);
+            behind(&player, std::slice::from_ref(&other))
+        };
+        assert!(held(0.0, 0.0, 0.0) && held(2.0, 0.5, 0.0));
+        assert!(!held(2.0, 0.0, 3.0) && !held(5.0, 0.0, 0.0) && !held(2.0, 3.5, 0.0));
+        assert!(!held(-12.0, 0.0, 0.0), "behind it");
     }
 
     #[test]
