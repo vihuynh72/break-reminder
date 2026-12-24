@@ -153,6 +153,7 @@ mod gillis_hall;
 mod hammer_theatre;
 mod hangar_one;
 mod hangar_two;
+mod heritage_plaza;
 mod hotel_de_anza;
 mod industrial_studies;
 mod japantown_corner;
@@ -468,6 +469,7 @@ const LANDMARKS: &[Landmark] = &[
     st_james_monuments::MCKINLEY,
     st_james_monuments::NAGLEE,
     five_wounds_church::FIVE_WOUNDS_CHURCH,
+    heritage_plaza::HERITAGE_PLAZA,
 ];
 
 pub struct Landmark {
