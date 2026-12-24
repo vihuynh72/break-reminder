@@ -1,10 +1,10 @@
-"""Parts of the cabin: the roof's lining, seat sections, and the six-speed gear lever."""
+"""Parts of the cabin: the roof's lining, seat sections, the six-speed gear lever, and a driver's figure."""
 import math
 
 import bmesh
 from mathutils import Matrix, Vector
 
-from kit.common import apply_modifiers, copy_object, join, lathe, mesh_object, shade, text_mesh
+from kit.common import apply_modifiers, copy_object, join, lathe, loft, mat, mesh_object, shade, text_mesh
 
 
 def smoothstep(a, b, x):
@@ -88,3 +88,32 @@ def gear_lever(M, pivot):
     lever = join("gear_lever", parts)
     lever.matrix_world = Matrix.Translation(pivot)
     return lever
+
+
+def mannequin(eye, wheel):
+    """Who drives a car seen from outside: head, shoulders and arms to the steering wheel at `wheel`,
+    for a driver whose eyes are at `eye`."""
+    skin, hair, cloth = (mat("figure_" + n, c, rough=0.9)
+                         for n, c in (("skin", "#6b4c3a"), ("hair", "#17130f"), ("shirt", "#20242b")))
+    head = eye + Vector((0, -0.085, 0.012))
+
+    def ring(at, wide, deep, n=8):
+        return [at + Vector((wide * math.cos(2 * math.pi * k / n), deep * math.sin(2 * math.pi * k / n), 0))
+                for k in range(n)]
+
+    def hairy(faces, verts):
+        """The crown and the back of the head."""
+        return [int(sum(verts[v].z - 0.9 * (verts[v].y - head.y) for v in f) / len(f) > head.z + 0.035) for f in faces]
+    # Height, half width, half depth; the body's have how far forward too.
+    skull = [ring(head + Vector((0, 0, z)), a, b) for z, a, b in (
+        (-0.125, 0.030, 0.040), (-0.085, 0.058, 0.078), (-0.01, 0.076, 0.097), (0.055, 0.070, 0.090), (0.105, 0.036, 0.046))]
+    body = [ring(head + Vector((0, y, z)), a, b) for z, y, a, b in (
+        (-0.66, 0.10, 0.17, 0.12), (-0.40, 0.02, 0.17, 0.11), (-0.25, -0.01, 0.215, 0.10), (-0.18, -0.01, 0.16, 0.075),
+        (-0.145, 0.0, 0.055, 0.055), (-0.08, 0.0, 0.048, 0.05))]
+    parts = [loft("figure", skull, [skin, hair], caps=True, sharp_angle=80, face_mats=hairy),
+             loft("figure", body, [cloth], caps=True, sharp_angle=80)]
+    for side in (-1, 1):
+        shoulder, elbow = (head + Vector((side * x, y, z)) for x, y, z in ((0.20, 0.0, -0.24), (0.25, 0.14, -0.43)))
+        arm = zip((shoulder, elbow, wheel + Vector((side * 0.17, -0.02, 0.02))), (0.055, 0.045, 0.035))
+        parts.append(loft("figure", [ring(p, r, r, 5) for p, r in arm], [cloth], caps=True, sharp_angle=80))
+    return join("figure", parts)

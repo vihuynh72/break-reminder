@@ -8,8 +8,7 @@ import math
 from mathutils import Vector
 
 from kit.common import mat, mesh_object, mirror_x, patch, prism, rounded_rect
-from layout import AXLE_F, AXLE_R, HALF_TRACK_F, HALF_TRACK_R, TIRE
-from shell import ARCH_R
+from layout import ARCH, AXLE_F, AXLE_R, HALF_TRACK_F, HALF_TRACK_R, TIRE
 from trim import rounded_poly
 
 FRONT = (0, 1, 0)
@@ -96,7 +95,7 @@ def splitter(ref, M):
 def liner(x_in, x_out, y, M, n=28):
     """The arch's roof and inner wall, dark, facing the wheel."""
     z0 = TIRE["radius"]
-    r = ARCH_R - 0.004
+    r = ARCH[0] - 0.004
     verts, faces = [], []
     angs = [math.radians(-15 + 210 * i / n) for i in range(n + 1)]
     for a in angs:

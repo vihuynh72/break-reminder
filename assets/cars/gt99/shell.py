@@ -19,13 +19,12 @@ import bmesh
 from mathutils import Vector
 
 from kit.common import Smooth, boolean, catmull, circle, copy_object, mesh_object, prism, shade
-from layout import AXLE_F, AXLE_R, TIRE
+from layout import ARCH, AXLE_F, AXLE_R, TIRE
 
 Y_NOSE0, Y_TAIL0 = 2.04, -2.12         # where the ends start curling in
 Y_COWL, Y_HEADER = 1.00, 0.27          # windshield bottom and top
 Y_ROOF_REAR, Y_DECK = -0.88, -1.36     # rear glass top and bottom
 Y_B = (-0.42, -0.49)                   # B-pillar strip
-ARCH_R = 0.364
 
 # Lower body: widest half width, floor z, widest z, character line z, shoulder z,
 # shoulder inset. The arches flare out past the doors.
@@ -215,7 +214,7 @@ def wells(M):
     cutters = []
     for y in (AXLE_F, AXLE_R):
         for side in (1, -1):
-            c = prism(circle(ARCH_R, 72), (side * 0.86, y, TIRE["radius"]), (0, 1, 0), (0, 0, 1), (1, 0, 0), 0.3)
+            c = prism(circle(ARCH[0], 72), (side * 0.86, y, TIRE["radius"]), (0, 1, 0), (0, 0, 1), (1, 0, 0), 0.3)
             c.data.materials.append(M["trim"])
             cutters.append(c)
     return cutters

@@ -18,7 +18,7 @@ import bmesh
 from mathutils import Vector
 
 from kit.common import Smooth, boolean, catmull, circle, copy_object, mesh_object, prism, rounded_rect, shade
-from layout import AXLE_F, AXLE_R, TIRE_F, TIRE_R
+from layout import ARCH, AXLE_F, AXLE_R, TIRE_F, TIRE_R
 
 Y_NOSE0, Y_TAIL0 = 1.55, -1.72        # where the ends start curling in
 # The windshield is raked far forward so that, from the driver's eye, the right mirror
@@ -202,7 +202,7 @@ def build_shell(M):
 def wells(M):
     """One cylinder per wheel, from the wheel's inner side outwards."""
     cutters = []
-    for y, z, r in ((AXLE_F, TIRE_F["radius"], 0.372), (AXLE_R, TIRE_R["radius"], 0.372)):
+    for y, z, r in ((AXLE_F, TIRE_F["radius"], ARCH[0]), (AXLE_R, TIRE_R["radius"], ARCH[1])):
         for side in (1, -1):
             c = prism(circle(r, 72), (side * 0.86, y, z), (0, 1, 0), (0, 0, 1), (1, 0, 0), 0.3)
             c.data.materials.append(M["trim"])

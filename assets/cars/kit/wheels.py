@@ -1,11 +1,13 @@
 """Wheels and brakes for every car: one tire, five rims, a hub with nuts and cap, disc and caliper.
 
-    fit(M, TIRE_F, TIRE_R, AXLE_F, AXLE_R, "star") -> (the four wheel nodes, calipers for the body)
+    fit(M, **WHEELS) -> (the four wheel nodes, calipers for the body)
 
-A size is a dict: `half_track`, `width` and `radius` of the tire, `rim`, the rim's nominal radius,
-and `disc`, the brake disc's if it is not a sports car's usual share of it, all in meters. A design is
-a table of openings in `DESIGNS`, in shares of the rim's radius, so each fits any size. Run by itself this writes every design as a rim of its
-own, 17 inches by 8, to kit/rims/<design>.glb:
+WHEELS has the sizes `front` and `rear`, the axles' places `axle_f` and `axle_r`, the `design` and how
+many `nuts` hold it. A size is a dict: `half_track`, `width` and `radius` of the tire, `rim`, the rim's
+nominal radius, and `disc`, the brake disc's if it is not a sports car's usual share of it, all in
+meters. A design is a table of openings in `DESIGNS`, in shares of the rim's radius, so each fits any
+size. Run by itself this writes every design as a rim of its own, 17 inches by 8, to
+kit/rims/<design>.glb:
 
     blender -b -P assets/cars/kit/wheels.py
 
@@ -365,9 +367,12 @@ def materials(M, color="#a9acb0", rough=0.30, caliper="#8a1010"):
     return M
 
 
-def wheel(name, size, design, M, nuts=5):
-    """One wheel for the right side, its shading baked in: it turns, so only its own shade is."""
-    ob = join(name, [tire(name, size, M)] + rim(name + "_rim", size, design, M, nuts) + disc(name + "_disc", size, M))
+def wheel(name, size, design, M, nuts=5, fine=True):
+    """One wheel for the right side, its shading baked in: it turns, so only its own shade is. One not
+    `fine` has a quarter of the triangles."""
+    parts = [tire(name, size, M, 48 if fine else 24, tread=fine)]
+    parts += rim(name + "_rim", size, design, M, nuts, 32 if fine else 24, fine)
+    ob = join(name, parts + disc(name + "_disc", size, M, 32 if fine else 16, fine))
     # Far off, out of reach of everything else's shade.
     ob.location = (0, 0, 100)
     ao.bake([name], distance=0.12, floor=0.25)
