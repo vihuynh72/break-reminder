@@ -238,7 +238,9 @@ fn start(world: &mut World) {
     };
     let tapping = voice.tap.is_some();
     let short = DeviceSinkBuilder::from_default_device().and_then(|b| {
-        b.with_buffer_size(BufferSize::Fixed(DEVICE_BUFFER))
+        // A device at another rate is left to macOS, which converts better.
+        b.with_sample_rate(SampleRate::new(dsp::RATE as u32).unwrap())
+            .with_buffer_size(BufferSize::Fixed(DEVICE_BUFFER))
             .open_stream()
     });
     let mut device = match short.or_else(|_| DeviceSinkBuilder::open_default_sink()) {
@@ -414,7 +416,7 @@ fn feed(
         send(newest, Cue::Switch { stalk: false });
     }
     // Traffic tells of its own knocks on the car; one sound serves both.
-    let mut bumped: Option<(f32, f32)> = None;
+    let mut bumped = None;
     for cue in cues.read() {
         let near = (HALF_DISTANCE / (HALF_DISTANCE + cue.at.distance(p.now.pos))) as f32;
         let (strength, pan) = (cue.strength.clamp(0.0, 1.0) * near, ear.pan(cue.at));
@@ -427,7 +429,7 @@ fn feed(
                     pan,
                 },
             ),
-            CueKind::Hit => bumped = Some((strength.max(bumped.map_or(0.0, |b| b.0)), pan)),
+            CueKind::Hit => bumped = Some(pan),
             CueKind::Chime => send(newest, Cue::Chime(cue.strength.clamp(0.0, 1.0))),
         }
     }
@@ -450,12 +452,13 @@ fn feed(
         };
         send(t, cue);
     }
-    if let Some((strength, pan)) = bumped {
+    // One too light to jolt the car.
+    if let Some(pan) = bumped {
         send(
             newest,
             Cue::Hit {
                 what: Struck::Car,
-                strength,
+                strength: 0.1,
                 pan,
             },
         );

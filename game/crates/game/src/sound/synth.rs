@@ -8,7 +8,7 @@ use super::jet::{Engines, Jet};
 use super::knock::{Knock, Struck};
 use super::outdoors::{Air, Outdoors};
 use super::playhead::Playhead;
-use super::rolling::{Bumps, Echo, Road, Rolling, Tires};
+use super::rolling::{Bumps, Echo, Grind, Road, Rolling, Tires};
 use super::rubber::{Axle, Rubber};
 use super::traffic::{Passer, Wash, VOICES};
 use crate::car::lights::FLASHES;
@@ -34,6 +34,8 @@ const WHEELS: f32 = 0.6;
 const BREATHES: f32 = 2900.0;
 /// Seconds after each pull on the handbrake that its ratchet clicks.
 const PAWLS: [f32; 6] = [0.0, 0.045, 0.085, 0.12, 0.15, 0.175];
+/// A hit this hard, above about 30 mph, folds sheet metal and breaks glass.
+const WRECKS: f32 = 0.76;
 /// The chime's two notes, Hz, and the gap between them, s.
 const CHIME: [f32; 2] = [880.0, 659.3];
 const CHIME_GAP: f32 = 0.22;
@@ -186,6 +188,7 @@ pub struct Synth {
     engine: Engine,
     tires: Tires,
     bumps: Bumps,
+    grind: Grind,
     echo: Echo,
     rubber: [Rubber; 2],
     grip: [[f32; 3]; 2],
@@ -232,6 +235,7 @@ impl Synth {
             engine: Engine::new(voice),
             tires: Tires::new(),
             bumps: Bumps::new(),
+            grind: Grind::new(),
             echo: Echo::new(),
             rubber: Rubber::pair(),
             grip: [[0.15, 0.03, 0.17], [0.16, 0.03, 0.22]],
@@ -316,7 +320,12 @@ impl Synth {
                 what,
                 strength,
                 pan,
-            } => Knock::hit(what, strength, place(pan)),
+            } => {
+                if strength > WRECKS {
+                    self.knock(Knock::wreck(strength, place(pan)));
+                }
+                Knock::hit(what, strength, place(pan))
+            }
             Cue::Horn { seconds, gain, pan } => {
                 self.horns.other = (seconds, gain, place(pan));
                 return;
@@ -421,9 +430,14 @@ impl Synth {
             add(&mut inside, floor * x, rubber.at);
             add(&mut chase, behind * x, rubber.at);
         }
-        for (side, bump) in [-WHEELS, WHEELS].into_iter().zip(bumps) {
-            add(&mut inside, bump, place(side));
-            add(&mut chase, 0.5 * bump, place(side));
+        let dragged = self.grind.next();
+        for (side, (bump, drag)) in [-WHEELS, WHEELS]
+            .into_iter()
+            .zip(bumps.into_iter().zip(dragged))
+        {
+            add(&mut inside, bump + 0.35 * drag, place(side));
+            add(&mut out, 0.5 * drag, place(side));
+            add(&mut chase, 0.5 * bump + drag, place(side));
         }
         let rolling = 0.5 * (chase[0] + chase[1]);
         add(&mut out, 0.85 * engine.exhaust, pipes);
@@ -485,6 +499,7 @@ impl Synth {
         for (rubber, axle) in self.rubber.iter_mut().zip(&self.car.axles) {
             rubber.retune(axle);
         }
+        self.grind.retune(self.car.road.drags);
         // Flat out at speed the engine comes first, and the wind rushes back
         // in with the foot off.
         let fast = smoothstep(25.0, 45.0, self.speed);

@@ -221,16 +221,19 @@ impl Knock {
         )
     }
 
-    /// A hit on `what`, `s` from 0 to 1.
+    /// A hit on `what`, `s` from 0 for a touch to 1 for a crash at 80 mph,
+    /// even steps of it even steps in loudness.
     pub fn hit(what: Struck, s: f32, at: [f32; 2]) -> Self {
-        let thump = [95.0, 38.0, 0.16 + 0.1 * s, 0.5 * s];
+        let long = 0.1 + 0.2 * s;
+        let s = 2.2 * exp(-3.6 * (1.0 - s));
+        let thump = [95.0, 38.0, long, 0.5 * s];
         match what {
             Struck::Wall | Struck::Unknown => {
-                Self::new(thump, [0.3 * s, 0.06], (900.0, 0.8), at, false)
+                Self::new(thump, [0.5 * s, 0.03 + 0.2 * long], (900.0, 0.8), at, false)
             }
             // A dull wooden knock, and the crown shaking.
             Struck::Tree => Self::new(
-                [110.0, 55.0, 0.14, 0.5 * s],
+                [110.0, 55.0, long, 0.5 * s],
                 [0.25 * s, 0.025],
                 (1500.0, 1.5),
                 at,
@@ -274,8 +277,8 @@ impl Knock {
             ),
             // Body panels drum and plastic crunches.
             Struck::Car => Self::new(
-                [100.0, 50.0, 0.12, 0.45 * s],
-                [0.3 * s, 0.05],
+                [100.0, 50.0, long, 0.45 * s],
+                [0.3 * s, 0.03 + 0.15 * long],
                 (2200.0, 1.0),
                 at,
                 false,
@@ -290,6 +293,28 @@ impl Knock {
                 [0.0; 2],
             ),
         }
+    }
+
+    /// What a hard hit adds, `s` as for the hit: panels folding for a third
+    /// of a second and glass falling on after.
+    pub fn wreck(s: f32, at: [f32; 2]) -> Self {
+        let s = exp(-3.6 * (1.0 - s));
+        Self::new(
+            [150.0, 60.0, 0.2, 0.3 * s],
+            [1.1 * s, 0.13],
+            (1900.0, 0.6),
+            at,
+            false,
+        )
+        .ring(
+            [
+                [410.0, 0.22, 0.22 * s],
+                [770.0, 0.18, 0.16 * s],
+                [3400.0, 0.3, 0.05 * s],
+                [5200.0, 0.24, 0.04 * s],
+            ],
+            [0.5 * s, 0.3],
+        )
     }
 
     /// How loud it still is, for choosing which voice makes way.
