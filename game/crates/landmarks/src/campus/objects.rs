@@ -36,16 +36,12 @@
 use super::osm::{AREAS, LINES, POINTS};
 use super::plan::{Cover, Stroke, Thing};
 use super::{point, Lot, Want};
-use crate::world::landmarks::{
+use crate::landmarks::{
     self,
     kit::{bearing, dir, rect, Dome, Finish, Kit, Shapes},
 };
-use crate::world::props::{Band, CampusObject};
-use crate::world::{corner, sky::Graphics, Geometry, IntoMesh, Palette, Part};
-use bevy::{
-    math::{DVec2, DVec3},
-    prelude::*,
-};
+use crate::{corner, Geometry};
+use glam::{DVec2, DVec3, Vec3};
 use pitstop_map::tile::{inside, tile_of, Tile};
 
 const IRON: Finish = Finish::Paint(0x1D1D1C, 0.45, 0.4);
@@ -103,7 +99,7 @@ pub enum Model {
     SeatWall,
 }
 
-const MODELS: [Model; 15] = [
+pub const MODELS: [Model; 15] = [
     Model::Lantern,
     Model::BlueLantern,
     Model::Globe,
@@ -209,16 +205,6 @@ impl Model {
             Model::Bollard => Some(0.11),
             Model::Pylon => Some(0.3),
             _ => None,
-        }
-    }
-
-    /// How far from the camera it shows, as the street's props of its size.
-    fn band(self) -> Band {
-        match self {
-            Model::Lantern | Model::BlueLantern | Model::Globe => Band::Pole,
-            // Tall and bright enough to be missed from across a lawn.
-            Model::Phone | Model::Pylon | Model::Patio | Model::SeatWall => Band::Large,
-            _ => Band::Small,
         }
     }
 }
@@ -593,9 +579,9 @@ pub fn build(lot: &mut Lot) {
 /// One thing in a tile: its foot relative to the tile's north-west corner,
 /// and the bearing its front faces.
 pub struct Placed {
-    model: Model,
-    at: Vec3,
-    facing: f64,
+    pub model: Model,
+    pub at: Vec3,
+    pub facing: f64,
 }
 
 /// The things standing in `tile`.
@@ -612,71 +598,8 @@ pub fn placed(tile: &Tile) -> Vec<Placed> {
     out
 }
 
-/// Spawns `placed` under the tile's `root` once its meshes exist.
-pub fn spawn(placed: Vec<Placed>, commands: &mut Commands, root: Entity, palette: &Palette) {
-    if placed.is_empty() {
-        return;
-    }
-    let material = palette.material(Part::Detail);
-    commands.queue(move |world: &mut World| {
-        let meshes = Meshes::get(world);
-        let q = world.resource::<Graphics>().0;
-        let parts: Vec<_> = placed
-            .into_iter()
-            .map(|p| {
-                let k = MODELS.iter().position(|&m| m == p.model).unwrap_or(0);
-                let band = p.model.band();
-                (
-                    Mesh3d(meshes.0[k].clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(p.at)
-                        .with_rotation(Quat::from_rotation_y(-(p.facing.to_radians() as f32))),
-                    (band, band.range(q), CampusObject),
-                    ChildOf(root),
-                )
-            })
-            .collect();
-        world.spawn_batch(parts);
-    });
-}
-
-/// For `firsts`: an object on each stand, drawn as they all are, every
-/// model's mesh being made the same way.
-pub fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
-    let material = world.resource::<Palette>().material(Part::Detail);
-    let mesh = Meshes::get(world).0[0].clone();
-    let band = MODELS[0].band();
-    let range = band.range(world.resource::<Graphics>().0);
-    for stand in stands {
-        let object = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
-        world.spawn((object, range.clone(), ChildOf(stand)));
-    }
-    true
-}
-
-/// One mesh per model, in the order of [`MODELS`].
-#[derive(Resource, Clone)]
-struct Meshes(Vec<Handle<Mesh>>);
-
-impl Meshes {
-    fn get(world: &mut World) -> Meshes {
-        if let Some(meshes) = world.get_resource::<Meshes>() {
-            return meshes.clone();
-        }
-        let mut assets = world.resource_mut::<Assets<Mesh>>();
-        let meshes = Meshes(
-            MODELS
-                .iter()
-                .map(|&m| assets.add(model(m).into_mesh().expect("every model has triangles")))
-                .collect(),
-        );
-        world.insert_resource(meshes.clone());
-        meshes
-    }
-}
-
 /// A model's triangles, its foot at the origin, its front toward north.
-fn model(m: Model) -> Geometry {
+pub fn model(m: Model) -> Geometry {
     let mut kit = Kit::new(DVec3::ZERO, DVec3::ZERO, None);
     match m {
         Model::Lantern => lantern(&mut kit, [GOLD, BLUE, PALE]),

@@ -32,8 +32,8 @@ mod trees;
 use super::plan::{self, Area, Cover};
 use super::plants::{Kind, Plant};
 use super::{cut, ground, lamps, park, point, Finish as Paved, Lot, Paving, Precinct};
-use crate::world::landmarks::kit::{circle, dir, rect, Finish, Kit};
-use bevy::math::DVec2;
+use crate::landmarks::kit::{circle, dir, rect, Finish, Kit};
+use glam::DVec2;
 use pitstop_map::tile::TreeKind;
 
 pub const PRECINCT: Precinct = Precinct {

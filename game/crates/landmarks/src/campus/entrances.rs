@@ -9,8 +9,8 @@
 //! the passage between the towers.
 
 use super::Lot;
-use crate::world::landmarks::kit::{dir, Finish};
-use bevy::math::{DVec2, DVec3};
+use crate::landmarks::kit::{dir, Finish};
+use glam::{DVec2, DVec3};
 use pitstop_core::geo::to_local;
 use pitstop_map::graph::{Driveway, RoadGraph};
 use pitstop_map::street::LIFT;
@@ -339,7 +339,7 @@ pub fn driveways(graph: &RoadGraph) -> Vec<Driveway> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::campus::{point, way_in};
+    use crate::campus::{point, way_in};
 
     #[test]
     fn bollards_leave_a_car_the_middle_of_every_mouth() {
@@ -396,12 +396,11 @@ mod tests {
     /// On the map pack at `PITSTOP_PACK`, how much the ground under a wheel
     /// rises and drops at most between samples 10 cm apart along each
     /// driveway, from the road's edge onto the grounds. Run with `PITSTOP_PACK=<pack>
-    /// cargo test -p pitstop-game driveways_on_the_map -- --ignored
+    /// cargo test -p pitstop-landmarks driveways_on_the_map -- --ignored
     /// --nocapture`.
     #[test]
     #[ignore]
     fn driveways_on_the_map_have_no_curb() {
-        use crate::world::WorldSource;
         use pitstop_core::ground::Ground;
         use pitstop_map::{ground::MapGround, tile::tile_of};
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
@@ -520,7 +519,6 @@ mod tests {
         // (way 1005086861) ends at its east wall.
         const DOCKS: &[[f64; 4]] = &[[1010.0, -174.0, 1030.0, -154.0]];
         use super::super::plan::{Cover, Stroke};
-        use crate::world::WorldSource;
         use pitstop_map::tile::inside;
         use std::collections::{HashMap, HashSet};
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
@@ -563,10 +561,7 @@ mod tests {
             .iter()
             .flat_map(|tile| {
                 let campus = super::super::solids(tile).0;
-                crate::world::landmarks::solids(tile)
-                    .0
-                    .into_iter()
-                    .chain(campus)
+                crate::landmarks::solids(tile).0.into_iter().chain(campus)
             })
             .collect();
         let mut open: HashMap<[i64; 2], f64> = HashMap::new();

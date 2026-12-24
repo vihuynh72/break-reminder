@@ -55,7 +55,7 @@
 //!
 //! # Checking it
 //!
-//! `cargo test -p pitstop-game campus`, then pictures (from `game/`): one
+//! `cargo test -p pitstop-landmarks campus`, then pictures (from `game/`): one
 //! from the air, `--fly --at 780,800,-10,0,-89.9`, beside the aerial
 //! imagery; and from a driver's eye, 1.1 m over the ground (about 27 m
 //! here), along the malls: Paseo de San Carlos looking east from Boccardo
@@ -72,45 +72,38 @@ mod ground;
 mod lamps;
 mod margin;
 mod monuments;
-mod objects;
+pub mod objects;
 // Generated: one feature a line.
 #[rustfmt::skip]
-mod osm;
+pub mod osm;
 mod park;
 mod paseo;
-pub mod people;
-mod plan;
+pub mod plan;
 #[rustfmt::skip]
 mod planted;
 #[rustfmt::skip]
 mod planted_south;
 mod planters;
-mod plants;
+pub mod plants;
 mod plaza;
 #[rustfmt::skip]
 mod south;
 mod steps;
 
-pub use fences::chain_link;
-pub use objects::{lots, placed, sample as sample_object, spawn, Placed};
+pub use objects::{lots, placed, Placed};
 
-use super::decks::Decks;
 use super::ground::Paving;
 use super::landmarks::kit::Kit;
-use super::props::POLE;
 use super::shape::triangulate;
-use super::{corner, Geometry, Part, WorldSource};
-use bevy::{
-    math::{DVec2, DVec3},
-    prelude::*,
-};
+use super::{corner, Geometry, Part};
+use bevy_color::Color;
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use pitstop_map::{
     graph::RoadGraph,
-    tile::{inside, tile_of, AreaKind, LightPole, Neighborhood, Tile, Tree, TreeKind, TILE_SIZE},
+    tile::{inside, tile_of, AreaKind, LightPole, Tile, Tree, TreeKind, TILE_SIZE},
 };
 use plan::{Area, Cover, Line, Point};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 /// A part of the university's grounds: its ground plan, and the layers
 /// that draw it, in order.
@@ -191,59 +184,28 @@ const PRECINCTS: &[Precinct] = &[
     plaza::PRECINCT,
 ];
 
-/// A map with the campus on it: its tiles with the campus's trees and
-/// lamps, and without the trees and poles that would reach up through a
-/// bridge, and its streets with the campus's driveways, so their walks
-/// leave gaps where the malls and drives meet them.
-pub struct Grounds<S> {
-    map: S,
-    graph: Arc<RoadGraph>,
+/// `graph` with the campus's driveways, so its streets' walks leave gaps
+/// where the malls and drives meet them.
+pub fn streets(graph: &RoadGraph) -> RoadGraph {
+    let mut graph = graph.clone().file();
+    graph.driveways = entrances::driveways(&graph);
+    ground::read_walks(&graph);
+    graph
 }
 
-impl<S: WorldSource> Grounds<S> {
-    pub fn new(mut map: S) -> Self {
-        let mut graph = (*map.graph()).clone().file();
-        graph.driveways = entrances::driveways(&graph);
-        ground::read_walks(&graph);
-        let graph = Arc::new(graph);
-        map.keep(graph.clone());
-        Self { map, graph }
-    }
-}
-
-impl<S: WorldSource> WorldSource for Grounds<S> {
-    fn graph(&self) -> Arc<RoadGraph> {
-        self.graph.clone()
-    }
-
-    fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-        let mut tile = self.map.tile(tx, tz)?;
-        entrances::shape(&mut tile, &self.graph());
-        // The fountains stand on dry paving, not in the map's basins.
-        tile.areas.retain(|a| {
-            let middle = a.outline.iter().sum::<DVec2>() / a.outline.len().max(1) as f64;
-            a.kind != AreaKind::Water || !ground::in_fountain(middle)
-        });
-        let added = Lot::run(&tile, Want::Data).map(|lot| (lot.trees, lot.lights));
-        if let Some((trees, lights)) = added {
-            tile.trees.extend(trees);
-            tile.lights.extend(lights);
-        }
-        let graph = self.graph();
-        let decks = Decks::over(&graph, (tx, tz));
-        // The trunks of trees are about as thick as a pole.
-        let block = |foot, height: f32| decks.block(foot, POLE.into(), height.into());
-        (tile.trees).retain(|t| !block(t.pos, t.height));
-        (tile.lights).retain(|l| !block(l.pos, l.height));
-        Some(tile)
-    }
-
-    fn plain_tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-        self.map.tile(tx, tz)
-    }
-
-    fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
-        self.map.neighborhoods()
+/// Puts the campus on `tile`: its ground shaped to meet the streets of
+/// `graph`, which [`streets`] gave, and the campus's trees and lamps.
+pub fn furnish(tile: &mut Tile, graph: &RoadGraph) {
+    entrances::shape(tile, graph);
+    // The fountains stand on dry paving, not in the map's basins.
+    tile.areas.retain(|a| {
+        let middle = a.outline.iter().sum::<DVec2>() / a.outline.len().max(1) as f64;
+        a.kind != AreaKind::Water || !ground::in_fountain(middle)
+    });
+    let added = Lot::run(tile, Want::Data).map(|lot| (lot.trees, lot.lights));
+    if let Some((trees, lights)) = added {
+        tile.trees.extend(trees);
+        tile.lights.extend(lights);
     }
 }
 
@@ -662,7 +624,8 @@ pub fn point([x, z]: [f32; 2]) -> DVec2 {
     DVec2::new(f64::from(x), f64::from(z))
 }
 
-fn bounds(points: impl Iterator<Item = DVec2>) -> (DVec2, DVec2) {
+/// The lowest and highest corners of the box round `points`.
+pub fn bounds(points: impl Iterator<Item = DVec2>) -> (DVec2, DVec2) {
     points.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| {
         (lo.min(p), hi.max(p))
     })
@@ -697,6 +660,31 @@ fn cut(polygon: Vec<DVec2>, side: impl Fn(DVec2) -> f64) -> Vec<DVec2> {
         kept.clear();
     }
     kept
+}
+
+/// A map pack with the campus on it, for the tests that need the whole map.
+#[cfg(test)]
+struct Grounds {
+    pack: pitstop_map::pack::Pack,
+    graph: std::sync::Arc<RoadGraph>,
+}
+
+#[cfg(test)]
+impl Grounds {
+    fn new(pack: pitstop_map::pack::Pack) -> Self {
+        let graph = streets(&pack.graph()).into();
+        Self { pack, graph }
+    }
+
+    fn graph(&self) -> std::sync::Arc<RoadGraph> {
+        self.graph.clone()
+    }
+
+    fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
+        let mut tile = self.pack.tile(tx, tz)?;
+        furnish(&mut tile, &self.graph);
+        Some(tile)
+    }
 }
 
 #[cfg(test)]
@@ -949,7 +937,7 @@ mod tests {
     /// precinct draw at ground level: a JSON list of `[x, z, facing,
     /// width, service]`, world meters and degrees, `service` 1 for a
     /// loading, roll-up or plant door and 0 for an entrance. `PITSTOP_PACK=<pack>
-    /// PITSTOP_DOORS=<file> cargo test -p pitstop-game write_the_doors --
+    /// PITSTOP_DOORS=<file> cargo test -p pitstop-landmarks write_the_doors --
     /// --ignored`.
     #[test]
     #[ignore = "needs the downtown pack, and writes a file"]
@@ -964,11 +952,11 @@ mod tests {
                 (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z)))
             })
             .collect();
-        use crate::world::landmarks::kit::Door;
+        use crate::landmarks::kit::Door;
         let doors: Vec<[f64; 5]> = tiles
             .into_iter()
             .filter_map(|(tx, tz)| grounds.tile(tx, tz))
-            .flat_map(|tile| crate::world::landmarks::doors(&tile))
+            .flat_map(|tile| crate::landmarks::doors(&tile))
             .map(|(p, facing, width, kind)| {
                 let service = f64::from(u8::from(kind == Door::Service));
                 [p.x, p.y, facing, width, service]
@@ -989,27 +977,23 @@ mod tests {
 
     #[test]
     fn the_campus_adds_to_its_tiles_only() {
-        struct Flat;
-        impl WorldSource for Flat {
-            fn graph(&self) -> Arc<RoadGraph> {
-                Arc::default()
-            }
-            fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
-                Some(sloping(tx, tz))
-            }
-        }
-        let grounds = Grounds::new(Flat);
+        let graph = streets(&RoadGraph::default());
+        let with_it = |tx, tz| {
+            let mut tile = sloping(tx, tz);
+            furnish(&mut tile, &graph);
+            tile
+        };
         // The campus spans tiles 0 to 2 east and -1 to 0 south.
         let campus: Vec<Tile> = [(0, -1), (1, -1), (2, -1), (0, 0), (1, 0), (2, 0)]
             .iter()
-            .map(|&(tx, tz)| grounds.tile(tx, tz).unwrap())
+            .map(|&(tx, tz)| with_it(tx, tz))
             .collect();
         assert!(campus.iter().any(|t| !t.trees.is_empty()));
         assert!(campus.iter().any(|t| !t.lights.is_empty()));
-        let far = grounds.tile(-3, 2).unwrap();
+        let far = with_it(-3, 2);
         assert!(far.trees.is_empty() && far.lights.is_empty());
         let (tx, tz) = tile_of(606.0, -33.0);
-        let tower_hall = grounds.tile(tx, tz).unwrap();
+        let tower_hall = with_it(tx, tz);
         let mut meshes = Vec::new();
         build(&tower_hall, DVec3::ZERO, &mut |part, g: Geometry| {
             meshes.push((part, g.indices.len()))

@@ -17,9 +17,9 @@ its extent, and the script stops if the green it reads does not fall on
 the grass the map has. walls.json is the walls the game draws, a map
 building's outline or a landmark's own walls where it stands in for one,
 written from the map by
-`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
+`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-landmarks
 write_the_walls -- --ignored`; doors.json the doors the buildings draw, by
-`PITSTOP_PACK=<pack> PITSTOP_DOORS=doors.json cargo test -p pitstop-game
+`PITSTOP_PACK=<pack> PITSTOP_DOORS=doors.json cargo test -p pitstop-landmarks
 write_the_doors -- --ignored`. Needs numpy, scipy and Pillow.
 
 The South Campus's landings, into planted_south.rs, from osm.py's saved

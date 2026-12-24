@@ -9,8 +9,8 @@
 
 use super::plan::Stroke;
 use super::{point, Lot};
-use crate::world::landmarks::kit::{bearing, rect, Finish};
-use bevy::math::DVec2;
+use crate::landmarks::kit::{bearing, rect, Finish};
+use glam::DVec2;
 
 const CONCRETE: Finish = Finish::Paint(0xa9a69f, 0.9, 0.0);
 /// A riser, the shortest and longest tread, and the longest landing, m.

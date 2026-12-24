@@ -1,9 +1,11 @@
-//! The city's landmarks, made by hand in code, and what they are built from:
-//! triangles under construction, flat shapes, walls, lettering, and the
-//! numbers the game's shaders read from a vertex. Of the engine this knows
-//! only the colors: the game makes the meshes and draws each by its [`Part`].
+//! The city's landmarks and the university campus, made by hand in code, and
+//! what they are built from: triangles under construction, flat shapes,
+//! walls, lettering, and the numbers the game's shaders read from a vertex.
+//! Of the engine this knows only the colors: the game makes the meshes and
+//! draws each by its [`Part`].
 
 pub mod buildings;
+pub mod campus;
 pub mod facade;
 pub mod ground;
 pub mod landmarks;

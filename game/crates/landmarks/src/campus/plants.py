@@ -11,7 +11,7 @@ plaza/trees.rs.
         --box 37.3300,-121.8915,37.3335,-121.8875 > plaza/trees.rs
 
 walls.json is what the game tests trees against, written from the map by
-`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
+`PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-landmarks
 write_the_walls -- --ignored`.
 
 Needs numpy, scipy, Pillow and laspy with LAZ support (pip install numpy

@@ -4,14 +4,9 @@
 
 use super::plan::{Stroke, Thing};
 use super::{point, Lot, Precinct};
-use crate::world::landmarks::kit::{bearing, rect, Finish};
-use bevy::{
-    asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    math::DVec2,
-    prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-};
+use crate::landmarks::kit::{bearing, rect, Finish};
+use bevy_color::Color;
+use glam::DVec2;
 
 const STEEL: Finish = Finish::Paint(0x6c7073, 0.55, 0.5);
 /// A post's height and thickness, the most room between posts, and the
@@ -75,45 +70,6 @@ pub fn build(lot: &mut Lot) {
             lot.net(span, Color::WHITE);
         }
     }
-}
-
-/// The chain link's picture: one diamond of galvanized wire on nothing,
-/// its smaller levels fading to the wire's share of a diamond, so from
-/// afar the fence is a light grey haze.
-pub fn chain_link() -> Image {
-    const SIZE: usize = 32;
-    let mut data = Vec::with_capacity(SIZE * SIZE * 4);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (u, v) = (
-                (x as f32 + 0.5) / SIZE as f32,
-                (y as f32 + 0.5) / SIZE as f32,
-            );
-            // Two wires across the cell's diagonals.
-            let d = (u + v - 1.0).abs().min((u - v).abs()) * SIZE as f32;
-            let wire = (1.5 - d).clamp(0.0, 1.0);
-            data.extend([150, 154, 156, (wire * 230.0) as u8]);
-        }
-    }
-    let mut image = Image::new(
-        Extent3d {
-            width: SIZE as u32,
-            height: SIZE as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    crate::world::materials::add_mips(&mut image);
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        anisotropy_clamp: 8,
-        ..ImageSamplerDescriptor::linear()
-    });
-    image
 }
 
 /// The gates the plan maps on the fence along `path`: in each opening

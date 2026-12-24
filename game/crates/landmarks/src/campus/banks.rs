@@ -8,8 +8,8 @@
 //! makes of it rather than the ground being cut.
 
 use super::{point, Lot, Paving};
-use crate::world::landmarks::kit::Finish;
-use bevy::math::DVec2;
+use crate::landmarks::kit::Finish;
+use glam::DVec2;
 
 /// The steps' and low walls' concrete.
 const CONCRETE: Finish = Finish::Paint(0xa9a69f, 0.9, 0.0);

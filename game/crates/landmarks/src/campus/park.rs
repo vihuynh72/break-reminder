@@ -13,7 +13,7 @@ mod data;
 
 use super::plants::{Kind, Plant};
 use super::{ground, lamps, Lot, Precinct};
-use crate::world::landmarks::kit::{dir, rect, Finish, Kit};
+use crate::landmarks::kit::{dir, rect, Finish, Kit};
 use pitstop_map::tile::TreeKind;
 
 pub const PRECINCT: Precinct = Precinct {

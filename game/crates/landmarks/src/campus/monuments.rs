@@ -46,8 +46,8 @@
 //! statue, behind them.
 
 use super::{point, Lot};
-use crate::world::landmarks::kit::{arch as arch_outline, dir, rect, Dome, Finish, Kit, Shapes};
-use bevy::math::DVec2;
+use crate::landmarks::kit::{arch as arch_outline, dir, rect, Dome, Finish, Kit, Shapes};
+use glam::DVec2;
 
 const STONE: Finish = Finish::Paint(0xCDB48A, 0.8, 0.0);
 const CUBE: Finish = Finish::Paint(0xBDB3A3, 0.85, 0.0);

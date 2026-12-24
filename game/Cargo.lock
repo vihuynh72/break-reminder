@@ -4590,6 +4590,7 @@ dependencies = [
  "glam",
  "pitstop-core",
  "pitstop-map",
+ "serde_json",
  "tracing",
 ]
 
