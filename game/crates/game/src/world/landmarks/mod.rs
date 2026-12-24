@@ -228,6 +228,7 @@ mod performing_arts;
 mod plaza_hotel;
 mod pruneyard_towers;
 mod raised_rail;
+mod rankin_block;
 mod rec_center;
 mod relay_tower;
 mod residences_360;
@@ -390,6 +391,11 @@ const LANDMARKS: &[Landmark] = &[
     castro_200_west::WEST_SIDE,
     castro_300::EAST_SIDE,
     castro_300::WEST_SIDE,
+    rankin_block::RANKIN,
+    rankin_block::STORES_WEST,
+    rankin_block::STORES_EAST,
+    rankin_block::OFFICES,
+    rankin_block::OLD_FRONTS,
     santa_cruz_avenue::EAST_SIDE,
     santa_cruz_avenue::ARCADE,
     santa_cruz_avenue::NORTH_OF_ELM,
