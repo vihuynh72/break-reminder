@@ -70,6 +70,18 @@ const SIX: [(f32, usize); 6] = [
     (5.0 / 6.0, 1),
 ];
 
+/// The same, but no two pulses have equally far to go to the turbos, so each
+/// comes a little early or late: that roughens a six whose cylinders all pull
+/// alike.
+const UNEVEN_SIX: [(f32, usize); 6] = [
+    (0.0, 0),
+    (0.1747, 1),
+    (0.3285, 0),
+    (0.5032, 1),
+    (0.6587, 0),
+    (0.8389, 1),
+];
+
 /// The voices, the first car's first.
 pub const VOICES: [EngineVoice; 4] = [
     // A 90s twin-turbo straight six: a turbo on each bank of three, a
@@ -121,12 +133,12 @@ pub const VOICES: [EngineVoice; 4] = [
         tick: 1.3,
         turbo: None,
     },
-    // A modern twin-turbo straight six with all-wheel drive: deep, even and
-    // muted by big mufflers, the turbos heard as a rising whoosh, the valve
-    // breathing back into the intake rather than out.
+    // A modern twin-turbo straight six with all-wheel drive: deep, a little
+    // rough and muted by big mufflers, the turbos heard as a rising whoosh, the
+    // valve breathing back into the intake rather than out.
     EngineVoice {
         name: "six-twin-turbo-awd",
-        firing: &SIX,
+        firing: &UNEVEN_SIX,
         mid: false,
         banks: [(2000.0, 0.0014, 1.0), (1700.0, 0.0019, 0.97)],
         pipe: 0.0075,
