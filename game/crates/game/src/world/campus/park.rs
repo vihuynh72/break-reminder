@@ -54,7 +54,7 @@ fn benches(lot: &mut Lot) {
 }
 
 /// A bench with a back, its iron ends to the ground, facing `facing`.
-fn bench(kit: &mut Kit, facing: f64) {
+pub(super) fn bench(kit: &mut Kit, facing: f64) {
     let along = facing + 90.0;
     let seat = rect([0.0, 0.0], [1.8, 0.44], along);
     let b = &mut kit.body;
