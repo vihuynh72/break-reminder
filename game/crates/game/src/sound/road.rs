@@ -28,7 +28,7 @@ const THUMP: [f64; 2] = [3.0, 32.0];
 /// Meters between the points a freeway is looked for at, how far off it is
 /// heard, and how often it is looked for again, s.
 const POINTS: f64 = 60.0;
-const FAR: f64 = 700.0;
+const FAR: f64 = 1_500.0;
 const AGAIN: f64 = 0.5;
 /// A wall this much higher than the road sends back all it can, m.
 const TALL: f64 = 3.0;
@@ -211,7 +211,7 @@ impl Roadside {
         let d = to.length();
         // A line of cars fades with the distance's root, and the ground and
         // houses between take the rest.
-        let level = (1.0 - d / FAR).powi(2) / (1.0 + d / 25.0).sqrt();
+        let level = ((1.0 - d / FAR) / (1.0 + d / 150.0)).sqrt();
         Some((level as f32, to.normalize_or_zero()))
     }
 }
@@ -324,7 +324,7 @@ mod tests {
         let step = (&player.spec, &player.now, 1.0);
         roadside.read(step, &world, &lanes, &graph);
         let (level, to) = roadside.freeway().unwrap();
-        assert!((0.2..0.6).contains(&level) && to.z < -0.8, "{level} {to}");
+        assert!((0.5..0.9).contains(&level) && to.z < -0.8, "{level} {to}");
         let player = Player::new(DVec3::new(0.0, 7.0, -58.35), route::yaw_of(DVec3::X));
         let step = (&player.spec, &player.now, 1.0);
         roadside.read(step, &world, &lanes, &graph);

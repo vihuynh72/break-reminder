@@ -9,6 +9,8 @@ mod dsp;
 pub(crate) mod engine;
 mod jet;
 mod knock;
+mod outdoors;
+mod place;
 mod playhead;
 #[cfg(test)]
 mod render;
@@ -21,6 +23,7 @@ mod watch;
 
 use crate::camera::View;
 use crate::car::{Lanes, Player};
+use crate::clock::Daytime;
 use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::Received;
@@ -28,7 +31,7 @@ use crate::menu::Menu;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
 use crate::traffic_view::Traffic;
-use crate::world::aircraft::Plane;
+use crate::world::{aircraft::Plane, Tiles};
 use crate::Args;
 use bevy::{
     math::{DVec2, DVec3},
@@ -41,10 +44,11 @@ use pitstop_core::ipc::ToGame;
 use pitstop_map::graph::RoadGraph;
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{CarSpec, Controls, Telemetry};
+use place::Place;
 use road::Roadside;
 use rodio::{cpal::BufferSize, ChannelCount, DeviceSinkBuilder, Sample, SampleRate, Source};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use synth::{Car, Cue, Frame, Synth};
 use watch::Watch;
 
@@ -72,6 +76,8 @@ pub enum CueKind {
 
 /// Cue strength halves this far from the car, m.
 const HALF_DISTANCE: f64 = 12.0;
+/// How loud a freeway close by is among the rest of the traffic.
+const HUM: f32 = 0.27;
 /// A post or wall this close to the car's box when it is jolted is what it
 /// hit, looked for this far from its middle, m.
 const TOUCH: f64 = 0.6;
@@ -148,15 +154,18 @@ struct Around {
     voices: [Option<u32>; traffic::VOICES],
     /// What the car drives on and beside.
     roadside: Roadside,
+    place: Place,
     /// Where the planes last were and how they moved, m/s.
     planes: [(DVec3, DVec3); 2],
 }
 
 impl Around {
-    fn new(graph: &RoadGraph) -> Self {
+    /// On a day of the year.
+    fn new(graph: &RoadGraph, day: f32) -> Self {
         Self {
             voices: [None; traffic::VOICES],
             roadside: Roadside::new(graph),
+            place: Place::new(day),
             planes: Default::default(),
         }
     }
@@ -168,6 +177,7 @@ impl Around {
         ear: &Ear,
         vel: DVec3,
         cars: &[Vehicle],
+        (tiles, day): (&Tiles, &Daytime),
         planes: impl Iterator<Item = DVec3>,
         dt: f64,
     ) -> Frame {
@@ -182,9 +192,10 @@ impl Around {
         if let Some((level, way)) = self.roadside.freeway() {
             let at = synth::place(way.dot(ear.right) as f32);
             for (bed, at) in bed.iter_mut().zip(at) {
-                *bed += 0.2 * level * at;
+                *bed += HUM * place::traffic(day.hour) * level * at;
             }
         }
+        self.place.look(ear.at, &tiles.0, dt);
         let mut loudest = Jet::default();
         for ((was, vel), at) in self.planes.iter_mut().zip(planes) {
             if dt > 0.0 {
@@ -198,6 +209,7 @@ impl Around {
         Frame {
             traffic,
             bed,
+            air: self.place.heard(day, ear.at, vel.length()),
             jet: loudest,
             ..Frame::default()
         }
@@ -236,7 +248,10 @@ fn start(world: &mut World) {
     };
     device.log_on_drop(false);
     device.mixer().add(voice);
-    let around = Around::new(world.resource::<WorldGround>().ground.graph());
+    let day = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() / 86_400.0 % 365.2425);
+    let around = Around::new(world.resource::<WorldGround>().ground.graph(), day as f32);
     // The device plays for as long as it is held.
     world.insert_non_send(device);
     world.insert_resource(Feed {
@@ -297,7 +312,7 @@ fn feed(
     (view, switches, session, menu): (Res<View>, Res<Switches>, Res<Session>, Res<Menu>),
     (time, fixed, mut stepped): (Res<Time<Real>>, Res<Time<Fixed>>, ResMut<Stepped>),
     lamps: Res<Time>,
-    planes: Query<&WorldPos, With<Plane>>,
+    (tiles, daytime, planes): (Res<Tiles>, Res<Daytime>, Query<&WorldPos, With<Plane>>),
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Option<Single<(&WorldPos, &Transform), With<OriginFocus>>>,
     mut received: MessageReader<Received>,
@@ -348,6 +363,7 @@ fn feed(
         &ear,
         p.now.vel,
         cars.as_ref().map_or(&[][..], |cars| cars.cars()),
+        (&tiles, &daytime),
         planes.iter().map(|p| p.0),
         lamps.delta_secs_f64(),
     );
@@ -572,7 +588,7 @@ mod tests {
             handbrake: false,
             flasher: None,
             tapping: false,
-            around: Around::new(&RoadGraph::default()),
+            around: Around::new(&RoadGraph::default(), 0.0),
         };
         feed.follow(&player);
         assert!(rx.try_recv().is_err(), "revoiced for the same car");
