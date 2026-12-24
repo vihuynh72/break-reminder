@@ -127,8 +127,8 @@ struct Car {
     flash: f64,
     /// World time the player last struck it, to sound each hit once.
     struck: f64,
-    /// Its paint, as its meshes' tags have it with all lamps out, and the tag
-    /// they wear now.
+    /// Its paint and number, as its meshes' tags have them with all lamps
+    /// out, and the tag they wear now.
     tag: u32,
     worn: u32,
     /// Its body near by and further out.
@@ -136,6 +136,7 @@ struct Car {
     /// Front left, front right, then the rear ones.
     wheels: Vec<Entity>,
     radius: f32,
+    speed: f64,
     /// Between the axles, m.
     base: f32,
     /// Meters rolled, and how far the front wheels are turned, radians.
@@ -225,7 +226,7 @@ impl Looks {
                 Visibility::default(),
             ))
             .id();
-        let tag = finish::tag(paint) | finish::DRIVEN;
+        let tag = finish::tag(paint, mix(v.id)) | finish::DRIVEN;
         let (finish, tagged) = (MeshMaterial3d(kit.finish.clone()), MeshTag::new(tag));
         let far = commands
             .spawn((
@@ -277,6 +278,7 @@ impl Looks {
             bodies: [body, far],
             wheels,
             radius: places[0].radius,
+            speed: v.speed,
             base: *base,
             rolled: 0.0,
             steer: 0.0,
@@ -449,7 +451,7 @@ fn step(
         if let Ok(mut car) = cars.get_mut(entry.0) {
             car.before = car.now;
             car.now = (v.pos, v.yaw, v.pitch);
-            (car.braking, car.signal) = (v.braking, v.signal);
+            (car.braking, car.signal, car.speed) = (v.braking, v.signal, v.speed);
         }
     }
     for event in events {
@@ -514,8 +516,8 @@ fn place(
     }
 }
 
-/// Lights brake lamps while braking, blinks turn signals and flashes the head
-/// lamps twice after a driver's flash.
+/// Lights brake lamps while braking, blinks turn signals, flashes the head
+/// lamps twice after a driver's flash, and blurs the spokes of fast wheels.
 /// The shader lights the head and tail lamps after dark.
 fn lamps(
     clock: Res<WorldClock>,
@@ -526,12 +528,13 @@ fn lamps(
         if glow.braking != car.braking {
             glow.braking = car.braking;
         }
-        let wanted = car.tag | finish::lit(car.lit(clock.0));
+        let turning = finish::roll(car.speed / f64::from(car.radius));
+        let wanted = car.tag | finish::lit(car.lit(clock.0)) | turning;
         if wanted == car.worn {
             continue;
         }
         car.worn = wanted;
-        for &e in &car.bodies {
+        for &e in car.bodies.iter().chain(&car.wheels) {
             if let Ok(mut tag) = tags.get_mut(e) {
                 tag.value = wanted;
             }
@@ -576,6 +579,7 @@ mod tests {
             bodies: [Entity::PLACEHOLDER; 2],
             wheels: Vec::new(),
             radius: 0.32,
+            speed: 0.0,
             base: 2.8,
             rolled: 0.0,
             steer: 0.0,
