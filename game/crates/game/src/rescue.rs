@@ -24,12 +24,13 @@ use bevy::{
 };
 use pitstop_core::ground::{Ground, Surface};
 use pitstop_map::{
-    graph::{RoadClass, RoadGraph},
+    graph::{LaneId, RoadClass, RoadGraph},
     index::LaneIndex,
 };
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::Car;
 use spot::{flat, Place, Want};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// The fades out and in, and the black after the car is put down, while the
@@ -64,6 +65,9 @@ const TOLD_FIRST: f64 = 5.0;
 const NEAR: f64 = 250.0;
 /// A car this far from where it was put down got away from there, m.
 const AWAY: f64 = 20.0;
+/// A car that drives itself goes on this much further down its way when
+/// something blocks it, m, or further.
+const PAST: f64 = 25.0;
 
 /// Where the car is asked to go.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +76,8 @@ enum Ask {
     Road,
     /// The road nearest this ground point, `(x, z)`.
     Near(DVec2),
+    /// The road from this place on, which is past what blocks it.
+    Past(Spot),
 }
 
 /// Ask it to move the car; it does so over the next moments, one move at a
@@ -175,6 +181,32 @@ impl Rescue {
     /// Puts the car back on the road it last drove down, near there.
     pub fn back_on_road(&mut self) {
         self.ask(Ask::Road);
+    }
+
+    /// Puts the car, facing `yaw` at `pos`, on the road past what stands in its
+    /// way there: on its `route` where that goes on. Not at the end of a road.
+    fn past(&mut self, graph: &RoadGraph, lanes: &LaneIndex, route: &HashSet<LaneId>, at: Spot) {
+        let Some((mut lane, along)) = lanes.nearest(at.pos, at.yaw) else {
+            return;
+        };
+        let mut left = f64::from(along) + PAST;
+        loop {
+            let on = &graph.lanes[lane as usize];
+            let length = f64::from(on.length);
+            if left <= length {
+                let (pos, dir) = crate::route::at(&on.path, left);
+                let yaw = crate::route::yaw_of(dir);
+                return self.ask(Ask::Past(Spot { pos, yaw }));
+            }
+            let ways = on.outgoing.iter();
+            let mut ways = ways.map(|&c| &graph.connections[c as usize]);
+            let routed = ways.find(|c| route.contains(&c.to));
+            let Some(way) = routed.or_else(|| crate::route::next(graph, lane, 0)) else {
+                return;
+            };
+            left = (left - length - f64::from(way.length)).max(0.0);
+            lane = way.to;
+        }
     }
 
     /// Puts the car on the road nearest the ground point `at`, `(x, z)` in
@@ -325,6 +357,18 @@ impl Rescue {
                     avoid: self.put,
                 }
             }
+            Ask::Past(Spot { pos, yaw }) => {
+                self.title += BACK_ON;
+                self.told = TOLD;
+                let class = spot::class_at(a.graph, flat(pos), Some(pos.y));
+                Want {
+                    at: flat(pos),
+                    from: Some((pos.y, yaw)),
+                    freeway: class == Some(RoadClass::Motorway),
+                    ramp: class == Some(RoadClass::Ramp),
+                    avoid: Some(flat(home.pos)),
+                }
+            }
             Ask::Near(at) => want(a.graph, at),
         };
         let places = spot::places(a.graph, &self.dead_ends, &want);
@@ -439,7 +483,7 @@ impl Plugin for RescuePlugin {
         app.insert_resource(rescue)
             .init_resource::<prompt::Hold>()
             .add_systems(Startup, prompt::spawn)
-            .add_systems(Update, (prompt::press, carry).chain())
+            .add_systems(Update, (prompt::look, prompt::press, carry).chain())
             .add_systems(Update, set_out.run_if(|| WORLD_LOADED.load(Relaxed)));
     }
 }
@@ -616,6 +660,36 @@ pub(crate) mod tests {
         rescue.move_to(at);
         let (_, said) = run(&mut rescue, &mut player, &city, true);
         assert_eq!(said.as_deref(), Some(name));
+    }
+
+    #[test]
+    fn a_car_blocked_on_its_way_goes_on_past_what_blocks_it() {
+        // A house across the eastward street, from 3 m before its nose on.
+        let house = |x: f64| Building {
+            footprint: [(0.0, -9.0), (12.0, -9.0), (12.0, 9.0), (0.0, 9.0)]
+                .map(|(a, b)| DVec2::new(x + a, -180.0 + b))
+                .to_vec(),
+            base_y: 0.0,
+            height: 6.0,
+            kind: default(),
+            name: None,
+        };
+        let city = city(&ALL, vec![house(-145.0)]);
+        let east = -std::f64::consts::FRAC_PI_2;
+        let mut player = Player::new(DVec3::new(-150.3, 0.0, -178.35), east);
+        let here = Spot {
+            pos: player.now.pos,
+            yaw: east,
+        };
+        assert!(spot::blocked(&city.world, &player.spec, here, 4.0));
+        let mut rescue = Rescue::new(&city.graph);
+        rescue.past(&city.graph, &city.lanes, &default(), here);
+        run(&mut rescue, &mut player, &city, true);
+        let (at, way) = (player.now.pos, player.now.rot * DVec3::NEG_Z);
+        assert!(at.x > -133.0 && (at.z + 178.35).abs() < 3.0, "at {at}");
+        assert!(way.x > 0.99 && on_the_road(&player, &city), "{way}");
+        let there = Spot { pos: at, yaw: east };
+        assert!(!spot::blocked(&city.world, &player.spec, there, 4.0));
     }
 
     #[test]

@@ -25,6 +25,7 @@ use pitstop_map::{
 use pitstop_traffic::Vehicle;
 use pitstop_vehicle::{gearbox::Gearbox, input, CarSpec, Controls};
 use sight::{Block, Me, Rule, CAR};
+use std::collections::HashSet;
 use std::f64::consts::TAU;
 use track::{class, freeway, Dodge, End, Goes, Guide, Step, Track, SIDEWAYS};
 
@@ -135,6 +136,11 @@ impl Autodrive {
     /// or none to drive about.
     pub fn follow(&mut self, legs: Vec<Vec<LaneId>>) {
         (self.guide, self.led) = (Guide(legs), true);
+    }
+
+    /// The lanes of the route it follows; none where it drives about.
+    pub fn route(&self) -> HashSet<LaneId> {
+        self.guide.0.iter().flatten().copied().collect()
     }
 
     /// The lane the driver has the car in and meters along it, once it has a

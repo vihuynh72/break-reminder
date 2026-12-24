@@ -497,6 +497,26 @@ pub fn way_out(
         })
 }
 
+/// Whether a wall or a post stands in the way of the car at `spot` within
+/// `reach` m of its nose, or against it.
+pub fn blocked(world: &WorldGround, spec: &CarSpec, spot: Spot, reach: f64) -> bool {
+    const AGAINST: f64 = 0.3;
+    let Spot { pos, yaw } = spot;
+    let fwd = DVec2::new(-yaw.sin(), -yaw.cos());
+    let half = DVec2::new(spec.half_extents.x, (reach + AGAINST) / 2.0);
+    let nose = spec.half_extents.y - spec.box_offset;
+    let middle = flat(pos) + fwd * (nose - AGAINST + half.y);
+    let local = |p: DVec2| DVec2::new((p - middle).dot(fwd.perp()), (p - middle).dot(fwd));
+    let hits = |w: &collide::Wall| w.meets(pos.y) && crosses(local(w.a), local(w.b), half);
+    let touches = |p: &collide::Post| {
+        let gap = (local(p.at).abs() - half).max(DVec2::ZERO).length();
+        p.meets(pos.y) && gap < p.radius
+    };
+    let (x, z, near) = (middle.x, middle.y, half.length());
+    world.walls_near(x, z, near).iter().any(hits)
+        || world.posts_near(x, z, near).iter().any(touches)
+}
+
 /// Whether a car at `spot` driven off without steering stays on the road and
 /// clear of everything for `ahead` meters, with no step in the ground on the
 /// way.
