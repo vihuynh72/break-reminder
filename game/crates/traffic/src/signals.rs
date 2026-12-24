@@ -109,14 +109,18 @@ pub(crate) type Siblings = Vec<(ConnId, f64)>;
 /// close to, each with how far back from its line that reaches.
 pub(crate) type Brushes = Vec<(LaneId, f64)>;
 
+/// How far along each connection that touches another a car's rear must be
+/// before it is clear of it, in the order of those.
+pub(crate) type Cleared = Vec<f64>;
+
 /// For each connection, the connections at its node whose cars could touch
-/// its cars, and the connections from the same lane with how far along them a
-/// car's rear must be before it is clear of this one. Nothing touches the
-/// connections in `barred`, as no car takes them.
+/// its cars, and the connections from the same lane, both with how far along
+/// them a car's rear must be before it is clear of this one. Nothing touches
+/// the connections in `barred`, as no car takes them.
 pub(crate) fn conflicts(
     g: &RoadGraph,
     barred: &[bool],
-) -> (Vec<Vec<ConnId>>, Vec<Siblings>, Vec<Brushes>) {
+) -> (Vec<Vec<ConnId>>, Vec<Cleared>, Vec<Siblings>, Vec<Brushes>) {
     // A car leaving a connection still covers the start of the next lane.
     let shape = |(k, c): (usize, &Connection)| {
         if barred[k] {
@@ -221,7 +225,15 @@ pub(crate) fn conflicts(
     for list in &mut conflicts {
         list.sort_unstable();
     }
-    (conflicts, siblings, brushes)
+    let cleared = |(c, list): (usize, &Vec<ConnId>)| {
+        let past = |&k: &ConnId| {
+            let clear = WIDTHS + sag[c] + sag[k as usize];
+            shared(&shapes[k as usize], &shapes[c], clear)
+        };
+        list.iter().map(past).collect()
+    };
+    let cleared = conflicts.iter().enumerate().map(cleared).collect();
+    (conflicts, cleared, siblings, brushes)
 }
 
 /// How far along the graph one connection may follow another and still
@@ -352,20 +364,25 @@ fn reach(path: &[DVec3], other: &[DVec2], clear: f64) -> f64 {
 /// How far along `path`, a connection and the start of the lane after it, a
 /// car's rear must be before it is clear of `other`.
 fn shared(path: &[DVec2], other: &[DVec2], clear: f64) -> f64 {
-    let (mut s, mut last) = (0.0, 0.0);
-    for w in path.windows(2) {
+    let mut before: f64 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
+    // Back from the end, by no more than the other way is still off.
+    let mut skip = 0.0;
+    for w in path.windows(2).rev() {
         let seg = w[0].distance(w[1]);
-        let n = (seg / 0.5).ceil().max(1.0);
-        for k in 0..=n as u32 {
-            let f = f64::from(k) / n;
-            let p = w[0].lerp(w[1], f);
-            if other.windows(2).any(|o| pt_seg(p, o[0], o[1]) < clear) {
-                last = s + seg * f;
+        before -= seg;
+        let mut at = seg - skip;
+        while at >= 0.0 {
+            let p = w[0].lerp(w[1], at / seg.max(1e-9));
+            let off = other.windows(2).map(|o| pt_seg(p, o[0], o[1]));
+            let off = off.fold(f64::INFINITY, f64::min);
+            if off < clear {
+                return before + at + 0.5;
             }
+            at -= (off - clear).max(0.5);
         }
-        s += seg;
+        skip = -at;
     }
-    last + 0.5
+    0.5
 }
 
 pub(crate) fn pt_seg(p: DVec2, a: DVec2, b: DVec2) -> f64 {
@@ -533,6 +550,31 @@ impl TrafficSim {
         })
     }
 
+    /// Whether a car that holds `k` is still to come or not yet past where its
+    /// way touches that of `c`.
+    pub(crate) fn taken(&self, k: ConnId, c: ConnId) -> bool {
+        let holders = usize::from(self.holders[k as usize]);
+        if holders == 0 {
+            return false;
+        }
+        let Ok(at) = self.net.conflicts[c as usize].binary_search(&k) else {
+            return true;
+        };
+        let past = self.net.cleared[c as usize][at];
+        // Its cars are on it or on the lane after it.
+        let gone = |e: &Entry, before: f64| {
+            let v = self.car(e);
+            let steady = v.d.back == 0.0 && v.d.bumped.is_none() && !e.ghost();
+            before + e.s - f64::from(v.length) > past && steady && v.d.holds(k)
+        };
+        let len = self.net.len(Edge::Conn(k));
+        let on = self.range(Edge::Conn(k)).iter();
+        let after = self.range(Edge::Lane(self.net.to(k))).iter().rev();
+        let after = after.take_while(|e| e.s < 3.0 * LONGEST);
+        let gone = on.filter(|e| gone(e, 0.0)).count() + after.filter(|e| gone(e, len)).count();
+        gone < holders
+    }
+
     /// Whether other cars leave `c` free for car `i`: none with right of way
     /// about to come, none waiting too close to its path, and none on a
     /// crossing path or waiting longer for one.
@@ -545,7 +587,7 @@ impl TrafficSim {
                 .filter(|&(x, _)| x == c)
                 .map_or(f64::INFINITY, |(_, s)| s);
         let mine = (since, v.id);
-        let open = |&k: &ConnId| self.holders[k as usize] == 0 && self.claimed[k as usize] >= mine;
+        let open = |&k: &ConnId| !self.taken(k, c) && self.claimed[k as usize] >= mine;
         // Nor may it cut in front of a car waiting its turn close to its path.
         let lanes = &self.net.g.lanes;
         let claims = |&(l, _): &(LaneId, f64)| {
@@ -651,7 +693,7 @@ impl TrafficSim {
     fn reserve(&mut self, i: usize, c: ConnId, dist: f64) {
         let v = &mut self.vehicles[i];
         let enter = v.d.odo + dist;
-        let leave = enter + self.net.len(Edge::Conn(c)) + f64::from(v.length) + 0.5;
+        let leave = enter + self.net.leave[c as usize] + f64::from(v.length);
         v.d.held.push(Hold {
             conn: c,
             enter,
@@ -700,7 +742,7 @@ mod tests {
     #[test]
     fn crossing_paths_conflict_and_parallel_ones_do_not() {
         let g = grid_city(2);
-        let (conflicts, _, _) = conflicts(&g, &vec![false; g.connections.len()]);
+        let (conflicts, ..) = conflicts(&g, &vec![false; g.connections.len()]);
         let center = 4;
         let conns: Vec<usize> = (0..g.connections.len())
             .filter(|&c| g.connections[c].node == center)

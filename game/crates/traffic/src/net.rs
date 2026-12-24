@@ -44,6 +44,11 @@ pub(crate) struct Net {
     pub inner: Vec<bool>,
     /// Connections at the same node whose cars could touch.
     pub conflicts: Vec<Vec<ConnId>>,
+    /// How far along each of those a car's rear must be before it is clear of
+    /// this one.
+    pub cleared: Vec<Vec<f64>>,
+    /// How far along a connection a car's rear is out of the way of everyone.
+    pub leave: Vec<f64>,
     /// Connections from the same lane, with how far along them a car's rear
     /// must be before it is clear of this one.
     pub siblings: Vec<Vec<(ConnId, f64)>>,
@@ -94,7 +99,14 @@ impl Net {
             })
             .map(|k| (TURN_ACCEL / k.max(1e-6)).sqrt())
             .collect();
-        let (conflicts, siblings, brushes) = crate::signals::conflicts(&g, &freeway.barred);
+        let (conflicts, cleared, siblings, brushes) =
+            crate::signals::conflicts(&g, &freeway.barred);
+        let mut leave: Vec<f64> = (g.connections.iter())
+            .map(|c| f64::from(path_length(&c.path)) + 0.5)
+            .collect();
+        for (&k, &past) in conflicts.iter().flatten().zip(cleared.iter().flatten()) {
+            leave[k as usize] = leave[k as usize].max(past);
+        }
         let mut brushed_by = vec![Vec::new(); g.lanes.len()];
         for (k, near) in brushes.iter().enumerate() {
             for &(lane, depth) in near {
@@ -145,6 +157,8 @@ impl Net {
             doomed,
             inner,
             conflicts,
+            cleared,
+            leave,
             siblings,
             brushes,
             brushed_by,

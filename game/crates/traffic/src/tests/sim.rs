@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::personality::Personality;
-use crate::vehicle::Edge;
+use crate::vehicle::{Edge, Hold};
 use crate::Kind;
 use pitstop_map::fixtures::grid_city;
-use pitstop_map::graph::{Control, LaneId, Light, Turn};
+use pitstop_map::graph::{ConnId, Connection, Control, LaneId, Light, Turn};
 use std::sync::Arc;
 
 #[test]
@@ -119,6 +119,43 @@ fn a_turning_car_waits_while_its_turn_is_held_and_goes_when_it_clears() {
         went |= on_turn(&sim) || car(&sim, id).d.edge != Edge::Lane(lane);
     }
     assert!(went, "never went once the turn was clear");
+}
+
+/// A crossing is another car's as soon as the one on it is past its way, and
+/// not while its tail still stands there.
+#[test]
+fn a_crossing_is_free_once_the_car_on_it_is_past() {
+    let graph = grid_city(2);
+    let node = graph.signals[0].node;
+    let straight = |way: DVec3| {
+        let is = |c: &Connection| {
+            let along = (c.path[c.path.len() - 1] - c.path[0]).normalize();
+            c.node == node && c.turn == Turn::Straight && along.dot(way) > 0.9
+        };
+        graph.connections.iter().position(is).unwrap() as ConnId
+    };
+    let (east, south) = (straight(DVec3::X), straight(DVec3::Z));
+    // The one going east holds the crossing with its front so far along it.
+    let taken = |front: f64| {
+        let mut sim = manual(graph.clone());
+        let lane = graph.connections[east as usize].from;
+        place(&mut sim, lane, 60.0, 0.0, calm(), None);
+        sim.holders[east as usize] = 1;
+        let (len, leave) = (sim.net.len(Edge::Conn(east)), sim.net.leave[east as usize]);
+        let v = &mut sim.vehicles[0];
+        (v.d.edge, v.d.s) = (Edge::Conn(east), front);
+        v.d.held.push(Hold {
+            conn: east,
+            enter: 0.0,
+            leave: leave + f64::from(v.length),
+        });
+        assert!(leave > len, "let go with its tail on the crossing");
+        sim.step(DT, 0.0, HOUR, &player_far());
+        sim.taken(east, south)
+    };
+    // The ways cross about 6.4 m along, and a car is 4.7 m long.
+    assert!(taken(1.0) && taken(7.0) && taken(12.0));
+    assert!(!taken(14.5));
 }
 
 #[test]
