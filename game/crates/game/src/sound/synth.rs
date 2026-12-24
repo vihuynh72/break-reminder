@@ -189,6 +189,8 @@ pub struct Synth {
     echo: Echo,
     rubber: [Rubber; 2],
     grip: [[f32; 3]; 2],
+    /// How much of the road and the wind a working engine leaves to be heard.
+    leaves: f32,
     horns: Horns,
     knocks: [Knock; KNOCKS],
     washes: [Wash; VOICES],
@@ -233,6 +235,7 @@ impl Synth {
             echo: Echo::new(),
             rubber: Rubber::pair(),
             grip: [[0.15, 0.03, 0.17], [0.16, 0.03, 0.22]],
+            leaves: 1.0,
             horns: Horns::new(),
             knocks: Default::default(),
             washes: std::array::from_fn(|i| Wash::new(101 + i as u32)),
@@ -407,6 +410,7 @@ impl Synth {
         // floor and firewall, and the chase view's mix.
         let (mut out, mut inside, mut chase) = ([0.0; 2], [0.0; 2], [0.0; 2]);
         for (ear, Rolling { roar, tread, wind }) in rolling.into_iter().enumerate() {
+            let [roar, tread, wind] = [roar, tread, wind].map(|x| x * self.leaves);
             out[ear] += 0.6 * tread + 0.4 * wind;
             inside[ear] += roar;
             chase[ear] += 0.4 * roar + tread + 0.2 * wind;
@@ -422,11 +426,11 @@ impl Synth {
             add(&mut chase, 0.5 * bump, place(side));
         }
         let rolling = 0.5 * (chase[0] + chase[1]);
-        add(&mut out, 0.5 * engine.exhaust, pipes);
+        add(&mut out, 0.85 * engine.exhaust, pipes);
         add(&mut chase, engine.exhaust, pipes);
         add(
             &mut inside,
-            self.bay.low(0.7 * engine.intake + 0.5 * engine.turbo),
+            self.bay.low(1.1 * engine.intake + 0.5 * engine.turbo),
             bay,
         );
         add(&mut chase, 0.45 * engine.intake + 0.8 * engine.turbo, bay);
@@ -481,6 +485,11 @@ impl Synth {
         for (rubber, axle) in self.rubber.iter_mut().zip(&self.car.axles) {
             rubber.retune(axle);
         }
+        // Flat out at speed the engine comes first, and the wind rushes back
+        // in with the foot off.
+        let fast = smoothstep(25.0, 45.0, self.speed);
+        let leaves = 1.0 - 0.52 * d.throttle * fast;
+        ease(&mut self.leaves, leaves, pole(0.2 / BLOCK as f32));
         self.tires
             .retune(self.speed, self.car.grounded, &self.car.road);
         self.echo.retune(&self.car.road);
