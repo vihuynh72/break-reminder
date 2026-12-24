@@ -319,9 +319,11 @@ fn right_lens(body: &Mesh, lens: Surface) -> (Vec3, Vec3) {
 }
 
 /// Where a car's cabin starts and ends, back from the front of its box, and
-/// the top of its roof, as drawn, m.
+/// the top of its roof, as drawn, m. It starts some way up the windshield,
+/// whose foot is no higher than the hood.
 pub fn cabin(kind: Kind) -> [f64; 3] {
-    Style::of(kind).cabin().map(f64::from)
+    let [from, to, top] = Style::of(kind).cabin().map(f64::from);
+    [from + 0.3, to, top]
 }
 
 /// Pushes the player's car out of every traffic car it overlaps and returns
