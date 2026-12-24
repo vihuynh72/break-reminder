@@ -122,6 +122,8 @@ mod campus_village_a;
 mod campus_village_b;
 mod campus_village_c;
 mod casino_tower;
+mod castro_200_east;
+mod castro_street;
 mod cathedral_basilica;
 mod central_classroom;
 mod childrens_museum;
@@ -328,6 +330,7 @@ const LANDMARKS: &[Landmark] = &[
     opera_house::OPERA_HOUSE,
     opera_house::CORNER_SHOPS,
     park_vista::PARK_VISTA,
+    castro_200_east::EAST_SIDE,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
