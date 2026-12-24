@@ -157,12 +157,10 @@ fn station(kit: &mut Kit) {
 fn north(kit: &mut Kit) {
     let f = &frame(NORTH.at);
     trackway(kit, f, &NORTHWARD, TRACK - 1.3, CONCRETE);
-    // Berryessa Road runs under between these, a carriageway each side of
-    // the last but one.
-    let mut at: Vec<f64> = (0..9).map(|k| -146.0 - 28.5 * f64::from(k)).collect();
-    at.extend([-411.0, -437.0]);
+    let at: Vec<f64> = (0..9).map(|k| -146.0 - 29.2 * f64::from(k)).collect();
     piers(kit, f, &NORTHWARD, &at);
-    // Where the tracks come down onto their bank.
+    // Berryessa Road runs under between the last of them and here, where
+    // the tracks come down onto their bank.
     let end = f.block([-22.4, -3.7], [-452.2, -446.0]);
     kit.body.extrude(&end, 0.0, WALL, CONCRETE, BED);
     kit.solid(&end);
