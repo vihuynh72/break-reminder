@@ -288,6 +288,7 @@ mod wellness_center;
 mod west_garage;
 mod winchester_house;
 mod winchester_house_towers;
+mod winchester_house_wings;
 mod winchester_parts;
 mod wind_tunnels;
 
@@ -384,6 +385,7 @@ const LANDMARKS: &[Landmark] = &[
     tank_farm::TANK_FARM,
     west_garage::WEST_GARAGE,
     winchester_house::FRONT,
+    winchester_house_wings::WINGS,
     south_garage::SOUTH_GARAGE,
     south_hall::SOUTH_HALL,
     business_tower::BUSINESS_TOWER,
