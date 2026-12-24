@@ -75,6 +75,9 @@ def section_line(k, frac, y0, y1, step=0.02):
     return out
 
 
+LID = 0.345        # half the trunk lid's width between the lamps, m
+
+
 def shut_lines(ref, M):
     """Panel gaps on the right side and across the car; the side ones are mirrored."""
     t = M["gap"]
@@ -85,19 +88,18 @@ def shut_lines(ref, M):
         ribbon(ref, polyline([(0.95, -0.43, 0.25), (0.95, 0.955, 0.25)]), X, 0.004, t, "door_bottom"),
         ribbon(ref, polyline([(0.712, 1.03, 1.2), (0.712, 2.14, 1.2)]), Z, 0.004, t, "hood_side"),
         ribbon(ref, polyline([(0.60, -1.40, 1.2), (0.60, -2.215, 1.2)]), Z, 0.004, t, "deck_side"),
-        ribbon(ref, polyline([(0.375, -2.6, 0.965), (0.375, -2.6, 0.745)]), (0, 1, 0), 0.004, t, "lid_side"),
+        ribbon(ref, polyline([(LID, -2.6, 0.952), (LID, -2.6, 0.745)]), (0, 1, 0), 0.004, t, "lid_side"),
         ribbon(ref, polyline([(0.95, -1.70, 0.71), (0.95, -2.02, 0.71)]), X, 0.004, t, "bumper_rear_side"),
     ]
     across = [
         ribbon(ref, polyline([(-0.712, 1.03, 1.2), (0.712, 1.03, 1.2)]), Z, 0.004, t, "hood_rear"),
         ribbon(ref, polyline([(-0.60, -1.40, 1.2), (0.60, -1.40, 1.2)]), Z, 0.004, t, "deck_front"),
-        ribbon(ref, polyline([(-0.375, -2.6, 0.745), (0.375, -2.6, 0.745)]), (0, 1, 0), 0.004, t, "lid_bottom"),
+        ribbon(ref, polyline([(-LID, -2.6, 0.745), (LID, -2.6, 0.745)]), (0, 1, 0), 0.004, t, "lid_bottom"),
         ribbon(ref, polyline([(-0.86, -2.6, 0.715), (0.86, -2.6, 0.715)]), (0, 1, 0), 0.004, t, "bumper_rear"),
         ribbon(ref, polyline([(-0.80, 2.6, 0.655), (0.80, 2.6, 0.655)]), (0, -1, 0), 0.004, t, "bumper_front"),
     ]
-    # The lid's top corners turn down over the deck's rear edge into its sides.
-    edge = [Vector((0.60, -2.2, 1.2))] + [Vector((0.60 - 0.225 * i / 8, -2.30 - 0.1 * i / 8, 1.0 - 0.035 * i / 8))
-                                          for i in range(9)]
+    # The lid's edge turns down over the deck's end, runs in above the lamps and down between them.
+    edge = [(0.60, -2.255, 1.075), (0.60, -2.31, 1.032), (LID, -2.31, 1.032)]
     right.append(ribbon(ref, polyline(edge, 0.01), (0, 0.6, -0.8), 0.004, t, "lid_corner"))
     return right + [mirror_x(o, o.name + "_l") for o in right] + across
 

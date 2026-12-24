@@ -1,4 +1,4 @@
-"""The deep front bumper's openings, the splitter, the rear diffuser and the wheel-arch liners.
+"""The deep front bumper's openings, the splitter and the wheel-arch liners.
 
 Openings are holes cut in the shell with a dark pocket behind each, so the
 car is never seen through; the main intake and the grille carry a mesh.
@@ -87,18 +87,10 @@ def splitter(ref, M):
     face = [out((x, 3.0, 0.215), (0, -1, 0)) for x in (0.6 - 1.2 * i / 12 for i in range(13))]
     right = side + corner
     outline = right + face + [(-a, b) for a, b in reversed(right)]
-    blade = prism(outline, (0, 0, 0.162), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.005, "splitter", [M["trim"]])
+    blade = prism(outline, (0, 0, 0.196), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.005, "splitter", [M["trim"]])
     lip = patch(ref, prism(rounded_rect(2.0, 0.8, 0.05), (0, 2.2, 0.21), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.04),
                 "lip", M["trim"], 0.0012)
     return [blade, lip]
-
-
-def diffuser(ref, M):
-    under = patch(ref, prism(rounded_rect(2.0, 0.6, 0.05), (0, -2.4, 0.30), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.065),
-                  "diffuser", M["trim"], 0.0012)
-    fins = [prism(rounded_rect(0.006, 0.07, 0.002, 1), (x, -2.21, 0.255), (1, 0, 0), (0, 0, 1), (0, 1, 0), 0.08,
-                  "fin", [M["trim"]]) for x in (-0.24, -0.08, 0.08, 0.24)]
-    return [under] + fins
 
 
 def liner(x_in, x_out, y, M, n=28):
@@ -138,5 +130,6 @@ def liners(M):
 
 
 def build(ref, M):
-    """Parts that join the body (call after the openings are cut)."""
-    return grilles(M) + splitter(ref, M) + diffuser(ref, M) + liners(M)
+    """(parts of the body, what lies on the paint); call after the openings are cut."""
+    blade, lip = splitter(ref, M)
+    return grilles(M) + [blade] + liners(M), [lip]
