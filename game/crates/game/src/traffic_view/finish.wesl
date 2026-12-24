@@ -1,7 +1,7 @@
-// The cars' shader. One material draws every parked car and all distant
-// traffic: a vertex says which part it is of and its color (see body.rs), and
-// the mesh's tag gives the car's paint and whether someone drives it (see
-// finish.rs). After dark whoever drives has the lamps on, and the
+// The cars' shader. One material draws every traffic and parked car: a vertex
+// says which part it is of and its color (see body.rs), and the mesh's tag
+// gives the car's paint, which lamps are lit and whether someone drives it
+// (see finish.rs). After dark whoever drives has the lamps on, and the
 // streetlights fall on all.
 
 import bevy_pbr::render::{
@@ -34,6 +34,7 @@ const LEFT: u32 = 5u;
 const RIGHT: u32 = 6u;
 
 // The tag's bits, as in finish.rs.
+const LIT: u32 = 8u;
 const DRIVEN: u32 = 1u << 5u;
 
 // How high above a lamp's foot its light still falls on cars, m.
@@ -72,9 +73,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if what == GLOSS {
         rough = 0.15;
     } else if what == HEAD {
-        glow = running * vec3(1.5, 1.45, 1.3);
+        let lit = max(f32((tag >> LIT) & 1u), running);
+        glow = lit * vec3(1.5, 1.45, 1.3);
     } else if what == TAIL {
-        glow = running * vec3(0.3, 0.0, 0.0);
+        let lit = max(f32((tag >> (LIT + 1u)) & 1u), 0.35 * running);
+        glow = lit * vec3(0.8, 0.0, 0.0);
+    } else if what == LEFT || what == RIGHT {
+        let lit = f32((tag >> (LIT + what - 3u)) & 1u);
+        glow = lit * vec3(1.5, 0.6, 0.0);
     }
 
     pbr.material.base_color = vec4(color, 1.0);

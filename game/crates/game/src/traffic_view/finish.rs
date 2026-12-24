@@ -69,6 +69,11 @@ pub fn tag(paint: usize) -> u32 {
 /// Someone sits at the wheel, with the lamps on after dark.
 pub const DRIVEN: u32 = 1 << 5;
 
+/// The bits of the head, tail, left and right lamps that are lit.
+pub fn lit(on: [bool; 4]) -> u32 {
+    (0..4).map(|k| u32::from(on[k]) << (8 + k)).sum()
+}
+
 /// Draws cars in [`CarMaterial`]. Parked cars are spawned with the street's
 /// other props, in one of the kit's stand-ins for each paint; this swaps
 /// that for the finish and its tag.
@@ -145,9 +150,16 @@ mod tests {
         }
         let line = format!("paints: array<vec4<f32>, {}>", PAINTS.len());
         assert!(shader.contains(&line), "the shader lacks `{line}`");
-        assert!(
-            tag(PAINTS.len() - 1) < 16,
-            "a paint has four bits of the tag"
-        );
+    }
+
+    #[test]
+    fn a_tag_keeps_its_parts_apart() {
+        let lamps = [true, false, true, true];
+        let all = tag(PAINTS.len() - 1) | DRIVEN | lit(lamps);
+        assert_eq!(all & 15, PAINTS.len() as u32 - 1);
+        for (k, on) in lamps.into_iter().enumerate() {
+            assert_eq!((all >> (8 + k)) & 1 == 1, on);
+        }
+        assert_eq!(tag(PAINTS.len() - 1) & (DRIVEN | lit([true; 4])), 0);
     }
 }
