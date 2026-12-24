@@ -403,6 +403,7 @@ impl Synth {
             add(&mut inside, bump, place(side));
             add(&mut chase, 0.5 * bump, place(side));
         }
+        let rolling = 0.5 * (chase[0] + chase[1]);
         add(&mut out, 0.5 * engine.exhaust, pipes);
         add(&mut chase, engine.exhaust, pipes);
         add(
@@ -427,8 +428,10 @@ impl Synth {
             add(bus, seat * knocked, knock.at);
             add(&mut chase, gain * knocked, knock.at);
         }
-        // What stands around sends the car's own noise back.
-        let back = self.echo.next(0.5 * (chase[0] + chase[1]));
+        // What stands around sends the car's own noise back: most of the
+        // tires', which goes out to the sides, and less of the rest.
+        let rest = 0.5 * (chase[0] + chase[1]) - rolling;
+        let back = self.echo.next(rolling + 0.2 * rest);
         let mut window = [0.0; 2];
         for ear in 0..2 {
             let bed = self.crowd[ear].low(self.noise.next()) * self.bed[ear];
@@ -615,22 +618,12 @@ mod tests {
         (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
     }
 
-    const SHOWN: Frame = Frame {
-        horn: false,
-        chase: false,
-        pan: [0.0; 2],
-        traffic: [Passer {
-            gain: 0.0,
-            pan: 0.0,
-            speed: 0.0,
-            closing: 0.0,
-            distance: 0.0,
-            bulk: 0.0,
-        }; VOICES],
-        bed: [0.0; 2],
-        gain: 1.0,
-        flasher: None,
-    };
+    fn shown() -> Frame {
+        Frame {
+            gain: 1.0,
+            ..Frame::default()
+        }
+    }
 
     fn cruising() -> Car {
         Car {
@@ -644,7 +637,10 @@ mod tests {
     #[test]
     fn silent_while_hidden_and_bounded_flat_out() {
         let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
-        let hidden = Frame { gain: 0.0, ..SHOWN };
+        let hidden = Frame {
+            gain: 0.0,
+            ..shown()
+        };
         assert!(run(&mut synth, &mut t, hidden, cruising(), 0.5)
             .iter()
             .flatten()
@@ -660,7 +656,7 @@ mod tests {
         let loud = Frame {
             horn: true,
             chase: true,
-            ..SHOWN
+            ..shown()
         };
         synth.cue(
             t,
@@ -681,12 +677,12 @@ mod tests {
     #[test]
     fn answers_the_throttle_within_two_steps() {
         let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
-        let closed = rms(&run(&mut synth, &mut t, SHOWN, cruising(), 1.0)[0][24_000..]);
+        let closed = rms(&run(&mut synth, &mut t, shown(), cruising(), 1.0)[0][24_000..]);
         let open = Car {
             throttle: 1.0,
             ..cruising()
         };
-        let [after, _] = run(&mut synth, &mut t, SHOWN, open, 1.0);
+        let [after, _] = run(&mut synth, &mut t, shown(), open, 1.0);
         let steady = rms(&after[24_000..]);
         // The step is played back a few ms late and reached gradually from
         // the one before.
@@ -713,7 +709,7 @@ mod tests {
             };
             let chase = Frame {
                 chase: true,
-                ..SHOWN
+                ..shown()
             };
             run(&mut synth, &mut t, chase, pulling, 1.0);
             let lifted = Car {
@@ -735,7 +731,7 @@ mod tests {
         let right = Frame {
             pan: [1.0, 1.0],
             chase: true,
-            ..SHOWN
+            ..shown()
         };
         let [l, r] = run(&mut synth, &mut t, right, cruising(), 1.0);
         assert!(rms(&r[24_000..]) > 2.0 * rms(&l[24_000..]));
@@ -755,7 +751,7 @@ mod tests {
         let (mut sample, mut k) = (0, 0);
         while sample < 2 * RATE as usize {
             let flasher = Some(sample as f32 / RATE);
-            synth.set(Frame { flasher, ..SHOWN });
+            synth.set(Frame { flasher, ..shown() });
             for _ in 0..gaps[k % gaps.len()] * RATE as usize / 1000 {
                 sound.push(high.high(synth.next()[0]).abs());
                 sample += 1;
