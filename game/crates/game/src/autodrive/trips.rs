@@ -1,6 +1,8 @@
 //! The self-driving car sent over real routes on the map at `PITSTOP_PACK`, in
 //! traffic: between places of the map's list, some of them over a freeway. It
-//! has to get there, on its side of the road, without standing about.
+//! has to get there, on its side of the road, without standing about. And
+//! left to drive about with nowhere to go, from anywhere on the map: there
+//! it must not come to stand.
 //!
 //! `PITSTOP_TRIP=<n>` drives trip `n` only, and `PITSTOP_SEED=<n>` draws
 //! other trips.
@@ -42,6 +44,9 @@ const ARRIVING: f64 = 0.9;
 const AGAINST: f64 = 1.5;
 const STILL: f64 = 60.0;
 const JAMMED: f64 = 240.0;
+/// Drives with nowhere to go, and how long each is, s.
+const ABOUT: usize = 200;
+const ABOUT_FOR: f64 = 300.0;
 /// The hour, and the traffic's seconds before the car sets off.
 const HOUR: f32 = 14.0;
 const WARM_UP: f64 = 15.0;
@@ -64,7 +69,8 @@ struct Job {
     to: String,
     at: DVec3,
     yaw: f64,
-    target: gps::places::Target,
+    /// Where it goes, if anywhere.
+    target: Option<gps::places::Target>,
     /// Meters, and seconds the route says it takes.
     length: f64,
     time: f64,
@@ -180,7 +186,7 @@ impl Map {
                     to: to.name.clone(),
                     at,
                     yaw,
-                    target: to.target.clone(),
+                    target: Some(to.target.clone()),
                     length,
                     time: plan.route.time,
                     freeway,
@@ -189,6 +195,38 @@ impl Map {
             }
         }
         jobs
+    }
+
+    /// The same drives about every time: from as many places on the streets,
+    /// the longer the likelier.
+    fn starts(&self) -> Vec<Job> {
+        let streets = self.graph.lanes.iter().filter(|l| {
+            let class = self.graph.segments[l.segment as usize].class;
+            l.kind == LaneKind::Drive && !matches!(class, RoadClass::Motorway | RoadClass::Ramp)
+        });
+        let streets: Vec<_> = streets.collect();
+        let all: f64 = streets.iter().map(|l| f64::from(l.length)).sum();
+        let start = |k: usize| {
+            let mut left = all * (k as f64 * 0.618_033_988_75).fract();
+            let lane = streets.iter().find(|l| {
+                left -= f64::from(l.length);
+                left < 0.0
+            });
+            let lane = lane.unwrap_or(&streets[0]);
+            let (at, dir) = route::at(&lane.path, left + f64::from(lane.length));
+            Job {
+                from: self.graph.segments[lane.segment as usize].name.clone(),
+                to: "nowhere".into(),
+                at,
+                yaw: route::yaw_of(dir),
+                target: None,
+                length: 0.0,
+                time: ABOUT_FOR,
+                freeway: 0.0,
+                back: 0,
+            }
+        };
+        (1..=ABOUT).map(start).collect()
     }
 
     /// Keeps the tiles round `at` in `world`.
@@ -287,7 +325,9 @@ impl Map {
         for k in 0..(WARM_UP / DT) as u32 {
             sim.step(DT, f64::from(k) * DT, HOUR, &player.observe(&switches));
         }
-        let mut trip = self.trip(&job.to, &job.target, player.now.pos, player.yaw());
+        let car = (player.now.pos, player.yaw());
+        let trip = job.target.as_ref();
+        let mut trip = trip.map(|target| self.trip(&job.to, target, car.0, car.1));
         let mut auto = Autodrive::new(true);
         let (mut t, mut on) = (WARM_UP, tile_of(job.at.x, job.at.z));
         let mut out = Outcome {
@@ -298,12 +338,15 @@ impl Map {
             knocks: 0,
             seconds: 0.0,
         };
-        let Some(plan) = &trip.plan else {
-            out.fault = Some(("no route from the curb", player.now.pos));
-            return out;
-        };
-        let most = 4.0 * plan.route.time + 180.0;
-        auto.follow(trip.lanes(&self.ways));
+        let mut most = ABOUT_FOR;
+        if let Some(trip) = &trip {
+            let Some(plan) = &trip.plan else {
+                out.fault = Some(("no route from the curb", player.now.pos));
+                return out;
+            };
+            most = 4.0 * plan.route.time + 180.0;
+            auto.follow(trip.lanes(&self.ways));
+        }
         let (mut against, mut still, mut stood) = (0.0, 0.0, 0.0);
         while out.fault.is_none() {
             let at = player.now.pos;
@@ -325,18 +368,20 @@ impl Map {
             out.seconds += DT;
 
             let (at, yaw) = (player.now.pos, player.yaw());
-            let way = trip.way(&self.graph, &self.ways, &self.lanes, (at, yaw));
-            match trip.follow(at, player.now.vel, way, t) {
-                Follow::On => {}
-                Follow::Lost => {
-                    // As the game does it.
-                    if let Some(start) = auto.place() {
-                        out.again.push(at);
-                        trip.plan_from(&self.graph, &self.ways, Some(start), t);
-                        auto.follow(trip.lanes(&self.ways));
+            if let Some(trip) = &mut trip {
+                let way = trip.way(&self.graph, &self.ways, &self.lanes, (at, yaw));
+                match trip.follow(at, player.now.vel, way, t) {
+                    Follow::On => {}
+                    Follow::Lost => {
+                        // As the game does it.
+                        if let Some(start) = auto.place() {
+                            out.again.push(at);
+                            trip.plan_from(&self.graph, &self.ways, Some(start), t);
+                            auto.follow(trip.lanes(&self.ways));
+                        }
                     }
+                    Follow::Arrived => break,
                 }
-                Follow::Arrived => break,
             }
             let stands = player.now.speed < 0.3;
             let count = |held: &mut f64, now: bool| *held = if now { *held + DT } else { 0.0 };
@@ -355,6 +400,9 @@ impl Map {
             } else if stood > JAMMED {
                 "jammed"
             } else if out.seconds > most {
+                if trip.is_none() {
+                    break;
+                }
                 "takes too long"
             } else if out.again.len() > 8 {
                 "lost again and again"
@@ -426,78 +474,93 @@ impl Map {
     }
 }
 
+impl Map {
+    /// Drives `jobs`, or the one `PITSTOP_TRIP` names, and tells how each went:
+    /// what went wrong, if anything, and how many knocks they took in all.
+    fn run(&self, jobs: &[Job]) -> (BTreeMap<&'static str, usize>, usize) {
+        let only = std::env::var("PITSTOP_TRIP").ok();
+        let only: Option<usize> = only.map(|n| n.parse().unwrap());
+        let (next, done) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    let (mut world, mut tiles) = (WorldGround::new(self.graph.clone()), Vec::new());
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs.get(i) else {
+                            break;
+                        };
+                        if only.is_none_or(|n| n == i) {
+                            let out = self.drive(job, (&mut world, &mut tiles));
+                            done.lock().unwrap().insert(i, out);
+                        }
+                    }
+                });
+            }
+        });
+        let (mut went, mut knocks) = (BTreeMap::new(), 0);
+        for (&i, out) in &done.into_inner().unwrap() {
+            let job = &jobs[i];
+            // By the first route or one more.
+            let fault = out.fault.map(|(f, at)| (f, vec![at]));
+            let lost = (out.again.len() > 1).then(|| ("off the route", out.again.clone()));
+            let fault = fault.or(lost);
+            let said = fault.as_ref().map_or("arrives", |f| f.0);
+            *went.entry(said).or_default() += 1;
+            knocks += out.knocks;
+            println!(
+                "TRIP {i:>2} {said:<20} {:.1} km, {:.1} of freeway, {} turns back, {:.0} s of {:.0}, {} new routes, {} knocks, minds {:?}: {} to {}",
+                job.length / 1_000.0,
+                job.freeway.max(0.0) / 1_000.0,
+                job.back,
+                out.seconds,
+                job.time,
+                out.again.len(),
+                out.knocks,
+                out.minds,
+                job.from,
+                job.to,
+            );
+            if !out.about.is_empty() {
+                println!("TRIP      about: {}", out.about);
+            }
+            let places = fault.map(|f| f.1).unwrap_or(out.again.clone());
+            for at in places {
+                println!("TRIP      {}", self.name(at));
+            }
+        }
+        println!("TRIPS {went:?}, {knocks} knocks");
+        (went, knocks)
+    }
+}
+
+/// Whether all jobs were driven, not one alone.
+fn all() -> bool {
+    std::env::var("PITSTOP_TRIP").is_err()
+}
+
 #[test]
 #[ignore = "needs a map pack at PITSTOP_PACK"]
 fn trips_over_the_map_arrive() {
-    let started = std::time::Instant::now();
     let map = Map::load();
     let jobs = map.jobs();
-    let only = std::env::var("PITSTOP_TRIP").ok();
-    let only: Option<usize> = only.map(|n| n.parse().unwrap());
-    println!("{} trips after {:.0?}", jobs.len(), started.elapsed());
-    let (next, done) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
-    std::thread::scope(|scope| {
-        for _ in 0..THREADS {
-            scope.spawn(|| {
-                let (mut world, mut tiles) = (WorldGround::new(map.graph.clone()), Vec::new());
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(job) = jobs.get(i) else {
-                        break;
-                    };
-                    if only.is_none_or(|n| n == i) {
-                        let out = map.drive(job, (&mut world, &mut tiles));
-                        done.lock().unwrap().insert(i, out);
-                    }
-                }
-            });
-        }
-    });
-    let done = done.into_inner().unwrap();
-    let mut faults: BTreeMap<&str, usize> = BTreeMap::new();
-    let (mut arrived, mut knocks, mut bad) = (0, 0, 0);
-    for (&i, out) in &done {
-        let job = &jobs[i];
-        // By the first route or one more.
-        let fault = out.fault.map(|(f, at)| (f, vec![at]));
-        let lost = (out.again.len() > 1).then(|| ("off the route", out.again.clone()));
-        let fault = fault.or(lost);
-        let said = fault.as_ref().map_or("arrives", |f| f.0);
-        *faults.entry(said).or_default() += 1;
-        arrived += usize::from(fault.is_none());
-        bad += usize::from(matches!(said, "against the traffic" | "stands still"));
-        knocks += out.knocks;
-        println!(
-            "TRIP {i:>2} {said:<20} {:.1} km, {:.1} of freeway, {} turns back, {:.0} s of {:.0}, {} new routes, {} knocks, minds {:?}: {} to {}",
-            job.length / 1_000.0,
-            job.freeway.max(0.0) / 1_000.0,
-            job.back,
-            out.seconds,
-            job.time,
-            out.again.len(),
-            out.knocks,
-            out.minds,
-            job.from,
-            job.to,
-        );
-        if !out.about.is_empty() {
-            println!("TRIP      about: {}", out.about);
-        }
-        let places = fault.map(|f| f.1).unwrap_or(out.again.clone());
-        for at in places {
-            println!("TRIP      {}", map.name(at));
-        }
+    assert!(jobs.len() >= 40);
+    let (went, _) = map.run(&jobs);
+    let count = |what: &str| went.get(what).copied().unwrap_or(0);
+    if all() {
+        let arrive = count("arrives");
+        assert!(arrive as f64 >= ARRIVING * jobs.len() as f64, "{arrive}");
+        assert_eq!(count("against the traffic") + count("stands still"), 0);
     }
-    println!(
-        "TRIPS {faults:?}, {knocks} knocks, in {:.0?}",
-        started.elapsed()
-    );
-    if only.is_none() {
-        assert!(done.len() >= 40);
-        assert!(
-            arrived as f64 >= ARRIVING * done.len() as f64,
-            "{arrived} arrive"
-        );
-        assert_eq!(bad, 0, "against the traffic or standing still");
+}
+
+#[test]
+#[ignore = "needs a map pack at PITSTOP_PACK"]
+fn driving_about_it_never_comes_to_stand() {
+    let map = Map::load();
+    let (went, _) = map.run(&map.starts());
+    let count = |what: &str| went.get(what).copied().unwrap_or(0);
+    if all() {
+        assert_eq!(count("against the traffic") + count("stands still"), 0);
     }
 }
