@@ -13,6 +13,12 @@ AXLE_F = WHEELBASE / 2
 AXLE_R = -WHEELBASE / 2
 TIRE_F = dict(half_track=0.755, width=0.205, rim=15 * 0.0254 / 2, radius=15 * 0.0254 / 2 + 0.205 * 0.50)
 TIRE_R = dict(half_track=0.765, width=0.225, rim=16 * 0.0254 / 2, radius=16 * 0.0254 / 2 + 0.225 * 0.50)
+WHEELS = dict(front=TIRE_F, rear=TIRE_R, axle_f=AXLE_F, axle_r=AXLE_R, design="blade")
+ARCH = (0.3345, 0.3535)        # radius of the wheel arches, front and rear
+# For the lighter versions: the doors' front and rear lines along the car, and the gap of the deck's
+# lid: half its width, its foot and its top.
+DOORS = (0.853, -0.580)
+GATE = (0.604, 0.80, 0.87)
 
 # Driver's eye, left seat: the seat is low and close to the middle of the car.
 EYE = Vector((-0.36, -0.25, 0.98))
