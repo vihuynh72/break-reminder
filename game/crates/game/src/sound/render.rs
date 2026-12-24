@@ -5,15 +5,20 @@
 use super::engine::{EngineVoice, VOICES};
 use super::rolling::Road;
 use super::*;
+use crate::autodrive::Autodrive;
 use crate::car::Player;
+use crate::ground::TileGround;
 use crate::route;
-use pitstop_core::ground::FlatGround;
+use crate::world::{posts, source, TileIndex};
+use pitstop_core::{geo::to_local, ground::FlatGround};
 use pitstop_map::{
     fixtures::shaped_city,
-    graph::{RoadClass, RoadGraph},
+    graph::{Lane, LaneKind, RoadClass, RoadGraph},
+    ground::TilePlanner,
     index::LaneIndex,
     tile::{tile_of, HeightGrid, LightPole, Tile, Tree, TreeKind},
 };
+use pitstop_traffic::{TrafficConfig, TrafficSim};
 use pitstop_vehicle::{cars::catalogue, coupe90, Assists, Car, Controls};
 use std::io::Write;
 use std::sync::Arc;
@@ -587,6 +592,267 @@ fn tapping_the_key_and_stopping_do_not_bang() {
     let (taps, stop) = (jump(1, 5), jump(7, 12));
     assert!(taps < 8.5, "a tap jumps {taps} dB");
     assert!(stop < 4.5, "slowing to a stop jumps {stop} dB");
+}
+
+/// A place to listen at for a minute: where, latitude and longitude, whether
+/// the car drives the freeway there in the lane nearest a sound wall or stands at
+/// the curb, the hour, the sun's height, degrees, the day of the year, and
+/// when a plane goes by, s.
+type Stay = (&'static str, [f64; 2], bool, f32, f32, f32, Option<f64>);
+
+const STAYS: [Stay; 6] = [
+    (
+        "downtown-noon",
+        [37.33618, -121.88996],
+        false,
+        12.0,
+        29.0,
+        356.0,
+        Some(30.0),
+    ),
+    (
+        "freeway-65-wall",
+        [37.35300, -121.86300],
+        true,
+        14.0,
+        22.0,
+        356.0,
+        None,
+    ),
+    (
+        "homes-19",
+        [37.30450, -121.89350],
+        false,
+        19.0,
+        -26.0,
+        356.0,
+        None,
+    ),
+    (
+        "downtown-evening",
+        [37.33640, -121.89430],
+        false,
+        20.0,
+        -37.0,
+        356.0,
+        None,
+    ),
+    (
+        "homes-august-night",
+        [37.30450, -121.89350],
+        false,
+        21.5,
+        -20.0,
+        225.0,
+        None,
+    ),
+    (
+        "homes-morning",
+        [37.30450, -121.89350],
+        false,
+        7.5,
+        12.0,
+        110.0,
+        None,
+    ),
+];
+
+/// Real places of the map at `PITSTOP_PACK` with the traffic of the hour,
+/// heard by way of what the game itself listens with.
+#[test]
+#[ignore = "reads a whole map and writes WAV files; run by hand"]
+fn stays() {
+    let dir = folder();
+    let source = source(Some(std::env::var("PITSTOP_PACK").unwrap().as_ref())).unwrap();
+    let graph = source.graph();
+    let (lanes, index) = (LaneIndex::new(&graph), TileIndex::new(&graph));
+    let planner = TilePlanner::new(graph.clone());
+    let mut world = WorldGround::new(graph.clone());
+    let mut tiles = Tiles::default();
+    let mut sim = TrafficSim::new(graph.clone(), TrafficConfig::default());
+    let load = |at: DVec3, tiles: &mut Tiles, world: &mut WorldGround| {
+        let (tx, tz) = tile_of(at.x, at.z);
+        for id in (tx - 1..=tx + 1).flat_map(|x| (tz - 1..=tz + 1).map(move |z| (x, z))) {
+            if tiles.0.contains_key(&id) {
+                continue;
+            }
+            if let Some(mut tile) = source.tile(id.0, id.1) {
+                let beside = index.roadside(&graph, &mut tile).solids();
+                let part = planner.part(&tile);
+                let posts = posts(&tile, &graph, &index);
+                world.file(TileGround::build(part, &graph, &tile, posts, beside));
+                tiles.0.insert(id, Arc::new(tile));
+            }
+        }
+    };
+    let flat = |p: DVec3| DVec2::new(p.x, p.z);
+    // Whether a lane leads nowhere but on along the freeway for a minute.
+    let goes_on = |lane: &Lane| {
+        let (mut lane, mut left) = (lane, 2_300.0);
+        while left > 0.0 {
+            let on = &graph.segments[lane.segment as usize];
+            let [only] = lane.outgoing[..] else {
+                return false;
+            };
+            if on.class != RoadClass::Motorway {
+                return false;
+            }
+            left -= lane.length;
+            lane = &graph.lanes[graph.connections[only as usize].to as usize];
+        }
+        true
+    };
+    for (name, [lat, lon], drives, hour, height, day, plane) in STAYS {
+        let there = to_local(lat, lon);
+        load(DVec3::new(there.x, 0.0, there.y), &mut tiles, &mut world);
+        // The middle of the lane to be in: on the freeway the one nearest a
+        // wall, else the nearest.
+        let middle = |l: &Lane| route::at(&l.path, f64::from(l.length) / 2.0);
+        let (at, along) = graph
+            .lanes
+            .iter()
+            .filter(|l| l.kind == LaneKind::Drive)
+            .filter(|l| {
+                let on = &graph.segments[l.segment as usize];
+                match drives {
+                    true => on.route == "US 101" && goes_on(l),
+                    false => {
+                        let street = [
+                            RoadClass::Arterial,
+                            RoadClass::Collector,
+                            RoadClass::Residential,
+                        ];
+                        street.contains(&on.class) && l.length > 30.0
+                    }
+                }
+            })
+            .map(middle)
+            .filter(|(p, _)| flat(*p).distance(there) < 700.0)
+            .filter(|(p, _)| world.ground.overhead(p.x, p.z, p.y).is_none())
+            .min_by_key(|(p, _)| {
+                let wall = || {
+                    let walls = world.walls_near(p.x, p.z, 14.0).into_iter();
+                    // A sound wall, not a barrier or the rail of a bridge
+                    // over the lane.
+                    let walls = walls.filter(|w| w.meets(p.y) && w.top > p.y + 2.5);
+                    let away = walls.map(|w| w.nearest(flat(*p)).distance(flat(*p)));
+                    away.map(|d| (d * 1e3) as u64).min().unwrap_or(u64::MAX)
+                };
+                let near = (flat(*p).distance(there) * 1e3) as u64;
+                if drives {
+                    (wall(), near)
+                } else {
+                    (0, near)
+                }
+            })
+            .expect("a road there");
+        let right = along.cross(DVec3::Y).normalize();
+        let curb = if drives { 0.0 } else { 2.6 };
+        let mut player = Player::new(world.settle(at + right * curb), route::yaw_of(along));
+        // A car just made would leave the freeway for the nearest street.
+        player.arrived = drives;
+        player.assists.auto_shift = true;
+        let (mut auto, mut watch) = (Autodrive::new(drives), Watch::default());
+        let mut around = Around::new(&graph, day);
+        let sun = Vec3::Y;
+        let day = Daytime { hour, sun, height };
+        for k in 0..1200 {
+            sim.step(
+                STEP,
+                f64::from(k) * STEP,
+                hour,
+                &player.observe(&Switches::default()),
+            );
+        }
+        if drives {
+            player.step(STEP, Controls::default(), &world, &lanes, &graph);
+            let cg = player.now.pos + player.now.rot * DVec3::Y * player.spec.cg_height;
+            let push = along * 29.0 * player.spec.mass;
+            player.car.apply_impulse(push, cg);
+        }
+        let mut steps = Vec::new();
+        // Ten seconds to settle, then the minute.
+        for k in 0..(70.0 / STEP) as usize {
+            let t = 20.0 + k as f64 * STEP;
+            load(player.now.pos, &mut tiles, &mut world);
+            auto.see(&player, sim.vehicles(), &world, &graph, t);
+            let controls = if drives {
+                auto.drive(&player, &graph, &lanes)
+            } else {
+                Controls::default()
+            };
+            let before = player.now;
+            player.step(STEP, controls, &world, &lanes, &graph);
+            let now = player.now;
+            sim.step(STEP, t, hour, &player.observe(&Switches::default()));
+            let step = (&player.spec, &now, STEP);
+            let (road, joint) = around.roadside.read(step, &world, &lanes, &graph);
+            let mut cues: Vec<Cue> = joint.into_iter().collect();
+            watch.see(
+                &player.spec,
+                &before,
+                &now,
+                controls.throttle,
+                STEP,
+                |cue| {
+                    if !matches!(cue, Cue::Shift(_) | Cue::Gate) {
+                        cues.push(cue);
+                    }
+                },
+            );
+            let ear = Ear {
+                at: now.pos + now.rot * DVec3::new(-0.37, 1.1, 0.0),
+                right: now.rot * DVec3::X,
+            };
+            // Down the last kilometers to the airport's runway, as `aircraft`
+            // has it.
+            let jet = plane.map(|passes| {
+                let way = DVec3::new(-0.6570, 0.0, -0.7539);
+                let end = DVec3::new(-2901.1, 32.4, -2361.6);
+                let along = (ear.at - end).dot(way) + 72.0 * (t - 30.0 - passes);
+                end + (way - DVec3::Y * 0.0524) * along
+            });
+            let frame = around.hear(
+                &ear,
+                now.vel,
+                sim.vehicles(),
+                (&tiles, &day),
+                jet.into_iter(),
+                STEP,
+            );
+            steps.push(Step {
+                car: watch::car(&player.spec, &now, road),
+                cues,
+                gear: now.gear,
+                frame,
+            });
+        }
+        let kept = &steps[600..];
+        let share =
+            |f: &dyn Fn(&Step) -> bool| 100 * kept.iter().filter(|s| f(s)).count() / kept.len();
+        let most = |f: &dyn Fn(&Step) -> f32| kept.iter().map(f).fold(0.0, f32::max);
+        println!(
+            "{name}: {:.0} to {:.0} mph, a wall {}% of the time, at most {:.2}, under a bridge \
+             {}%, a car heard {}%, a plane at most {:.2}, {:?}",
+            kept.iter().map(|s| s.car.speed).fold(f32::MAX, f32::min) / 0.44704,
+            most(&|s| s.car.speed) / 0.44704,
+            share(&|s| s.car.road.wall != [0.0; 2]),
+            most(&|s| s.car.road.wall[0].max(s.car.road.wall[1])),
+            share(&|s| s.car.road.roof > 0.0),
+            share(&|s| s.frame.traffic.iter().any(|p| p.gain > 0.05)),
+            most(&|s| s.frame.jet.gain),
+            kept[0].frame.air
+        );
+        write_csv(&dir.join(format!("{name}.csv")), kept);
+        let voice = engine::voice(&player.entry.voice);
+        for (view, chase) in [("seat", false), ("chase", true)] {
+            let (samples, _) = render(&steps, chase, &player.spec, voice);
+            write_wav(
+                &dir.join(format!("{name}-{view}.wav")),
+                &samples[600 * PER_STEP..],
+            );
+        }
+    }
 }
 
 #[test]
