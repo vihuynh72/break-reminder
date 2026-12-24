@@ -171,6 +171,7 @@ mod park_200;
 mod park_avenue_towers;
 mod performing_arts;
 mod plaza_hotel;
+mod pruneyard_towers;
 mod rec_center;
 mod residences_360;
 mod riverpark_towers;
@@ -270,6 +271,7 @@ const LANDMARKS: &[Landmark] = &[
     museum_of_art::MUSEUM_OF_ART,
     diridon_station::DIRIDON_STATION,
     plaza_hotel::PLAZA_HOTEL,
+    pruneyard_towers::PRUNEYARD_TOWERS,
     king_library::KING_LIBRARY,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
