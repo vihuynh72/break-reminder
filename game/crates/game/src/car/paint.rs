@@ -7,8 +7,11 @@ use bevy::{
     gltf::GltfMaterialName, mesh::MeshTag, prelude::*, world_serialization::WorldInstanceReady,
 };
 
-/// The bit in a part's tag that says it is the player's, as in `lamplit.wesl`.
-const OWN: u32 = 1 << 16;
+/// The bit in a part's tag that says it is on the outside of the player's
+/// car, as in `lamplit.wesl`.
+const OUTSIDE: u32 = 1 << 16;
+/// What the names of the cabin's parts start with.
+const CABIN: [&str; 4] = ["interior", "steering_wheel", "gear_lever", "needle"];
 
 /// Paint of a color: the shader knows it by its coat, and takes how metallic
 /// it is for its share of flake.
@@ -34,13 +37,13 @@ fn metallic(color: LinearRgba) -> bool {
 
 /// Paints the model in the player's chosen color: in a material of its own,
 /// as the lamplit one in the model's place keeps the color it was made in
-/// (see `lamps::Takes`). Tells the shader that each part is the player's, and
-/// how high its origin is over the car's, mm: a wheel's is at its hub and a
-/// lamp door's on its hinge.
+/// (see `lamps::Takes`). Tells the shader which parts are outside, and how
+/// high each one's origin is over the car's, mm: a wheel's is at its hub and
+/// a lamp door's on its hinge.
 pub fn tag(
     ready: On<WorldInstanceReady>,
     children: Query<&Children>,
-    parts: Query<(&GltfMaterialName, &ChildOf)>,
+    parts: Query<(&GltfMaterialName, &Name, &ChildOf)>,
     nodes: Query<&Transform>,
     player: Res<Player>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -53,13 +56,15 @@ pub fn tag(
     });
     let paint = materials.add(paint(color));
     for part in children.iter_descendants(ready.entity) {
-        let Ok((name, node)) = parts.get(part) else {
+        let Ok((material, name, node)) = parts.get(part) else {
             continue;
         };
+        let inside = CABIN.iter().any(|start| name.starts_with(start));
+        let outside = if inside { 0 } else { OUTSIDE };
         let high = nodes.get(node.parent()).map_or(0.0, |n| n.translation.y);
         let mut part = commands.entity(part);
-        part.insert(MeshTag::new(OWN | (high * 1000.0) as u32));
-        if name.0 == "paint" {
+        part.insert(MeshTag::new(outside | (high * 1000.0) as u32));
+        if material.0 == "paint" {
             part.insert(MeshMaterial3d(paint.clone()));
         }
     }
@@ -75,7 +80,7 @@ mod tests {
     use pitstop_vehicle::cars::{self, catalogue};
 
     #[test]
-    fn a_model_wears_each_color_chosen_and_its_parts_know_how_high_they_are() {
+    fn a_model_wears_each_color_chosen_and_its_parts_know_where_they_are() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<StandardMaterial>()
@@ -86,8 +91,11 @@ mod tests {
         let hinge = world.spawn(hinge).id();
         // The model's own material, which every model of the car shares.
         let own = MeshMaterial3d(Handle::<StandardMaterial>::default());
-        let door = (GltfMaterialName("paint".into()), own, ChildOf(hinge));
-        let door = world.spawn(door).id();
+        let part = |name: &str| (GltfMaterialName("paint".into()), Name::new(name.to_owned()));
+        let door = world.spawn((part("popup_left.paint"), own, ChildOf(hinge)));
+        let door = door.id();
+        let trim = world.spawn((part("interior.001.paint"), ChildOf(hinge)));
+        let trim = trim.id();
         for (k, chosen) in cars::first().paints.iter().enumerate() {
             world.resource_mut::<Player>().paint = k;
             let instance_id =
@@ -97,10 +105,8 @@ mod tests {
                 instance_id,
             });
             world.flush();
-            assert_eq!(
-                world.get::<MeshTag>(door).map(|tag| tag.value),
-                Some(OWN | 670)
-            );
+            let tag = |part| world.get::<MeshTag>(part).map(|tag| tag.value);
+            assert_eq!((tag(door), tag(trim)), (Some(OUTSIDE | 670), Some(670)));
             let worn = world.get::<MeshMaterial3d<StandardMaterial>>(door).unwrap();
             let worn = world.resource::<Assets<StandardMaterial>>().get(&worn.0);
             let worn = worn.unwrap();
