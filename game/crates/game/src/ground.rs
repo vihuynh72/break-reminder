@@ -127,7 +127,9 @@ pub fn street_posts<'a>(
     heads: &'a [signals::Head],
     feet: &'a [signs::Post],
 ) -> impl Iterator<Item = Post> + 'a {
-    let poles = heads.iter().map(|head| (head.base, SIGNAL_POLE));
+    let poles = heads
+        .iter()
+        .map(|head| (head.base, (SIGNAL_POLE.0, head.height)));
     let posts = feet.iter().map(|&signs::Post(foot)| (foot, SIGN_POST));
     let all = poles.chain(posts);
     all.map(move |(foot, (r, high))| Post::standing(corner + foot.as_dvec3(), r, high))

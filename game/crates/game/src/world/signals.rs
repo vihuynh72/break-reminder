@@ -1,12 +1,15 @@
-//! Signal heads: one per signalized approach, on a mast arm across the
-//! intersection, lit from `Signal::light` at the current time. Each head
-//! hangs in a backplate with a yellow border, its unlit lenses tinted
-//! glass in round doors under tunnel visors; the pole stands on a footing
-//! and carries a walk signal. One lens per head shows the lit color, where
-//! that lamp is, and casts no shadow. All of it is drawn as far as the
-//! quality level says (see `props::Band`), not to the edge of the loaded
-//! tiles.
+//! Signal heads, lit from `Signal::light` at the current time. Each
+//! signalized approach has a mast arm across the intersection with a head
+//! over its lanes for each light they go by, and one more on the pole (see
+//! `stand`). A head hangs in a backplate with a yellow border, its unlit
+//! lenses tinted glass in round doors under tunnel visors; the pole stands
+//! on a footing and carries a walk signal. One lens per head shows the lit
+//! color, where that lamp is, and casts no shadow. All of it is drawn as far
+//! as the quality level says (see `props::Band`), not to the edge of the
+//! loaded tiles.
 
+#[cfg(test)]
+mod seen;
 mod stand;
 
 use super::decks::Decks;
@@ -17,13 +20,13 @@ use super::thin::{self, Thins};
 use super::trees::paint_mesh;
 use super::Roads;
 use crate::clock::Daytime;
+use crate::ground::SIGNAL_POLE;
 use crate::origin::OriginFocus;
 use bevy::{light::NotShadowCaster, math::DVec3, prelude::*};
 use pitstop_map::graph::{ConnId, Control, Light, NodeId, RoadGraph, SignalId, Turn};
-pub use stand::{mast, Mast};
+pub use stand::{mast, Face, Mast};
 
-const POLE: f32 = 6.5;
-const HEAD: f32 = 5.6;
+const POLE: f32 = SIGNAL_POLE.1 as f32;
 const LAMP_SPACING: f32 = 0.38;
 /// How far in front of the head's middle the dark lenses sit, and the lit
 /// one, just over them.
@@ -40,16 +43,18 @@ const GROWN: f32 = 3.0;
 const LIGHTS: [[f32; 3]; 3] = [[1.9, 0.0, 0.0], [1.7, 0.6, 0.0], [0.0, 0.85, 0.2]];
 const AT_NIGHT: f32 = 0.3;
 
-/// A head over the arriving lanes, on a pole at the far right corner.
+/// The heads of one approach, on a pole at the far right corner.
 pub struct Head {
-    /// The foot of the pole, relative to the tile corner.
+    /// The foot of the pole, relative to the tile corner, and its height.
     pub base: Vec3,
-    /// From the head toward the drivers it faces.
+    pub height: f64,
+    /// From the heads toward the drivers they face.
     toward: Vec3,
-    /// Length of the mast arm, out to the left of the pole as drivers see it.
+    /// Length of the mast arm, out to the left of the pole as drivers see
+    /// it, or 0 for none.
     reach: f32,
     signal: SignalId,
-    conn: ConnId,
+    faces: Vec<Face>,
 }
 
 /// A signal's pole, arm or head.
@@ -88,21 +93,14 @@ pub fn heads(graph: &RoadGraph, nodes: &[NodeId], corner: DVec3) -> Vec<Head> {
             let Some(mast) = mast(graph, id, s, &decks).filter(|m| !m.pierces(&decks)) else {
                 continue;
             };
-            let lane = &graph.lanes[mast.lane as usize];
-            let Some(conn) = lane
-                .outgoing
-                .iter()
-                .find(|&&c| graph.connections[c as usize].turn == Turn::Straight)
-                .or(lane.outgoing.first())
-            else {
-                continue;
-            };
+            let over = mast.faces.iter().any(Face::over);
             heads.push(Head {
                 base: (mast.pole - corner).as_vec3(),
+                height: mast.height,
                 toward: -mast.ahead.as_vec3(),
-                reach: mast.reach as f32,
+                reach: if over { mast.reach as f32 } else { 0.0 },
                 signal,
-                conn: *conn,
+                faces: mast.faces,
             });
         }
     }
@@ -115,21 +113,21 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity) {
         let q = world.resource::<Graphics>().0;
         for head in heads {
             let turn = Quat::from_rotation_y(head.toward.x.atan2(head.toward.z));
-            // The turned +X runs along the arm, from the head to the pole.
+            // The turned +X runs along the arm, from the heads to the pole.
             let along = turn * Vec3::X;
-            let face = head.base + Vec3::Y * HEAD - along * head.reach;
             let at_pole = Transform::from_translation(head.base).with_rotation(turn);
-            for (mesh, transform) in [
-                (&kit.mast, at_pole),
-                (
-                    &kit.arm,
-                    at_pole.with_scale(Vec3::new(head.reach, 1.0, 1.0)),
-                ),
-                (
-                    &kit.head,
-                    Transform::from_translation(face).with_rotation(turn),
-                ),
-            ] {
+            let tall = head.height == SIGNAL_POLE.1;
+            let mut parts = vec![(if tall { &kit.mast } else { &kit.short }, at_pole)];
+            if head.reach > 0.0 {
+                let arm = at_pole.with_scale(Vec3::new(head.reach, 1.0, 1.0));
+                parts.push((&kit.arm, arm));
+            }
+            let hung = |f: &Face| head.base + Vec3::Y * f.up as f32 - along * f.out as f32;
+            for face in &head.faces {
+                let at = Transform::from_translation(hung(face)).with_rotation(turn);
+                parts.push((&kit.head, at));
+            }
+            for (mesh, transform) in parts {
                 world.spawn((
                     Mesh3d(mesh.clone()),
                     MeshMaterial3d(kit.painted.clone()),
@@ -140,26 +138,33 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity) {
                     Post,
                 ));
             }
-            // The lit lens, flat toward the drivers, over the dark one;
-            // `light` moves it to the color shown.
-            let middle = face + head.toward * LIT;
-            world.spawn((
-                Mesh3d(kit.ball.clone()),
-                MeshMaterial3d(kit.dark.clone()),
-                Transform::from_translation(middle)
-                    .with_rotation(turn)
-                    .with_scale(Vec3::new(WIDE, WIDE, 0.1)),
-                Band::Signal,
-                Band::Signal.range(q),
-                NotShadowCaster,
-                ChildOf(root),
-                Lamp {
-                    signal: head.signal,
-                    conn: head.conn,
-                    middle,
-                    grown: 1.0,
-                },
-            ));
+            for face in &head.faces {
+                // The lit lens, flat toward the drivers, over the dark one;
+                // `light` moves it to the color shown.
+                let middle = hung(face) + head.toward * LIT;
+                let lens = match face.arrow {
+                    None => &kit.ball,
+                    Some(Turn::Right) => &kit.arrows[1],
+                    Some(_) => &kit.arrows[0],
+                };
+                world.spawn((
+                    Mesh3d(lens.clone()),
+                    MeshMaterial3d(kit.dark.clone()),
+                    Transform::from_translation(middle)
+                        .with_rotation(turn)
+                        .with_scale(Vec3::new(WIDE, WIDE, 0.1)),
+                    Band::Signal,
+                    Band::Signal.range(q),
+                    NotShadowCaster,
+                    ChildOf(root),
+                    Lamp {
+                        signal: head.signal,
+                        conn: face.conn,
+                        middle,
+                        grown: 1.0,
+                    },
+                ));
+            }
         }
     });
 }
@@ -167,15 +172,18 @@ pub fn spawn(heads: Vec<Head>, commands: &mut Commands, root: Entity) {
 /// The meshes signals share, colored by vertex, made on first use.
 #[derive(Resource, Clone)]
 pub struct SignalKit {
-    /// The pole on its footing, with a walk signal facing across the road.
+    /// The pole on its footing, with a walk signal facing across the road,
+    /// and a short one without, for under a bridge.
     mast: Handle<Mesh>,
+    short: Handle<Mesh>,
     /// The mast arm, a meter long along −x from the pole, stretched.
     arm: Handle<Mesh>,
     /// The housing with a tunnel visor round each lamp, on a backplate
     /// with a yellow border.
     head: Handle<Mesh>,
-    /// A lit lens, 1 m wide.
+    /// Lit lenses, 1 m wide: a ball, and arrows to the left and right.
     ball: Handle<Mesh>,
+    arrows: [Handle<Mesh>; 2],
     painted: Handle<StandardMaterial>,
     /// A lens before it is first lit, then red, yellow and green.
     dark: Handle<StandardMaterial>,
@@ -189,11 +197,13 @@ impl SignalKit {
         }
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let (mast, arm, head) = (
-            meshes.add(pole_model()),
+            meshes.add(pole_model(POLE)),
             meshes.add(arm_model()),
             meshes.add(head_model()),
         );
+        let short = meshes.add(pole_model(stand::SHORT as f32));
         let ball = meshes.add(Sphere::new(0.5).mesh().uv(12, 8));
+        let arrows = [-1.0, 1.0].map(|way| meshes.add(arrow(way)));
         // Black but for its own light, which `light` gives it, and without
         // gloss, or headlights right before it wash its color out.
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
@@ -220,9 +230,11 @@ impl SignalKit {
         thins.add([&painted], thin::POST);
         let kit = SignalKit {
             mast,
+            short,
             arm,
             head,
             ball,
+            arrows,
             painted,
             dark,
             lit,
@@ -235,17 +247,17 @@ impl SignalKit {
 const GALVANIZED: [f32; 3] = [0.26, 0.27, 0.28];
 const BLACK: [f32; 3] = [0.06, 0.06, 0.06];
 
-fn pole_model() -> Mesh {
+fn pole_model(height: f32) -> Mesh {
     let pole = ConicalFrustum {
         radius_bottom: 0.16,
         radius_top: 0.11,
-        height: POLE,
+        height,
     }
     .mesh()
     .resolution(8)
     .build()
-    .translated_by(Vec3::Y * POLE / 2.0);
-    join(vec![
+    .translated_by(Vec3::Y * height / 2.0);
+    let mut parts = vec![
         paint_mesh(pole, |_| {
             Color::srgb(GALVANIZED[0], GALVANIZED[1], GALVANIZED[2])
         }),
@@ -254,20 +266,54 @@ fn pole_model() -> Mesh {
             Vec3::Y * 0.12,
             [0.55, 0.55, 0.53],
         ),
-        block(Vec3::new(0.24, 0.12, 0.24), Vec3::Y * POLE, GALVANIZED),
-        // The walk signal, facing people across the road the arm spans,
-        // its hand lit orange.
-        block(
-            Vec3::new(0.24, 0.4, 0.38),
-            Vec3::new(-0.27, 2.9, 0.0),
-            BLACK,
-        ),
-        block(
-            Vec3::new(0.02, 0.24, 0.24),
-            Vec3::new(-0.4, 2.9, 0.0),
-            [0.9, 0.45, 0.1],
-        ),
-    ])
+        block(Vec3::new(0.24, 0.12, 0.24), Vec3::Y * height, GALVANIZED),
+    ];
+    // On a short one the heads hang where it would be.
+    if height == POLE {
+        parts.extend([
+            // The walk signal, facing people across the road the arm spans,
+            // its hand lit orange.
+            block(
+                Vec3::new(0.24, 0.4, 0.38),
+                Vec3::new(-0.27, 2.9, 0.0),
+                BLACK,
+            ),
+            block(
+                Vec3::new(0.02, 0.24, 0.24),
+                Vec3::new(-0.4, 2.9, 0.0),
+                [0.9, 0.45, 0.1],
+            ),
+        ]);
+    }
+    join(parts)
+}
+
+/// An arrow 1 m across and flat, facing +z and pointing along x by `way`,
+/// -1 or 1.
+fn arrow(way: f32) -> Mesh {
+    // Its head's three corners, then its shaft's four, counterclockwise.
+    let corners = [
+        [0.5, 0.0],
+        [0.02, 0.44],
+        [0.02, -0.44],
+        [0.04, 0.13],
+        [-0.48, 0.13],
+        [-0.48, -0.13],
+        [0.04, -0.13],
+    ];
+    let mut indices = vec![0u32, 1, 2, 3, 4, 5, 3, 5, 6];
+    if way < 0.0 {
+        indices.reverse();
+    }
+    let at = corners.map(|[x, y]: [f32; 2]| [x * way, y, 0.5]);
+    Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at.to_vec())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 7])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 7])
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
 }
 
 fn arm_model() -> Mesh {
@@ -469,6 +515,39 @@ mod tests {
             }
         }
         assert_eq!(masts, 4);
+    }
+
+    #[test]
+    fn a_turn_with_its_own_light_has_an_arrow_and_every_light_a_head() {
+        let mut graph = shaped_city(2);
+        let left = |graph: &RoadGraph, c: ConnId| graph.connections[c as usize].turn == Turn::Left;
+        let mut own = graph.signals[0].phases[0].clone();
+        own.connections.retain(|&c| left(&graph, c));
+        let turns = own.connections.clone();
+        assert!(!turns.is_empty());
+        let phases = &mut graph.signals[0].phases;
+        phases[0].connections.retain(|c| !turns.contains(c));
+        phases.insert(0, own);
+        let decks = Decks::between(&graph, DVec2::NEG_INFINITY, DVec2::INFINITY);
+        let signal = &graph.signals[0];
+        for &s in &graph.nodes[signal.node as usize].segments {
+            let mast = mast(&graph, signal.node, s, &decks).unwrap();
+            let shows = |c: ConnId| {
+                let same = |f: &&Face| {
+                    (0..60).all(|t| signal.light(f.conn, t.into()) == signal.light(c, t.into()))
+                };
+                mast.faces
+                    .iter()
+                    .find(same)
+                    .unwrap_or_else(|| panic!("{c} has no head"))
+            };
+            for &c in &graph.lanes[mast.lane as usize].outgoing {
+                let arrow = turns.contains(&c).then_some(Turn::Left);
+                assert_eq!(shows(c).arrow, arrow, "{:?}", mast.faces);
+            }
+            // The way straight on is on the pole too.
+            assert!(mast.faces.iter().any(|f| !f.over() && f.arrow.is_none()));
+        }
     }
 
     #[test]
