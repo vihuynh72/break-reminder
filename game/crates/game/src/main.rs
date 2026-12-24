@@ -40,6 +40,7 @@ mod input;
 mod ipc;
 mod menu;
 mod minimap;
+mod notch;
 mod origin;
 mod place;
 mod rescue;
@@ -288,6 +289,7 @@ fn main() -> AppExit {
     .add_plugins((clock::ClockPlugin, ground::GroundPlugin, car::CarPlugin))
     .add_plugins(rescue::RescuePlugin)
     .add_plugins((session::SessionPlugin, hud::HudPlugin, menu::MenuPlugin))
+    .add_plugins(notch::NotchPlugin)
     .add_plugins((
         traffic_view::TrafficViewPlugin,
         sound::SoundPlugin,

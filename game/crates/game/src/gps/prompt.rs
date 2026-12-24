@@ -10,6 +10,7 @@ use super::{Nav, ROUTE};
 use crate::car::Player;
 use crate::coach::{Floor, Voice};
 use crate::hud::{tabular, BOLD};
+use crate::notch::Hangs;
 use crate::sound::{CueKind, SoundCue};
 use crate::street_names::distance;
 use bevy::{math::DVec3, prelude::*};
@@ -58,9 +59,9 @@ pub(super) fn spawn(mut commands: Commands) {
     commands
         .spawn((
             Prompt,
+            Hangs(18.0),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(18.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 display: Display::None,
