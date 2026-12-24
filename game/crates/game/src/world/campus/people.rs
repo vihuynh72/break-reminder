@@ -36,7 +36,7 @@ use gait::{Act, Frame, Mind, JOINTS, TALL};
 use pitstop_core::ipc::Quality;
 use pitstop_crowd::{Car, Config, Crowd, Doing, Person, Ride};
 use pitstop_map::graph::{ConnId, Light, RoadGraph};
-use pitstop_traffic::{PlayerObs, Vehicle};
+use pitstop_traffic::{Crossing, PlayerObs, Vehicle};
 use pitstop_vehicle::collide::{self, Post};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
@@ -386,9 +386,7 @@ impl Looks {
 /// is on the crosswalk or about to drive over it.
 fn walk(graph: &RoadGraph, crosswalk: &places::Crosswalk, cars: &[Vehicle], t: f64) -> bool {
     let signal = &graph.signals[crosswalk.signal as usize];
-    let [a, b] = crosswalk.ends;
-    // At a slow walk, with a moment to spare.
-    let needed = a.distance(b) / 1.0 + 2.0;
+    let ([a, b], needed) = (crosswalk.ends, needed(crosswalk));
     let red = |dt: f64| {
         let all = |c: &ConnId| signal.light(*c, t + dt) == Light::Red;
         crosswalk.along.iter().all(all)
@@ -401,6 +399,18 @@ fn walk(graph: &RoadGraph, crosswalk: &places::Crosswalk, cars: &[Vehicle], t: f
         (0..=6).all(|k| apart(p + ahead * (f64::from(k) * 0.5), a, b) > 2.5)
     });
     clear && [0.0, needed / 2.0, needed].into_iter().all(red)
+}
+
+/// Seconds it takes to cross at a slow walk, with a moment to spare.
+fn needed(crosswalk: &places::Crosswalk) -> f64 {
+    let [a, b] = crosswalk.ends;
+    a.distance(b) / 1.0 + 2.0
+}
+
+/// Whether `p` stands at one end of `crosswalk` until it opens.
+fn waits(p: &Person, crosswalk: &places::Crosswalk) -> bool {
+    let near = |end: &DVec2| p.pos.distance(*end) < 2.0;
+    p.doing == Doing::Walk && p.vel.length() < 0.3 && crosswalk.ends.iter().any(near)
 }
 
 /// How far `p` is from the piece from `a` to `b`.
@@ -493,6 +503,20 @@ fn step(
             .flat_map(|&k| people.crosswalks[k as usize].across.iter().copied())
             .collect();
         traffic.sim.hold(&held);
+        // The lights take note of them and of those who wait to cross.
+        let crowd = people.crowd.people();
+        traffic
+            .sim
+            .people(people.crosswalks.iter().enumerate().filter_map(|(k, x)| {
+                let out = used.contains(&(k as u32));
+                let someone = out || crowd.iter().any(|p| waits(p, x));
+                someone.then(|| Crossing {
+                    signal: x.signal,
+                    along: &x.along,
+                    secs: needed(x),
+                    out,
+                })
+            }));
     }
     people.stamp += 1;
     let stamp = people.stamp;
