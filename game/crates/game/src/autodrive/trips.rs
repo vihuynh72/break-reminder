@@ -381,9 +381,9 @@ impl Map {
             let mut controls = auto.drive(&player, &self.graph, &self.lanes);
             (controls.shift_up, controls.shift_down) = (false, false);
             player.step(DT, controls, world, &self.lanes, &self.graph);
-            for (id, impulse) in contact(&mut player, sim.vehicles()) {
-                sim.bump(id, impulse);
-                out.knocks += usize::from(impulse.length() > 1_000.0);
+            for (id, touch) in contact(&mut player, sim.vehicles()) {
+                sim.bump_at(id, -touch.impulse, touch.middle());
+                out.knocks += usize::from(touch.impulse.length() > 1_000.0);
             }
             sim.step(DT, t, HOUR, &player.observe(&switches));
             auto.see(&player, sim.vehicles(), world, &graph, t);
