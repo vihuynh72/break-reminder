@@ -87,9 +87,9 @@ pub struct Rubber {
 
 impl Rubber {
     /// The front axle's voice and the rear one's. A corner held on the key takes
-    /// the front tires to at most 1.08 of their best slip in any car and the
-    /// rear ones to 0.84, so neither sings there; the rear past its best is
-    /// what the driver has to hear first.
+    /// the front tires to about their best slip and the rear ones to four fifths
+    /// of it, so neither sings there; the rear past its best is what the driver
+    /// has to hear first.
     pub fn pair() -> [Self; 2] {
         [
             Self::new(980.0, 1.1, 0.35, 41),
