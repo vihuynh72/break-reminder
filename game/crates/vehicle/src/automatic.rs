@@ -58,21 +58,28 @@ pub struct Automatic {
     straight: f64,
 }
 
+/// What the automatic reads of the driver and the road in a step.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked {
+    /// 0 to 1.
+    pub throttle: f64,
+    /// Cornering, m/s².
+    pub lateral: f64,
+}
+
 impl Automatic {
     /// The gear to move to, if any, from `gear` with the engine turning at
-    /// `rpm` with the clutch closed, the driver's `throttle`, and `lateral`
-    /// m/s² of cornering. Called each step of `dt`; leaves reverse to the
-    /// driver.
+    /// `rpm` with the clutch closed. Called each step of `dt`; leaves reverse
+    /// to the driver.
     pub fn decide(
         &mut self,
         spec: &CarSpec,
         gear: i8,
         rpm: f64,
-        throttle: f64,
-        lateral: f64,
+        asked: Asked,
         dt: f64,
     ) -> Option<i8> {
-        let throttle = throttle.clamp(0.0, 1.0);
+        let throttle = asked.throttle.clamp(0.0, 1.0);
         let tau = if throttle > self.demand {
             DEMAND_UP
         } else {
@@ -98,7 +105,7 @@ impl Automatic {
             0.0
         };
         self.gear = gear;
-        self.straight = if lateral.abs() > CORNER {
+        self.straight = if asked.lateral.abs() > CORNER {
             0.0
         } else {
             self.straight + dt
@@ -337,6 +344,38 @@ mod tests {
                 let red = spec.engine.redline_rpm;
                 assert!(rpm > red - 700.0, "{id}: shifted up at {rpm} rpm");
             }
+        }
+    }
+
+    #[test]
+    fn every_car_shifts_up_as_the_engine_meets_its_limiter() {
+        for entry in catalogue() {
+            let red = entry.spec().engine.redline_rpm;
+            let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+            let run = drive(&mut car, 12.0, |_| pedals(1.0, 0.0));
+            // The shift is asked for 150 rpm under the redline, where the
+            // engine cuts out; it is not left turning up there.
+            for gear in 1..=2 {
+                let there = |(t, _): &&(Telemetry, f64)| t.gear == gear && t.rpm > red - 150.0;
+                let steps = run.iter().filter(there).count();
+                assert!(steps <= 1, "{}: {steps} steps in {gear}", entry.id);
+            }
+        }
+    }
+
+    #[test]
+    fn locking_the_rear_wheels_keeps_the_gear() {
+        for entry in catalogue().iter().filter(|e| !e.fixture) {
+            let mut car = Car::new(entry.spec(), DVec3::ZERO, 0.0);
+            drive(&mut car, 20.0, |t| pedals(cruise(t, 45.0 * MPH), 0.0));
+            let gear = car.telemetry().gear;
+            let run = drive(&mut car, 0.6, |_| Controls {
+                handbrake: true,
+                ..Controls::default()
+            });
+            assert!(car.telemetry().wheels[2].omega < 1.0, "{}", entry.id);
+            let kept = run.iter().all(|(t, _)| t.gear >= gear - 1);
+            assert!(kept, "{}: {gear} to {:?}", entry.id, gears(&run));
         }
     }
 
