@@ -4,7 +4,7 @@
 
 use super::plan::{Cover, Thing};
 use super::{point, Lot};
-use bevy::math::DVec2;
+use glam::DVec2;
 use pitstop_map::tile::inside;
 
 pub fn build(lot: &mut Lot) {

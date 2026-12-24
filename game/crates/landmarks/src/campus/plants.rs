@@ -101,6 +101,23 @@ fn plant(lot: &mut Lot, trees: &[Plant], beds: [&[[f32; 4]]; 2], bare: &[[f32; 2
     }
 }
 
+/// Where every tree and shrub the data lists stands, but for the shrubs left
+/// bare.
+pub fn listed() -> Vec<[f32; 2]> {
+    data::TREES
+        .iter()
+        .chain(south::TREES)
+        .map(|t| t.1)
+        .chain(
+            [data::SHRUBS, data::ROSES, south::SHRUBS, south::ROSES]
+                .concat()
+                .iter()
+                .filter(|&&[x, z, ..]| !bare_at(BARE_SHRUBS, x, z))
+                .map(|&[x, z, ..]| [x, z]),
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,57 +154,14 @@ mod tests {
         assert!(south::TREES.len() > 150 && !south::SHRUBS.is_empty());
     }
 
-    /// Every tree and shrub the data lists is planted, but for the shrubs
-    /// left bare: run over the real map, the street module's building
-    /// check leaves none out, as the script leaves out those it would.
-    /// `PITSTOP_PACK=<pack> cargo test
-    /// -p pitstop-game every_listed_plant -- --ignored`.
-    #[test]
-    #[ignore = "needs the downtown pack"]
-    fn every_listed_plant_is_planted() {
-        use crate::world::WorldSource;
-        use bevy::math::{DVec2, DVec3};
-        use std::collections::BTreeSet;
-        let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
-        let grounds = super::super::Grounds::new(pack);
-        let listed: Vec<[f32; 2]> = data::TREES
-            .iter()
-            .chain(south::TREES)
-            .map(|t| t.1)
-            .chain(
-                [data::SHRUBS, data::ROSES, south::SHRUBS, south::ROSES]
-                    .concat()
-                    .iter()
-                    .filter(|&&[x, z, ..]| !bare_at(BARE_SHRUBS, x, z))
-                    .map(|&[x, z, ..]| [x, z]),
-            )
-            .collect();
-        let tiles: BTreeSet<_> = listed
-            .iter()
-            .map(|&[x, z]| pitstop_map::tile::tile_of(f64::from(x), f64::from(z)))
-            .collect();
-        let planted: Vec<DVec2> = tiles
-            .into_iter()
-            .filter_map(|(tx, tz)| grounds.tile(tx, tz))
-            .flat_map(|tile| crate::world::trees::plants(&tile, DVec3::ZERO))
-            .map(|p| DVec2::new(f64::from(p.base.x), f64::from(p.base.z)))
-            .collect();
-        let missing: Vec<_> = listed
-            .into_iter()
-            .filter(|&at| !planted.iter().any(|p| p.distance(point(at)) < 0.01))
-            .collect();
-        assert!(missing.is_empty(), "left out: {missing:?}");
-    }
-
     /// Writes, for `plants.py --walls`, the walls the street module tests
     /// each tile's trees against over both campuses: a JSON object from
     /// `"tx,tz"` to outlines of `[x, z]` in world meters. `PITSTOP_PACK=<pack>
-    /// PITSTOP_WALLS=<file> cargo test -p pitstop-game write_the_walls --
+    /// PITSTOP_WALLS=<file> cargo test -p pitstop-landmarks write_the_walls --
     /// --ignored`.
     #[test]
     #[ignore = "needs the downtown pack, and writes a file"]
     fn write_the_walls() {
-        use crate::world::WorldSource;
         use pitstop_map::tile::tile_of;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         let grounds = super::super::Grounds::new(pack);
@@ -199,7 +173,7 @@ mod tests {
                 let Some(tile) = grounds.tile(tx, tz) else {
                     continue;
                 };
-                let (outlines, _) = crate::world::landmarks::solids(&tile);
+                let (outlines, _) = crate::landmarks::solids(&tile);
                 let outlines: Vec<Vec<[f64; 2]>> = outlines
                     .iter()
                     .map(|f| f.iter().map(|p| [p.x, p.y]).collect())

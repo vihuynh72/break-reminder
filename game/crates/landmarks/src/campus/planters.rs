@@ -5,7 +5,7 @@
 
 use super::planted::PLANTERS;
 use super::Lot;
-use crate::world::landmarks::kit::{dir, rect, Finish};
+use crate::landmarks::kit::{dir, rect, Finish};
 
 /// The steps' and low walls' concrete, and bark mulch.
 const CONCRETE: Finish = Finish::Paint(0xa9a69f, 0.9, 0.0);
@@ -49,10 +49,10 @@ pub fn build(lot: &mut Lot) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::campus::banks::BANKS;
-    use crate::world::campus::plan::{Stroke, Thing};
-    use crate::world::campus::{entrances, point, PRECINCTS};
-    use bevy::math::DVec2;
+    use crate::campus::banks::BANKS;
+    use crate::campus::plan::{Stroke, Thing};
+    use crate::campus::{entrances, point, PRECINCTS};
+    use glam::DVec2;
     use pitstop_map::tile::inside;
 
     /// The car's width and a margin, m; between a planter and another
@@ -166,7 +166,7 @@ mod tests {
                 }
             }
             for (at, along, width) in entrances::mouths() {
-                let inward = crate::world::landmarks::kit::dir(along - 90.0);
+                let inward = crate::landmarks::kit::dir(along - 90.0);
                 let way = outline(at + inward * 5.0, [14.0, width.max(CAR_WAY)], along - 90.0);
                 if apart(&p, &way) == 0.0 {
                     bad.push((middle, "mouth"));
@@ -232,7 +232,6 @@ mod tests {
     #[test]
     #[ignore = "needs the downtown pack"]
     fn planters_leave_no_gap_against_the_walls() {
-        use crate::world::WorldSource;
         use pitstop_map::tile::tile_of;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         let grounds = super::super::Grounds::new(pack);
@@ -247,7 +246,7 @@ mod tests {
         let walls: Vec<Vec<DVec2>> = tiles
             .into_iter()
             .filter_map(|(x, z)| grounds.tile(x, z))
-            .flat_map(|tile| crate::world::landmarks::solids(&tile).0)
+            .flat_map(|tile| crate::landmarks::solids(&tile).0)
             .collect();
         let mut bad = Vec::new();
         for p in &all {

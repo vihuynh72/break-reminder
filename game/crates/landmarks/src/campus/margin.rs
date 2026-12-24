@@ -12,7 +12,7 @@
 //! the bed, an edge's line runs on into it; there the distance is taken to
 //! the corner, from how far past it a point lies.
 
-use bevy::math::DVec2;
+use glam::DVec2;
 
 /// A bed's margin's width, m, wider than a lawn's curb and the soil inside
 /// it. The shader roughens its inner edge by about half as much again, so

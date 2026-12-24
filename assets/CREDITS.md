@@ -56,7 +56,7 @@ The hills on the horizon, `horizon/horizon.bin` and
 Geological Survey 3D Elevation Program elevation and the National Land Cover
 Database of 2019 (both public domain).
 
-The university campus's ground plans, `game/crates/game/src/world/campus/osm.rs`
+The university campus's ground plans, `game/crates/landmarks/src/campus/osm.rs`
 for the main campus and `south.rs` beside it for the South Campus, are
 derived from OpenStreetMap (© OpenStreetMap contributors, ODbL 1.0) by
 `osm.py` beside them. The main campus's planted ground that OpenStreetMap
@@ -67,7 +67,7 @@ place by hand, such as its entrances and Boccardo Gate's forecourt, was
 measured on USGS National Agriculture Imagery Program (NAIP) aerial imagery
 (public domain).
 
-The campus's trees, `game/crates/game/src/world/campus/plants/data.rs` for
+The campus's trees, `game/crates/landmarks/src/campus/plants/data.rs` for
 the main campus and `plants/south.rs` for the South Campus, are made by
 `plants.py` beside `plants.rs` from U.S. Geological Survey 3D Elevation
 Program lidar (project CA_SantaClaraCounty_2020, public domain), USDA

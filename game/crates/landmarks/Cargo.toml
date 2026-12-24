@@ -12,3 +12,6 @@ glam.workspace = true
 # The engine's colors and what it logs with, without the engine.
 bevy_color.workspace = true
 tracing = "0.1"
+
+[dev-dependencies]
+serde_json.workspace = true

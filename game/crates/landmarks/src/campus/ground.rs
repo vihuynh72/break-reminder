@@ -6,8 +6,8 @@
 use super::plan::{Cover, Stroke};
 use super::plants::Kind;
 use super::{point, Finish, Lot, Paving, Precinct, PRECINCTS};
-use crate::world::landmarks::kit::inset;
-use bevy::math::{DVec2, DVec3};
+use crate::landmarks::kit::inset;
+use glam::{DVec2, DVec3};
 use pitstop_map::tile::inside;
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
@@ -589,7 +589,7 @@ fn band(path: &[DVec2], width: f64) -> Vec<(Vec<DVec2>, f64, DVec2)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::shape::triangulate;
+    use crate::shape::triangulate;
 
     #[test]
     fn every_area_of_the_plan_is_covered_whole() {
@@ -673,7 +673,6 @@ mod tests {
     #[test]
     #[ignore = "needs the downtown pack"]
     fn a_service_door_is_paved_out_to_the_nearest_paving() {
-        use crate::world::WorldSource;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         let grounds = super::super::Grounds::new(pack);
         let tiles: std::collections::BTreeSet<_> = PRECINCTS
@@ -687,7 +686,7 @@ mod tests {
         let walls: Vec<Vec<DVec2>> = tiles
             .into_iter()
             .filter_map(|(x, z)| grounds.tile(x, z))
-            .flat_map(|tile| crate::world::landmarks::solids(&tile).0)
+            .flat_map(|tile| crate::landmarks::solids(&tile).0)
             .collect();
         let walled = |p: DVec2| walls.iter().any(|w| inside(std::slice::from_ref(w), p));
         let mut bad = Vec::new();
@@ -832,7 +831,6 @@ mod tests {
     #[test]
     #[ignore = "needs the downtown pack"]
     fn the_header_runs_behind_the_walks_round_the_grounds() {
-        use crate::world::WorldSource;
         let pack = pitstop_map::pack::Pack::open(std::env::var("PITSTOP_PACK").unwrap()).unwrap();
         super::super::Grounds::new(pack).graph();
         let backs = WALK_BACKS.get().expect("read with the streets");

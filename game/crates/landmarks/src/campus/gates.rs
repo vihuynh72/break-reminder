@@ -28,7 +28,7 @@
 //! so it is left off.
 
 use super::Lot;
-use crate::world::landmarks::kit::{arch, arch_curve, dir, rect, Dome, Finish, Kit, Shapes};
+use crate::landmarks::kit::{arch, arch_curve, dir, rect, Dome, Finish, Kit, Shapes};
 
 /// The tan precast the towers are built of.
 const PRECAST: Finish = Finish::Stucco(0xD6C5A8);
@@ -376,7 +376,7 @@ fn seventh(kit: &mut Kit, along: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::math::DVec2;
+    use glam::DVec2;
     use pitstop_map::tile::{tile_of, HeightGrid, Tile};
 
     fn flat(tx: i32, tz: i32) -> Tile {

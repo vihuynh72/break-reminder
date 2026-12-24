@@ -6,8 +6,9 @@
 use super::ground::laid;
 use super::plan::Cover;
 use super::{point, Lot};
-use crate::world::landmarks::kit::Finish;
-use bevy::{math::DVec2, prelude::*};
+use crate::landmarks::kit::Finish;
+use bevy_color::Color;
+use glam::DVec2;
 
 const WHITE: Finish = Finish::Paint(0xf0f0ec, 0.5, 0.0);
 const YELLOW: Finish = Finish::Paint(0xe8b923, 0.45, 0.0);

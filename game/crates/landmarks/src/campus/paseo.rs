@@ -29,10 +29,10 @@ pub const PLACED: &[(Model, [f64; 2], f64)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::campus::plan::{Stroke, Thing};
-    use crate::world::campus::{entrances, planted::LANDINGS, point, PRECINCTS};
-    use crate::world::landmarks::kit::{dir, rect};
-    use bevy::math::DVec2;
+    use crate::campus::plan::{Stroke, Thing};
+    use crate::campus::{entrances, planted::LANDINGS, point, PRECINCTS};
+    use crate::landmarks::kit::{dir, rect};
+    use glam::DVec2;
     use pitstop_map::tile::inside;
 
     /// The car's width and a margin, m, as the planters keep it clear.
