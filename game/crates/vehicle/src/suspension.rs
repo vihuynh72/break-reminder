@@ -62,6 +62,32 @@ pub fn cast(
     })
 }
 
+/// As [`cast`] with a single look at the ground, right under the wheel as its
+/// strut stood `length` m long a moment ago.
+pub fn follow(
+    ground: &dyn Ground,
+    mount: DVec3,
+    down: DVec3,
+    spec: &AxleSpec,
+    near_y: f64,
+    length: f64,
+) -> Option<Hit> {
+    if -down.y < STEEP {
+        return None;
+    }
+    let was = length + spec.tire.radius;
+    let p = mount + down * was;
+    let contact = ground.contact(p.x, p.z, near_y)?;
+    let t = was + (p.y - contact.height) / -down.y;
+    let length = (t - spec.tire.radius).max(-SUNK);
+    (length <= spec.travel && t > 0.0).then(|| Hit {
+        length,
+        point: mount + down * t,
+        normal: contact.normal,
+        surface: contact.surface,
+    })
+}
+
 /// Push of spring, damper and bump stop at this strut length and rate of
 /// change (negative when compressing), N. Never pulls.
 pub fn force(spec: &AxleSpec, length: f64, rate: f64) -> f64 {

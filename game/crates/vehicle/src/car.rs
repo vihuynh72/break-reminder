@@ -194,6 +194,9 @@ pub struct Car {
     /// took, s, for telling where on its way the car met something.
     pub(crate) start: (DVec3, DQuat),
     pub(crate) took: f64,
+    /// Looks at the ground at most 118 times a step instead of up to 550, for
+    /// the cars around the player's own.
+    pub sparing: bool,
 }
 
 impl Car {
@@ -212,6 +215,7 @@ impl Car {
         Self {
             start: (center, rot),
             took: 0.0,
+            sparing: false,
             body: Body {
                 pos: center,
                 rot,
@@ -322,8 +326,10 @@ impl Car {
         let before = self.body.clone();
         let n = (dt / MAX_SUBSTEP).ceil();
         (self.fed, self.held_back) = (0.0, 0.0);
-        for _ in 0..n as usize {
-            let [fed, held_back] = self.substep(dt / n, &c, assists, ground);
+        for i in 0..n as usize {
+            // Twice a step is enough to hold up a body.
+            let rests = !self.sparing || i % 5 == 0;
+            let [fed, held_back] = self.substep(dt / n, &c, assists, ground, rests);
             self.fed += fed / n;
             self.held_back += held_back / n;
         }
@@ -436,13 +442,14 @@ impl Car {
     }
 
     /// Returns the throttle the engine got, and the share the helpers held
-    /// back.
+    /// back. `rests` says whether the body, too, meets the ground.
     fn substep(
         &mut self,
         h: f64,
         c: &Controls,
         assists: &Assists,
         ground: &dyn Ground,
+        rests: bool,
     ) -> [f64; 2] {
         let up = self.body.rot * DVec3::Y;
         let steering = &self.spec.steering;
@@ -455,7 +462,11 @@ impl Car {
             let (mount, axle) = (self.mount(i), self.axle(i).clone());
             let w = &mut self.wheels[i];
             let near_y = mount.y - w.length - axle.tire.radius;
-            hits[i] = suspension::cast(ground, mount, -up, &axle, near_y);
+            hits[i] = if self.sparing {
+                suspension::follow(ground, mount, -up, &axle, near_y, w.length)
+            } else {
+                suspension::cast(ground, mount, -up, &axle, near_y)
+            };
             if let Some(hit) = hits[i] {
                 let rate = if w.contact {
                     (hit.length - w.length) / h
@@ -633,7 +644,7 @@ impl Car {
 
         self.body.integrate(h, force, torque);
         let held = |w: &Wheel| w.contact && w.length > suspension::BUMP_STOP;
-        if !self.wheels.iter().all(held) {
+        if rests && !self.wheels.iter().all(held) {
             self.rest_body(ground);
         }
         [throttle, 1.0 - leaves]
