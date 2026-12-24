@@ -178,6 +178,7 @@ mod main_jail;
 mod market_60;
 mod market_square;
 mod miro_towers;
+mod mission_santa_clara;
 mod moorhead_hall;
 mod murphy_avenue;
 mod murphy_ribbon;
@@ -426,6 +427,7 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::WEST_SIDE,
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
+    mission_santa_clara::MISSION,
     california_theatre::CALIFORNIA_THEATRE,
     campbell_avenue_north::NORTH_SIDE,
     campbell_avenue_north::GATEWAY,
