@@ -9,6 +9,7 @@ pub mod kinds;
 mod picture;
 pub mod roads;
 pub mod sources;
+pub mod street_trees;
 pub mod terrain;
 pub mod tiles;
 
@@ -25,12 +26,13 @@ use glam::DVec2;
 use pitstop_map::graph::RoadGraph;
 use pitstop_map::ground::MapGround;
 use pitstop_map::pack::{
-    write_graph, write_manifest, write_neighborhoods, write_skyline, write_tile, Manifest,
-    PACK_VERSION,
+    write_graph, write_manifest, write_neighborhoods, write_skyline, write_tile, write_trees,
+    Manifest, PACK_VERSION,
 };
 use pitstop_map::steps::{faults, Fault, Kind};
 use pitstop_map::tile::{Neighborhood, Tile};
 use sources::{Building, CitySignal, Dem, LandUse, Osm, OsmShape, Pole, Street, Tree, Wanted};
+use street_trees::Wild;
 
 pub const USAGE: &str = "usage: pitstop-bake --area downtown|ring --out <dir> \
                          [--bbox s,w,n,e] [--cache <dir>] [--offline]";
@@ -244,6 +246,7 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
     if raw.dem.cols < 2 || raw.dem.rows < 2 {
         return Err("usgs elevation: the grid needs at least 2 by 2 samples".into());
     }
+    let wild = (!strict).then(|| Wild::load(args)).transpose()?;
     let (graph, bridges) = roads::build(raw);
     let breaches = roads::breaches(&graph);
     if strict && !breaches.is_empty() {
@@ -259,6 +262,10 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
     let in_road = placed.iter().filter(|&&p| roadway.contains(p)).count();
     let (trees, poles) = placed.split_at(raw.trees.len());
     let (tiles, kinds) = tiles::build(raw, tiles, &roads, trees, poles);
+    let others = match &wild {
+        Some(wild) => street_trees::plant(&tiles, &roadway, wild),
+        None => Default::default(),
+    };
     let over = terrain::over_pavement(&graph, &tiles);
     for (at, by) in &over {
         println!("the land lies {by:.2} m over a road at {at:.0}");
@@ -288,7 +295,9 @@ pub fn write_area(raw: &Raw, args: &Args, tiles: &TileSet) -> Result<Baked, Stri
         write_graph(dir, &graph)?;
         write_neighborhoods(dir, &raw.neighborhoods)?;
         write_skyline(dir, &tiles)?;
-        tiles.iter().try_for_each(|tile| write_tile(dir, tile))
+        tiles.iter().try_for_each(|tile| write_tile(dir, tile))?;
+        let mut others = others.iter();
+        others.try_for_each(|(&(tx, tz), trees)| write_trees(dir, tx, tz, trees))
     })
     .map_err(|e| format!("writing the pack to {}: {e}", args.out.display()))?;
     Ok(Baked {

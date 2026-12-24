@@ -4,6 +4,7 @@
 //! manifest.json
 //! osm/roads.bin
 //! osm/areas_<tx>_<tz>.bin
+//! osm/trees_<tx>_<tz>.bin
 //! usgs/terrain_<tx>_<tz>.bin
 //! county/buildings_<tx>_<tz>.bin
 //! county/skyline.bin
@@ -80,7 +81,8 @@ impl Pack {
         read(&self.dir.join(SKYLINE_FILE)).unwrap_or_default()
     }
 
-    /// `None` when the pack has no such tile or one of its files is missing or damaged.
+    /// `None` when the pack has no such tile or one of its files is missing or
+    /// damaged. Its trees are the city's and then the others, if it has any.
     pub fn tile(&self, tx: i32, tz: i32) -> Option<Tile> {
         let [terrain, buildings, props, areas] = tile_paths(&self.dir, tx, tz);
         let terrain: HeightGrid = read(&terrain).ok()?;
@@ -89,7 +91,12 @@ impl Pack {
             return None;
         }
         let buildings: Vec<Building> = read(&buildings).ok()?;
-        let (trees, lights): (Vec<Tree>, Vec<LightPole>) = read(&props).ok()?;
+        let (mut trees, lights): (Vec<Tree>, Vec<LightPole>) = read(&props).ok()?;
+        match read::<Vec<Tree>>(&trees_path(&self.dir, tx, tz)) {
+            Ok(others) => trees.extend(others),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
         let (areas, rails): (Vec<Area>, Vec<Rail>) = read(&areas).ok()?;
         Some(Tile {
             tx,
@@ -137,6 +144,16 @@ pub fn write_tile(dir: &Path, tile: &Tile) -> io::Result<()> {
     write_bin(&buildings, &tile.buildings)?;
     write_bin(&props, &(&tile.trees, &tile.lights))?;
     write_bin(&areas, &(&tile.areas, &tile.rails))
+}
+
+/// Writes the trees of a tile that are not from the city, which its own file of
+/// props is kept clear of.
+pub fn write_trees(dir: &Path, tx: i32, tz: i32, trees: &[Tree]) -> io::Result<()> {
+    write_bin(&trees_path(dir, tx, tz), trees)
+}
+
+fn trees_path(dir: &Path, tx: i32, tz: i32) -> PathBuf {
+    dir.join(format!("osm/trees_{tx}_{tz}.bin"))
 }
 
 fn tile_paths(dir: &Path, tx: i32, tz: i32) -> [PathBuf; 4] {
@@ -247,6 +264,18 @@ pub(crate) mod tests {
         assert_eq!(pack.tile(-1, 0).as_ref(), Some(&tile));
         assert_eq!(pack.tile(0, 0), None);
 
+        // Trees from elsewhere have a file of their own and join the city's;
+        // a tile whose file is damaged is not read.
+        let elm = Tree {
+            kind: TreeKind::Broadleaf,
+            ..tile.trees[0].clone()
+        };
+        write_trees(&dir, -1, 0, std::slice::from_ref(&elm)).unwrap();
+        let joined = pack.tile(-1, 0).unwrap().trees;
+        assert_eq!(joined, [tile.trees[0].clone(), elm]);
+        fs::write(trees_path(&dir, -1, 0), [9]).unwrap();
+        assert_eq!(pack.tile(-1, 0), None);
+
         // A pack without a skyline opens too; with one, it is the high buildings only.
         assert_eq!(pack.skyline(), []);
         let hall = tile.buildings[0].clone();
@@ -282,5 +311,19 @@ pub(crate) mod tests {
         let err = Pack::open(&dir).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On the map pack at `PITSTOP_PACK`: that the game takes it.
+    #[test]
+    #[ignore = "needs a map pack"]
+    fn the_map_pack_opens() {
+        let graph = Pack::open(std::env::var("PITSTOP_PACK").unwrap())
+            .unwrap()
+            .graph();
+        let lines = (graph.segments.iter().map(|s| s.centerline.len()))
+            .chain(graph.lanes.iter().map(|l| l.path.len()))
+            .chain(graph.connections.iter().map(|c| c.path.len()));
+        let (all, least) = lines.fold((0, usize::MAX), |(n, least), len| (n + 1, least.min(len)));
+        println!("{all} lines, the shortest of {least} points");
     }
 }
