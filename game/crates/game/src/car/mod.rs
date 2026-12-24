@@ -534,7 +534,7 @@ pub(crate) fn drive(
 ) {
     // Nothing moves until the ground around the car has loaded, nor while
     // the car is being put down somewhere else.
-    if !READY.load(Relaxed) || rescue.busy() {
+    if !READY.load(Relaxed) || rescue.away() {
         return;
     }
     let dt = time.delta_secs_f64();
