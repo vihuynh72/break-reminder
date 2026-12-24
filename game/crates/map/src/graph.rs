@@ -4,6 +4,8 @@ use crate::index::{flat, Grid};
 use crate::street::Walks;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub type NodeId = u32;
 pub type SegId = u32;
@@ -299,10 +301,71 @@ impl Phase {
     }
 }
 
+/// A signal's phases in the order of its plan, and what it shows now.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Phases {
+    plan: Vec<Phase>,
+    /// What `Signal::show` was told, in one piece, or 0. Not in a map pack.
+    #[serde(skip)]
+    now: AtomicU64,
+}
+
+impl Deref for Phases {
+    type Target = Vec<Phase>;
+    fn deref(&self) -> &Vec<Phase> {
+        &self.plan
+    }
+}
+
+impl DerefMut for Phases {
+    fn deref_mut(&mut self) -> &mut Vec<Phase> {
+        &mut self.plan
+    }
+}
+
+impl FromIterator<Phase> for Phases {
+    fn from_iter<I: IntoIterator<Item = Phase>>(phases: I) -> Self {
+        Self {
+            plan: phases.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Phases {
+    type Item = &'a Phase;
+    type IntoIter = std::slice::Iter<'a, Phase>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.plan.iter()
+    }
+}
+
+/// A copy keeps to its plan.
+impl Clone for Phases {
+    fn clone(&self) -> Self {
+        self.plan.iter().cloned().collect()
+    }
+}
+
+impl PartialEq for Phases {
+    fn eq(&self, other: &Self) -> bool {
+        self.plan == other.plan
+    }
+}
+
+/// The phase a signal is in, until when it is green in world time, and the
+/// phase that comes after it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Now {
+    pub phase: usize,
+    pub until: f64,
+    pub next: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Signal {
     pub node: NodeId,
-    pub phases: Vec<Phase>,
+    pub phases: Phases,
     /// Seconds this signal runs ahead of world time.
     pub offset: f32,
 }
@@ -319,31 +382,79 @@ impl Signal {
         self.phases.iter().map(Phase::duration).sum()
     }
 
-    /// The light a connection sees at world time `t` seconds. It depends on
-    /// time alone, so traffic and drawing agree without sharing state.
+    /// The light a connection sees at world time `t` seconds: what `show` was
+    /// told, and from there on, or without that, what the plan says.
+    /// Everyone reads it here, so traffic and drawing agree.
     /// A connection listed in no phase always sees red, and one listed in
     /// the next phase too stays green through the change between them.
     pub fn light(&self, conn: ConnId, t: f64) -> Light {
-        let cycle = f64::from(self.cycle());
-        if cycle <= 0.0 {
+        if self.cycle() <= 0.0 {
             return Light::Red;
         }
-        let mut at = (t + f64::from(self.offset)).rem_euclid(cycle) as f32;
-        for (k, phase) in self.phases.iter().enumerate() {
-            let next = &self.phases[(k + 1) % self.phases.len()];
-            if at >= phase.duration() {
-                at -= phase.duration();
+        let mut now = self.shown().unwrap_or_else(|| self.planned(t));
+        loop {
+            let phase = &self.phases[now.phase];
+            let past = t - now.until;
+            if past >= f64::from(phase.yellow + phase.all_red) {
+                now = self.after(now);
             } else if !phase.connections.contains(&conn) {
                 return Light::Red;
-            } else if at < phase.green || next.connections.contains(&conn) {
+            } else if past < 0.0 || self.phases[now.next].connections.contains(&conn) {
                 return Light::Green;
-            } else if at < phase.green + phase.yellow {
+            } else if past < f64::from(phase.yellow) {
                 return Light::Yellow;
             } else {
                 return Light::Red;
             }
         }
-        Light::Red
+    }
+
+    /// Where the plan has the signal at world time `t`.
+    pub fn planned(&self, t: f64) -> Now {
+        let cycle = f64::from(self.cycle());
+        let at = (t + f64::from(self.offset)).rem_euclid(cycle);
+        let mut now = Now {
+            phase: 0,
+            until: t - at + f64::from(self.phases[0].green),
+            next: 1 % self.phases.len(),
+        };
+        for phase in &self.phases[..self.phases.len() - 1] {
+            if t - now.until < f64::from(phase.yellow + phase.all_red) {
+                break;
+            }
+            now = self.after(now);
+        }
+        now
+    }
+
+    /// The phase after `now`, for as long as the plan has it.
+    fn after(&self, now: Now) -> Now {
+        let (was, phase) = (&self.phases[now.phase], &self.phases[now.next]);
+        Now {
+            phase: now.next,
+            until: now.until + f64::from(was.yellow + was.all_red + phase.green),
+            next: (now.next + 1) % self.phases.len(),
+        }
+    }
+
+    /// Makes the signal show `now` instead of what its plan says, or go back
+    /// to its plan.
+    pub fn show(&self, now: Option<Now>) {
+        let packed = now.map_or(0, |n| {
+            let until = u64::from((n.until as f32).to_bits());
+            until << 32 | (n.phase as u64) << 16 | (n.next as u64) << 8 | 1
+        });
+        self.phases.now.store(packed, Relaxed);
+    }
+
+    /// What it was told to show, if anything.
+    pub fn shown(&self) -> Option<Now> {
+        let packed = self.phases.now.load(Relaxed);
+        (packed != 0).then(|| Now {
+            phase: (packed >> 16) as usize & 0xffff,
+            until: f64::from(f32::from_bits((packed >> 32) as u32)),
+            next: (packed >> 8) as usize & 0xff,
+        })
     }
 }
 

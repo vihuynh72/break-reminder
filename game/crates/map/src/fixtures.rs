@@ -207,7 +207,7 @@ fn connect(graph: &mut RoadGraph, node: NodeId) {
         };
         graph.signals.push(Signal {
             node,
-            phases: vec![phase(true), phase(false)],
+            phases: [phase(true), phase(false)].into_iter().collect(),
             offset: 0.0,
         });
         graph.nodes[node as usize].control = Control::Signal((graph.signals.len() - 1) as SignalId);
@@ -277,6 +277,39 @@ mod tests {
         assert_eq!(signal.light(conn, 46.0), Light::Yellow);
         assert_eq!(signal.light(conn, 49.0), Light::Red);
         assert_eq!(signal.light(conn, 60.0), Light::Red);
+    }
+
+    #[test]
+    fn a_signal_shows_what_it_is_told_and_its_plan_from_there_on() {
+        let graph = grid_city(3);
+        let signal = &graph.signals[0];
+        let [first, second] = [0, 1].map(|k| signal.phases[k].connections[0]);
+        // The first phase's green, planned to end at 20 s, ends at 8 s.
+        let now = Now {
+            phase: 0,
+            until: 8.0,
+            next: 1,
+        };
+        signal.show(Some(now));
+        assert_eq!(signal.shown(), Some(now));
+        for (t, a, b) in [
+            (7.9, Light::Green, Light::Red),
+            (8.1, Light::Yellow, Light::Red),
+            (11.1, Light::Red, Light::Red),
+            (13.1, Light::Red, Light::Green),
+            (33.1, Light::Red, Light::Yellow),
+            (38.1, Light::Green, Light::Red),
+        ] {
+            assert_eq!((signal.light(first, t), signal.light(second, t)), (a, b));
+        }
+        // Until further notice.
+        let until = f64::INFINITY;
+        signal.show(Some(Now { until, ..now }));
+        assert_eq!(signal.light(first, 1e6), Light::Green);
+        // A copy and a signal let go keep to the plan.
+        assert_eq!(signal.clone().light(first, 21.0), Light::Yellow);
+        signal.show(None);
+        assert_eq!(signal.light(first, 8.1), Light::Green);
     }
 
     #[test]

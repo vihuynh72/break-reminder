@@ -542,7 +542,7 @@ mod tests {
         };
         graph.signals = vec![Signal {
             node: 0,
-            phases: vec![phase(Vec::new()), phase(all)],
+            phases: [phase(Vec::new()), phase(all)].into_iter().collect(),
             offset: 0.0,
         }];
         graph
