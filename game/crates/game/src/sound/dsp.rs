@@ -55,6 +55,11 @@ impl Noise {
     }
 }
 
+/// A number between the two of `range`.
+pub fn draw(dice: &mut Noise, range: [f32; 2]) -> f32 {
+    range[0] + (range[1] - range[0]) * (0.5 + 0.5 * dice.next())
+}
+
 /// A slow random value from -1 to 1 that drifts to a new target `hz` times
 /// a second, for wobble, gusts and pitch wander. Read it every `dt` seconds.
 #[derive(Clone)]

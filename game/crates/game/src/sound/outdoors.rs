@@ -32,11 +32,6 @@ const RAIN: f32 = 0.1;
 /// Below this one is silent, and costs nothing.
 pub const STILL: f32 = 1e-3;
 
-/// A number between the two of `range`.
-pub fn draw(dice: &mut Noise, range: [f32; 2]) -> f32 {
-    range[0] + (range[1] - range[0]) * (0.5 + 0.5 * dice.next())
-}
-
 /// How a kind of bird sings: how many notes, how long each and the gap after
 /// it, s, their pitch, Hz, how much of it a note slides over, how loud it is
 /// and whether it is hoarse.

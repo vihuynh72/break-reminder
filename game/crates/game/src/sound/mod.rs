@@ -386,7 +386,8 @@ fn feed(
             .around
             .roadside
             .read(step, &world, &lanes.0, world.ground.graph());
-        let _ = tx.try_send(Packet::Step(t, watch::car(&p.spec, &now, road)));
+        let car = feed.watch.car(&p.spec, &now, controls.throttle, road, dt);
+        let _ = tx.try_send(Packet::Step(t, car));
         events.extend(joint.map(|joint| (t, now, joint)));
         if controls.handbrake != feed.handbrake {
             feed.handbrake = controls.handbrake;

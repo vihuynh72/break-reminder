@@ -19,7 +19,7 @@ use pitstop_map::{
     tile::{tile_of, HeightGrid, LightPole, Tile, Tree, TreeKind},
 };
 use pitstop_traffic::{TrafficConfig, TrafficSim};
-use pitstop_vehicle::{cars::catalogue, coupe90, Assists, Car, Controls};
+use pitstop_vehicle::{cars::catalogue, coupe90, Assists, Car, Controls, Level};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,6 +57,7 @@ fn record(
             let controls = script(i as f64 * STEP, &before);
             car.step(STEP, &controls, &assists, &ground);
             let now = car.telemetry();
+            let heard = watch.car(spec, &now, controls.throttle, Road::default(), STEP);
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 // As the game leaves out an automatic's lever.
@@ -65,7 +66,7 @@ fn record(
                 }
             });
             Step {
-                car: watch::car(spec, &now, Road::default()),
+                car: heard,
                 cues,
                 gear: now.gear,
                 ..Step::default()
@@ -154,7 +155,7 @@ fn ride(
             player.step(STEP, controls, world, lanes, graph);
             let now = player.now;
             let spec = &player.spec;
-            let car = watch::car(spec, &now, Road::default());
+            let car = watch.car(spec, &now, controls.throttle, Road::default(), STEP);
             let mut cues = Vec::new();
             watch.see(spec, &before, &now, controls.throttle, STEP, |c| {
                 cues.push(c)
@@ -246,18 +247,19 @@ fn write_wav(path: &std::path::Path, samples: &[[f32; 2]]) {
 /// The frames as a table, for marking up the pictures.
 fn write_csv(path: &std::path::Path, steps: &[Step]) {
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    writeln!(f, "t,rpm,throttle,boost,speed,squeal,gear,cues").unwrap();
+    writeln!(f, "t,rpm,throttle,boost,speed,cut,squeal,gear,cues").unwrap();
     for (i, s) in steps.iter().enumerate() {
         let r = &s.car;
         let cues = s.cues.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
         writeln!(
             f,
-            "{:.4},{:.0},{:.2},{:.2},{:.2},{:.3},{},{}",
+            "{:.4},{:.0},{:.2},{:.2},{:.2},{:.0},{:.3},{},{}",
             i as f64 * STEP,
             r.rpm,
             r.throttle,
             r.boost,
             r.speed,
+            r.cut,
             r.squeal,
             s.gear,
             cues.join(" ")
@@ -313,6 +315,26 @@ fn tapped(spec: &CarSpec) -> Vec<Step> {
             ..Default::default()
         }
     })
+}
+
+/// How loud a sound is over the 20 ms from each millisecond on, dB.
+fn loudness(sound: &[[f32; 2]]) -> Vec<f32> {
+    // Near enough what the ear makes of low notes.
+    let mut ears = [dsp::Svf::new(300.0, 0.5); 2];
+    let mut sums = vec![0.0];
+    for sample in sound {
+        let heard = ears.iter_mut().zip(sample).map(|(ear, s)| ear.high(*s));
+        let power: f32 = heard.map(|s| s * s).sum();
+        sums.push(sums[sums.len() - 1] + f64::from(power));
+    }
+    let (ms, window) = (dsp::RATE as usize / 1000, dsp::RATE as usize / 50);
+    let power = sums
+        .windows(window + 1)
+        .step_by(ms)
+        .map(|w| w[window] - w[0]);
+    power
+        .map(|p| 10.0 * (p / window as f64 + 1e-12).log10() as f32)
+        .collect()
 }
 
 /// Where the WAV files go.
@@ -603,6 +625,42 @@ fn tapping_the_key_changing_gear_and_stopping_do_not_bang() {
     assert!(gears < 8.8, "a gear change jumps {gears} dB");
 }
 
+#[test]
+fn an_upshift_with_the_foot_down_leaves_no_hole() {
+    let auto = Level::Street.assists();
+    for entry in catalogue().iter().filter(|e| !e.fixture) {
+        let (spec, voice) = (entry.spec(), engine::voice(&entry.voice));
+        let steps = record(&spec, 24.0, auto, |t, _| Controls {
+            throttle: f64::from(u8::from(t > 1.0)),
+            ..Default::default()
+        });
+        let cut = |i: &usize| steps[*i].car.cut > steps[i - 1].car.cut;
+        let ups: Vec<usize> = (1..steps.len()).filter(cut).collect();
+        assert!(ups.len() >= 3, "{}: {} upshifts", entry.id, ups.len());
+        for chase in [false, true] {
+            let levels = loudness(&render(&steps, chase, &spec, voice).0);
+            for (k, at) in ups.iter().map(|i| i * 1000 / 60).enumerate() {
+                let mut before = levels[at - 300..at - 40].to_vec();
+                before.sort_by(f32::total_cmp);
+                let under: Vec<f32> = levels[at..at + 700]
+                    .iter()
+                    .map(|l| l - before[before.len() / 2])
+                    .collect();
+                let holes = under.split(|l| *l > -6.0).map(<[f32]>::len);
+                let (hole, last) = (holes.max().unwrap(), &under[60..160]);
+                let dip = last.iter().sum::<f32>() / last.len() as f32;
+                let which = format!("{} chase {chase} at {at} ms", entry.id);
+                assert!(hole <= 60, "{which}: 6 dB down for {hole} ms");
+                // It is still heard to change gear; at speed the wind hides that.
+                assert!(
+                    k > 1 || (-6.0..-2.0).contains(&dip),
+                    "{which}: dips {dip} dB"
+                );
+            }
+        }
+    }
+}
+
 /// A place to listen at for a minute: where, latitude and longitude, whether
 /// the car drives the freeway there in the lane nearest a sound wall or stands at
 /// the curb, the hour, the sun's height, degrees, the day of the year, and
@@ -797,6 +855,7 @@ fn stays() {
             let step = (&player.spec, &now, STEP);
             let (road, joint) = around.roadside.read(step, &world, &lanes, &graph);
             let mut cues: Vec<Cue> = joint.into_iter().collect();
+            let car = watch.car(&player.spec, &now, controls.throttle, road, STEP);
             watch.see(
                 &player.spec,
                 &before,
@@ -830,7 +889,7 @@ fn stays() {
                 STEP,
             );
             steps.push(Step {
-                car: watch::car(&player.spec, &now, road),
+                car,
                 cues,
                 gear: now.gear,
                 frame,
@@ -892,6 +951,7 @@ fn cost() {
             throttle: 1.0,
             boost: 1.0,
             speed: 30.0,
+            cut: 0.0,
             squeal: 0.8,
             grounded: 1.0,
             road: Road {
