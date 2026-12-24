@@ -717,7 +717,8 @@ fn a_car_that_cannot_get_out_beside_a_freeway_is_put_back() {
         let none = Controls::default();
         player.step(DT, none, &map.world, &map.lanes, &map.graph);
         let cg = player.now.pos + DVec3::Y * player.spec.cg_height;
-        player.car.apply_impulse(way * 29.0 * player.spec.mass, cg);
+        let push = way * 29.0 * player.spec.mass;
+        player.car.apply_impulse(push, cg);
         for _ in 0..360 {
             player.step(DT, none, &map.world, &map.lanes, &map.graph);
         }

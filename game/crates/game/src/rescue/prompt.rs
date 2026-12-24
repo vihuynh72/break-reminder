@@ -331,7 +331,7 @@ mod tests {
     /// The city with something solid across the street `ahead` m before the
     /// car that stands there and `behind` m after it.
     fn between(ahead: f64, behind: f64) -> City {
-        let spec = Player::new(DVec3::ZERO, 0.0).spec;
+        let spec = Player::new(DVec3::ZERO, 0.0).real.spec;
         let (half, off) = (spec.half_extents.y, spec.box_offset);
         let block = |x: f64| Building {
             footprint: [(0.0, -3.0), (1.0, -3.0), (1.0, 3.0), (0.0, 3.0)]
