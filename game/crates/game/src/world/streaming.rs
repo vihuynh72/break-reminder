@@ -12,6 +12,7 @@ use bevy::prelude::*;
 use pitstop_map::ground::TilePlanner;
 use pitstop_map::tile::{tile_of, Tile, TILE_SIZE};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
@@ -99,25 +100,33 @@ impl Streaming {
             std::thread::Builder::new()
                 .name(format!("tile loader {n}"))
                 .spawn(move || {
-                    let (index, planner) = shared.get_or_init(|| {
-                        let index = super::TileIndex::new(&graph);
-                        (index, TilePlanner::new(graph.clone()))
-                    });
+                    let shared = || {
+                        shared.get_or_init(|| {
+                            let index = super::TileIndex::new(&graph);
+                            (index, TilePlanner::new(graph.clone()))
+                        })
+                    };
+                    let load = |id: TileId| -> Option<Loaded> {
+                        let (index, planner) = shared();
+                        let tile = source.tile(id.0, id.1)?;
+                        let built = super::build(&tile, &graph, index, id);
+                        let mut posts = built.props.posts();
+                        posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
+                        let (heads, feet) = (&built.signals, &built.sign_posts);
+                        posts.extend(street_posts(super::corner(id), heads, feet));
+                        let ground = TileGround::build(planner.part(&tile), &graph, &tile, posts);
+                        Some((built, ground, Arc::new(tile)))
+                    };
+                    // A tile that cannot be built is left out: waited for, it
+                    // would keep the game loading for ever.
+                    let load = |id| catch_unwind(AssertUnwindSafe(|| load(id))).unwrap_or_default();
+                    // Begun before the first tile is asked for.
+                    let _ = catch_unwind(AssertUnwindSafe(|| _ = shared()));
                     loop {
                         let Ok(id) = jobs.lock().unwrap().recv() else {
                             break;
                         };
-                        let loaded = source.tile(id.0, id.1).map(|tile| {
-                            let built = super::build(&tile, &graph, index, id);
-                            let mut posts = built.props.posts();
-                            posts.extend(index.signs(id).iter().flat_map(|s| s.posts()));
-                            let (heads, feet) = (&built.signals, &built.sign_posts);
-                            posts.extend(street_posts(super::corner(id), heads, feet));
-                            let ground =
-                                TileGround::build(planner.part(&tile), &graph, &tile, posts);
-                            (built, ground, Arc::new(tile))
-                        });
-                        if done.send((id, loaded)).is_err() {
+                        if done.send((id, load(id))).is_err() {
                             break;
                         }
                     }
@@ -200,6 +209,31 @@ pub fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pitstop_map::graph::RoadGraph;
+
+    #[test]
+    fn a_tile_that_cannot_be_built_is_left_out() {
+        struct Damaged;
+        impl WorldSource for Damaged {
+            fn graph(&self) -> Arc<RoadGraph> {
+                Arc::default()
+            }
+            fn tile(&self, _: i32, _: i32) -> Option<Tile> {
+                panic!("a damaged tile")
+            }
+        }
+        let mut streaming = Streaming::new(Arc::new(Damaged));
+        // More of them than there are workers.
+        for tx in 0..=WORKERS as i32 {
+            streaming.requests.send((tx, 0)).unwrap();
+        }
+        let results = streaming.results.get_mut().unwrap();
+        for _ in 0..=WORKERS {
+            let wait = std::time::Duration::from_secs(20);
+            let (_, loaded) = results.recv_timeout(wait).expect("word of each tile");
+            assert!(loaded.is_none());
+        }
+    }
 
     #[test]
     fn streaming_loads_ring() {

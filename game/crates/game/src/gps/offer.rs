@@ -167,7 +167,8 @@ pub(super) fn make(
         return;
     };
     if let Some(weighed) = offer.weighing.take_if(|w| w.is_finished()) {
-        let place = weighed.join().expect("the offer is weighed");
+        // None, too, should it have panicked.
+        let place = weighed.join().ok().flatten();
         if let Some((k, seconds)) = place.filter(|_| !nav.bound()) {
             info!("offering {}, {seconds:.0} s away", places.list[k].name);
             offer.place = Some((k, seconds));

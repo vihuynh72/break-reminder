@@ -545,7 +545,10 @@ fn navigate(
     let nav = &mut *nav;
     let moved = std::mem::replace(&mut *moves, rescue.moves()) != rescue.moves();
     if let Some(found) = nav.finding.take_if(|f| f.is_finished()) {
-        let trip = found.join().expect("the route planner ends");
+        let Ok(trip) = found.join() else {
+            // It panicked, as it would again: the drive goes on without.
+            return nav.end();
+        };
         match &trip.plan {
             Some(plan) => info!(
                 "route to {}: {:.0} m, {:.0} s, {} turns",
@@ -743,6 +746,29 @@ mod tests {
         // Driven to the end, it arrives.
         trip.replan(&graph, &ways, &lanes, (start, -FRAC_PI_2), 12.0);
         assert_eq!(drive(&mut trip, 0.0, 10.0, &mut t), Follow::Arrived);
+    }
+
+    #[test]
+    fn a_route_that_cannot_be_planned_is_given_up() {
+        use bevy::ecs::system::RunSystemOnce;
+        let graph = grid_city(2);
+        let mut world = World::new();
+        world.init_resource::<Time<Real>>();
+        world.insert_resource(Player::new(DVec3::ZERO, 0.0));
+        world.insert_resource(crate::rescue::Rescue::new(&graph));
+        world.insert_resource(Lanes(LaneIndex::new(&graph)));
+        world.insert_resource(RoadWays(Ways::new(&graph)));
+        world.insert_resource(Roads(Arc::new(graph)));
+        let finding = std::thread::spawn(|| -> Trip { panic!("no way to plan it") });
+        while !finding.is_finished() {
+            std::thread::yield_now();
+        }
+        world.insert_resource(Nav {
+            finding: Some(finding),
+            ..default()
+        });
+        world.run_system_once(navigate).unwrap();
+        assert!(!world.resource::<Nav>().bound());
     }
 
     #[test]

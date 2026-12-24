@@ -54,11 +54,14 @@ impl Pack {
                 format!("pack version {} is not {PACK_VERSION}", manifest.version),
             ));
         }
-        let graph = Arc::new(read(&dir.join("osm/roads.bin"))?);
+        let graph: RoadGraph = read(&dir.join("osm/roads.bin"))?;
+        graph
+            .check()
+            .map_err(|wrong| io::Error::new(io::ErrorKind::InvalidData, wrong))?;
         let neighborhoods = Arc::new(read(&dir.join(NEIGHBORHOODS))?);
         Ok(Pack {
             dir,
-            graph,
+            graph: Arc::new(graph),
             neighborhoods,
         })
     }
@@ -253,6 +256,24 @@ pub(crate) mod tests {
         tile.buildings.push(hall.clone());
         write_skyline(&dir, &[low, tile]).unwrap();
         assert_eq!(pack.skyline(), [((3, 0), vec![hall])]);
+
+        // One with a damaged road graph is not opened.
+        type Damage = fn(&mut RoadGraph);
+        let damages: [(&str, Damage); 5] = [
+            ("node", |g| g.nodes[1].segments[0] = 9_999),
+            ("segment", |g| g.segments[2].to = 9_999),
+            ("segment", |g| _ = g.segments[2].centerline.pop()),
+            ("lane", |g| g.lanes[3].path.clear()),
+            ("connection", |g| g.connections[0].to = 9_999),
+        ];
+        for (what, damage) in damages {
+            let mut damaged = graph.clone();
+            damage(&mut damaged);
+            write_graph(&dir, &damaged).unwrap();
+            let wrong = Pack::open(&dir).err().expect(what).to_string();
+            assert!(wrong.starts_with(what), "{wrong}");
+        }
+        write_graph(&dir, &graph).unwrap();
 
         // One made for another version of the game is not opened.
         let area = "test".into();
