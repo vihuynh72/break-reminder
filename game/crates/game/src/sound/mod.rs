@@ -288,7 +288,7 @@ fn feed(
         ..Frame::default()
     };
     if let Some(cars) = cars {
-        let others = cars.sim.vehicles().iter().map(|v| traffic::Other {
+        let others = cars.cars().iter().map(|v| traffic::Other {
             id: v.id,
             pos: v.pos,
             ahead: DVec3::new(-v.yaw.sin(), 0.0, -v.yaw.cos()),

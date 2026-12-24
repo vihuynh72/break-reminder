@@ -60,6 +60,11 @@ pub trait WorldSource: Send + Sync + 'static {
     fn keep(&mut self, _graph: Arc<RoadGraph>) {}
     /// `None` outside the mapped area.
     fn tile(&self, tx: i32, tz: i32) -> Option<Tile>;
+    /// The tile as the map has it, for its names: without what the game
+    /// shapes on it, which takes most of the time.
+    fn plain_tile(&self, tx: i32, tz: i32) -> Option<Tile> {
+        self.tile(tx, tz)
+    }
     /// None unless the source has them, as the demo city does not.
     fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
         Arc::default()
@@ -153,7 +158,7 @@ impl Plugin for WorldPlugin {
                 hide: nothing_to_hide,
             })
             .add_sample(Sample {
-                show: sample_fading,
+                show: sample_props,
                 hide: nothing_to_hide,
             })
             .add_sample(Sample {
@@ -568,27 +573,24 @@ fn sample_parts(world: &mut World, stands: [Entity; 2]) -> bool {
     true
 }
 
-/// For `firsts`: what fades out with the distance, colored by vertex or with a
-/// picture's coordinates, as signals and parked cars are. A start by a freeway
-/// has none in sight.
-fn sample_fading(world: &mut World, stands: [Entity; 2]) -> bool {
+/// For `firsts`: what is colored by vertex, has a picture's coordinates, or
+/// both, fading out with the distance, as signals do, and not, as the wheels of
+/// cars. A start by a freeway or in a small town may have none in sight.
+fn sample_props(world: &mut World, stands: [Entity; 2]) -> bool {
     let plain = Mesh::from(Cuboid::default());
-    let mut colored = plain.clone();
-    colored.remove_attribute(Mesh::ATTRIBUTE_UV_0);
-    let white = vec![[1.0f32; 4]; colored.count_vertices()];
-    colored.insert_attribute(Mesh::ATTRIBUTE_COLOR, white);
+    let white = vec![[1.0f32; 4]; plain.count_vertices()];
+    let both = (plain.clone()).with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, white);
+    let colored = both.clone().with_removed_attribute(Mesh::ATTRIBUTE_UV_0);
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
-    let cubes = [plain, colored].map(|mesh| meshes.add(mesh));
+    let cubes = [plain, colored, both].map(|mesh| meshes.add(mesh));
     let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
     let material = materials.add(StandardMaterial::default());
     for stand in stands {
         for cube in &cubes {
-            world.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(material.clone()),
-                props::Band::Signal.range(pitstop_core::ipc::Quality::High),
-                ChildOf(stand),
-            ));
+            let cube = (Mesh3d(cube.clone()), MeshMaterial3d(material.clone()));
+            world.spawn((cube.clone(), ChildOf(stand)));
+            let range = props::Band::Signal.range(pitstop_core::ipc::Quality::High);
+            world.spawn((cube, range, ChildOf(stand)));
         }
     }
     true

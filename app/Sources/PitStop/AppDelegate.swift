@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         game?.onEvent = { [unowned self] event in
             if event != .ready { return act(.breakEnded) }
             // Loading for a break fills the shader cache just as a warm-up does.
-            if let game, let build = WarmUp.build(of: game.executable) { warmUp.ended(build: build, status: 0) }
+            if let gameBuild { warmUp.ended(build: gameBuild, status: 0) }
         }
         blackouts.progress.onCancel = { [unowned self] in
             game?.cancelShow()
@@ -81,10 +81,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         warmUpIfDue()
     }
 
-    /// A new build of the game spends about a minute compiling shaders on its first start, so it
-    /// is run once out of sight to fill the system's cache before its first break.
+    /// The game's build at the quality chosen, as its warm-up is remembered.
+    private var gameBuild: String? {
+        game.flatMap { WarmUp.build(of: $0.executable, quality: scheduler.settings.quality.resolved()) }
+    }
+
+    /// A new build of the game, or one at another quality, spends up to a minute compiling shaders
+    /// on its first start, so it is run once out of sight to fill the system's cache before a break.
     private func warmUpIfDue() {
-        guard let game, let phase, let build = WarmUp.build(of: game.executable),
+        guard let game, let phase, let build = gameBuild,
               warmUp.due(build: build, phase: phase, untilDimming: scheduler.remaining - scheduler.settings.dimLead)
         else { return }
         log.info("warming the game's shaders")
@@ -217,8 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         breakEnd = end
         gameAway = false
         breakScreen = settings.display.screen(among: Self.displays(), pointer: NSEvent.mouseLocation)
-        let build = game.flatMap { WarmUp.build(of: $0.executable) }
-        blackouts.progress.firstLoad = build.map { !warmUp.warmed($0) } ?? false
+        blackouts.progress.firstLoad = gameBuild.map { !warmUp.warmed($0) } ?? false
         if settings.display != .window { blackouts.show(until: breakEnd, game: breakScreen?.id) }
         // The click on Start lets the app become active, and only the active app can let the
         // game take over (`yieldToGame`).

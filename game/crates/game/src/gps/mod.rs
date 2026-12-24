@@ -165,7 +165,7 @@ pub fn load(source: &dyn WorldSource) -> Places {
     let (a, b) = (tile_of(lo.x, lo.y), tile_of(hi.x, hi.y));
     let tiles = (a.0..=b.0)
         .flat_map(|tx| (a.1..=b.1).map(move |tz| (tx, tz)))
-        .filter_map(|(tx, tz)| source.tile(tx, tz));
+        .filter_map(|(tx, tz)| source.plain_tile(tx, tz));
     let landmarks: Vec<_> = crate::world::landmarks::sights().collect();
     let mut places = Places::build(&graph, &source.neighborhoods(), tiles, &landmarks);
     // The campus's malls are not roads: routes to places on it end at a

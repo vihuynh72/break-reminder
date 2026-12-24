@@ -234,6 +234,10 @@ impl<S: WorldSource> WorldSource for Grounds<S> {
         Some(tile)
     }
 
+    fn plain_tile(&self, tx: i32, tz: i32) -> Option<Tile> {
+        self.map.tile(tx, tz)
+    }
+
     fn neighborhoods(&self) -> Arc<Vec<Neighborhood>> {
         self.map.neighborhoods()
     }

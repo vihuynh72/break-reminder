@@ -482,7 +482,7 @@ fn carry(
         world: &world,
         lanes: &lanes.0,
         graph: &roads.0,
-        cars: traffic.sim.vehicles(),
+        cars: traffic.cars(),
         loaded: &|p| streaming.settled(p.x, p.z),
     };
     rescue.tick(time.delta_secs_f64().min(0.1), &mut around);

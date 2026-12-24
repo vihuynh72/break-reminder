@@ -531,7 +531,10 @@ pub(super) fn keys(
     .map(&mut tap);
     // Command-M is the system's, not the map's.
     let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let asks = m && !command && !search.open;
     let Some(places) = nav.places.clone() else {
+        // It opens once the places are in.
+        map.asked |= asks;
         return;
     };
     let from = DVec2::new(player.now.pos.x, player.now.pos.z);
@@ -539,7 +542,7 @@ pub(super) fn keys(
     let goal = nav.trip.as_ref().map(|t| flat(t.point));
     let now = time.elapsed_secs_f64();
     if !map.open {
-        if map.asked || (m && !command && !search.open) {
+        if map.asked || asks {
             map.open(&places, area(&roads.0), from, car, goal);
             let start = lanes.0.nearest(player.now.pos, player.yaw());
             let whole = offer::whole(session.phase, session::now(&time));

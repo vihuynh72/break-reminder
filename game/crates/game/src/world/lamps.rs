@@ -14,6 +14,7 @@ use super::{
 use crate::clock::Daytime;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::origin::{OriginFocus, RenderOrigin, WorldPos};
+use crate::traffic_view::body::far_material;
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
     camera::visibility::VisibilityRange,
@@ -293,8 +294,9 @@ fn dress(
         .insert(MeshMaterial3d(wears.clone()));
 }
 
-/// A speck in the lamplit material on each stand, once as what fades with
-/// distance is drawn and once as what does not. The engine passes over a mesh
+/// A speck in the lamplit material on each stand, plain and under the clear
+/// coat of a car's paint, once as what fades with distance is drawn and once
+/// as what does not. The engine passes over a mesh
 /// that has not reached the graphics card the frame it is first seen, as the
 /// cars' large ones at times have not, and a speck has.
 fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
@@ -305,18 +307,17 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0; 4]; 3])
         .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
     let speck = world.resource_mut::<Assets<Mesh>>().add(speck);
-    let plain = world
-        .resource_mut::<Assets<StandardMaterial>>()
-        .add(Color::WHITE);
-    world.resource_mut::<Takes>().add([&plain]);
+    let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+    let looks = [Color::WHITE.into(), far_material()].map(|look| materials.add(look));
+    world.resource_mut::<Takes>().add(&looks);
     for stand in stands {
-        for fade in [0.0, 5.0] {
+        for (look, fade) in looks.iter().flat_map(|look| [(look, 0.0), (look, 5.0)]) {
             let range = VisibilityRange {
                 start_margin: 0.0..0.0,
                 end_margin: 50.0 - fade..50.0,
                 use_aabb: false,
             };
-            let speck = (Mesh3d(speck.clone()), MeshMaterial3d(plain.clone()));
+            let speck = (Mesh3d(speck.clone()), MeshMaterial3d(look.clone()));
             world.spawn((speck, range, ChildOf(stand)));
         }
     }

@@ -474,7 +474,7 @@ fn step(
             people.crowd.step(dt, &car);
         }
     }
-    let cars = traffic.as_ref().map_or(&[][..], |t| t.sim.vehicles());
+    let cars = traffic.as_ref().map_or(&[][..], |t| t.cars());
     let mut opened = 0;
     for (k, crosswalk) in people.crosswalks.iter().enumerate() {
         let open = walk(&people.graph, crosswalk, cars, clock.0);

@@ -159,3 +159,20 @@ fn a_click_on_a_row_of_the_menu_takes_it() {
     assert!(!app.world().resource::<Menu>().open);
     assert!(app.world().resource::<Rescue>().busy());
 }
+
+#[test]
+fn a_press_before_the_places_are_in_opens_the_map_once_they_are() {
+    let mut app = app();
+    let places = app.world_mut().resource_mut::<Nav>().places.take();
+    let open = |app: &App| app.world().resource::<FullMap>().open;
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::KeyM);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.release(KeyCode::KeyM);
+    app.update();
+    assert!(!open(&app));
+    app.world_mut().resource_mut::<Nav>().places = places;
+    app.update();
+    assert!(open(&app));
+}
