@@ -155,8 +155,8 @@ impl FullMap {
     /// that can be done.
     pub(super) fn press(&mut self, [enter, space, close]: [bool; 3]) -> Option<Act> {
         let act = self.asks.take();
-        let act = act.or(enter.then_some(Act::Drive));
-        let act = act.or(space.then_some(Act::Start));
+        let act = act.or(enter.then_some(self.main()));
+        let act = act.or(space.then_some(self.main().other()));
         let act = act.filter(|&act| self.can(act) && !close);
         self.open &= act.is_none() && !close;
         act
@@ -198,15 +198,21 @@ pub(super) fn side(panel: &mut ChildSpawnerCommands) {
         });
 }
 
-/// What can be done with the place picked, as buttons with their keys; where
-/// the car would be put, which is only near the street named, as that may
-/// turn out to have no room; and the other keys.
+/// What can be done with the place picked, as buttons with their keys, the
+/// one that fits the time left first, and the minutes each takes or leaves;
+/// where the car would be put, which is only near the street named, as that
+/// may turn out to have no room; and the other keys.
 pub(super) fn foot(foot: &mut ChildSpawnerCommands, map: &FullMap) {
     let px = Val::Px;
-    for (act, key, what, fill, ink) in [
-        (Act::Drive, "RETURN", "Drive there", LANDMARK, INK),
-        (Act::Start, "SPACE", "Start from here", ROUTE, Color::WHITE),
+    let (main, drive) = (map.main(), map.drive());
+    for (act, key, fill, ink) in [
+        (main, "RETURN", LANDMARK, INK),
+        (main.other(), "SPACE", ROUTE, Color::WHITE),
     ] {
+        let (what, time) = match act {
+            Act::Drive => ("Drive there", drive.map(minutes)),
+            Act::Start => ("Start from here", drive.map(|_| left(map.left))),
+        };
         let (fill, ink) = if map.can(act) {
             (fill, ink)
         } else {
@@ -231,7 +237,20 @@ pub(super) fn foot(foot: &mut ChildSpawnerCommands, map: &FullMap) {
                         ..default()
                     }
                 ),
-                (Text::new(what), font(20.0, true), TextColor(ink))
+                (
+                    Text::new(what),
+                    font(20.0, true),
+                    TextColor(ink),
+                    Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    }
+                ),
+                (
+                    Text::new(time.unwrap_or_default()),
+                    font(16.0, true),
+                    TextColor(ink)
+                )
             ],
         ))
         .observe(move |_: On<PointerClick>, mut map: ResMut<FullMap>| map.asks = Some(act));
@@ -252,6 +271,11 @@ pub(super) fn foot(foot: &mut ChildSpawnerCommands, map: &FullMap) {
         key_cap(hints, "SCROLL", "zoom");
         key_cap(hints, "M", "close");
     });
+}
+
+/// The time there is to drive about, as a button says it.
+fn left(seconds: f64) -> String {
+    format!("{} to drive", minutes(seconds))
 }
 
 /// Where the pin of row `i` stands on the map plane, and in the frame.
@@ -530,6 +554,27 @@ mod tests {
         assert_eq!(press(&mut map, 2), (None, false));
         map.step(false, true);
         assert_eq!((map.pick, map.pin), (1, None));
+    }
+
+    #[test]
+    fn return_starts_at_a_place_further_than_the_time_left() {
+        let mut map = FullMap {
+            rows: vec![0, 1],
+            takes: [(0, 1_260.0), (1, 200.0)].into(),
+            left: 300.0,
+            road: Some(("North 1st Street".into(), DVec2::ZERO)),
+            ..default()
+        };
+        let (enter, space) = ([true, false, false], [false, true, false]);
+        assert_eq!(map.press(enter), Some(Act::Start));
+        assert_eq!(map.press(space), Some(Act::Drive));
+        // One the time is enough for is driven to, and so is one the car
+        // cannot be put near.
+        map.choose(1);
+        assert_eq!(map.press(enter), Some(Act::Drive));
+        (map.pick, map.road) = (0, None);
+        assert_eq!(map.press(enter), Some(Act::Drive));
+        assert_eq!(left(map.left), "5 min to drive");
     }
 
     #[test]

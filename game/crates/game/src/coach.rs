@@ -113,8 +113,9 @@ impl Step {
     }
 }
 
-/// Faster than this the car is under way, m/s; slowing is taught from
-/// `BRISK` up.
+/// Slower than this the car stands, and faster than this it is under way,
+/// m/s; slowing is taught from `BRISK` up.
+const STILL: f64 = 0.3;
 const GOING: f64 = 2.0;
 const BRISK: f64 = 6.0;
 /// A key held this long counts as used, s.
@@ -124,8 +125,10 @@ const FOLLOWED: f64 = 120.0;
 /// The blue line's hint and the tips, which need nothing done at once, stay
 /// up this long, s.
 const READ: f64 = 6.0;
-/// And so long the gearbox chosen.
+/// And so long the gearbox chosen, and how to take over from the car, which
+/// is told again once it has stood for longer than this, s.
 const CHOSEN: f64 = 5.0;
+const STOPPED: f64 = 15.0;
 /// A hint done shows its tick this long, s, and the next waits this long.
 const TICK: f64 = 0.9;
 const GAP: f64 = 0.5;
@@ -256,6 +259,9 @@ pub struct Coach {
     lessons: Lessons,
     /// How much longer to say which gearbox was chosen, s.
     chosen: f64,
+    /// How long the car has driven itself, and stood since it last moved, s.
+    itself: f64,
+    stopped: f64,
 }
 
 impl Coach {
@@ -350,8 +356,15 @@ struct Named(Line);
 #[derive(Component)]
 struct Tick;
 
+/// Whether to say how to take over from the car, which has driven itself for
+/// `itself` s and stood for `stopped`.
+fn tells(itself: f64, stopped: f64) -> bool {
+    itself < CHOSEN || stopped > STOPPED
+}
+
 /// What to say of the car before any lesson: the gearbox, `automatic` or
-/// not, for `chosen` s more, then as long as it is so that it drives `itself`.
+/// not, for `chosen` s more, then how to take over when the car, driving
+/// `itself`, has just begun to or stands for long.
 fn news(chosen: f64, automatic: bool, itself: bool) -> Option<Line> {
     if chosen > 0.0 {
         return Some(Line::Gearbox(automatic));
@@ -420,7 +433,15 @@ fn teach(
     } else {
         coach.chosen - time.delta_secs_f64()
     };
-    let news = news(coach.chosen, player.assists.auto_shift, auto.on);
+    let dt = time.delta_secs_f64();
+    coach.itself = if auto.on { coach.itself + dt } else { 0.0 };
+    coach.stopped = if seen.speed < STILL {
+        coach.stopped + dt
+    } else {
+        0.0
+    };
+    let tells = auto.on && tells(coach.itself, coach.stopped);
+    let news = news(coach.chosen, player.assists.auto_shift, tells);
     let news = news.filter(|_| drives && !covered);
     let step = step.filter(|_| news.is_none());
     let wants = |voice| step.is_some_and(|s| s.voice() == voice);
@@ -453,6 +474,10 @@ fn teach(
         }
     };
     show(&mut strip, line.is_some());
+    let bottom = stands(player.cockpit);
+    if strip.bottom != bottom {
+        strip.bottom = bottom;
+    }
     for (l, mut node) in &mut lines {
         show(&mut node, line == Some(*l));
     }
@@ -472,6 +497,16 @@ fn teach(
                 Visibility::Hidden
             });
         }
+    }
+}
+
+/// How high the strip stands over the bottom of the view: in the driver's
+/// seat over the wheel and the gauges, on the dashboard.
+fn stands(cockpit: bool) -> Val {
+    if cockpit {
+        Val::Percent(20.0)
+    } else {
+        Val::Px(40.0)
     }
 }
 
@@ -522,10 +557,7 @@ const LINES: [(Line, &[Piece]); 11] = [
         &[Key("Esc"), Say("for the menu, your car, and to stop")],
     ),
     (Line::Moved, &[Name]),
-    (
-        Line::Auto,
-        &[Say("The car is driving."), Key("P"), Say("to take over")],
-    ),
+    (Line::Auto, &[Say("Press any driving key to take over")]),
     (
         Line::Gearbox(false),
         &[
@@ -583,7 +615,7 @@ fn spawn(mut commands: Commands) {
             Strip,
             Node {
                 position_type: PositionType::Absolute,
-                bottom: px(40.0),
+                bottom: stands(false),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 display: Display::None,
@@ -836,9 +868,12 @@ mod tests {
         );
         assert_eq!(
             said(-0.1, false, true).unwrap(),
-            "The car is driving. P to take over"
+            "Press any driving key to take over"
         );
         assert_eq!(said(-0.1, false, false), None);
+        // For a while, and again when it stands for long.
+        assert!(tells(0.0, 0.0) && !tells(60.0, 0.0));
+        assert!(!tells(60.0, STOPPED) && tells(60.0, STOPPED + 0.1));
         let route = text(Line::Step(Step::Route));
         assert_eq!(route, "Follow the blue line to ...");
         assert!(crate::input::KEYS.iter().any(|(key, _)| *key == "G"));
