@@ -28,15 +28,11 @@ use crate::world::{campus, lamps::LampMap};
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
     math::{DQuat, DVec2, DVec3},
-    mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
-    pbr::{MaterialPipeline, MaterialPipelineKey},
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    },
-    shader::ShaderRef,
 };
 use pitstop_core::ground::{Contact, Ground, Surface};
+use pitstop_materials::effects::Effect;
 use pitstop_vehicle::{CarSpec, Telemetry};
 use std::sync::atomic::Ordering::Relaxed;
 pub use touch::Scrape;
@@ -137,7 +133,7 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "effects.wesl");
         let slip = std::env::var("PITSTOP_SLIP").ok();
-        app.add_plugins(MaterialPlugin::<Effect>::default())
+        app.add_plugins(pitstop_materials::effects::plugin)
             .add_message::<Tire>()
             .add_message::<Scrape>()
             .insert_resource(Spun(slip.and_then(|s| s.parse().ok())))
@@ -188,76 +184,16 @@ fn player(
     ));
 }
 
-/// The one material: what each quad is stands in its corners.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct Effect {
-    /// The way from the mesh's frame into the player's car's: x right, y up,
-    /// z back from its middle on the ground.
-    #[uniform(0)]
-    car: Mat4,
-    /// Half the car's width, its height and half its length, m, and how
-    /// bright its tail lamps are.
-    #[uniform(0)]
-    body: Vec4,
-    #[texture(1)]
-    #[sampler(2)]
-    grain: Handle<Image>,
-    /// The streetlights' light (see `lamps`).
-    #[texture(3)]
-    #[sampler(4)]
-    lamps: Handle<Image>,
-    /// How much later it is drawn than what else is seen through, m: lane
-    /// paint and glass are sorted by their middles, which may be anywhere.
-    after: f32,
-}
-
-impl Effect {
-    fn new(world: &mut World, after: f32) -> Handle<Self> {
-        let effect = Self {
-            car: Mat4::IDENTITY,
-            body: Vec4::ZERO,
-            grain: world.resource::<Grain>().0.clone(),
-            lamps: world.resource::<LampMap>().image.clone(),
-            after,
-        };
-        world.resource_mut::<Assets<Self>>().add(effect)
-    }
-}
-
-impl Material for Effect {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://pitstop_game/effects/effects.wesl".into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/effects/effects.wesl".into()
-    }
-
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Premultiplied
-    }
-
-    fn depth_bias(&self) -> f32 {
-        self.after
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = None;
-        Ok(())
-    }
+/// The material, drawn `after` m later.
+fn effect(world: &mut World, after: f32) -> Handle<Effect> {
+    let effect = Effect {
+        car: Mat4::IDENTITY,
+        body: Vec4::ZERO,
+        grain: world.resource::<Grain>().0.clone(),
+        lamps: world.resource::<LampMap>().image.clone(),
+        after,
+    };
+    world.resource_mut::<Assets<Effect>>().add(effect)
 }
 
 /// The picture of billows and grit they all share.
@@ -338,7 +274,7 @@ fn sample(world: &mut World, stands: [Entity; 2]) -> bool {
         ..default()
     });
     let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh(&[quad]));
-    let material = Effect::new(world, 0.0);
+    let material = effect(world, 0.0);
     for stand in stands {
         let quad = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
         world.spawn((quad, ChildOf(stand)));
