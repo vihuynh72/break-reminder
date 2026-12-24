@@ -163,6 +163,7 @@ mod joe_west_hall;
 mod king_library;
 #[allow(dead_code)] // Shapes and finishes not every landmark uses yet.
 pub(super) mod kit;
+mod la_canada;
 mod lick_1375;
 mod loop_offices;
 mod macquarrie_hall;
@@ -301,6 +302,7 @@ const LANDMARKS: &[Landmark] = &[
     loop_offices::FOURTH,
     loop_offices::FIFTH,
     loop_offices::SIXTH,
+    la_canada::LA_CANADA,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
     hotel_de_anza::HOTEL_DE_ANZA,
