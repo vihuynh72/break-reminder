@@ -270,6 +270,13 @@ impl Trip {
         }
     }
 
+    /// The lanes of each leg of its route, from left to right.
+    pub fn lanes(&self, ways: &Ways) -> Vec<Vec<LaneId>> {
+        let legs = self.plan.iter().flat_map(|p| &p.route.legs);
+        legs.map(|l| ways.list[l.way as usize].lanes.clone())
+            .collect()
+    }
+
     /// The same trip with no route yet.
     fn unplanned(&self) -> Self {
         Trip {
@@ -598,14 +605,11 @@ fn keep_autodrive(
         return;
     }
     *seen = nav.version;
-    let legs = nav
-        .trip
-        .iter()
-        .flat_map(|t| &t.plan)
-        .flat_map(|p| &p.route.legs);
-    auto.route = legs
-        .flat_map(|l| ways.0.list[l.way as usize].lanes.iter().copied())
-        .collect();
+    auto.follow(
+        nav.trip
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.lanes(&ways.0)),
+    );
 }
 
 /// The beam of light over the destination.

@@ -493,7 +493,7 @@ pub(crate) fn drive(
     world: Res<WorldGround>,
     lanes: Res<Lanes>,
     roads: Res<Roads>,
-    switches: Res<Switches>,
+    mut switches: ResMut<Switches>,
     mut state: ResMut<PlayerState>,
     rescue: Res<Rescue>,
     mut braking: Local<Option<f64>>,
@@ -506,6 +506,7 @@ pub(crate) fn drive(
     let dt = time.delta_secs_f64();
     let automatic = player.assists.auto_shift;
     let mut controls = if auto.on {
+        auto.signal(&mut switches);
         auto.drive(&player, &roads.0, &lanes.0)
     } else {
         let mut keys = input::controls(&keys);
