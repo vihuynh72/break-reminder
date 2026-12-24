@@ -4,7 +4,9 @@
 
 A car is its id, `coupe90`, or the path of a .glb, such as an older one to compare with. Views:
 
-    chase    the game's chase camera at rest, 7 m back and 2.3 m up
+    chase    the game's chase camera at rest, 7 m back and 2.3 m up: the car's part of a 1920 by
+             1200 picture, as large as the game shows it
+    dark     the same after dark: tail and brake lamps and the left signal lit
     tail     from the same place, close up
     front    three-quarter, from ahead on the driver's side
     rear     three-quarter, from behind on the passenger's side
@@ -35,7 +37,7 @@ sys.dont_write_bytecode = True
 
 from kit.common import link, srgb  # noqa: E402
 
-VIEWS = ("chase", "tail", "front", "rear", "side", "wheel", "seat", "night", "nose", "sizes")
+VIEWS = ("chase", "dark", "tail", "night", "front", "nose", "rear", "side", "wheel", "seat", "sizes")
 SIZE = (960, 600)
 # What the game lights a lamp's lens with (car/lights.rs).
 LIT = dict(lamp_head=(4.0, 3.9, 3.6), lamp_tail=(0.5, 0.01, 0.005), lamp_brake=(3.0, 0.05, 0.02),
@@ -193,7 +195,13 @@ def night():
 
 
 def light_lamps(names, node=None):
-    """Lights the lenses of these materials as the game does; a signal only in `node`."""
+    """Lights the lenses of these materials as the game does, a signal only in `node`, and raises
+    headlamps that pop up."""
+    for name in ("popup_left", "popup_right"):
+        lamp = bpy.data.objects.get(name)
+        if lamp:
+            lamp.rotation_mode = "XYZ"
+            lamp.rotation_euler.x += math.radians(lamp["open_deg"])
     for name in names:
         for ob in bpy.data.objects:
             if ob.type != "MESH" or (name == "lamp_turn" and ob.name != node):
@@ -207,7 +215,7 @@ def light_lamps(names, node=None):
                     slot.material = m
 
 
-def shoot(path, at, towards, fov=None, lens=None, ortho=None, size=SIZE):
+def shoot(path, at, towards, fov=None, lens=None, ortho=None, size=SIZE, part=None):
     sc = bpy.context.scene
     cd = bpy.data.cameras.new("view")
     ob = link(bpy.data.objects.new("view", cd))
@@ -227,15 +235,21 @@ def shoot(path, at, towards, fov=None, lens=None, ortho=None, size=SIZE):
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
     sc.render.resolution_x, sc.render.resolution_y = size
+    r = sc.render
+    r.use_border = r.use_crop_to_border = part is not None
+    if part:
+        r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = part
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
 
 
 def view(name, path):
     ob = bpy.data.objects
-    if name == "chase":
+    if name in ("chase", "dark"):
+        if name == "dark":
+            light_lamps(("lamp_tail", "lamp_brake", "lamp_turn"), "lights_turn_left")
         # Aimed at a point 12 m ahead of the car and 1 m up, as camera/mod.rs has it.
-        shoot(path, (0, -7.0, 2.3), (0, 12.0, 1.0), fov=56)
+        shoot(path, (0, -7.0, 2.3), (0, 12.0, 1.0), fov=56, size=(1920, 1200), part=(1 / 3, 2 / 3, 0.12, 0.12 + 1 / 3))
     elif name == "tail":
         shoot(path, (0, -7.0, 2.3), (0, -2.0, 0.72), lens=78)
     elif name == "front":
@@ -403,7 +417,7 @@ def main():
             if v == "sizes":
                 silhouettes(known, to)
             else:
-                (night if v in ("night", "nose") else day)()
+                (night if v in ("dark", "night", "nose") else day)()
                 view(v, to)
                 shots.append(to)
             print("rendered", to)

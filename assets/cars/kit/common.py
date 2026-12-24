@@ -8,6 +8,8 @@ import math
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 
 
 def srgb(h):
@@ -47,19 +49,13 @@ def mat(name, color="#808080", metallic=0.0, rough=0.5, alpha=1.0, emit=None, co
 
 
 def materials():
-    """What most cars are made of, by short name; the wheels bring their own (see wheels.py)."""
+    """What most cars are made of, by short name; wheels.py and lamps.py bring their own."""
     return dict(
         paint=mat("paint", "#8a0a0a", rough=0.3, coat=0.3),
         trim=mat("trim_black", "#121212", rough=0.55),
         satin=mat("trim_satin", "#1c1c1e", rough=0.35),
         glass=mat("glass", "#0d1418", rough=0.03, alpha=0.45),
         chrome=mat("chrome", "#e8e8e8", metallic=1.0, rough=0.08),
-        head=mat("lamp_head", "#d9dde2", metallic=0.6, rough=0.12),
-        tail=mat("lamp_tail", "#5a0606", rough=0.15),
-        brake_lamp=mat("lamp_brake", "#7a0808", rough=0.15),
-        turn=mat("lamp_turn", "#c86a10", rough=0.15),
-        reverse=mat("lamp_reverse", "#d8d8d8", rough=0.15),
-        housing=mat("lamp_housing", "#2a2c2f", metallic=0.8, rough=0.3),
         mirror=mat("mirror_glass", "#c8ccd0", metallic=1.0, rough=0.02),
         dash=mat("interior_dash", "#1e1f21", rough=0.7),
         plastic=mat("interior_plastic", "#2a2b2e", rough=0.6),
@@ -114,6 +110,29 @@ def tint(ob, shades):
     return ob
 
 
+def borrow_normals(ob, source, reach=0.002, spread=30):
+    """Gives ob the smooth normals of `source` wherever its faces lie on it, within `reach` and turned
+    by less than `spread` degrees. A cut leaves long thin triangles round it that bend the light;
+    with the uncut skin's own normals no reflection shows where it was cut."""
+    s = source.data
+    tree = BVHTree.FromPolygons([v.co for v in s.vertices], [p.vertices for p in s.polygons])
+    theirs = [Vector(n.vector) for n in s.corner_normals]
+    me = ob.data
+    out = [Vector(n.vector) for n in me.corner_normals]
+    least = math.cos(math.radians(spread))
+    for p in me.polygons:
+        for c in p.loop_indices:
+            co = me.vertices[me.loops[c].vertex_index].co
+            # From a little inside the face, so that a corner on an edge asks the right side of it.
+            at, normal, face, _ = tree.find_nearest(co.lerp(p.center, 0.02), 0.05)
+            if face is None or (at - co).length > reach + 0.03 * (p.center - co).length or normal.dot(p.normal) < least:
+                continue
+            q = s.polygons[face]
+            shares = poly_3d_calc([s.vertices[v].co for v in q.vertices], at)
+            out[c] = sum((theirs[k] * w for k, w in zip(q.loop_indices, shares)), Vector()).normalized()
+    me.normals_split_custom_set(out)
+
+
 def join(name, obs):
     """Join objects into the first one and rename it."""
     obs = [o for o in obs if o is not None]
@@ -134,13 +153,20 @@ def apply_modifiers(ob):
     return ob
 
 
-def boolean(ob, cutter, op="DIFFERENCE"):
+def boolean(ob, cutter, op="DIFFERENCE", keep=False):
+    """Cuts ob with a closed solid; the cut's own faces keep the solid's material."""
     m = ob.modifiers.new("bool", "BOOLEAN")
-    m.operation = op
-    m.object = cutter
-    m.solver = "EXACT"
+    m.operation, m.object, m.solver, m.material_mode = op, cutter, "EXACT", "TRANSFER"
     apply_modifiers(ob)
-    bpy.data.objects.remove(cutter)
+    # A cut can leave a triangle without area, over which the next cut stumbles.
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=1e-5)
+    bm.to_mesh(ob.data)
+    bm.free()
+    if not keep:
+        bpy.data.objects.remove(cutter)
 
 
 def set_origin(ob, point):
@@ -332,13 +358,15 @@ def loft(name, sections, mats, closed=True, caps=False, flip=False, face_mats=No
     return ob
 
 
-def text_mesh(name, body, size, mats):
-    """Flat text, centred on the origin, in the x-z plane facing -y. Its curves are coarse: it is
-    for numerals a few millimetres high, whose curves at the default cost a tenth of a car."""
+def text_mesh(name, body, size, mats, bold=0.0):
+    """Flat text, centred on the origin, in the x-z plane facing -y, its strokes `bold` wider to each
+    side. Its curves are coarse: it is for numerals a few millimetres high, whose curves at the
+    default cost a tenth of a car."""
     cu = bpy.data.curves.new(name, "FONT")
     cu.body = body
     cu.size = size
     cu.resolution_u = 2
+    cu.offset = bold
     cu.align_x = "CENTER"
     cu.align_y = "CENTER"
     tmp = link(bpy.data.objects.new(name + "_tmp", cu))

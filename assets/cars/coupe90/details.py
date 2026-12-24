@@ -1,10 +1,10 @@
-"""Exterior details: the hoop rear wing, exhaust tips, shut lines and door handles."""
+"""Exterior details: the hoop rear wing, the tail's plate, valance and exhaust tips, shut lines and handles."""
 import math
 
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
-from kit.common import (airfoil, lathe, mesh_object, mirror_x, outward, patch, prism, rounded_rect, shade, slab,
-                        surface_frame)
+from kit import parts
+from kit.common import airfoil, mesh_object, mirror_x, outward, patch, prism, rounded_rect, shade, slab, surface_frame
 
 
 def hoop_path(y, foot_x, top_x, foot_z, top_z, r, n_arc=8, n_up=6, n_top=16):
@@ -51,15 +51,6 @@ def wing(M):
     return ob
 
 
-def exhaust(M):
-    prof = [(0.034, -2.09), (0.034, -2.18), (0.037, -2.19), (0.0415, -2.186), (0.0425, -2.165), (0.0425, -2.0)]
-    tip = lathe("exhaust", prof, 28, [M["chrome"]], axis="Y")
-    inner = lathe("exhaust_in", [(0.0, -2.10), (0.034, -2.10)], 28, [M["trim"]], axis="Y")
-    for o in (tip, inner):
-        o.data.transform(Matrix.Translation((0.52, 0, 0.345)))
-    return [tip, inner, mirror_x(tip, "exhaust_l"), mirror_x(inner, "exhaust_in_l")]
-
-
 def shut_lines(ref, M):
     """Panel gaps for the doors, hood and hatch, cut as thin strips of the body surface."""
     X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
@@ -91,17 +82,16 @@ def handles(ref, M):
 
 
 def aero(ref, M):
-    """Black chin lip, corner ducts and rear valance, cut from the body surface."""
-    Z = (0, 0, 1)
-    lip = patch(ref, prism(rounded_rect(2.0, 0.8, 0.05), (0, 2.15, 0.19), (1, 0, 0), (0, 1, 0), Z, 0.025),
+    """Black chin lip and corner ducts, cut from the body surface."""
+    lip = patch(ref, prism(rounded_rect(2.0, 0.8, 0.05), (0, 2.15, 0.19), (1, 0, 0), (0, 1, 0), (0, 0, 1), 0.025),
                 "lip", M["trim"], 0.0012)
-    valance = patch(ref, prism(rounded_rect(2.0, 0.8, 0.05), (0, -2.15, 0.37), (1, 0, 0), (0, 1, 0), Z, 0.06),
-                    "valance", M["trim"], 0.0012)
     p, n, u, v = surface_frame(ref, (1.05, 2.9, 0.268), (-0.5, -1, 0))
     duct = patch(ref, prism(rounded_rect(0.15, 0.062, 0.026), p, u, v, n, 0.1), "duct", M["trim"], 0.0012)
-    return [lip, valance, duct, mirror_x(duct, "duct_l")]
+    return [lip, duct, mirror_x(duct, "duct_l")]
 
 
-def build(ref, M):
-    """(wing, parts that join the body)"""
-    return wing(M), exhaust(M) + shut_lines(ref, M) + handles(ref, M) + aero(ref, M)
+def build(shell, ref, M):
+    """(wing, parts of the body, what lies on the paint); cuts the tail's openings into the shell."""
+    solid = parts.valance(shell, ref, 0.418, 0.74, 0.085, M) + parts.exhaust(shell, ref, 0.52, 0.392, 0.043, M)
+    return (wing(M), solid,
+            parts.plate(shell, ref, 0.565, "SUPERO", M) + shut_lines(ref, M) + handles(ref, M) + aero(ref, M))

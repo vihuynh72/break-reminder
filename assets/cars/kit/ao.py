@@ -9,24 +9,27 @@ common.tint) go into the same colors.
 """
 import bpy
 
+from kit.common import apply_modifiers, borrow_normals, join
+
 SAMPLES = 256
 
 
-def bake(names, distance, floor, glass="glass"):
-    """Bakes occlusion within distance (m) into the named objects, lifted to at least floor. The
-    object `glass`, if any, lets the sky in."""
+def bake(names, distance, floor):
+    """Bakes occlusion within distance (m) into the named objects, lifted to at least floor. The glass
+    lets the sky in."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = SAMPLES
     scene.world = scene.world or bpy.data.worlds.new("ao")
     scene.world.light_settings.distance = distance
-    if glass:
-        glass = bpy.data.objects[glass]
-        glass.visible_diffuse = glass.visible_glossy = glass.visible_shadow = False
-        glass.visible_transmission = glass.visible_volume_scatter = False
+    _rays([o.name for o in bpy.data.objects if o.name in ("glass", "lamp_covers")], False)
     for name in names:
         ob = bpy.data.objects[name]
+        # A point on a sharp edge belongs to each side by itself: shared, the dark wall of a recess
+        # would smudge the paint round it.
+        ob.modifiers.new("split", "EDGE_SPLIT").use_edge_angle = False
+        apply_modifiers(ob)
         colors = ob.data.color_attributes
         attr = colors.active_color = colors.new("ao", "BYTE_COLOR", "POINT")
         bpy.ops.object.select_all(action="DESELECT")
@@ -41,3 +44,32 @@ def bake(names, distance, floor, glass="glass"):
             tints.data.foreach_get("value", shades)
         values = [v if i % 4 == 3 else shades[i // 4] * (floor + (1 - floor) * v) for i, v in enumerate(values)]
         attr.data.foreach_set("color", values)
+
+
+def _rays(names, seen):
+    """Whether the bake's rays see the named objects."""
+    for name in names:
+        ob = bpy.data.objects[name]
+        ob.visible_diffuse = ob.visible_glossy = ob.visible_shadow = seen
+        ob.visible_transmission = ob.visible_volume_scatter = seen
+
+
+def shade_car():
+    """A whole car. What lies a millimetre over the paint (the object `skin`) and in its pockets
+    (`lamp_units`, the lenses) would shade it in blotches, so the body is baked without them, then
+    they are, and joined to it. The object `ref`, the skin before anything was cut into it, lends
+    the body its normals and goes."""
+    have = bpy.data.objects
+    lying = [o.name for o in have if o.name in ("skin", "lamp_units") or o.name.startswith("lights_")]
+    _rays(lying + ["ref"], False)
+    bake([n for n in ("body", "wing") if n in have], distance=0.3, floor=0.3)
+    _rays(lying, True)
+    bake(["skin"], distance=0.3, floor=0.3)
+    # A reflector's own depth, not the pocket's: it is made to be bright. Lamps that pop up get their
+    # shade for its vertex colors too: paint without any is a kind of its own to the game, which
+    # would stop for a moment to draw the first.
+    bake(["lamp_units"] + [n for n in ("popup_left", "popup_right") if n in have], distance=0.04, floor=0.45)
+    join("body", [have["body"], have["skin"], have["lamp_units"]])
+    borrow_normals(have["body"], have["ref"])
+    have.remove(have["ref"])
+    bake(["interior", "steering_wheel"], distance=10.0, floor=0.22)

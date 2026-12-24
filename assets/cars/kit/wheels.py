@@ -82,17 +82,18 @@ def tire(name, size, M, segments=48, tread=True):
     t = h * (0.79 + 0.07 * low)
     ridge = 0.003 * low
     # (radius, across, how light) from the bead on the inside, over the tread, to the outer one.
-    side = [(b + 0.010, h - 0.010, 0.35), (b + 0.5 * high, h, 0.55), (R - 0.016, t + 0.55 * (h - t), 0.6)]
-    prof = [(r, -x, k) for r, x, k in side] + [(R - 0.003, -t, 0.9)]
+    side = [(b + 0.010, h - 0.010, 0.22), (b + 0.5 * high, h, 0.34), (R - 0.016, t + 0.55 * (h - t), 0.38)]
+    prof = [(r, -x, k) for r, x, k in side] + [(R - 0.003, -t, 0.58)]
     if tread:
         for x in (-0.46 * t, 0.0, 0.46 * t):
             top = R - 0.003 * (x / t) ** 2
-            prof += [(top, x - 0.0058, 0.95), (top - 0.007, x, 0.16), (top, x + 0.0058, 0.95)]
-    prof += [(R - 0.003, t, 0.9), (R - 0.016, t + 0.55 * (h - t), 0.6)]
+            prof += [(top, x - 0.0058, 0.6), (top - 0.007, x, 0.1), (top, x + 0.0058, 0.6)]
+    prof += [(R - 0.003, t, 0.58), (R - 0.016, t + 0.55 * (h - t), 0.4)]
     if tread:
-        prof += [(R - 0.0185, t + 0.60 * (h - t) - 0.0016, 0.45)]
-    prof += [(b + 0.5 * high, h, 0.55), (b + 0.029, h - 0.0005 + 0.5 * ridge, 0.5),
-             (b + 0.024, h + ridge, 0.62), (b + 0.010, h - 0.010, 0.35)]
+        prof += [(R - 0.0162, t + 0.55 * (h - t) + 0.0022, 1.0), (R - 0.0195, t + 0.55 * (h - t) + 0.0030, 0.95),
+                 (R - 0.0215, t + 0.62 * (h - t), 0.34)]
+    prof += [(b + 0.5 * high, h, 0.34), (b + 0.029, h - 0.0005 + 0.5 * ridge, 0.32),
+             (b + 0.024, h + ridge, 0.62), (b + 0.010, h - 0.010, 0.22)]
     ob = lathe(name, [p[:2] for p in prof], segments, [M["rubber"]], sharp_angle=38, tints=[p[2] for p in prof])
     if not tread:
         return ob
@@ -113,7 +114,7 @@ def tire(name, size, M, segments=48, tread=True):
             for i in (0, 2):
                 f = (base + i, base + i + 1, base + i + 3, base + i + 2)
                 faces.append(f if sx < 0 else f[::-1])
-    slots = tint(mesh_object(name + "_slots", verts, faces, [M["rubber"]], smooth=False), 0.14)
+    slots = tint(mesh_object(name + "_slots", verts, faces, [M["rubber"]], smooth=False), 0.08)
     return join(name, [ob, slots])
 
 
@@ -160,7 +161,7 @@ def face(name, b, lip, d, M, fine=True):
     relief to the next one's wall."""
     n, relief = d["spokes"], d["relief"] if fine else ()
     bevel = BEVEL if fine else 0.0
-    inner, outer = PAD / b, 0.975
+    inner, outer = PAD / b, 0.985
     rings = _rings(d, inner, outer, bevel / b, fine)
     hub, rim = HUB, lip - d["step"]
     around = sorted(((k + o["at"]) / n, o) for k in range(n) for o in d["openings"])
@@ -239,19 +240,19 @@ def hub(name, b, M, nuts=5, fine=True):
     return parts
 
 
-def barrel(name, size, d, M, segments=40, fine=True):
+def barrel(name, size, d, M, segments=32, fine=True):
     """The rim's lip, rolled over the tire's bead, and the barrel behind the face."""
     b, h = size["rim"], size["width"] / 2
     lip = h - INSET
     edge = lip - d["step"]
     metal = M["rim_lip"] if d.get("lip") else M["rim"]
     if fine:
-        out = [(b + FLANGE - 0.004, lip - 0.016, 0.5), (b + FLANGE, lip - 0.007, 0.8), (b + FLANGE, lip - 0.0025, 1.0),
-               (b + FLANGE - 0.0028, lip, 1.0), (b + 0.0070, lip, 1.0), (b + 0.0035, lip - 0.0028, 0.9),
-               (0.985 * b, lip - 0.0095, 0.8), (0.960 * b, edge - 0.003, 0.7)]
+        out = [(b + FLANGE - 0.001, lip - 0.012, 0.6), (b + FLANGE, lip - 0.003, 1.0), (b + FLANGE - 0.0030, lip, 1.0),
+               (b + 0.0060, lip, 1.0), (0.980 * b, lip - 0.0045, 0.9), (0.970 * b, edge - 0.006, 0.7)]
     else:
-        out = [(b + FLANGE, lip - 0.010, 0.8), (b + FLANGE, lip, 1.0), (b + 0.004, lip, 1.0), (0.960 * b, edge - 0.003, 0.75)]
-    parts = [lathe(name, [p[:2] for p in out], segments, [metal], sharp_angle=40, tints=[p[2] for p in out])]
+        out = [(b + FLANGE, lip - 0.010, 0.8), (b + FLANGE, lip, 1.0), (b + 0.004, lip, 1.0), (0.970 * b, edge - 0.006, 0.75)]
+    parts = [lathe(name, [p[:2] for p in out], 2 * segments if fine else segments, [metal], sharp_angle=40,
+                   tints=[p[2] for p in out])]
     # Seen through the openings: the inside of the barrel, back to its inner flange.
     back = [(0.975 * b, edge - 0.6 * d["thick"], 0.55), (0.95 * b, -0.2 * h, 0.4), (0.95 * b, -h + 0.016, 0.3)]
     parts.append(lathe(name + "_in", [p[:2] for p in back], segments, [M["rim"]], sharp_angle=40,
@@ -259,7 +260,7 @@ def barrel(name, size, d, M, segments=40, fine=True):
     for k in range(d.get("bolts", 0) if fine else 0):
         a = 2 * math.pi * k / d["bolts"]
         r = 0.945 * b
-        x = HUB + (edge - HUB) * ((0.945 - PAD / b) / (0.975 - PAD / b)) ** d["dish"]
+        x = HUB + (edge - HUB) * ((0.945 - PAD / b) / (0.985 - PAD / b)) ** d["dish"]
         bolt = lathe(name + "_bolt", [(0.0040, -0.001), (0.0040, 0.0035), (0.0, 0.0045)], 6, [M["rim_lip"]], smooth=False,
                      tints=[0.4, 1.0, 1.0])
         bolt.data.transform(Matrix.Translation((x, r * math.cos(a), r * math.sin(a))))
@@ -267,7 +268,7 @@ def barrel(name, size, d, M, segments=40, fine=True):
     return parts
 
 
-def rim(name, size, design, M, nuts=5, segments=40, fine=True):
+def rim(name, size, design, M, nuts=5, segments=32, fine=True):
     d = DESIGNS[design]
     b, lip = size["rim"], size["width"] / 2 - INSET
     return [face(name, b, lip, d, M, fine)] + hub(name + "_hub", b, M, nuts, fine) + barrel(name + "_lip", size, d, M,
@@ -356,7 +357,7 @@ def _mirrored(ob):
 def materials(M, color="#a9acb0", rough=0.30, caliper="#8a1010"):
     """The wheels' own materials, added to the car's: one metal for the rim, a polished one for the
     lips that want it."""
-    M["rubber"] = mat("rubber", "#2c2c2d", rough=0.88, specular=0.25)
+    M["rubber"] = mat("rubber", "#434344", rough=0.88, specular=0.25)
     M["rim"] = mat("rim", color, metallic=1.0, rough=rough)
     M["rim_lip"] = mat("rim_lip", "#d2d4d6", metallic=1.0, rough=0.14)
     M["brake"] = mat("brake_disc", "#8e9093", metallic=0.35, rough=0.45)
@@ -369,7 +370,7 @@ def wheel(name, size, design, M, nuts=5):
     ob = join(name, [tire(name, size, M)] + rim(name + "_rim", size, design, M, nuts) + disc(name + "_disc", size, M))
     # Far off, out of reach of everything else's shade.
     ob.location = (0, 0, 100)
-    ao.bake([name], distance=0.12, floor=0.25, glass=None)
+    ao.bake([name], distance=0.12, floor=0.25)
     return ob
 
 
@@ -399,7 +400,7 @@ def main():
         ob = join("rim", rim("rim", size, design, M))
         ob["rim_radius"], ob["rim_width"] = size["rim"], size["width"] - 2 * INSET
         ob.location = (0, 0, 100)
-        ao.bake(["rim"], distance=0.12, floor=0.25, glass=None)
+        ao.bake(["rim"], distance=0.12, floor=0.25)
         ob.location = (0, 0, 0)
         print(design, tri_count(ob), "triangles")
         scene.export(os.path.join(HERE, "rims", design + ".glb"))
