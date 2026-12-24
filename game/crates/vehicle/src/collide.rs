@@ -192,8 +192,10 @@ const NARROW: f64 = 1.5;
 const SLANT: f64 = 4.0;
 /// The car meets walls up to this far above its ground point, m: its roof.
 const ROOF: f64 = 1.4;
-/// Times the walls push on a car that they push into each other.
+/// Times the walls push on a car that they push into each other, and how deep
+/// in one it may be left, m.
 const PASSES: usize = 12;
+const STUCK: f64 = 0.05;
 /// How far a post reaches into the ground, m.
 const FOOTING: f64 = 1.0;
 
@@ -475,6 +477,7 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) -> Option<Touch> {
     let ends = met.iter().flat_map(|w| [(w, w.a), (w, w.b)]);
     // The ramps first, so they turn the car before it meets a cap square on.
     let mut walls: Vec<Wall> = ends.filter_map(|(w, end)| w.ramp(end, &met)).collect();
+    let ramps = walls.len();
     walls.extend(met);
     let joined: Vec<[bool; 2]> = walls
         .iter()
@@ -484,12 +487,18 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) -> Option<Touch> {
     let mut pushed = (car.body.pos, car.body.rot);
     for pass in 0..PASSES {
         let mut clear = true;
-        for (wall, &joined) in walls.iter().zip(&joined) {
-            let Some(met) = wall_contact(car, wall, joined) else {
+        for (i, (wall, &joined)) in walls.iter().zip(&joined).enumerate() {
+            let Some(mut met) = wall_contact(car, wall, joined) else {
                 continue;
             };
             clear &= met.depth < 1e-3;
+            let at = met.at;
+            if i < ramps {
+                // Nothing one sees: it leads the car past, and does not spin it.
+                met.at = [xz(car.body.pos); 2];
+            }
             let mut touch = strike(car, None, &met, touched(wall.base, wall.top, ground));
+            touch.at = at.map(|p| flat(p).with_y(ground));
             if pass == 0 {
                 step_off(car, &mut touch, met.room());
             } else {
@@ -504,8 +513,14 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) -> Option<Touch> {
             pushed = (car.body.pos, car.body.rot);
         }
     }
-    // No way to turn makes room: it stays put instead of shaking.
+    // No way to turn makes room: it stays put instead of shaking, and where
+    // the step began if a fast one is deep in a wall there.
     (car.body.pos, car.body.rot) = pushed;
+    let met = walls.iter().zip(&joined);
+    let deep = met.filter_map(|(wall, &joined)| Some(wall_contact(car, wall, joined)?.depth));
+    if deep.fold(0.0, f64::max) > STUCK {
+        (car.body.pos, car.body.rot) = car.start;
+    }
     hardest
 }
 
