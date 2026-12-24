@@ -4,6 +4,7 @@
 mod freeway;
 mod idm;
 mod lanechange;
+mod lights;
 mod net;
 mod personality;
 mod react;
@@ -18,6 +19,7 @@ mod yield_;
 #[cfg(test)]
 mod tests;
 
+pub use lights::Crossing;
 pub use net::dead_ends;
 pub use sim::TrafficSim;
 pub use vehicle::{Blinker, Kind, Vehicle};

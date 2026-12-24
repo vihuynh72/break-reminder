@@ -35,15 +35,20 @@ pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
         TrafficLevel::Real => 1.0,
         TrafficLevel::Heavy => 1.8,
     };
+    base * level * share(hour)
+}
+
+/// How much traffic there is at `hour`, as a share of the usual daytime level.
+pub(crate) fn share(hour: f32) -> f64 {
     let h = f64::from(hour).rem_euclid(24.0);
     let (i, f) = (h as usize % 24, h.fract());
-    base * level * (RHYTHM[i] * (1.0 - f) + RHYTHM[(i + 1) % 24] * f)
+    RHYTHM[i] * (1.0 - f) + RHYTHM[(i + 1) % 24] * f
 }
 
 /// On a freeway cars are kept this far around a point this far ahead of the
 /// player, m, on it and its ramps, and on the streets below only this near.
-const FREEWAY_RADIUS: f64 = 675.0;
-const FREEWAY_AHEAD: f64 = 225.0;
+pub(crate) const FREEWAY_RADIUS: f64 = 675.0;
+pub(crate) const FREEWAY_AHEAD: f64 = 225.0;
 const STREETS_BELOW: f64 = 250.0;
 /// What share of a motorway's traffic is trucks, in its two right lanes.
 const TRUCKS: f64 = 0.07;
@@ -95,7 +100,7 @@ pub(crate) struct Spawner {
     /// so that neither fills up with the other's cars.
     pub pools: [Pool; 2],
     /// The player is on a freeway or a ramp.
-    freeway: bool,
+    pub freeway: bool,
     /// Where the player was, and the hour, when `lanes` was built.
     built: Option<(DVec3, f32)>,
     last_pos: Option<DVec3>,

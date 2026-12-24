@@ -2,6 +2,7 @@
 //! car one step.
 
 use crate::idm::{self, B_COMF, S0};
+use crate::lights::Lights;
 use crate::net::{flat_dist, pick_next, Net};
 use crate::personality::Personality;
 use crate::react::{PATIENCE, ROOM};
@@ -95,6 +96,7 @@ pub struct TrafficSim {
     pub(crate) held: Vec<bool>,
     holding: Vec<ConnId>,
     pub(crate) tracks: Tracks,
+    pub(crate) lights: Lights,
     pub(crate) spawn: Spawner,
     /// The player's car as of this step, the time and how much of a rush
     /// there is.
@@ -106,8 +108,10 @@ pub struct TrafficSim {
 
 impl TrafficSim {
     pub fn new(graph: Arc<RoadGraph>, cfg: TrafficConfig) -> Self {
+        let net = Net::new(graph.clone());
         Self {
-            net: Net::new(graph.clone()),
+            lights: Lights::new(&net),
+            net,
             rng: fastrand::Rng::with_seed(cfg.seed),
             cfg,
             vehicles: Vec::new(),
@@ -162,6 +166,7 @@ impl TrafficSim {
             self.clear_way(player);
         }
         self.build_index();
+        self.run_lights(t, hour, player, self.steps);
         for i in 0..self.vehicles.len() {
             if self.due(i) {
                 self.decide(i, t, player);
