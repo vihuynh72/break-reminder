@@ -160,7 +160,11 @@ pub struct Car {
     smoothed: Controls,
     /// The throttle the engine got over the last step.
     fed: f64,
-    /// Traction control's running total.
+    /// How much the driver wants the slide the car is in, 0 to 1.
+    wanted: f64,
+    /// Slip traction control allows, as a multiple of the tires' peak, and
+    /// its running total.
+    allowed: f64,
     cut: f64,
     /// Time since the lever last settled in a gear, s.
     since_shift: f64,
@@ -200,6 +204,8 @@ impl Car {
             last: Controls::default(),
             smoothed: Controls::default(),
             fed: 0.0,
+            wanted: 1.0,
+            allowed: 1.0,
             cut: 0.0,
             since_shift: 1.0,
             pulling_away: false,
@@ -214,7 +220,7 @@ impl Car {
         }
         self.start = self.body.pos;
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
-        let eased = input::ease(*controls, &self.smoothed, ahead, dt, assists.self_centering);
+        let eased = input::ease(*controls, &self.smoothed, ahead, dt, assists);
         let mut c = *controls;
         if assists.pedals {
             (c.throttle, c.brake) = (eased.throttle, eased.brake);
@@ -234,10 +240,11 @@ impl Car {
         {
             self.drivetrain.request(1, true);
         }
+        let (rear, yaw_rate) = (self.travel(self.spec.rear.z), self.yaw_rate());
         let asked = Asked {
             throttle: c.throttle,
             brake: c.brake,
-            lateral: self.rear_travel().1 * ahead,
+            lateral: yaw_rate * ahead,
             race: assists.race_shift,
         };
         let next = self
@@ -246,21 +253,41 @@ impl Car {
         if let Some(g) = next {
             self.drivetrain.request(g, clutch_free);
         }
+        // The key held into a slide, toward where the nose turns.
+        let into = (-c.steer * rear.signum()).clamp(0.0, 1.0);
+        self.wanted = match assists.wanted {
+            Some(time) => into.max(self.wanted - dt / time),
+            None => 1.0,
+        };
+        let peak = self.spec.rear.tire.peak_angle.atan();
+        self.allowed = assists.allowed(rear.abs(), peak, self.wanted);
         let most = self.spec.steering.max_angle;
         self.steer = if assists.steering {
-            c.steer * input::lock(&self.spec, ahead)
+            c.steer * input::lock_in(&self.spec, ahead, assists.town)
         } else {
             c.steer.clamp(-1.0, 1.0) * most
         };
+        if assists.trail && ahead > SLIDE_SPEED {
+            if c.steer * rear > 0.0 {
+                self.steer += c.steer * (rear.abs() - peak).max(0.0);
+            }
+            let rolls = self.travel(self.spec.front.z);
+            self.steer = (self.steer + (1.0 - c.steer.abs()) * rolls).clamp(-most, most);
+        }
         // Against a sliding rear, unless the driver asks for the slide.
-        let (rear, yaw_rate) = self.rear_travel();
         let sliding = ahead > SLIDE_SPEED && !c.handbrake;
         if assists.counter_steer && sliding {
-            self.steer = (self.steer + input::counter_steer(&self.spec, rear)).clamp(-most, most);
+            let more = input::counter_steer(&self.spec, rear, self.wanted);
+            self.steer = (self.steer + more).clamp(-most, most);
         }
         self.stability = if assists.stability && sliding {
-            let grip = self.spec.rear.tire.mu_y * GRAVITY;
-            assists::stability(yaw_rate, ahead, grip)
+            // By what the ground under the wheels gives, as each is loaded.
+            let load: f64 = self.wheels.iter().map(|w| w.load).sum();
+            let held: f64 = self.wheels.iter().map(|w| w.load * w.grip).sum();
+            let ground = if load > 0.0 { held / load } else { 1.0 };
+            let grip = ground * self.spec.rear.tire.mu_y * GRAVITY;
+            let (share, wheel) = assists::stability(yaw_rate, ahead, grip);
+            (share * assists.minds(rear.abs(), ahead), wheel)
         } else {
             (0.0, 0)
         };
@@ -336,14 +363,16 @@ impl Car {
         }
     }
 
-    /// The rear axle's direction of travel against the nose, rad, positive
-    /// left, and the yaw rate, rad/s, positive left.
-    fn rear_travel(&self) -> (f64, f64) {
-        let body = &self.body;
-        let local = body.rot.inverse() * body.vel;
-        let yaw_rate = body.spin.dot(body.rot * DVec3::Y);
-        let side = -local.x - yaw_rate * self.spec.rear.z;
-        (side.atan2(-local.z), yaw_rate)
+    /// The direction an axle at `z` in the body travels in against the nose,
+    /// rad, positive left.
+    fn travel(&self, z: f64) -> f64 {
+        let local = self.body.rot.inverse() * self.body.vel;
+        (-local.x - self.yaw_rate() * z).atan2(-local.z)
+    }
+
+    /// rad/s, positive left.
+    fn yaw_rate(&self) -> f64 {
+        self.body.spin.dot(self.body.rot * DVec3::Y)
     }
 
     fn shift(&mut self, c: &Controls, clutch_free: bool) {
@@ -473,8 +502,8 @@ impl Car {
         if assists.traction_control {
             let drive = if gearbox.gear() < 0 { -1.0 } else { 1.0 };
             let slip = driven().fold(f64::MIN, |a, w| a.max(w.slip * drive));
-            let peak = self.spec.driven_axle().tire.peak_slip;
-            (self.cut, cut) = assists::traction(self.cut, slip, peak, h);
+            let allowed = self.spec.driven_axle().tire.peak_slip * self.allowed;
+            (self.cut, cut) = assists::traction(self.cut, slip, allowed, h);
         } else {
             self.cut = 0.0;
         }

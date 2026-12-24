@@ -1,6 +1,7 @@
 //! Driver helpers.
 
 use crate::spec::EngineSpec;
+use serde::{Deserialize, Serialize};
 
 /// ABS lets go below this speed, m/s, as real systems do.
 pub const ABS_MIN_SPEED: f64 = 2.0;
@@ -33,6 +34,15 @@ const MEET: f64 = 20.0;
 /// unit of excess.
 const ESC_START: f64 = 1.05;
 const ESC_GAIN: f64 = 3.0;
+/// It leaves a slide of up to [`Assists::slide`] alone below the first of
+/// these speeds, m/s, and less and less of one faster: from the second it
+/// acts at once, as a slide there takes all of the road.
+const LOOSE: [f64; 2] = [15.0, 25.0];
+/// Traction control lets the driven wheels spin more for a slide that is
+/// wanted, from the rear tires' peak slip angle to twice that, and less again
+/// far out: from this many times the slide stability control acts in full at,
+/// to half as much more.
+const FAR: f64 = 1.5;
 
 /// Each helper switches on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,6 +65,29 @@ pub struct Assists {
     /// The automatic keeps the engine ready to pull: the lowest gear of use
     /// while braking and a moment after, and with the throttle held down.
     pub race_shift: bool,
+    /// Slip traction control lets the driven wheels reach, as a multiple of
+    /// their tires' peak: with the rear in line, and in a slide the driver
+    /// wants.
+    pub wheelspin: [f64; 2],
+    /// Slide of the rear axle, rad, that stability control starts to act at,
+    /// and acts in full at, in town.
+    pub slide: [f64; 2],
+    /// The steering key held into a slide says the driver wants it, and still
+    /// does this long after it is let go, s, so that taps hold a drift; then
+    /// the wheels follow the slide and the car runs straight. With none, any
+    /// slide is wanted, and the wheels follow only what is past the tires'
+    /// peak.
+    pub wanted: Option<f64>,
+    /// With no key pressed the front wheels trail the way they roll, as a
+    /// real car's do with no hands on the wheel, and against a slide a key
+    /// steers further by as much as it is past the tires' peak. For a driver
+    /// who does without `counter_steer`.
+    pub trail: bool,
+    /// Sideways acceleration the steering lock aims for in town, m/s².
+    pub town: f64,
+    /// Time a held key takes to steer to the lock in town and on the
+    /// highway, s.
+    pub steer_time: [f64; 2],
 }
 
 impl Assists {
@@ -68,23 +101,119 @@ impl Assists {
         counter_steer: false,
         stability: false,
         pedals: false,
-        race_shift: false,
+        ..Self::CALM
     };
+
+    /// For driving without hurry, as the self-driving car does.
+    const CALM: Self = Self {
+        abs: true,
+        traction_control: true,
+        auto_clutch: true,
+        auto_shift: false,
+        steering: true,
+        self_centering: true,
+        counter_steer: true,
+        stability: true,
+        pedals: true,
+        race_shift: false,
+        wheelspin: [1.0, 1.0],
+        slide: [0.0, 0.0],
+        wanted: None,
+        trail: false,
+        town: 3.0,
+        steer_time: [0.3, 0.4],
+    };
+
+    /// The helpers of [`Assists::default`] with this gearbox, clutch and
+    /// steering.
+    pub fn calm(self) -> Self {
+        Self {
+            auto_clutch: self.auto_clutch,
+            auto_shift: self.auto_shift,
+            steering: self.steering,
+            ..Self::CALM
+        }
+    }
+
+    /// What of [`Assists::wheelspin`] traction control allows with the rear
+    /// axle `slide` rad out, `peak` rad the slip angle its tires hold best at,
+    /// and the slide `wanted` this much, 0 to 1.
+    pub fn allowed(&self, slide: f64, peak: f64, wanted: f64) -> f64 {
+        let [line, most] = self.wheelspin;
+        let far = FAR * self.slide[1];
+        let out = rise(slide, peak, 2.0 * peak) * (1.0 - rise(slide, far, 1.5 * far));
+        line + (most - line) * wanted * out
+    }
+
+    /// How much of its share stability control takes with the rear axle
+    /// `slide` rad out at `speed` m/s, 0 to 1.
+    pub fn minds(&self, slide: f64, speed: f64) -> f64 {
+        let loose = 1.0 - rise(speed, LOOSE[0], LOOSE[1]);
+        rise(slide, self.slide[0] * loose, self.slide[1] * loose)
+    }
+}
+
+/// How far `x` is from `a` to `b`, 0 to 1; there is no way to go if they are
+/// the same.
+fn rise(x: f64, a: f64, b: f64) -> f64 {
+    if b > a {
+        ((x - a) / (b - a)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 impl Default for Assists {
     fn default() -> Self {
-        Self {
-            abs: true,
-            traction_control: true,
-            auto_clutch: true,
-            auto_shift: false,
-            steering: true,
-            self_centering: true,
-            counter_steer: true,
-            stability: true,
-            pedals: true,
-            race_shift: false,
+        Self::CALM
+    }
+}
+
+/// How much the car helps its driver. The car itself is the same at each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// The tail steps out when asked and the car brings it back.
+    #[default]
+    Street,
+    /// More of the same: quicker hands, longer slides.
+    Sport,
+    /// ABS, and steering that suits keys. The rest is up to the driver.
+    Simulation,
+}
+
+impl Level {
+    pub const ALL: [Self; 3] = [Self::Street, Self::Sport, Self::Simulation];
+
+    /// The helpers of this level, with the automatic gearbox.
+    pub fn assists(self) -> Assists {
+        let street = Assists {
+            auto_shift: true,
+            race_shift: true,
+            wheelspin: [1.5, 4.0],
+            slide: [10.0_f64.to_radians(), 20.0_f64.to_radians()],
+            wanted: Some(0.4),
+            town: 6.0,
+            ..Assists::CALM
+        };
+        let sport = Assists {
+            wheelspin: [1.5, 5.0],
+            slide: [15.0_f64.to_radians(), 30.0_f64.to_radians()],
+            wanted: Some(0.5),
+            town: 9.0,
+            steer_time: [0.22, 0.35],
+            ..street
+        };
+        match self {
+            Self::Street => street,
+            Self::Sport => sport,
+            Self::Simulation => Assists {
+                traction_control: false,
+                stability: false,
+                counter_steer: false,
+                trail: true,
+                ..sport
+            },
         }
     }
 }
@@ -97,9 +226,9 @@ pub fn abs(release: f64, slip: f64, peak: f64, dt: f64) -> f64 {
 
 /// Traction control: from its running total and the driven wheels' slip,
 /// the new total and the share of engine torque to cut, steered so the slip
-/// stays near the tire's `peak`.
-pub fn traction(total: f64, slip: f64, peak: f64, dt: f64) -> (f64, f64) {
-    let error = slip - peak;
+/// stays near `allowed`.
+pub fn traction(total: f64, slip: f64, allowed: f64, dt: f64) -> (f64, f64) {
+    let error = slip - allowed;
     let total = (total + TC_GAIN * error * dt).clamp(0.0, 1.0);
     (total, (total + TC_PROPORTION * error).clamp(0.0, 1.0))
 }
@@ -177,4 +306,30 @@ pub fn stability(yaw_rate: f64, speed: f64, grip: f64) -> (f64, usize) {
 /// Throttle that brings the engine to `target` rpm while the clutch is open.
 pub fn rev_match(rpm: f64, target: f64) -> f64 {
     ((target - rpm) / 500.0).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slide_is_let_be_in_town_and_wheelspin_is_for_one_that_is_wanted() {
+        let peak = 7.0_f64.to_radians();
+        let calm = Assists::default();
+        for deg in [0.0_f64, 5.0, 25.0, 90.0] {
+            let slide = deg.to_radians();
+            assert_eq!(calm.minds(slide, 10.0), 1.0);
+            assert_eq!(calm.allowed(slide, peak, 1.0), 1.0);
+        }
+        let street = Level::Street.assists();
+        let at = |deg: f64, speed: f64| street.minds(deg.to_radians(), speed);
+        assert_eq!((at(8.0, 10.0), at(25.0, 10.0)), (0.0, 1.0));
+        // On the highway it minds at once, and more the faster in between.
+        assert_eq!(at(0.5, 30.0), 1.0);
+        assert!(at(8.0, 20.0) > at(8.0, 16.0));
+        let spin = |deg: f64, wanted: f64| street.allowed(deg.to_radians(), peak, wanted);
+        let [line, most] = street.wheelspin;
+        assert_eq!((spin(3.0, 1.0), spin(20.0, 1.0)), (line, most));
+        assert_eq!((spin(20.0, 0.0), spin(60.0, 1.0)), (line, line));
+    }
 }
