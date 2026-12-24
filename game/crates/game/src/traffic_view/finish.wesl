@@ -26,7 +26,7 @@ struct Looks {
     // seats, and 1 where a wall stands behind the seats; where its doors
     // part; then how far out from the middle the gap round its trunk or
     // tailgate is, between which heights, and 1 if it parts in the middle.
-    plans: array<vec4<f32>, 28>,
+    plans: array<vec4<f32>, 40>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> looks: Looks;
