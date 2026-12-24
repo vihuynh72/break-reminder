@@ -152,13 +152,14 @@ pub fn glow(
     };
     let braking = player.controls.brake > 0.05;
     for (&lamp, MeshMaterial3d(handle)) in &lamps {
-        // Near 1.5 the color holds; brighter turns white, which suits headlamps.
+        // The night's exposure more than doubles these, and past 2.5 or so the tone
+        // curve turns red to orange and amber to cream; white suits headlamps.
         let color = match lamp {
             Lamp::Head => LinearRgba::rgb(4.0, 3.9, 3.6),
             Lamp::Tail => LinearRgba::rgb(0.5, 0.01, 0.005),
-            Lamp::Brake => LinearRgba::rgb(3.0, 0.05, 0.02),
+            Lamp::Brake => LinearRgba::rgb(1.0, 0.0, 0.0),
             Lamp::Reverse => LinearRgba::rgb(1.5, 1.5, 1.5),
-            Lamp::Left | Lamp::Right => LinearRgba::rgb(3.0, 1.0, 0.0),
+            Lamp::Left | Lamp::Right => LinearRgba::rgb(1.2, 0.2, 0.0),
             // Its own color, dimly.
             Lamp::Dial => materials
                 .get(handle)
