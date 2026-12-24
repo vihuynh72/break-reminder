@@ -275,6 +275,20 @@ pub fn ordinary(color: Color) -> Color {
     Color::LinearRgba(c)
 }
 
+/// An [`ordinary`] wall's tag with how many bays its facade has, so the
+/// shader knows its ends: in the ground floor's height, times `COUNT` meters.
+/// Tags of other surfaces come back as they are.
+pub fn with_count(color: Color, bays: f64) -> Color {
+    let mut c = color.to_linear();
+    if c.green >= 0.0 && c.alpha < 0.0 && c.blue < COUNT {
+        c.blue += COUNT * bays.round().clamp(0.0, 99.0) as f32;
+    }
+    Color::LinearRgba(c)
+}
+
+/// The shader's.
+const COUNT: f32 = 64.0;
+
 /// The bit a wall's render starts at in its number, over the bay's.
 const RENDER: u32 = 20;
 
@@ -459,6 +473,11 @@ mod tests {
         // An ordinary building's top is below zero, its other numbers as before.
         let laid_out = ordinary(with_bay(tag(5, 300, wall), 3.3)).to_linear();
         assert_eq!((laid_out.red, laid_out.alpha), (bayed.red, -40.0));
+        // With its bays counted, both they and the ground floor come back.
+        let counted = with_count(ordinary(tag(5, 300, wall)), 12.0).to_linear();
+        assert_eq!((counted.blue / COUNT).floor(), 12.0);
+        assert_eq!(counted.blue - 12.0 * COUNT, 4.5);
+        assert_eq!(with_count(tag(5, 300, wall), 12.0), tag(5, 300, wall));
         // A render rides over the bay, which keeps it, all exact in a float.
         let rendered = with_bay(with_render(tag(5, 300, wall), Render::Rose), 3.3);
         let red = rendered.to_linear().red;

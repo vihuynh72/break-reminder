@@ -633,8 +633,11 @@ fn lamps_of(kind: u32) -> vec4<f32> {
 }
 
 // The shop behind the windows at hand, which has the same lamps in all of
-// them.
+// them; the floor they are on, with the building's own number; and whether
+// they go round its corner.
 var<private> shop: u32 = 0u;
+var<private> storey: u32 = 0u;
+var<private> corner: bool = false;
 
 // What its lamps make of a room's light: nothing by day, and after dark
 // they light the rooms in use and leave the others all but black.
@@ -649,8 +652,16 @@ fn lamplit(kind: u32, seed: u32) -> vec3<f32> {
         let on = step(rnd(shop + 29u), lamps.w);
         return mix(vec3(1.0), color * mix(left, strength, on), lit_up.w);
     }
-    let on = step(rnd(seed + 29u), lamps.w);
-    return mix(vec3(1.0), mix(vec3(UNLIT), lamps.rgb * LAMPLIT, on), lit_up.w);
+    var share = lamps.w;
+    var color = lamps.rgb;
+    if varied && kind == WORK {
+        // Whole floors of an office work late and others have gone home, each
+        // under lamps of its own white.
+        share *= select(0.35, 1.65, rnd(storey) < 0.5);
+        color *= mix(vec3(1.0, 0.86, 0.66), vec3(0.96, 1.0, 1.04), rnd(storey + 3u));
+    }
+    let on = step(rnd(seed + 29u), share);
+    return mix(vec3(1.0), mix(vec3(UNLIT), color * LAMPLIT, on), lit_up.w);
 }
 
 // How much of a shop's light its lamps, up in the ceiling, leave at a share
@@ -1107,13 +1118,14 @@ fn room_lit(q: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, deep: f32, drift: vec2<f
 // Whether the wall at hand is an ordinary building's, laid out by what it is,
 // and not a landmark's, whose looks are chosen by hand (facade.rs).
 var<private> varied: bool = false;
+// How many bays its facade has, 0 where that is not told; an ordinary
+// building's ground floor's height has them in it, times this (facade.rs).
+var<private> bays: u32 = 0u;
+const COUNT: f32 = 64.0;
 
 // A building's window glass: coated, so it gives back a sixth of what it
 // faces, and all but black besides, as nothing falls on glass and stays.
 fn window_glass(id: u32, rough: f32) -> Look {
-    if !varied {
-        return Look(srgb(vec3(0.02, 0.025, 0.03)), rough, 0.0, 0.6);
-    }
     return Look(glass_tint(rnd(id * 29u + 1u)) * 0.08, rough, 0.0, 1.0);
 }
 
@@ -1132,7 +1144,7 @@ fn glazing(
     }
     let glow = room_lit(q, room_lo, room_hi, deep, drift, kind, pane ^ (id * 7919u));
     // Each pane a little out of true, so no two give back the same sky.
-    let tilt = vec3(rnd2(id, pane + 3u) - 0.5, rnd2(id, pane + 5u) - 0.5, 0.0) * select(0.0, 0.05, varied);
+    let tilt = vec3(rnd2(id, pane + 3u) - 0.5, rnd2(id, pane + 5u) - 0.5, 0.0) * 0.05;
     return Shade(window_glass(id, 0.04), normalize(vec3(tilt.xy, 1.0)), glow);
 }
 
@@ -1190,10 +1202,7 @@ fn far_glass(rough: f32) -> Look {
 
 // The same for a wall of windows, as window_glass has them.
 fn far_window(id: u32) -> Look {
-    if varied {
-        return window_glass(id, 0.08);
-    }
-    return far_glass(0.15);
+    return window_glass(id, 0.08);
 }
 
 // The far side of a street as its windows show it at p, meters along it and up:
@@ -1438,6 +1447,58 @@ fn base_floors(kind: u32, last: u32) -> u32 {
         return 0u;
     }
     return select(1u, 2u, last >= 7u);
+}
+
+// What breaks the grid of the floors over the base.
+const PLAINLY: u32 = 0u;
+const COURSES: u32 = 1u;
+const PIERS: u32 = 2u;
+const BLOCKS: u32 = 3u;
+
+fn accent_of(id: u32, kind: u32) -> u32 {
+    let pick = rnd(id * 79u + 13u);
+    if kind == APARTMENT || kind == MIXED {
+        // Homes built of late come in blocks of two paints.
+        if pick < 0.35 && !is_brick(id, kind) {
+            return BLOCKS;
+        }
+        return select(select(PLAINLY, PIERS, pick < 0.75), COURSES, pick < 0.55);
+    }
+    return select(select(PLAINLY, COURSES, pick < 0.7), PIERS, pick < 0.45);
+}
+
+// The wall with it, at c in a bay `bay` of a floor `h` tall: a course at each
+// floor's foot, a pier between bays, or some of the bays in another paint.
+fn accented(id: u32, kind: u32, wall: Look, bay: u32, fl: u32, c: vec2<f32>, bay_m: f32, h: f32, w: vec2<f32>) -> Look {
+    let accent = accent_of(id, kind);
+    var out = wall;
+    if accent == COURSES {
+        let course = 1.0 - smoothstep(0.13 - w.y, 0.13 + w.y, c.y);
+        out = blend(out, matte(trim_color(id, kind), 0.7), course);
+        out.color *= 1.0 - 0.3 * span(c.y, h - 0.12, h + 1.0, w.y);
+    } else if accent == PIERS {
+        let off = min(c.x, bay_m - c.x);
+        let half = 0.07 * bay_m;
+        out = blend(out, Look(wall.color * 1.14 + 0.01, wall.rough, 0.0, 0.5), 1.0 - smoothstep(half - w.x, half + w.x, off));
+        out.color *= 1.0 - 0.3 * span(off, half, half + 0.07, w.x);
+    } else if accent == BLOCKS && rnd2(id, (bay / 2u) * 17u + (fl / 3u) * 5u) < 0.38 {
+        out.color = mix(stucco_paint(rnd(id * 89u + 3u)), srgb(vec3(0.42, 0.38, 0.35)), 0.35);
+    }
+    return out;
+}
+
+// What the ends of a long wall are, if not as the rest of it: piers of the
+// base's stone all the way up, or glass round the corner.
+const STONE: u32 = 1u;
+const GLASSY: u32 = 2u;
+
+fn end_of(id: u32, kind: u32, bay: u32, last: u32) -> u32 {
+    let at = bay % FACADE;
+    if bays < 6u || last < 3u || kind == TOWER || kind == GARAGE || kind >= WAREHOUSE || (at > 0u && at + 1u < bays) {
+        return SAME;
+    }
+    let pick = rnd(id * 83u + 9u);
+    return select(select(SAME, GLASSY, pick < 0.55), STONE, pick < 0.3);
 }
 
 // The wall of the base: darker, or paler than a dark wall, and on offices and
@@ -1818,14 +1879,37 @@ fn openings(
         let middle = (0.5 + o_.close * (1.0 - 2.0 * k)) * sub_m;
         let reach = o_.reach * sub_m;
         // A strip's recess runs on past the floors.
-        let lo = vec2(middle - reach, select(o_.sill, -1.0, o_.strip));
-        let hi = vec2(middle + reach, select(o_.head, h + 1.0, o_.strip));
+        var lo = vec2(middle - reach, select(o_.sill, -1.0, o_.strip));
+        var hi = vec2(middle + reach, select(o_.head, h + 1.0, o_.strip));
         var window_trim = matte(srgb(vec3(0.14, 0.14, 0.15)), 0.5);
         if rnd(id * 37u + 2u) < 0.4 {
             window_trim = matte(srgb(vec3(0.90, 0.89, 0.86)), 0.6);
         }
-        let p = vec2(sx, c.y);
-        if inbox(p, lo, hi, w) > 0.5 {
+        // On homes with no balconies standing out (fronts.rs), some bays have
+        // one cut into the wall: a rail before glass doors in its shade.
+        var p = vec2(sx, c.y);
+        let cut = varied && kind == APARTMENT && fl > 0u && top == SAME && rnd2(id, 811u) >= 0.55
+            && rnd2(id, (bay % FACADE) * 13u + 7u) < 0.35;
+        var on_wall = true;
+        if cut {
+            let front = vec2(0.08 * bay_m, 0.0);
+            let far = vec2(0.92 * bay_m, h - 0.28);
+            on_wall = false;
+            p = c;
+            lo = vec2(0.24 * bay_m, 0.05);
+            hi = vec2(0.76 * bay_m, min(2.3, h - 0.5));
+            if inbox(c, front, far, w) > 0.5 {
+                let back = trace(c, front, far, 1.1, drift);
+                p = back.q;
+                on_wall = back.side == 0u;
+                if on_wall {
+                    near.look.color *= 0.6;
+                } else {
+                    near = reveal(base, back, 1.1);
+                }
+            }
+        }
+        if (on_wall || !cut) && inbox(p, lo, hi, w) > 0.5 {
             var depth = 0.18;
             var room_kind = HOME;
             if kind == OFFICE || kind == TOWER {
@@ -1834,12 +1918,16 @@ fn openings(
             if is_brick(id, kind) || o_.strip {
                 depth = 0.24;
             }
-            // A glazed top floor stands back, in the shade of the roof.
+            // A glazed top floor stands back, in the shade of the roof; glass
+            // round a corner does not.
             if top == GLAZED {
-                depth = 0.7;
+                depth = select(0.7, 0.12, corner);
             }
             var bars = vec2(0.0, 0.0);
-            if o_.bars > 0.0 {
+            if cut {
+                depth = 0.05;
+                bars.x = 0.5 * (hi.x - lo.x);
+            } else if o_.bars > 0.0 {
                 bars.x = 2.0 * reach / o_.bars;
             }
             let o = Opening(
@@ -1847,12 +1935,12 @@ fn openings(
                 vec2(-0.5 * sub_m, 0.0), vec2(1.5 * sub_m, h - 0.2), 4.5, room_kind, true,
             );
             near = look_in(id, pane + u32(k), o, base, p, drift, w);
-            if o_.strip {
+            if o_.strip && !cut {
                 let q = p + drift * depth;
                 let panel = max(1.0 - smoothstep(o_.sill - w.y, o_.sill + w.y, q.y), smoothstep(o_.head - w.y, o_.head + w.y, q.y));
                 near = mixs(near, solid(Look(glass_tint(rnd(id * 29u + 1u)) * 0.3, 0.35, 0.4, 0.6)), panel * step(abs(q.x - middle), reach));
             }
-        } else if !o_.strip {
+        } else if !o_.strip && !cut {
             // The sill, lit on top, and its shadow under it.
             let sill = o_.sill;
             let s = inbox(p, vec2(lo.x - 0.07, sill - 0.07), vec2(hi.x + 0.07, sill), w);
@@ -1863,6 +1951,14 @@ fn openings(
                 near = mixs(near, solid(trim), inbox(p, vec2(lo.x - 0.05, hi.y), vec2(hi.x + 0.05, hi.y + 0.18), w));
             }
         }
+        if cut {
+            // The rail, of bars or of one sheet, over a sill.
+            let sheet = rnd(id * 101u + 3u) < 0.45;
+            let bars_at = select(span(fract(c.x / 0.12), 0.0, 0.3, max(w.x / 0.12, 1e-3)), 1.0, sheet);
+            let rail = span(c.x, 0.08 * bay_m, 0.92 * bay_m, w.x) * max(span(c.y, 0.98, 1.05, w.y), bars_at * span(c.y, 0.06, 1.0, w.y));
+            let color = select(srgb(vec3(0.13, 0.13, 0.14)), trim.color, sheet);
+            near = mixs(near, solid(matte(color, 0.5)), rail);
+        }
         glass_share = 2.0 * o_.reach * (o_.head - o_.sill) / h;
         avg_glass = far_window(id);
     }
@@ -1871,12 +1967,20 @@ fn openings(
 
 // The wall above the top floor's windows: a gable, a parapet with a
 // cornice, or a tower's crown. d is meters above the windows.
-fn above(id: u32, kind: u32, base: Look, d: f32, wy: f32) -> Look {
+fn above(id: u32, kind: u32, base: Look, x: f32, d: f32, w: vec2<f32>) -> Look {
+    let wy = w.y;
     if kind == MIXED || kind == SHOP || kind == OFFICE {
         let cornice = span(d, 0.0, 0.4, wy);
         let shadow = 1.0 - 0.5 * span(d, 0.4, 0.5, wy);
         let trim = Look(base.color * 1.25 + 0.02, base.rough, 0.0, 0.5);
         let b = Look(base.color * shadow, base.rough, base.metal, base.refl);
+        if varied && rnd(id * 97u + 1u) < 0.45 {
+            // A deeper one, on a row of brackets.
+            let bracket = span(fract(x / 0.45), 0.0, 0.34, max(w.x / 0.45, 1e-3)) * span(d, 0.2, 0.42, wy);
+            let shelf = span(d, 0.42, 0.72, wy);
+            let under = Look(base.color * (1.0 - 0.28 * span(d, 0.17, 0.42, wy)), base.rough, base.metal, base.refl);
+            return blend(under, trim, max(bracket, shelf));
+        }
         return blend(b, trim, cornice);
     }
     if varied && kind == APARTMENT && rnd(id * 73u + 1u) < 0.6 {
@@ -1904,7 +2008,7 @@ fn wall(
         return solid(matte(srgb(vec3(0.52, 0.51, 0.49)) * (0.9 + 0.2 * noise(p * 2.0, id)), 0.9));
     }
     if v >= top {
-        return Shade(above(id, kind, base.look, v - top, 0.5 * dv), base.n, vec3(0.0));
+        return Shade(above(id, kind, base.look, p.x, v - top, vec2(0.5 * du * bay_m, 0.5 * dv)), base.n, vec3(0.0));
     }
     var fl = 0u;
     var y = v;
@@ -1916,18 +2020,28 @@ fn wall(
         h = floor_h;
     }
     let last = u32(round(max(top - ground_h, 0.0) / floor_h));
-    let crown = top_floor(id, kind, fl, last);
+    var crown = top_floor(id, kind, fl, last);
+    let end = end_of(id, kind, u32(floor(uv.x)), last);
     let foot = base_floors(kind, last);
-    if fl < foot {
+    if fl < foot || end == STONE {
         base.look = base_wall(id, kind, base.look, v, dv);
+    }
+    if end == GLASSY && fl > 0u {
+        crown = GLAZED;
+        corner = true;
+    }
+    // The rooms of a floor of offices are let together.
+    storey = pcg(id * 7919u + fl * 31u);
+    let w = vec2(max(0.5 * du * bay_m, 1e-4), max(0.5 * dv, 1e-4));
+    let c = vec2(fract(uv.x) * bay_m, y);
+    if foot > 0u && fl >= foot && crown == SAME && end == SAME {
+        base.look = accented(id, kind, base.look, u32(floor(uv.x)), fl, c, bay_m, h, w);
     }
     // Pixels per window, across and up: below a few, show the average.
     let px = min(1.0 / max(du, 1e-6), h / max(dv, 1e-6));
     room_detail = smoothstep(10.0, 24.0, px);
-    let w = vec2(max(0.5 * du * bay_m, 1e-4), max(0.5 * dv, 1e-4));
     // Seen edge on, recesses would smear across the wall.
     let drift = -view.xy / max(view.z, 0.25);
-    let c = vec2(fract(uv.x) * bay_m, y);
     if px < 3.0 {
         let f = openings_far(id, kind, crown, base.look, h);
         return Shade(f, base.n, glow_far(kind, fl));
@@ -2119,6 +2233,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var look: Look;
     var shade_n = vec3(0.0, 0.0, 1.0);
     var glow = vec3(0.0);
+    // Whether it is a wall of windows, which faces a street.
+    var windowed = false;
     if surface == ROOF {
         look = roof(id, in.uv, du, dv);
     } else if surface == DECK {
@@ -2198,7 +2314,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else {
             // An ordinary building's top is given below zero (facade.rs).
             varied = in.color.a < 0.0;
-            s = wall(id, in.uv, du, dv, bay_m, in.color.g, in.color.b, abs(in.color.a), view_f);
+            windowed = true;
+            var ground_h = in.color.b;
+            if varied {
+                bays = u32(floor(in.color.b / COUNT));
+                ground_h -= COUNT * f32(bays);
+            }
+            s = wall(id, in.uv, du, dv, bay_m, in.color.g, ground_h, abs(in.color.a), view_f);
         }
         look = s.look;
         shade_n = s.n;
@@ -2246,7 +2368,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let r = reflect(-pbr.V, pbr.N);
     var open = smoothstep(skyline, skyline + 0.35, r.y);
-    if varied {
+    if windowed {
         // An ordinary building's windows face a street: a ray that leaves
         // them rises as it crosses, over the roofs there to the sky or under
         // them to what stands there. Roofs are of many heights, so the sky has

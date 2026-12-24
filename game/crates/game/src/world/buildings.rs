@@ -3,7 +3,7 @@
 //! with windows laid out in meters (see `facade`).
 
 use super::campus;
-use super::facade::{ordinary, tag, with_bay, Surface};
+use super::facade::{ordinary, tag, with_bay, with_count, Surface};
 use super::fronts::{self, Front};
 use super::landmarks;
 use super::roofs::{self, Flat, Frame, Pitched};
@@ -469,7 +469,7 @@ pub(super) fn walls(
         let color = if span < wall.bay * 0.5 {
             wall.plain
         } else {
-            with_bay(wall.color, span / bays)
+            with_count(with_bay(wall.color, span / bays), bays)
         };
         let u0 = FACADE * (r % FACADES) as f64;
         let mut along = 0.0;
