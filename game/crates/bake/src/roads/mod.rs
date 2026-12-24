@@ -79,6 +79,13 @@ pub fn build_graph(raw: &Raw) -> RoadGraph {
 /// The road graph, and what grading the bridges found.
 pub fn build(raw: &Raw) -> (RoadGraph, BridgeStats) {
     let ways = ways::select(&raw.osm);
+    for (way, lanes) in ways.iter().filter_map(|w| Some((w, lanes::refused(w)?))) {
+        let name = ways::name(way.tags());
+        println!(
+            "way {} {name}: not {lanes} lanes, as it is tagged",
+            way.osm.id
+        );
+    }
     let dem = &raw.dem;
     let lo = dem.origin - DVec2::splat(dem.spacing / 2.0);
     let hi = lo + DVec2::new(dem.cols as f64, dem.rows as f64) * dem.spacing;
