@@ -4,12 +4,17 @@
 //! simulation, with a working cockpit, lamps and mirrors.
 
 mod cockpit;
+mod dents;
 mod glass;
 mod headlights;
 pub mod lights;
 pub mod mirrors;
 mod model;
+mod others;
 pub(crate) mod paint;
+mod real;
+mod touch;
+mod view;
 
 use crate::autodrive::{self, Autodrive};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
@@ -91,6 +96,7 @@ impl Plugin for CarPlugin {
             .init_resource::<Switches>()
             .init_resource::<PlayerState>()
             .init_resource::<mirrors::MirrorQuality>()
+            .add_plugins((others::plugin, touch::plugin, view::plugin, dents::plugin))
             .add_sample(Sample {
                 show: glass::sample,
                 hide: nothing_to_hide,
