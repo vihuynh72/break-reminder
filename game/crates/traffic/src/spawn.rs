@@ -1,5 +1,5 @@
-//! Keeping the right number of cars around the player. Cars are added and
-//! removed only where the player cannot see them.
+//! Keeping the right number of cars around the player. Cars are removed only
+//! where the player cannot see them and added only where no racer can.
 
 use crate::freeway::{is_freeway, EXITS};
 use crate::idm::{self, B_COMF, S0};
@@ -8,7 +8,7 @@ use crate::personality::Personality;
 use crate::rush::PACKED;
 use crate::sim::TrafficSim;
 use crate::vehicle::{Driver, Edge, Kind, Vehicle};
-use crate::PlayerObs;
+use crate::{PlayerObs, Racer};
 use glam::DVec3;
 use pitstop_core::ipc::TrafficLevel;
 use pitstop_map::graph::{ConnId, LaneId, LaneKind, RoadClass};
@@ -64,11 +64,11 @@ const FURTHER: f64 = 15.0;
 
 /// A lane's middle this near the player's car is under it, m.
 const UNDER: f64 = 6.0;
-/// A player's car this far from where it was a step ago was put there, m: it
+/// A racer's car this far from where it was a step ago was put there, m: it
 /// cannot drive so far, nor be knocked.
 const PUT: f64 = 2.0;
 
-/// Whether the player could see a point: anything close, or ahead within a
+/// Whether a racer could see a point: anything close, or ahead within a
 /// few blocks; from a freeway, with nothing in the way and mirrors that show
 /// the road behind, twice as far.
 pub(crate) fn visible(player: &PlayerObs, p: DVec3, freeway: bool) -> bool {
@@ -109,7 +109,14 @@ pub(crate) struct Spawner {
     pub freeway: bool,
     /// Where the player was, and the hour, when `lanes` was built.
     built: Option<(DVec3, f32)>,
-    last_pos: Option<DVec3>,
+    /// Where each racer was a step ago.
+    last: Vec<(u32, DVec3)>,
+}
+
+impl Spawner {
+    fn last_of(&self, who: u32) -> Option<DVec3> {
+        self.last.iter().find(|l| l.0 == who).map(|l| l.1)
+    }
 }
 
 impl TrafficSim {
@@ -120,10 +127,10 @@ impl TrafficSim {
         self.spawn.built = None;
     }
 
-    /// Whether the player's car was put where it is since the last step.
-    pub(crate) fn was_put(&self, player: &PlayerObs) -> bool {
-        let last = self.spawn.last_pos;
-        !self.spawn.manual && last.is_none_or(|p| p.distance(player.pos) > PUT)
+    /// Whether a racer's car was put where it is since the last step.
+    pub(crate) fn was_put(&self, racer: &Racer) -> bool {
+        let last = self.spawn.last_of(racer.who);
+        !self.spawn.manual && last.is_none_or(|p| p.distance(racer.car.pos) > PUT)
     }
 
     /// Removes cars that are too far or too many and adds cars where there are too few.
@@ -134,9 +141,11 @@ impl TrafficSim {
         // On the first step, or after the player is moved far, fill the area at once.
         let fill = self
             .spawn
-            .last_pos
+            .last_of(0)
             .is_none_or(|p| p.distance(player.pos) > 100.0);
-        self.spawn.last_pos = Some(player.pos);
+        self.spawn.last.clear();
+        let now = self.racers.iter().map(|r| (r.who, r.car.pos));
+        self.spawn.last.extend(now);
         let stale = self
             .spawn
             .built
@@ -338,12 +347,10 @@ impl TrafficSim {
                 return;
             }
             let p = self.net.at(Edge::Lane(lane), s).0;
-            let dist = flat_dist(p, player.pos);
-            let hidden = if fill {
-                dist > if freeway { 80.0 } else { 40.0 }
-            } else {
-                !visible(player, p, self.spawn.freeway)
-            };
+            let hidden = self.racers.iter().all(|r| match fill {
+                true => flat_dist(p, r.car.pos) > if freeway { 80.0 } else { 40.0 },
+                false => !visible(&r.car, p, self.spawn.freeway),
+            });
             // Where it would not be kept it would go again at once.
             if hidden && self.within(player, p, self.net.class(lane), 0.0) {
                 if let Some(speed) = self.fits(lane, s, length, &me) {

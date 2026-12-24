@@ -17,8 +17,8 @@ use std::iter::empty;
 pub(crate) const B_SAFE: f64 = 3.0;
 /// Braking harder than this for the player's car is being held up by it, m/s².
 const HELD_UP: f64 = 0.5;
-/// Nobody moves over in front of the player when it comes from behind and would
-/// be there within so many seconds.
+/// Nobody moves over in front of a racer who comes from behind and would be
+/// there within so many seconds.
 const MIRROR: f64 = 5.0;
 /// How far past the ends of a lane a driver looks for other cars, m.
 const NEXT: f64 = 100.0;

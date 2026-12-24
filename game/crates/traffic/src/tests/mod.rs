@@ -6,6 +6,7 @@ mod ends;
 mod freeway;
 mod lights;
 mod merges;
+mod racers;
 mod real;
 mod sim;
 mod tracks;

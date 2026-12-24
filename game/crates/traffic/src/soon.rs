@@ -1,17 +1,18 @@
-//! Where the player goes next: the lanes its car will be on in the coming
-//! seconds, and the crossings it will rush, if it keeps its road and its speed.
-//! Drivers look for it along the road and by time, so they see somebody very
-//! fast from far away.
+//! Where the racers go next: the lanes their cars will be on in the coming
+//! seconds, and the crossings they will rush, if they keep their road and their
+//! speed. Drivers look for them along the road and by time, so they see
+//! somebody very fast from far away.
 
 use crate::net::{apart, flat};
 use crate::sim::TrafficSim;
 use crate::vehicle::Edge;
+use crate::PlayerObs;
 use pitstop_map::graph::{ConnId, LaneId, LaneKind, Turn};
 
 /// How many seconds ahead that is.
 const SOON: f64 = 8.0;
-/// The player's lane and the ones beside it have their middles this near its
-/// own, m.
+/// A racer's lane and the ones beside it have their middles this near its own,
+/// m.
 const BESIDE: f64 = 5.5;
 /// In a junction, where no lane is, the next ones are looked for this much
 /// further on at a time, m.
@@ -20,22 +21,28 @@ const STRIDE: f64 = 12.0;
 /// crossing.
 const RUSH: f64 = 22.0;
 
-/// Something the player will be on soon.
+/// Something a racer will be on soon.
 pub(crate) struct Soon<T> {
     pub on: T,
-    /// How far ahead of the player it starts, m.
+    /// How far ahead of the racer it starts, m.
     pub far: f64,
-    /// How fast the player comes, m/s.
+    /// How fast that one comes, m/s.
     pub speed: f64,
 }
 
 impl TrafficSim {
-    /// Finds what the player will be on soon.
+    /// Finds what the racers will be on soon.
     pub(crate) fn look_ahead(&mut self) {
-        let (net, p) = (&self.net, self.player);
-        let speed = flat(p.vel).length();
         self.soon.clear();
         self.rush.clear();
+        for k in 0..self.racers.len() {
+            self.ahead_of(self.racers[k].car);
+        }
+    }
+
+    fn ahead_of(&mut self, p: PlayerObs) {
+        let net = &self.net;
+        let speed = flat(p.vel).length();
         if speed < 1.0 {
             return;
         }

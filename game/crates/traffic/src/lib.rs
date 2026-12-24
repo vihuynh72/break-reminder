@@ -66,6 +66,14 @@ pub struct PlayerObs {
     pub horn: bool,
 }
 
+/// Somebody the traffic looks out for: the player or another racer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Racer {
+    /// A number of its own for as long as it is there; the player's is 0.
+    pub who: u32,
+    pub car: PlayerObs,
+}
+
 /// Something a car did this step that the game should play, by vehicle id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {

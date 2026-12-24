@@ -1,5 +1,5 @@
 //! What is on the road besides the cars in their lanes, as an obstacle and a
-//! road user: braking for the player's car and for cars knocked out of their
+//! road user: braking for the racers' cars and for cars knocked out of their
 //! lanes, honking when cut off, and making room, or not, when the player
 //! signals.
 
@@ -8,7 +8,7 @@ use crate::lanechange::B_SAFE;
 use crate::net::{apart, flat, flat_dist, LEVEL};
 use crate::sim::{ease, TrafficSim};
 use crate::vehicle::{Cause, Edge, Vehicle};
-use crate::{Event, PlayerObs};
+use crate::{Event, PlayerObs, Racer};
 use glam::{DVec2, DVec3};
 
 /// Cars further than this from the player do not make room for its signal.
@@ -232,10 +232,31 @@ impl TrafficSim {
     /// Makes room for the player's car if it was put where it is since the last
     /// step. `step` does so too: this is for looking for contact before it.
     pub fn make_room(&mut self, player: &PlayerObs) {
-        self.player = *player;
-        if self.was_put(player) {
-            self.clear_way(player);
+        let player = Racer {
+            who: 0,
+            car: *player,
+        };
+        self.make_room_for(&[player]);
+    }
+
+    /// The same for all the racers' cars.
+    pub fn make_room_for(&mut self, racers: &[Racer]) {
+        for p in self.take_in(racers) {
+            self.clear_way(&p);
         }
+    }
+
+    /// Notes where the racers are and returns the cars of those who were put
+    /// there since the last step.
+    pub(crate) fn take_in(&mut self, racers: &[Racer]) -> Vec<PlayerObs> {
+        let twice = |r: &Racer| racers.iter().filter(|o| o.who == r.who).count() > 1;
+        debug_assert!(!racers.iter().any(twice), "two racers with one number");
+        let player = racers.iter().find(|r| r.who == 0);
+        self.player = player.map_or(self.player, |r| r.car);
+        self.racers.clear();
+        self.racers.extend(racers);
+        let put = racers.iter().filter(|r| self.was_put(r));
+        put.map(|r| r.car).collect()
     }
 
     /// Takes away the cars that the player's car, just put where it is, stands
