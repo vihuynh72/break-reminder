@@ -336,8 +336,9 @@ fn rank(class: RoadClass) -> i32 {
 
 /// Picks the connection to take at the end of a lane: mostly straight on,
 /// seldom from a main road, and hardly ever from a ramp, down to a side
-/// street, seldom into a lane of a ramp that is `full`, and almost never into
-/// a dead end, nor, in a truck, off the motorway.
+/// street, seldom into a lane of a ramp that is `full`, almost never into a
+/// street it could only turn round in, nor, in a truck, off the motorway, and
+/// never into a dead end while there is another way.
 pub(crate) fn pick_next(
     net: &Net,
     rng: &mut fastrand::Rng,
@@ -370,7 +371,7 @@ pub(crate) fn pick_next(
         };
         let queued = there == RoadClass::Ramp && full(conn.to);
         let w = if queued { w * 0.1 } else { w };
-        if net.doomed[conn.to as usize] || net.pocket[conn.to as usize] {
+        if net.pocket[conn.to as usize] {
             w * 0.01
         } else {
             w
@@ -378,6 +379,9 @@ pub(crate) fn pick_next(
     };
     let out = g.lanes[lane as usize].outgoing.iter().copied();
     let out = out.filter(|&c| !net.freeway.barred[c as usize]);
+    let dead = |c: ConnId| net.doomed[net.to(c) as usize];
+    let on = out.clone().any(|c| !dead(c));
+    let out = out.filter(|&c| !on || !dead(c));
     let mut r = rng.f64() * out.clone().map(weight).sum::<f64>();
     out.clone()
         .find(|&c| {
