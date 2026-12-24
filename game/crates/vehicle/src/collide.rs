@@ -176,8 +176,7 @@ const FRICTION: f64 = 0.4;
 /// at, but by at least and at most so much: they touch along all of that.
 const CRUSH: f64 = 0.03;
 const PRESSED: [f64; 2] = [0.02, 0.5];
-/// Two that cut each other's corners by less than this within a step, m,
-/// have not touched.
+/// Two no deeper in each other than this, m, only touch.
 const GRAZE: f64 = 0.001;
 /// Cars touch each other from and to this far over their ground points, m.
 const BUMPERS: [f64; 2] = [0.25, 0.9];
@@ -215,6 +214,11 @@ impl Footprint {
             half,
             round,
         }
+    }
+
+    /// A post's, which is all rounding.
+    fn of_post(at: DVec2, radius: f64) -> Self {
+        Self::new(at, DVec2::NEG_Y, DVec2::splat(radius), radius)
     }
 
     /// The spec's box at the car's ground point, when its last step began
@@ -340,54 +344,52 @@ impl Met {
 /// step: as they first touched, however deep in each other, or past each
 /// other, they are by the end of it.
 fn meet(a: &[Footprint; 2], b: &[Footprint; 2], vel: DVec2) -> Option<Met> {
-    let at = |t: f64| (Footprint::on_way(a, t), Footprint::on_way(b, t));
-    let gap = |t: f64| {
-        let (a, b) = at(t);
-        apart(&a, &b).0
-    };
-    // As far as any point of one can have moved against the other.
+    // As far as any point of the one can have come nearer the other by
+    // turning, and by going on.
     let turned = |w: &[Footprint; 2]| w[1].axes[1].distance(w[0].axes[1]) * w[1].half.length();
+    let turn = turned(a) + turned(b);
     let went = (a[1].center - a[0].center) - (b[1].center - b[0].center);
-    let most = went.length() + turned(a) + turned(b);
     let size = a[1].half.length() + b[1].half.length();
-    if a[1].center.distance(b[1].center) > size + most {
+    if a[1].center.distance(b[1].center) > size + went.length() + turn {
         return None;
     }
-    let mut into = 1.0;
-    let now = gap(1.0);
-    if now >= 0.0 {
-        if now > most {
+    let at = |t: f64| (Footprint::on_way(a, t), Footprint::on_way(b, t));
+    let near = |t: f64| {
+        let (a, b) = at(t);
+        apart(&a, &b)
+    };
+    let mut t = 0.0;
+    if near(1.0).0 >= 0.0 {
+        // Clear of each other now, they may have cut each other's corners on
+        // the way: on to where they can touch at the soonest, until they do.
+        let mut cut = false;
+        for _ in 0..20 {
+            let (gap, dir) = near(t);
+            cut = t > 0.0 && gap < 1e-6;
+            let next = t + gap / (turn - went.dot(dir));
+            if cut || !(0.0..=1.0).contains(&next) {
+                break;
+            }
+            t = next;
+        }
+        if !cut {
             return None;
         }
-        // The nearest they came on the way.
-        let mut far = 0.0;
-        for _ in 0..20 {
-            let third = (into - far) / 3.0;
-            if gap(far + third) < gap(into - third) {
-                into -= third;
-            } else {
-                far += third;
-            }
-        }
-        if gap(into) > -GRAZE {
-            return None;
-        }
-    }
-    let mut clear = 0.0;
-    if gap(clear) > 0.0 {
-        for _ in 0..20 {
-            let t = (clear + into) / 2.0;
-            if gap(t) > 0.0 {
-                clear = t;
-            } else {
-                into = t;
-            }
-        }
+    } else if near(0.0).0 < -GRAZE {
+        // Deep in each other before this step, they are as they are now.
+        t = 1.0;
     } else {
-        // They leaned on each other already.
-        clear = into;
+        let mut into = 1.0;
+        for _ in 0..20 {
+            let middle = (t + into) / 2.0;
+            if near(middle).0 > 0.0 {
+                t = middle;
+            } else {
+                into = middle;
+            }
+        }
     }
-    let (then_a, then_b) = at(clear);
+    let (then_a, then_b) = at(t);
     let dir = apart(&then_a, &then_b).1;
     let (on_a, on_b) = (a[1].center - then_a.center, b[1].center - then_b.center);
     // Back out the way they came, then out of what they turned into since.
@@ -535,72 +537,11 @@ pub fn resolve_post(car: &mut Car, post: &Post) -> Option<Touch> {
     if !post.meets(ground) {
         return None;
     }
-    let [start, now] = Footprint::way_of(car);
-    let met = post_contact(&now, post, start.center)?;
+    let stands = [Footprint::of_post(post.at, post.radius); 2];
+    let met = meet(&Footprint::way_of(car), &stands, xz(car.body.vel))?;
     let mut touch = strike(car, None, &met, touched(post.base, post.top, ground));
     step_off(car, &mut touch, met.room());
     Some(touch)
-}
-
-/// How the car met one post, its middle at `start` when the step began.
-fn post_contact(shape: &Footprint, post: &Post, start: DVec2) -> Option<Met> {
-    // The post in the box's axes, now and when the step began.
-    let local = |center: DVec2| {
-        let d = post.at - center;
-        DVec2::new(d.dot(shape.axes[0]), d.dot(shape.axes[1]))
-    };
-    let (p, before) = (local(shape.center), local(start));
-    let (half, r) = (shape.half, post.radius);
-    let (gap, normal) = rounded(p, half, r);
-    if gap >= 0.0 {
-        return None;
-    }
-    // From the box toward the post: where the post came in this step, which
-    // a fast car can carry it well past, or else where it is nearest.
-    let toward = if rounded(before, half, r).0 > 0.0 {
-        let (mut clear, mut into) = (0.0, 1.0);
-        for _ in 0..20 {
-            let t = (clear + into) / 2.0;
-            if rounded(before.lerp(p, t), half, r).0 > 0.0 {
-                clear = t;
-            } else {
-                into = t;
-            }
-        }
-        rounded(before.lerp(p, clear), half, r).1
-    } else {
-        normal
-    };
-    // How far to push the car that way for the post to be clear.
-    let mut depth = 0.0;
-    for _ in 0..4 {
-        depth -= rounded(p + toward * depth, half, r).0;
-    }
-    let touch = (p - toward * r).clamp(-half, half);
-    let dir = -(shape.axes[0] * toward.x + shape.axes[1] * toward.y);
-    let point = shape.center + shape.axes[0] * touch.x + shape.axes[1] * touch.y;
-    Some(Met {
-        dir,
-        depth,
-        at: [point; 2],
-        slip: DVec2::ZERO,
-    })
-}
-
-/// How far `p`, in a footprint's axes, lies from the footprint with its
-/// corners rounded by `CORNER` and grown by `r`, negative inside, and the
-/// outward direction there.
-fn rounded(p: DVec2, half: DVec2, r: f64) -> (f64, DVec2) {
-    let q = p.abs() - (half - CORNER);
-    let out = q.max(DVec2::ZERO);
-    let (d, n) = if out != DVec2::ZERO {
-        (out.length(), out.normalize())
-    } else if q.x > q.y {
-        (q.x, DVec2::X)
-    } else {
-        (q.y, DVec2::Y)
-    };
-    (d - CORNER - r, n * p.signum())
 }
 
 /// How the car met one wall, whose ends `a` and `b` are `joined` to a wall
@@ -694,6 +635,39 @@ pub fn resolve_box(car: &mut Car, other: &mut OtherBox) -> Option<Touch> {
     step_off(car, &mut touch, met.room());
     (other.vel, other.spin) = (body.vel, body.spin.y);
     Some(touch)
+}
+
+/// As [`resolve_box`], for two cars, which both make room by the other's share
+/// of their masses, and how each of them touched the other. Two on different
+/// levels pass.
+pub fn resolve_cars(a: &mut Car, b: &mut Car) -> Option<[Touch; 2]> {
+    let up = [level(a), level(b)];
+    if (up[0] - up[1]).abs() >= ROOF {
+        return None;
+    }
+    let vel = xz(a.body.vel - b.body.vel);
+    let met = meet(&Footprint::way_of(a), &Footprint::way_of(b), vel)?;
+    let mut touch = strike(a, Some(&mut b.body), &met, bumpers(up[1], up[0]));
+    let share = b.body.mass / (a.body.mass + b.body.mass);
+    step_off(a, &mut touch, met.room() * share);
+    b.body.pos -= met.room() * (1.0 - share);
+    let off = flat(met.slip) - met.room();
+    let back = Touch {
+        at: touch.at.map(|p| (p + off).with_y(up[1])),
+        dir: -touch.dir,
+        own: touch.into - touch.own,
+        along: -touch.along,
+        impulse: -touch.impulse,
+        high: bumpers(up[0], up[1]),
+        ..touch
+    };
+    Some([touch, back])
+}
+
+/// Whether two cars stand in each other.
+pub fn overlap(a: &Car, b: &Car) -> bool {
+    let [p, q] = [a, b].map(|car| Footprint::way_of(car)[1]);
+    (level(a) - level(b)).abs() < ROOF && apart(&p, &q).0 < 0.0
 }
 
 /// Pushes the car off what it `met`, and that the other way if it is a body
@@ -874,10 +848,8 @@ mod tests {
         for i in 0..120 {
             car.step(DT, &coast, &Assists::OFF, &GROUND);
             resolve_posts(&mut car, &[post]);
-            let shape = Footprint::way_of(&car)[1];
-            let d = post.at - shape.center;
-            let local = DVec2::new(d.dot(shape.axes[0]), d.dot(shape.axes[1]));
-            let gap = rounded(local, shape.half, post.radius).0;
+            let stands = Footprint::of_post(post.at, post.radius);
+            let gap = apart(&Footprint::way_of(&car)[1], &stands).0;
             assert!(
                 gap > -1e-6,
                 "{speed} m/s, {offset} m: {gap} m in the post at step {i}"

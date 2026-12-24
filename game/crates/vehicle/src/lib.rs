@@ -19,6 +19,8 @@ pub mod tune;
 pub mod turbo;
 
 #[cfg(test)]
+mod crashes;
+#[cfg(test)]
 mod feel;
 #[cfg(test)]
 mod maneuvers;
