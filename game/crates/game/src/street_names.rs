@@ -9,6 +9,7 @@ use crate::car::{Lanes, Player};
 use crate::gps::NextTurn;
 use crate::hud::{tabular, BOLD};
 use crate::minimap::{Above, Frame, BOTTOM_STRIP, TOP_STRIP};
+use crate::race::Racing;
 use crate::route;
 use crate::world::{Neighborhoods, Roads, TileId};
 use bevy::{
@@ -401,11 +402,12 @@ fn show(
     mut strip: Single<&mut Visibility, With<CrossStrip>>,
     mut banner: Single<(&mut Banner, &mut Text)>,
     mut was_in: Local<String>,
-    turn: Res<NextTurn>,
+    (turn, racing): (Res<NextTurn>, Res<Racing>),
 ) {
     let w = &*whereabouts;
-    // Not while the world loads, out of sight.
-    if w.neighborhood != *was_in && crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed) {
+    // Not while the world loads, out of sight, nor over a race.
+    let may = racing.rules().roam && crate::ipc::READY.load(std::sync::atomic::Ordering::Relaxed);
+    if w.neighborhood != *was_in && may {
         was_in.clone_from(&w.neighborhood);
         if !w.neighborhood.is_empty() {
             let (since, text) = &mut *banner;

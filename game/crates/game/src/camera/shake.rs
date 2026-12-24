@@ -152,7 +152,7 @@ impl Shake {
     }
 }
 
-/// Once a step, after the car has moved.
+/// Once a step, after the car has moved and has been pushed.
 pub fn feel(player: Res<Player>, time: Res<Time>, mut view: ResMut<super::View>) {
     let dt = time.delta_secs_f64();
     view.rig.shake.step(&player.before, &player.now, dt);

@@ -46,6 +46,8 @@ pub enum Voice {
     BreakOver,
     Moving,
     Stuck,
+    /// A race or a chase, which has the rest be quiet.
+    Race,
     Start,
     Lesson,
     /// The search box or the map, while a place is picked.

@@ -32,6 +32,7 @@ use crate::ipc::Received;
 use crate::menu::Menu;
 use crate::origin::{OriginFocus, WorldPos};
 use crate::session::{Phase, Session, FADE};
+use crate::step::Step;
 use crate::traffic_view::Traffic;
 use crate::world::{aircraft::Plane, Tiles};
 use crate::Args;
@@ -96,7 +97,10 @@ impl Plugin for SoundPlugin {
             .add_plugins(tap::TapPlugin)
             .init_resource::<Stepped>()
             .add_systems(Startup, start)
-            .add_systems(FixedPostUpdate, remember.run_if(resource_exists::<Feed>))
+            .add_systems(
+                FixedPostUpdate,
+                remember.in_set(Step::Tell).run_if(resource_exists::<Feed>),
+            )
             .add_systems(Update, feed.run_if(resource_exists::<Feed>));
     }
 }

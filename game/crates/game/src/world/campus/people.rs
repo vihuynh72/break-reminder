@@ -23,6 +23,8 @@ use crate::ground::WorldGround;
 use crate::input::Switches;
 use crate::ipc::WORLD_LOADED;
 use crate::origin::WorldPos;
+use crate::race::Racing;
+use crate::step::Step;
 use crate::traffic_view::Traffic;
 use crate::world::{lamps::Takes, sky::Graphics};
 use bevy::{
@@ -75,7 +77,7 @@ impl Plugin for PeoplePlugin {
             frames: 0,
         })
         .add_systems(Startup, Looks::setup)
-        .add_systems(FixedPostUpdate, step)
+        .add_systems(FixedPostUpdate, step.in_set(Step::People))
         .add_systems(Update, (settings, pose))
         .add_sample(Sample {
             show: Looks::sample,
@@ -450,7 +452,8 @@ fn step(
     looks: Option<Res<Looks>>,
     mut people: ResMut<People>,
     mut walkers: Query<&mut Walker>,
-    (clock, mut traffic): (Res<WorldClock>, Option<ResMut<Traffic>>),
+    (clock, racing): (Res<WorldClock>, Res<Racing>),
+    mut traffic: Option<ResMut<Traffic>>,
 ) {
     let Some(looks) = looks.filter(|_| WORLD_LOADED.load(Relaxed)) else {
         return;
@@ -486,8 +489,10 @@ fn step(
     }
     let cars = traffic.as_ref().map_or(&[][..], |t| t.cars());
     let mut opened = 0;
+    let roam = racing.rules().roam;
     for (k, crosswalk) in people.crosswalks.iter().enumerate() {
-        let open = walk(&people.graph, crosswalk, cars, clock.0);
+        // Nobody sets out before a race or a chase.
+        let open = roam && walk(&people.graph, crosswalk, cars, clock.0);
         people.crowd.open(k as u32, open);
         opened += usize::from(open);
     }

@@ -24,6 +24,7 @@ use crate::car::{Lanes, Player};
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
 use crate::minimap::roads::Filed;
 use crate::origin::WorldPos;
+use crate::race::Racing;
 use crate::route::{self, Line, Route, WayId, Ways};
 use crate::world::{Roads, WorldSource};
 use crate::Args;
@@ -194,6 +195,8 @@ pub struct Nav {
     /// A trip being planned on a thread of its own: a route across the whole
     /// map takes longer than a frame.
     finding: Option<JoinHandle<Trip>>,
+    /// The trip put away while nobody drives by it.
+    away: Option<Trip>,
 }
 
 impl Nav {
@@ -206,6 +209,19 @@ impl Nav {
     fn end(&mut self) {
         (self.trip, self.finding) = (None, None);
         self.version += 1;
+    }
+
+    /// Puts the trip away, or gives it back.
+    fn hush(&mut self, hush: bool) {
+        let (from, to) = if hush {
+            (&mut self.trip, &mut self.away)
+        } else {
+            (&mut self.away, &mut self.trip)
+        };
+        if from.is_some() {
+            *to = from.take();
+            self.version += 1;
+        }
     }
 }
 
@@ -600,7 +616,7 @@ fn navigate(
     player: Res<Player>,
     (roads, lanes, ways): (Res<Roads>, Res<Lanes>, Res<RoadWays>),
     (rescue, mut moves): (Res<crate::rescue::Rescue>, Local<u32>),
-    auto: Res<Autodrive>,
+    (auto, racing): (Res<Autodrive>, Res<Racing>),
     mut nav: ResMut<Nav>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -624,6 +640,7 @@ fn navigate(
         nav.trip = Some(trip);
         nav.version += 1;
     }
+    nav.hush(!racing.rules().roam);
     let Some(trip) = &mut nav.trip else {
         return;
     };
@@ -875,6 +892,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Time<Real>>();
         world.init_resource::<Autodrive>();
+        world.init_resource::<Racing>();
         world.insert_resource(Player::new(DVec3::ZERO, 0.0));
         world.insert_resource(crate::rescue::Rescue::new(&graph));
         world.insert_resource(Lanes(LaneIndex::new(&graph)));

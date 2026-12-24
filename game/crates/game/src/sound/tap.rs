@@ -14,6 +14,7 @@ use super::dsp::BLOCK;
 use super::synth::Car;
 use crate::car::Player;
 use crate::ipc;
+use crate::step::Step;
 use bevy::prelude::*;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -48,7 +49,7 @@ impl Plugin for TapPlugin {
                 "ns,sim,rpm,throttle_key,brake,handbrake,gear,shift_from,shift_progress,speed,boost,slip_rpm,stalled"
             );
             app.insert_resource(Steps(steps))
-                .add_systems(FixedPostUpdate, log_step);
+                .add_systems(FixedPostUpdate, log_step.in_set(Step::Tell));
         }
     }
 }

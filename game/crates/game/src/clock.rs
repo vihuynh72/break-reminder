@@ -1,6 +1,7 @@
 //! World time, stepped with the simulation, so signal lamps and traffic read
 //! one clock; and the time of day in San José, which the light follows.
 
+use crate::step::Step;
 use bevy::prelude::*;
 use pitstop_core::geo::{ORIGIN_LAT, ORIGIN_LON};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -60,7 +61,7 @@ impl Plugin for ClockPlugin {
             .insert_resource(Ahead(ahead))
             .insert_resource(Daytime::at(now + ahead))
             .add_systems(PreUpdate, tell)
-            .add_systems(FixedUpdate, tick);
+            .add_systems(FixedUpdate, tick.in_set(Step::Clock));
     }
 }
 

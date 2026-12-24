@@ -8,6 +8,7 @@ mod pins;
 #[cfg(test)]
 mod proof;
 
+use crate::coach::{Floor, Voice};
 use crate::ground::WorldGround;
 use bevy::prelude::*;
 use pitstop_race::{Board, News, Play};
@@ -22,8 +23,14 @@ impl Plugin for RacePlugin {
             .init_resource::<CourseGround>()
             .add_message::<RaceNews>()
             .add_plugins((loader::plugin, hud::plugin, card::plugin))
-            .add_plugins((pins::plugin, ghost::plugin));
+            .add_plugins((pins::plugin, ghost::plugin))
+            .add_systems(Update, hush);
     }
+}
+
+/// Has the lessons, turns, offers and tips be quiet in a race or a chase.
+fn hush(racing: Res<Racing>, mut floor: ResMut<Floor>) {
+    floor.ask(Voice::Race, !racing.rules().roam);
 }
 
 #[derive(Resource, Default, Deref, DerefMut)]
