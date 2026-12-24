@@ -185,6 +185,7 @@ mod murphy_ribbon;
 mod museum_of_art;
 mod music;
 mod new_century_block;
+mod noyce_building;
 mod office_walls;
 mod old_courthouse;
 mod old_science_building;
@@ -213,6 +214,7 @@ mod san_pedro_towers;
 mod santa_clara_160;
 mod santa_clara_333;
 mod santa_clara_convention;
+mod santa_clara_freeway;
 mod santa_clara_halls;
 mod science_building;
 mod scottish_rite;
@@ -430,9 +432,14 @@ const LANDMARKS: &[Landmark] = &[
     san_pedro_sides::EAST_SIDE,
     miro_towers::MIRO_TOWERS,
     mission_santa_clara::MISSION,
+    noyce_building::NOYCE_BUILDING,
     santa_clara_convention::CENTER,
     santa_clara_convention::HOTEL,
     santa_clara_convention::GARAGE,
+    santa_clara_freeway::MISSION_TOWERS,
+    santa_clara_freeway::SANTA_CLARA_TOWERS,
+    santa_clara_freeway::SQUARE,
+    santa_clara_freeway::SQUARE_WEST,
     santa_clara_halls::NOBILI,
     santa_clara_halls::OCONNOR,
     santa_clara_halls::ST_JOSEPHS,
