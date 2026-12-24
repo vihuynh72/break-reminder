@@ -274,7 +274,7 @@ impl Net {
         }
         let rear = self.at(edge, rear_s).0;
         v.pos = (front + rear) / 2.0 + d.offset;
-        v.yaw = yaw_of(front - rear);
+        v.yaw = yaw_of(front - rear) + d.askew;
         v.pitch = (front.y - rear.y).atan2(flat(front - rear).length());
         v.braking = d.acc < -0.5 || v.speed < 0.2;
         // Signal the first turn within 40 m.

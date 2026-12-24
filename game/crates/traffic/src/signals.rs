@@ -600,7 +600,7 @@ impl TrafficSim {
         // Its cars are on it or on the lane after it.
         let gone = |e: &Entry, before: f64| {
             let v = self.car(e);
-            let steady = v.d.back == 0.0 && v.d.bumped.is_none() && !e.ghost();
+            let steady = v.d.back == 0.0 && v.d.knock.is_none() && !e.ghost();
             let waits = v.speed < 0.1 && v.d.cause == Cause::Car(self.vehicles[i].id);
             let past = before + e.s - f64::from(v.length) > past;
             (past || waits) && steady && v.d.holds(k)

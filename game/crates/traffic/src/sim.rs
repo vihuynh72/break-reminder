@@ -45,6 +45,9 @@ pub(crate) struct Sight {
 const CLOSE: f64 = 150.0;
 const SELDOM: u64 = 4;
 
+/// A car knocked askew has turned most of the way back after so far, m.
+const STRAIGHTEN: f64 = 3.0;
+
 /// A ramp whose last car is slower than this is full, m/s.
 const CREEP: f64 = 5.0;
 
@@ -102,6 +105,9 @@ pub struct TrafficSim {
     /// The player's car as of this step, the time and how much of a rush
     /// there is.
     pub(crate) player: PlayerObs,
+    /// What is on the road besides the cars in their lanes: the player's car,
+    /// then those knocked out of theirs.
+    pub(crate) things: Vec<PlayerObs>,
     now: f64,
     pub(crate) busy: f64,
     steps: u64,
@@ -132,6 +138,7 @@ impl TrafficSim {
             tracks: Tracks::new(graph.lanes.len()),
             spawn: Spawner::default(),
             player: PlayerObs::default(),
+            things: Vec::new(),
             steps: 0,
             now: 0.0,
             busy: 0.0,
@@ -171,11 +178,15 @@ impl TrafficSim {
         if put {
             self.clear_way(player);
         }
+        self.things.clear();
+        self.things.push(*player);
+        let astray = self.vehicles.iter().filter_map(Vehicle::astray);
+        self.things.extend(astray);
         self.build_index();
         self.run_lights(t, real_hour, player, self.steps);
         for i in 0..self.vehicles.len() {
             if self.due(i) {
-                self.decide(i, t, player);
+                self.decide(i, t);
             }
         }
         for i in 0..self.vehicles.len() {
@@ -228,8 +239,9 @@ impl TrafficSim {
             blocked: None,
             back: 0.0,
             offset: DVec3::ZERO,
+            askew: 0.0,
             from_lane: None,
-            bumped: None,
+            knock: None,
         };
         let mut v = Vehicle {
             id,
@@ -242,6 +254,7 @@ impl TrafficSim {
             width,
             braking: false,
             signal: Blinker::Off,
+            hazards: false,
             d,
         };
         self.net.pose(&mut v);
@@ -259,6 +272,9 @@ impl TrafficSim {
     fn build_index(&mut self) {
         self.index.clear();
         for (i, v) in self.vehicles.iter().enumerate() {
+            if v.d.knock.is_some_and(|k| k.astray) {
+                continue;
+            }
             let (key, idx) = (self.net.key(v.d.edge), i as u32);
             self.index.push(Entry { key, s: v.d.s, idx });
             // The rear may still be on the edges just driven.
@@ -566,14 +582,14 @@ impl TrafficSim {
     }
 
     /// Works out the car's acceleration for this step from the scene at its start.
-    fn decide(&mut self, i: usize, t: f64, player: &PlayerObs) {
-        if self.vehicles[i].d.bumped.is_some() {
+    fn decide(&mut self, i: usize, t: f64) {
+        if self.vehicles[i].d.knock.is_some() {
             let d = &mut self.vehicles[i].d;
             (d.acc, d.room, d.back) = (0.0, 0.0, 0.0);
             return;
         }
         let sight = self.look(i, t);
-        let merging = self.player_merging(i, player);
+        let merging = self.player_merging(i, &self.player);
         let v = &self.vehicles[i];
         let (speed, me) = (v.speed, v.d.me);
         let v0 = self.desired(v).min(sight.cap);
@@ -591,7 +607,7 @@ impl TrafficSim {
         }
         acc = acc.min(sight.merge);
         let mut room = sight.gap;
-        let ahead = self.player_ahead(i, player);
+        let ahead = self.thing_ahead(i);
         // About every half second, see whether the next lane over is better.
         let car_ahead = matches!(sight.cause, Cause::Car(_) | Cause::Nothing);
         // Going round the player's car takes some room before it.
@@ -599,10 +615,10 @@ impl TrafficSim {
             && v.d.back == 0.0
             && v.d.room > ROOM - 0.5;
         if (car_ahead || blocked) && (self.steps + u64::from(v.id)).is_multiple_of(30) {
-            let held_up = ahead.map_or(acc, |(gap, v_p)| {
+            let held_up = ahead.map_or(acc, |(_, (gap, v_p))| {
                 acc.min(follow(speed, v0, time_gap, gap, v_p))
             });
-            if let Some((acc, room)) = self.change_lane(i, held_up, blocked, player) {
+            if let Some((acc, room)) = self.change_lane(i, held_up, blocked) {
                 let d = &mut self.vehicles[i].d;
                 (d.acc, d.room, d.blocked, d.back) = (acc, room.max(0.0), None, 0.0);
                 return;
@@ -612,14 +628,14 @@ impl TrafficSim {
         let first = self.react(
             i,
             t,
-            player,
-            ahead,
+            ahead.map(|a| a.1),
             (v0, time_gap),
             merging,
             &mut acc,
             &mut room,
         );
-        let (blocked, back) = self.make_way(i, t, player, first, (sight.gap, sight.cause));
+        let by = ahead.map_or(0, |a| a.0);
+        let (blocked, back) = self.make_way(i, t, by, first, (sight.gap, sight.cause));
         let d = &mut self.vehicles[i].d;
         (d.blocked, d.back) = (blocked, back);
         d.acc = acc;
@@ -640,8 +656,8 @@ impl TrafficSim {
             ..
         } = self;
         let v = &mut vehicles[i];
-        if v.d.bumped.is_some() {
-            crate::react::slide(net, v, dt);
+        if v.d.knock.is_some() {
+            crate::crash::slide(net, holders, v, dt);
             return;
         }
         let d = &mut v.d;
@@ -681,7 +697,12 @@ impl TrafficSim {
             d.edge = next;
             d.s = over;
         }
-        // Ease back onto the path after a lane change or a bump.
+        // Straighten out and ease back onto the path after a lane change or a
+        // knock.
+        if d.askew != 0.0 {
+            d.askew *= (-ds / STRAIGHTEN).exp();
+            d.askew = if d.askew.abs() < 0.01 { 0.0 } else { d.askew };
+        }
         let off = d.offset.length();
         if off > 0.0 {
             let left = (off - ease(speed) * dt).max(0.0);

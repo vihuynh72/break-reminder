@@ -80,6 +80,8 @@ pub struct Vehicle {
     /// Brake lights on.
     pub braking: bool,
     pub signal: Blinker,
+    /// Both turn signals blink: it was hit hard and stays where it stands.
+    pub hazards: bool,
     pub(crate) d: Driver,
 }
 
@@ -147,15 +149,45 @@ pub(crate) struct Driver {
     /// How fast it backs away to make room, m/s.
     pub back: f64,
     /// How far the box sits off the path, eased back to nothing after a lane
-    /// change or a bump.
+    /// change or a knock, and how far it is turned to the left of it, radians.
     pub offset: DVec3,
+    pub askew: f64,
     /// The lane the car is moving over from, while it still overlaps it.
     pub from_lane: Option<LaneId>,
-    /// Sliding after a bump: its velocity, then seconds left to wait once stopped.
-    pub bumped: Option<(DVec3, f64)>,
+    /// Knocked out of its lane, until it drives on.
+    pub knock: Option<Knock>,
+}
+
+/// How a car moves that was hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Knock {
+    /// Meters per second, and radians per second to the left.
+    pub vel: DVec3,
+    pub spin: f64,
+    /// Seconds it waits once it stands before it drives on, or for good.
+    pub wait: f64,
+    /// It is out of the traffic in its lane: others see it where it stands.
+    pub astray: bool,
 }
 
 impl Vehicle {
+    /// Which way it goes and how fast, m/s: where its nose points, unless it
+    /// backs away or was hit.
+    pub fn velocity(&self) -> DVec3 {
+        let ahead = DVec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
+        match &self.d.knock {
+            Some(k) => k.vel,
+            None if self.d.back > 0.0 => -ahead * self.d.back,
+            None => ahead * self.speed,
+        }
+    }
+
+    /// How fast it turns where it stands or slides, rad/s to the left: only
+    /// after a hit off its middle.
+    pub fn spin(&self) -> f64 {
+        self.d.knock.map_or(0.0, |k| k.spin)
+    }
+
     /// Whether this driver stays in a lane that leaves the freeway.
     pub(crate) fn exits(&self) -> bool {
         let roll = self.id.wrapping_mul(0x9E37_79B1) >> 16;

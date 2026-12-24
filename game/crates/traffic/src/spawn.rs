@@ -263,8 +263,9 @@ impl TrafficSim {
                 Edge::Conn(_) => false,
             };
             let lost = pool == 1 && self.vehicles[i].kind.is_truck();
+            let wreck = self.vehicles[i].wrecked();
             let unseen = !visible(player, p, self.spawn.freeway);
-            if gone || (far || extra[pool] || stuck || lost) && unseen {
+            if gone || (far || extra[pool] || stuck || lost || wreck) && unseen {
                 extra[pool] = false;
                 count[pool] -= 1;
                 self.remove(i);

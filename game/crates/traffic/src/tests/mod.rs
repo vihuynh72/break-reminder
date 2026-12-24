@@ -1,5 +1,6 @@
 //! Shared helpers for the traffic tests.
 
+mod crash;
 mod drivers;
 mod ends;
 mod freeway;

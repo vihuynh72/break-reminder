@@ -151,7 +151,7 @@ fn report(g: &Arc<RoadGraph>, player: &PlayerObs, label: &str, hour: f32) -> usi
                 overlaps += 1;
                 if std::env::var("SHOW").is_ok() {
                     for v in cars.iter().filter(|v| v.id == a || v.id == b) {
-                        println!("   t={t:.1} car {} {:?} s={:.2} len={} v={:.2} pos=({:.2},{:.2}) yaw={:.2} held={:?} trail={:?} route={:?} from={:?} off={:.2} bumped={}", v.id, v.d.edge, v.d.s, v.length, v.speed, v.pos.x, v.pos.z, v.yaw, v.d.held.iter().map(|h| h.conn).collect::<Vec<_>>(), v.d.trail, v.d.route.iter().take(3).collect::<Vec<_>>(), v.d.from_lane, v.d.offset.length(), v.d.bumped.is_some());
+                        println!("   t={t:.1} car {} {:?} s={:.2} len={} v={:.2} pos=({:.2},{:.2}) yaw={:.2} held={:?} trail={:?} route={:?} from={:?} off={:.2} bumped={}", v.id, v.d.edge, v.d.s, v.length, v.speed, v.pos.x, v.pos.z, v.yaw, v.d.held.iter().map(|h| h.conn).collect::<Vec<_>>(), v.d.trail, v.d.route.iter().take(3).collect::<Vec<_>>(), v.d.from_lane, v.d.offset.length(), v.d.knock.is_some());
                         if let Edge::Conn(c) = v.d.edge {
                             let cc = &sim.net.g.connections[c as usize];
                             println!("     conn {c}: from {} to {} node {} {:?} len {:.1} conflicts {:?} siblings {:?} inner {}", cc.from, cc.to, cc.node, cc.turn, cc.length, sim.net.conflicts[c as usize], sim.net.siblings[c as usize], sim.net.inner[c as usize]);

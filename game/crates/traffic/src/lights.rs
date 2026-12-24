@@ -670,7 +670,7 @@ impl TrafficSim {
                 run.calls |= set;
             }
         };
-        for v in &self.vehicles {
+        for v in self.vehicles.iter().filter(|v| v.d.knock.is_none()) {
             if let Some((line, _)) = self.lights.line(net, v, NOTICED) {
                 notice(line, v.speed > 0.5);
             }
