@@ -29,7 +29,7 @@ const LIFT: f64 = 0.04;
 
 /// The color and the texture coordinates of the plants: a bed's far from any
 /// of its edges.
-fn plants() -> (Color, Vec2) {
+pub fn plants() -> (Color, Vec2) {
     const INNER: f64 = 9.0;
     let color = campus(Paving::Bed, [INNER; 2], INNER);
     (color, Vec2::splat(INNER as f32))

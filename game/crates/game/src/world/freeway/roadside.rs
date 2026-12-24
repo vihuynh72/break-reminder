@@ -4,6 +4,7 @@
 //! under `roadside/` to say what stands there. `plan` puts that together
 //! once a tile, for drawing it and for the car to meet.
 
+mod banks;
 mod cover;
 mod edges;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod walls;
 
 use super::rail::flat;
 use crate::world::{corner, roads, Geometry, TileId, MIDDLE};
+use banks::Held;
 use bevy::math::{DVec2, DVec3};
 pub use edges::Edges;
 use edges::{Place, View};
@@ -332,6 +334,7 @@ impl Verge<'_> {
 /// What stands beside the freeways in one tile.
 pub struct Roadside {
     panels: Vec<Panel>,
+    held: Vec<Held>,
     cover: Geometry,
 }
 
@@ -342,6 +345,7 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
     let lo = flat(corner(id));
     let mut side = Roadside {
         panels: Vec::new(),
+        held: Vec::new(),
         cover: Geometry::new(corner(id) + MIDDLE),
     };
     let runs = edges.runs(graph, lo - PAST, lo + TILE_SIZE + PAST);
@@ -355,7 +359,11 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
         posts,
         views: edges.views(id),
     };
-    let ends: Vec<End> = verge.runs.iter().map(|r| End::new(&verge, r)).collect();
+    let runs = verge.runs.iter();
+    let banks: Vec<_> = runs.clone().map(|r| banks::banks(&verge, r)).collect();
+    side.held = banks::walls(&verge, &banks);
+    let ends = runs.zip(&banks).map(|(r, b)| End::new(&verge, r, b));
+    let ends: Vec<End> = ends.collect();
     side.panels = walls::walls(&verge, &ends);
     cover::build(&mut side.cover, &verge);
     side
@@ -364,20 +372,24 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
 impl Roadside {
     /// What the car meets of it.
     pub fn solids(&self) -> Vec<Wall> {
-        self.panels.iter().map(Panel::wall).collect()
+        let panels = self.panels.iter().map(Panel::wall);
+        panels.chain(self.held.iter().map(Held::wall)).collect()
     }
 
     /// Draws it: the walls with the buildings, the posts of the fences with
     /// what shows only from near, and their chain link; and gives what lies on
     /// the ground.
     pub fn build(
-        self,
+        mut self,
         walls: &mut Geometry,
         posts: &mut Geometry,
         links: &mut Geometry,
     ) -> Geometry {
         for panel in &self.panels {
             panel.build(walls, posts, links);
+        }
+        for held in &self.held {
+            held.build(walls, &mut self.cover);
         }
         self.cover
     }

@@ -3,6 +3,7 @@
 //! function, `walls`, says where they stand, for drawing them and for the
 //! car to meet.
 
+use super::banks::Bank;
 use super::edges::{Place, STEP};
 use super::{flat, off, Verge, What};
 use crate::world::facade::{tag, Pattern, Surface};
@@ -95,17 +96,17 @@ pub struct End {
 }
 
 impl End {
-    pub fn new(verge: &Verge, run: &[Place]) -> Self {
+    pub fn new(verge: &Verge, run: &[Place], banks: &[Option<Bank>]) -> Self {
         Self {
-            far: line(verge, run),
+            far: line(verge, run, banks),
             homes: homes(verge, run),
         }
     }
 }
 
 /// How far off each place of `run` the freeway's land ends, if it does.
-fn line(verge: &Verge, run: &[Place]) -> Vec<Option<f64>> {
-    let most = run.iter().map(|place| {
+fn line(verge: &Verge, run: &[Place], banks: &[Option<Bank>]) -> Vec<Option<f64>> {
+    let most = run.iter().zip(banks).map(|(place, bank)| {
         if !place.open || place.inner {
             return None;
         }
@@ -116,6 +117,8 @@ fn line(verge: &Verge, run: &[Place]) -> Vec<Option<f64>> {
             Some((What::Homes, x, _)) if x < STREET => BY_HOMES,
             _ => ELSEWHERE,
         };
+        // On top of a wall that holds the bank there.
+        let far = bank.map_or(far, |bank| far.max(bank.back + BEHIND));
         let far = far.min(past.free - BEHIND);
         (far > LEAST).then_some(far)
     });
