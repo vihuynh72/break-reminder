@@ -47,6 +47,8 @@ const SORTS: [Sort; 16] = [
     sort(Cypress, 1.7, [4.6, 6.1, 8.8], [0.9, 1.2, 1.8]),
     sort(Conifer, 1.8, [12.2, 16.8, 19.8], [5.5, 6.4, 8.2]),
 ];
+/// A redwood, as the list has them.
+pub(super) const REDWOOD: Sort = sort(Conifer, 0.0, [12.2, 18.3, 22.9], [5.5, 6.4, 7.3]);
 /// What a mapped tree is taken for when its kind is not in the list.
 pub(super) const OAK: &Sort = &SORTS[4];
 

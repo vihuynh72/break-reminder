@@ -46,6 +46,10 @@ Map packs are baked from open data and keep each source's terms:
   from it are under `city/` in a pack.
 - Building footprints and heights: County of Santa Clara open data.
 - Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
+- Trees outside San José: © OpenStreetMap contributors (ODbL 1.0), and the
+  U.S. Geological Survey 3D Elevation Program's lidar of 2020 and the National
+  Land Cover Database of 2019 (both public domain). They are in files of their
+  own under `osm/` in a pack.
 
 The hills on the horizon, `horizon/horizon.bin` and
 `horizon/horizon.surface.jpg`, are made by `horizon/build.py` from U.S.
