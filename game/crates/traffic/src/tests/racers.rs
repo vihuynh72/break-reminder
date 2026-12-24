@@ -211,3 +211,49 @@ fn a_car_can_be_taken_out() {
     let holders: usize = sim.holders.iter().map(|&n| usize::from(n)).sum();
     assert_eq!(held, holders);
 }
+
+/// To shut for a course straight through a crossing: all that turns onto it or
+/// crosses it, and nothing that only passes beside it.
+#[test]
+fn a_course_shuts_what_crosses_it() {
+    let sim = manual(grid_city(2));
+    let g = &sim.net.g;
+    let heading = |l: LaneId| {
+        let p = &g.lanes[l as usize].path;
+        let way = (p[1] - p[0]).normalize();
+        match (way.x.round() as i32, way.z.round() as i32) {
+            (1, 0) => "east",
+            (-1, 0) => "west",
+            (0, 1) => "south",
+            _ => "north",
+        }
+    };
+    let straight =
+        |c: &&Connection| c.node == 4 && c.turn == Turn::Straight && heading(c.from) == "east";
+    let c = g.connections.iter().find(straight).unwrap();
+    let ways = sim.across(&[c.from, c.to]);
+    let mut there: Vec<_> = (ways.iter().map(|&c| &g.connections[c as usize]))
+        .filter(|c| c.node == 4)
+        .map(|c| (heading(c.from), format!("{:?}", c.turn)))
+        .collect();
+    there.sort();
+    let wanted = [
+        ("north", "Left"),
+        ("north", "Right"),
+        ("north", "Straight"),
+        ("south", "Left"),
+        ("south", "Straight"),
+        ("west", "Left"),
+    ];
+    assert_eq!(there, wanted.map(|(from, turn)| (from, turn.to_string())));
+}
+
+/// The player sees what is close and what is ahead, not what is behind or far
+/// away.
+#[test]
+fn the_player_sees_what_is_close_or_ahead() {
+    let mut sim = manual(two_lane_road());
+    sim.step(DT, 0.0, HOUR, &player_east(100.0, 0.0, 10.0));
+    let seen = |x: f64| sim.visible(DVec3::new(x, 0.0, 0.0));
+    assert!(seen(50.0) && seen(300.0) && !seen(10.0) && !seen(450.0));
+}

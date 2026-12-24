@@ -180,6 +180,15 @@ impl Lights {
         }
     }
 
+    /// Has every light go back to its plan.
+    pub(crate) fn restart(&mut self, signals: &[Signal]) {
+        for j in &mut self.junctions {
+            j.run = None;
+            j.show(signals);
+        }
+        self.stood = None;
+    }
+
     /// The junction `c` is lit at and the stages that let it go, unless it has
     /// no line of its own there.
     pub(crate) fn lit(&self, net: &Net, c: ConnId) -> Option<(usize, Set)> {
@@ -194,14 +203,15 @@ impl Lights {
     }
 
     /// The line a car comes to within `far` meters: its junction and the phases
-    /// that let it on, and how far it is.
+    /// that let it on, and how far it is. Before a way that is shut it waits for
+    /// no light.
     fn line(&self, net: &Net, v: &Vehicle, far: f64) -> Option<((usize, Set), f64)> {
         let mut left = net.len(v.d.edge) - v.d.s;
         if let Edge::Conn(c) = v.d.edge {
             left += net.len(Edge::Lane(net.to(c)));
         }
         for &c in &v.d.route {
-            if left > far {
+            if left > far || net.shut[c as usize] && !v.d.holds(c) {
                 return None;
             }
             if let Some(lit) = self.lit(net, c) {
@@ -679,7 +689,7 @@ impl TrafficSim {
             notice(line, true);
         }
         for v in self.vehicles.iter().filter(|v| v.speed < 0.5) {
-            let line = v.d.stopped_at;
+            let line = v.d.stopped_at.filter(|a| !net.shut[a.0 as usize]);
             let line = line.and_then(|(c, at)| Some((self.lights.lit(net, c)?, at)));
             let Some(((j, set), at)) = line else { continue };
             if let Some(run) = &mut lights[j].run {

@@ -170,10 +170,31 @@ impl TrafficSim {
         }
     }
 
+    /// The ways to shut for a course along `lanes`: those that lead onto it
+    /// from elsewhere, but for a freeway's ramps, and those that cross it.
+    pub fn across(&self, lanes: &[LaneId]) -> Vec<ConnId> {
+        let conns = &self.net.g.connections;
+        let mut course = vec![false; self.net.g.lanes.len()];
+        lanes.iter().for_each(|&l| course[l as usize] = true);
+        let on = |l: LaneId| course[l as usize];
+        let mut ways = Vec::new();
+        for (k, c) in conns.iter().enumerate().filter(|(_, c)| on(c.to)) {
+            match on(c.from) {
+                true => ways.extend(&self.net.conflicts[k]),
+                false => ways.push(k as ConnId),
+            }
+        }
+        ways.retain(|&c| !on(conns[c as usize].from) && !self.net.open(c));
+        ways.sort_unstable();
+        ways.dedup();
+        ways
+    }
+
     /// Shuts `conns` to the traffic until the next call, such as the side
-    /// streets' ways onto a course, whatever `hold` holds. Drivers take another
-    /// way where there is one and stop at the line where there is none. Those
-    /// already on a crossing or past it drive on: `refill` leaves none.
+    /// streets' ways onto a course (see `across`), whatever `hold` holds.
+    /// Drivers take another way where there is one and stop at the line where
+    /// there is none. Those already on a crossing or past it drive on: `refill`
+    /// leaves none.
     pub fn shut(&mut self, conns: &[ConnId]) {
         let shut = &mut self.net.shut;
         for &c in &self.shutting {

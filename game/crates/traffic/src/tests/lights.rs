@@ -66,6 +66,28 @@ fn a_light_turns_for_the_player_from_40_m_before_the_line() {
     assert_eq!(green_at(NOTICED + 1.0), None);
 }
 
+/// Cars that wait before a way that is shut call no light, so a course keeps
+/// its green. Filled anew the lights show their plan again.
+#[test]
+fn a_shut_street_calls_no_light() {
+    let mut sim = manual(grid_city(2));
+    let (lane, on) = from_the_north(&sim.net.g);
+    place(&mut sim, lane, 64.0, 10.0, calm(), Some(on));
+    let ways = sim.net.g.lanes[lane as usize].outgoing.clone();
+    sim.shut(&ways);
+    let green = |sim: &TrafficSim, t| sim.net.g.signals[0].light(on, t) == Light::Green;
+    let near = player_at(-300.0, -300.0);
+    // The plan lets the north go from 24 s on.
+    run(&mut sim, 0.0, 90.0, &near, |sim, t| {
+        assert!(!green(sim, t), "green at {t:.1} s");
+    });
+    let plan = |t: f64| grid_city(2).signals[0].light(on, t) == Light::Green;
+    let differs = |sim: &TrafficSim| (0..90).any(|t| green(sim, t.into()) != plan(t.into()));
+    assert!(differs(&sim));
+    sim.refill(1, None, &[]);
+    assert!(!differs(&sim));
+}
+
 /// Every signal of the map through ten minutes.
 #[test]
 #[ignore]
