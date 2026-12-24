@@ -63,6 +63,8 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 |---|---|
 | `scene` | An empty scene to start from, the driver's eye and head room, the export. |
 | `common` | Materials; meshes, lofts, lathes, prisms and outlines; parts cut from the body's surface; curves. |
+| `cage` | A body drawn as one closed cage of quads along smooth curves, and its subdivision into a skin. |
+| `panels` | That skin cut into panels: gaps with rolled edges, openings with walls and lips, insets, all with the uncut skin's normals. |
 | `ao` | The bake of ambient occlusion into vertex colors; `shade_car` does a whole car. |
 | `glazing` | The windows, taken out of the body, with their black band and heater lines. |
 | `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
