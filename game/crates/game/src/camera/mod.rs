@@ -14,12 +14,13 @@
 //! the car. It stays out of buildings and above the ground. From the seat
 //! the head gives a little to the car's pull and leans into a shoulder
 //! check, the view widens with speed too, and the horizon rolls half as much
-//! as the body.
+//! as the body. What a hit, a shift and the road add is `shake`'s.
 
 mod look;
 mod pointer;
 #[cfg(test)]
 mod proof;
+mod shake;
 
 use crate::car::{mirrors, Player};
 use crate::ground::WorldGround;
@@ -157,12 +158,26 @@ const RAISE: f64 = 0.035;
 const ROOF: f64 = 0.03;
 
 /// Which camera is on, and its springs.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct View {
     pub chase: bool,
     /// Whether the chase camera hangs close by.
     pub close: bool,
+    /// How strongly the view answers hits, shifts, full throttle and the
+    /// road's shake: 1 is as made, 0 not at all.
+    pub shake: f64,
     rig: Rig,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            chase: false,
+            close: false,
+            shake: 1.0,
+            rig: Rig::default(),
+        }
+    }
 }
 
 /// Heading of the camera in radians.
@@ -196,7 +211,8 @@ impl Plugin for CameraPlugin {
             // The mirrors are drawn in the very frame they are looked into again.
             let view = follow.before(mirrors::follow_quality);
             app.init_resource::<pointer::Pointer>()
-                .add_systems(Update, (pointer::take, view).chain());
+                .add_systems(Update, (pointer::take, view).chain())
+                .add_systems(FixedUpdate, shake::feel.after(crate::car::drive));
         }
     }
 }
@@ -283,11 +299,12 @@ pub(crate) fn follow(
         rig.chase = None;
     }
     let dt = time.delta_secs_f64();
-    let m = Motion::of(
-        &player,
-        fixed.overstep_fraction_f64(),
-        fixed.timestep().as_secs_f64(),
-    );
+    let a = fixed.overstep_fraction_f64();
+    let stir = rig.shake.at(a, view.shake);
+    let m = Motion {
+        off: stir.off,
+        ..Motion::of(&player, a, fixed.timestep().as_secs_f64())
+    };
     rig.feel(&m, dt);
     let reach = if chase { look::ORBIT } else { look::SEAT };
     match args.look {
@@ -328,9 +345,10 @@ pub(crate) fn follow(
     };
     let (at, transform, projection) = &mut *camera;
     at.0 = shot.at;
-    transform.rotation = shot.rot;
+    let turn = stir.turn.as_vec3();
+    transform.rotation = shot.rot * Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z);
     if let Projection::Perspective(p) = &mut **projection {
-        p.fov = (shot.fov as f32).to_radians();
+        p.fov = ((shot.fov * (1.0 + stir.wide)) as f32).to_radians();
         p.near = if chase { CHASE_NEAR } else { SEAT_NEAR };
     }
 }
@@ -414,6 +432,8 @@ struct Motion {
     side: f64,
     /// The throttle the engine gets, 0 to 1.
     throttle: f64,
+    /// How far the camera is thrown off its place, m, in the car's frame.
+    off: DVec3,
 }
 
 impl Motion {
@@ -437,6 +457,7 @@ impl Motion {
             turn,
             side: now.vel.dot(left) - turn * player.spec.rear.z,
             throttle: now.throttle,
+            off: DVec3::ZERO,
         }
     }
 
@@ -479,6 +500,7 @@ struct Rig {
     sway: Spring,
     turn: Spring,
     power: Spring,
+    shake: shake::Shake,
     /// Which view the springs below are set for, if any.
     chase: Option<bool>,
     fov: Spring,
@@ -655,7 +677,7 @@ impl Rig {
         let pitch = way.y.atan2(level);
         let pitch = pitch.min((end + half - EDGE).max(EDGE - half));
         Shot {
-            at,
+            at: at + m.rot * m.off,
             rot: Transform::default()
                 .looking_to(way.with_y(level * pitch.tan()).as_vec3(), Vec3::Y)
                 .rotation,
@@ -691,7 +713,7 @@ impl Rig {
         let turn =
             DQuat::from_rotation_y(look.0 + into) * DQuat::from_rotation_x(look.1 - TILT + nod);
         Shot {
-            at: m.pos + m.rot * (eye + head).clamp(room[0], room[1]),
+            at: m.pos + m.rot * (eye + head + m.off).clamp(room[0], room[1]),
             rot: (car * turn).as_quat(),
             fov: self.fov.step(driver_fov(m.pace()), WIDEN, dt),
         }
