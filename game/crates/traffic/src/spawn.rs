@@ -19,24 +19,27 @@ const RHYTHM: [f64; 24] = [
     1.25, 1.0, 0.75, 0.6, 0.5, 0.4, 0.25,
 ];
 
-/// Cars per lane-kilometer. Real traffic comes and goes with the hour; the
-/// other levels mean the same by day and by night.
-pub(crate) fn density(class: RoadClass, hour: f32, level: TrafficLevel) -> f64 {
-    let base = match class {
+/// Cars per lane-kilometer on a usual day.
+fn usual(class: RoadClass) -> f64 {
+    match class {
         RoadClass::Motorway => 20.0,
         RoadClass::Ramp => 8.0,
         RoadClass::Arterial => 15.0,
         RoadClass::Collector => 10.0,
         RoadClass::Residential => 5.0,
         RoadClass::Service => 1.0,
-    };
-    let level = match level {
+    }
+}
+
+/// How many times as many there are at a level. Real traffic comes and goes
+/// with the hour; the other levels mean the same by day and by night.
+pub(crate) fn times(level: TrafficLevel, hour: f32) -> f64 {
+    match level {
         TrafficLevel::None => 0.0,
         TrafficLevel::Light => 0.4,
         TrafficLevel::Real => share(hour),
         TrafficLevel::Heavy => 1.8,
-    };
-    base * level
+    }
 }
 
 /// How much traffic there is at `hour`, as a share of the usual daytime level.
@@ -107,6 +110,9 @@ pub(crate) struct Spawner {
     pub pools: [Pool; 2],
     /// The player is on a freeway or a ramp.
     pub freeway: bool,
+    /// How many times the usual number of cars there are, if neither the level
+    /// nor the hour says.
+    pub density: Option<f64>,
     /// Where the player was, and the hour, when `lanes` was built.
     built: Option<(DVec3, f32)>,
     /// Where each racer was a step ago.
@@ -125,6 +131,29 @@ impl TrafficSim {
     pub fn set_level(&mut self, level: TrafficLevel) {
         self.cfg.level = level;
         self.spawn.built = None;
+    }
+
+    /// Has so many times the usual number of cars on the road, whatever the
+    /// level and the hour, and no evening queues. `None` leaves it to those
+    /// again. Cars come and go for it where the player cannot see them.
+    pub fn set_density(&mut self, times: Option<f64>) {
+        if self.spawn.density != times {
+            self.spawn.density = times;
+            self.spawn.built = None;
+        }
+    }
+
+    /// Takes every car away and fills the roads anew in the next step, with
+    /// `density` as for `set_density` and `shut` as for `shut`, so that nobody
+    /// is left on a way that is shut now. The same seed puts the same cars in
+    /// the same places when the player and the hour are the same. What they do
+    /// then depends on the lights, and so on the time.
+    pub fn refill(&mut self, seed: u64, density: Option<f64>, shut: &[ConnId]) {
+        (0..self.vehicles.len()).for_each(|_| self.remove(0));
+        self.rng = fastrand::Rng::with_seed(seed);
+        self.spawn.last.clear();
+        self.set_density(density);
+        self.shut(shut);
     }
 
     /// Whether a racer's car was put where it is since the last step.
@@ -168,6 +197,8 @@ impl TrafficSim {
         self.spawn.freeway = self.on_freeway(player);
         let g = &self.net.g;
         let mut pools = [Pool::default(), Pool::default()];
+        let own = self.spawn.density;
+        let times = own.unwrap_or_else(|| times(self.cfg.level, hour));
         // As far as cars are kept from the player anywhere.
         let reach = self.cfg.radius_m.max(FREEWAY_AHEAD + FREEWAY_RADIUS);
         let at = flat(player.pos);
@@ -183,7 +214,7 @@ impl TrafficSim {
             let freeway = &self.net.freeway;
             let leaving = freeway.leaving(id as LaneId) || freeway.ending(id as LaneId);
             let share = if leaving { EXITS } else { 1.0 };
-            let full = density(class, hour, self.cfg.level) * share;
+            let full = usual(class) * times * share;
             let edge = Edge::Lane(id as LaneId);
             let n = (self.net.len(edge) / STRETCH).ceil().max(1.0);
             let long = self.net.len(edge) / n;

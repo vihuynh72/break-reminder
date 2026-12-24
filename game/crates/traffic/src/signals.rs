@@ -574,7 +574,11 @@ impl TrafficSim {
         // A held line holds as a red does; a line inside the crossing never
         // is, so no car waits in the middle of it.
         let held = !inner && self.held[c as usize];
-        control && !held && (inner || !conn.stop || v.d.stopped_at.is_some_and(|(s, _)| s == c))
+        let shut = self.net.shut[c as usize] && !v.d.holds(c);
+        control
+            && !held
+            && !shut
+            && (inner || !conn.stop || v.d.stopped_at.is_some_and(|(s, _)| s == c))
     }
 
     /// Whether a car stands where `c`'s path passes too close to its lane's
