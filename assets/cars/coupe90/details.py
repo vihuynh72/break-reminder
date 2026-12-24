@@ -93,4 +93,4 @@ def build(shell, ref, M):
     """(wing, parts of the body, what lies on the paint); cuts the tail's openings into the shell."""
     solid = parts.valance(shell, ref, 0.418, 0.74, 0.085, M) + parts.exhaust(shell, ref, 0.52, 0.392, 0.043, M)
     return (wing(M), solid,
-            parts.plate(shell, ref, 0.565, "SUPERO", M) + shut_lines(ref, M) + handles(ref, M) + aero(ref, M))
+            parts.plate(shell, ref, 0.565, "KOHAKU", M) + shut_lines(ref, M) + handles(ref, M) + aero(ref, M))
