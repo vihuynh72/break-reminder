@@ -127,6 +127,7 @@ mod campus_village_2;
 mod campus_village_a;
 mod campus_village_b;
 mod campus_village_c;
+mod cannery_tower;
 mod casino_tower;
 mod castro_200_east;
 mod castro_200_west;
@@ -219,6 +220,7 @@ mod pruneyard_towers;
 mod rec_center;
 mod relay_tower;
 mod residences_360;
+mod ring_garages;
 mod ring_neighbors;
 mod ring_office;
 mod riverpark_towers;
@@ -380,6 +382,7 @@ const LANDMARKS: &[Landmark] = &[
     student_union::STUDENT_UNION,
     campus_village_2::CAMPUS_VILLAGE_2,
     campus_village_c::CAMPUS_VILLAGE_C,
+    cannery_tower::TOWER,
     campus_village_a::CAMPUS_VILLAGE_A,
     joe_west_hall::JOE_WEST_HALL,
     dining_commons::DINING_COMMONS,
@@ -500,6 +503,8 @@ const LANDMARKS: &[Landmark] = &[
     sainte_claire_building::SAINTE_CLAIRE_BUILDING,
     federal_building::FEDERAL_BUILDING,
     residences_360::RESIDENCES_360,
+    ring_garages::SOUTH,
+    ring_garages::NORTH,
     ring_neighbors::THEATER,
     ring_neighbors::VISITORS,
     ring_office::EAST,
