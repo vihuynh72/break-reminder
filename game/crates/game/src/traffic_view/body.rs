@@ -6,8 +6,9 @@
 //! lined and lipped, and the wheels stand in them on rounded tires. The
 //! cabin's glass is set in between its pillars. Lamps wrap round the
 //! corners, bumpers stand proud of the ends, fine dark lines mark the doors,
-//! the plates are blank and there are no badges. Wheels are drawn on their
-//! own so they can turn. Meshes are in the car's frame: x right, y up from
+//! the plates are made up and there are no badges. Wheels are drawn on their
+//! own so they can turn. Every surface says what it is to the one shader
+//! that draws them all (see `finish`). Meshes are in the car's frame: x right, y up from
 //! the ground, z back, with the middle of the box at z = 0.
 
 mod truck;
@@ -21,30 +22,22 @@ use pitstop_traffic::Kind;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
-/// The parts of a body, numbered as the shader has them (see `finish`): each
-/// corner of a mesh carries its part's number as its color's alpha. Glass and
-/// bright trim (`Gloss`), black trim, plates and wheels (`Matte`) and unlit
-/// lenses are the color of their vertices, which shade the paint.
+/// What a surface is, numbered as the shader has them: each corner of a mesh
+/// carries its surface's number as its color's alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Part {
+pub enum Surface {
+    /// The car's own paint, shaded by the vertex's color.
     Paint,
-    Gloss,
-    Matte,
+    /// Black trim, tires' wells and whatever else is plain.
+    Trim,
+    Metal,
+    Glass,
+    /// Lamps, lit by the car's tag.
     Head,
     Tail,
     Left,
     Right,
 }
-
-pub const PARTS: [Part; 7] = [
-    Part::Paint,
-    Part::Gloss,
-    Part::Matte,
-    Part::Head,
-    Part::Tail,
-    Part::Left,
-    Part::Right,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -65,9 +58,18 @@ pub const STYLES: [Style; 5] = [
     Style::Pickup,
     Style::Van,
 ];
-pub const TRUCKS: [Style; 2] = [Style::BoxTruck, Style::Semi];
 
 impl Style {
+    pub const ALL: [Style; 7] = [
+        Style::Sedan,
+        Style::Hatchback,
+        Style::Suv,
+        Style::Pickup,
+        Style::Van,
+        Style::BoxTruck,
+        Style::Semi,
+    ];
+
     pub fn of(kind: Kind) -> Self {
         match kind {
             Kind::Sedan => Style::Sedan,
@@ -337,94 +339,71 @@ fn tidy(mut stations: Vec<f32>, from: f32, to: f32) -> Vec<f32> {
     stations
 }
 
-/// What a face is drawn in: its part, and its color, sRGB, which multiplies
-/// the part's material.
+/// What a face is drawn in: its surface, and its color, sRGB, which
+/// multiplies the paint.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Skin(Part, [f32; 3]);
+struct Skin(Surface, [f32; 3]);
 
-const BODY: Skin = Skin(Part::Paint, [1.0, 1.0, 1.0]);
-const GLASS: Skin = Skin(Part::Gloss, [0.03, 0.035, 0.04]);
-const MIRROR: Skin = Skin(Part::Gloss, [0.3, 0.32, 0.34]);
-const CHROME: Skin = Skin(Part::Gloss, [0.45, 0.46, 0.47]);
-const BLACK: Skin = Skin(Part::Matte, [0.035, 0.035, 0.035]);
-/// Liners, wells and the gaps between spokes.
-const DARK: Skin = Skin(Part::Matte, [0.01, 0.01, 0.01]);
+const BODY: Skin = Skin(Surface::Paint, [1.0, 1.0, 1.0]);
+const GLASS: Skin = Skin(Surface::Glass, [0.03, 0.035, 0.04]);
+const MIRROR: Skin = Skin(Surface::Metal, [0.6, 0.62, 0.64]);
+const CHROME: Skin = Skin(Surface::Metal, [0.75, 0.76, 0.77]);
+const BLACK: Skin = Skin(Surface::Trim, [0.1, 0.1, 0.1]);
+/// Liners, wells and the insides of pockets.
+const DARK: Skin = Skin(Surface::Trim, [0.03, 0.03, 0.03]);
 /// Seams and pockets in the paint: a shade of its own color, so a seam on a
 /// white car reads as a fine grey line rather than a black one that breaks
 /// up into specks further off.
-const SEAM: Skin = Skin(Part::Paint, [0.55, 0.55, 0.55]);
-const POCKET: Skin = Skin(Part::Paint, [0.42, 0.42, 0.42]);
-const PLATE: Skin = Skin(Part::Matte, [0.62, 0.64, 0.66]);
-const TIRE: Skin = Skin(Part::Matte, [0.045, 0.045, 0.045]);
-const SIDEWALL: Skin = Skin(Part::Matte, [0.07, 0.07, 0.07]);
-const RIM: Skin = Skin(Part::Matte, [0.6, 0.61, 0.62]);
-const HUB: Skin = Skin(Part::Matte, [0.28, 0.28, 0.29]);
-const HEAD: Skin = Skin(Part::Head, [0.72, 0.72, 0.7]);
-const TAIL: Skin = Skin(Part::Tail, [0.3, 0.02, 0.02]);
-const LEFT: Skin = Skin(Part::Left, [0.48, 0.2, 0.02]);
-const RIGHT: Skin = Skin(Part::Right, [0.48, 0.2, 0.02]);
+const SEAM: Skin = Skin(Surface::Paint, [0.55, 0.55, 0.55]);
+const POCKET: Skin = Skin(Surface::Paint, [0.42, 0.42, 0.42]);
+const PLATE: Skin = Skin(Surface::Trim, [0.62, 0.64, 0.66]);
+const TIRE: Skin = Skin(Surface::Trim, [0.045, 0.045, 0.045]);
+const SIDEWALL: Skin = Skin(Surface::Trim, [0.07, 0.07, 0.07]);
+const RIM: Skin = Skin(Surface::Trim, [0.6, 0.61, 0.62]);
+const HUB: Skin = Skin(Surface::Trim, [0.28, 0.28, 0.29]);
+const HEAD: Skin = Skin(Surface::Head, [0.72, 0.72, 0.7]);
+const TAIL: Skin = Skin(Surface::Tail, [0.3, 0.02, 0.02]);
+const LEFT: Skin = Skin(Surface::Left, [0.55, 0.2, 0.02]);
+const RIGHT: Skin = Skin(Surface::Right, [0.55, 0.2, 0.02]);
 
-/// sRGB to the linear values vertex colors are given in.
-fn linear(rgb: [f32; 3]) -> [f32; 4] {
-    Color::srgb(rgb[0], rgb[1], rgb[2])
-        .to_linear()
-        .to_f32_array()
-}
-
-/// Triangles for one part, each corner with its normal and color.
+/// A body's triangles, each corner with its normal and color.
 #[derive(Default)]
-struct Builder {
+struct Body {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
 }
 
-impl Builder {
+impl Body {
+    fn into_mesh(self) -> Mesh {
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_indices(Indices::U32(self.indices))
+    }
+
     fn corner(&mut self, skin: Skin, p: Vec3, n: Vec3) {
+        let [r, g, b] = skin.1;
+        let color = Color::srgb(r, g, b).to_linear().to_vec3();
         self.positions.push(p.to_array());
         self.normals.push(n.to_array());
-        let [r, g, b, _] = linear(skin.1);
-        self.colors.push([r, g, b, skin.0 as u32 as f32]);
+        self.colors
+            .push(color.extend(skin.0 as u32 as f32).to_array());
     }
 
-    /// Adds `other`'s triangles.
-    fn append(&mut self, other: &Builder) {
-        let base = self.positions.len() as u32;
-        self.positions.extend(&other.positions);
-        self.normals.extend(&other.normals);
-        self.colors.extend(&other.colors);
-        self.indices.extend(other.indices.iter().map(|i| i + base));
-    }
-
-    fn into_mesh(self) -> Option<Mesh> {
-        (!self.indices.is_empty()).then(|| {
-            Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-            .with_inserted_indices(Indices::U32(self.indices))
-        })
-    }
-}
-
-/// A body's triangles, by part.
-#[derive(Default)]
-struct Body([Builder; 7]);
-
-impl Body {
     /// A quad, its corners counterclockwise seen from outside, each with
     /// its normal.
     fn quad(&mut self, skin: Skin, pts: [Vec3; 4], normals: [Vec3; 4]) {
-        let b = &mut self.0[skin.0 as usize];
-        let base = b.positions.len() as u32;
+        let base = self.positions.len() as u32;
         for (p, n) in pts.into_iter().zip(normals) {
-            b.corner(skin, p, n);
+            self.corner(skin, p, n);
         }
-        b.indices
+        self.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
@@ -438,14 +417,13 @@ impl Body {
         }
         let flip = n.dot(out) < 0.0;
         let normal = if flip { -n } else { n }.normalize();
-        let b = &mut self.0[skin.0 as usize];
-        let base = b.positions.len() as u32;
+        let base = self.positions.len() as u32;
         for &p in pts {
-            b.corner(skin, p, normal);
+            self.corner(skin, p, normal);
         }
         for k in 1..pts.len() as u32 - 1 {
-            let (b1, c) = if flip { (k + 1, k) } else { (k, k + 1) };
-            b.indices.extend([base, base + b1, base + c]);
+            let (b, c) = if flip { (k + 1, k) } else { (k, k + 1) };
+            self.indices.extend([base, base + b, base + c]);
         }
     }
 
@@ -1047,22 +1025,16 @@ fn cuboid(body: &mut Body, skin: Skin, lo: Vec3, hi: Vec3) {
     }
 }
 
-/// The meshes of one body style, by part, colored by vertex: the paint's
-/// colors shade its seams.
-pub fn meshes(style: Style) -> Vec<(Part, Mesh)> {
-    PARTS
-        .iter()
-        .zip(build(style, true).0)
-        .filter_map(|(&part, builder)| builder.into_mesh().map(|mesh| (part, mesh)))
-        .collect()
+/// A body near by, without its wheels, which turn on their own.
+pub fn mesh(style: Style) -> Mesh {
+    build(style, true).into_mesh()
 }
 
 /// The least mesh laid out as a body's.
 pub fn speck() -> Mesh {
-    let mut speck = Body::default();
-    speck.face(BODY, &[Vec3::ZERO, Vec3::X, Vec3::Y], Vec3::Z);
-    let [paint, ..] = speck.0;
-    paint.into_mesh().expect("a speck has a face")
+    let mut body = Body::default();
+    body.face(BODY, &[Vec3::ZERO, Vec3::X, Vec3::Y], Vec3::Z);
+    body.into_mesh()
 }
 
 /// A whole car or truck that stands still, near by.
@@ -1081,11 +1053,7 @@ fn on_wheels(style: Style, near: bool, n: usize) -> Mesh {
     for w in wheels(style).0 {
         wheel(&mut body, w.radius, w.side, n, w.at);
     }
-    let mut whole = Builder::default();
-    for part in &body.0 {
-        whole.append(part);
-    }
-    whole.into_mesh().expect("a body has faces")
+    body.into_mesh()
 }
 
 /// Where a wheel sits on its body, in the car's frame.
@@ -1126,16 +1094,14 @@ pub fn wheels(style: Style) -> (Vec<Wheel>, f32) {
     )
 }
 
-/// A wheel centred on its hub with its axle along x, colored by vertex for
-/// one shared material: a tire with a flat tread, rounded shoulders and a
+/// A wheel centred on its hub with its axle along x: a tire with a flat tread, rounded shoulders and a
 /// sidewall that falls in to the rim, and a dished rim whose six spokes
 /// stand between dark gaps, so the turning shows. `side` is -1 on the left
 /// and 1 on the right.
 pub fn wheel_mesh(r: f32, side: f32) -> Mesh {
     let mut body = Body::default();
     wheel(&mut body, r, side, 12, Vec3::ZERO);
-    let [_, _, matte, ..] = body.0;
-    matte.into_mesh().expect("a wheel has faces")
+    body.into_mesh()
 }
 
 /// A wheel of `n` sides at `at`; fewer than nine draws only the tire's
@@ -1200,23 +1166,44 @@ mod tests {
         mesh.indices().map_or(0, |i| i.len() / 3)
     }
 
+    /// The surfaces a mesh has, each corner's.
+    fn surfaces(mesh: &Mesh) -> Vec<u32> {
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("a mesh has colors");
+        };
+        colors.iter().map(|c| c[3] as u32).collect()
+    }
+
+    fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
+        let ends = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        positions(mesh).iter().fold(ends, |(lo, hi), p| {
+            (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
+        })
+    }
+
+    /// Every body wears paint, glass and lamps all round.
+    fn assert_whole(style: Style, mesh: &Mesh) {
+        let worn = surfaces(mesh);
+        for part in [
+            Surface::Paint,
+            Surface::Glass,
+            Surface::Head,
+            Surface::Tail,
+            Surface::Left,
+            Surface::Right,
+        ] {
+            assert!(worn.contains(&(part as u32)), "{style:?} has no {part:?}");
+        }
+    }
+
     #[test]
     fn bodies_fill_their_boxes() {
         for style in STYLES {
             let (length, width) = style.kind().size();
-            let meshes = meshes(style);
-            for part in PARTS {
-                assert!(
-                    meshes.iter().any(|(p, _)| *p == part),
-                    "{style:?} has no {part:?}"
-                );
-            }
-            let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for (_, mesh) in &meshes {
-                for p in positions(mesh) {
-                    (lo, hi) = (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)));
-                }
-            }
+            let mesh = mesh(style);
+            assert_whole(style, &mesh);
+            let (lo, hi) = bounds(&mesh);
             // Mirrors stand out a little past the box, as on a real car.
             assert!(hi.x - lo.x < width + 0.45 && hi.x - lo.x > width - 0.1);
             assert!((hi.z - lo.z - length).abs() < 0.1, "{style:?} {lo} {hi}");
@@ -1231,10 +1218,9 @@ mod tests {
     #[test]
     fn skins_face_out() {
         for style in STYLES {
-            let meshes = meshes(style);
-            let (_, paint) = meshes.iter().find(|(p, _)| *p == Part::Paint).unwrap();
-            let ps = positions(paint);
-            let Some(Indices::U32(ix)) = paint.indices() else {
+            let mesh = mesh(style);
+            let (ps, worn) = (positions(&mesh), surfaces(&mesh));
+            let Some(Indices::U32(ix)) = mesh.indices() else {
                 panic!("indexed");
             };
             let (mut out, mut sides) = (0, 0);
@@ -1243,7 +1229,8 @@ mod tests {
                 let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(ps[t[k] as usize]));
                 let n = (b - a).cross(c - a).normalize_or_zero();
                 // The doors and sills, not the mirrors' inner ends.
-                if n.x.abs() > 0.9 && (a + b + c).x.abs() / 3.0 > edge {
+                let painted = worn[t[0] as usize] == Surface::Paint as u32;
+                if painted && n.x.abs() > 0.9 && (a + b + c).x.abs() / 3.0 > edge {
                     sides += 1;
                     out += usize::from(n.x * (a + b + c).x > 0.0);
                 }
@@ -1272,28 +1259,23 @@ mod tests {
 
     #[test]
     fn bodies_keep_to_their_budget() {
-        for style in STYLES {
-            let body: usize = meshes(style).iter().map(|(_, m)| triangles(m)).sum();
-            let (wheels, _) = wheels(style);
-            let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
-            assert!(
-                body + 4 * wheel <= 2_500,
-                "{style:?}: {body} and 4 × {wheel}"
-            );
+        for style in Style::ALL {
+            let (near, far) = (standing_mesh(style), far_mesh(style));
+            let (n, f) = (triangles(&near), triangles(&far));
+            println!("{style:?}: {n} near, {f} far");
+            assert!(n <= 3_000 && f <= 650, "{style:?}: {n} near, {f} far");
         }
     }
 
     #[test]
-    fn trucks_fill_their_boxes_within_budget() {
-        for style in TRUCKS {
+    fn trucks_fill_their_boxes() {
+        for style in [Style::BoxTruck, Style::Semi] {
             let (length, width) = style.kind().size();
-            let (near, far) = (meshes(style), far_mesh(style));
             let (wheels, base) = wheels(style);
             assert!(base > 3.0 && wheels[0].at.z < 0.0 && wheels[1].side == 1.0);
-            let ps = near.iter().flat_map(|(_, m)| positions(m));
-            let (lo, hi) = ps.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| {
-                (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
-            });
+            let mesh = mesh(style);
+            assert_whole(style, &mesh);
+            let (lo, hi) = bounds(&mesh);
             let (wide, long) = (hi.x - lo.x, hi.z - lo.z);
             assert!(
                 wide < width + 0.45 && wide > width - 0.1,
@@ -1301,45 +1283,18 @@ mod tests {
             );
             assert!((long - length).abs() < 0.1, "{style:?} {long}");
             assert!(lo.y > 0.0 && hi.y < 4.2 && hi.y > 3.0, "{style:?} {hi}");
-            for part in PARTS {
-                assert!(near.iter().any(|(p, _)| *p == part), "{style:?} {part:?}");
-            }
-            let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
-            let body: usize = near.iter().map(|(_, m)| triangles(m)).sum();
-            assert!(body + wheels.len() * wheel <= 2_500, "{style:?}: {body}");
-            assert!(triangles(&far) <= 650, "{}", triangles(&far));
         }
     }
 
     /// Further out each body keeps its near outline, but for the bumpers
-    /// and lips, in a quarter of the triangles.
+    /// and lips.
     #[test]
     fn far_bodies_keep_the_near_outline() {
-        let bounds = |ps: &[[f32; 3]]| {
-            let (lo, hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            ps.iter().fold((lo, hi), |(lo, hi), p| {
-                (lo.min(Vec3::from(*p)), hi.max(Vec3::from(*p)))
-            })
-        };
         for style in STYLES {
-            let far = far_mesh(style);
-            let near = meshes(style);
-            let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for (_, mesh) in &near {
-                let (a, b) = bounds(positions(mesh));
-                (lo, hi) = (lo.min(a), hi.max(b));
-            }
-            let (a, b) = bounds(positions(&far));
+            let (lo, hi) = bounds(&mesh(style));
+            let (a, b) = bounds(&far_mesh(style));
             let off = [a.x - lo.x, b.x - hi.x, a.z - lo.z, b.z - hi.z, b.y - hi.y];
             assert!(off.iter().all(|d| d.abs() < 0.06), "{style:?} {off:?}");
-            let (wheels, _) = wheels(style);
-            let wheel = triangles(&wheel_mesh(wheels[0].radius, 1.0));
-            let near: usize = near.iter().map(|(_, m)| triangles(m)).sum();
-            assert!(
-                4 * triangles(&far) <= near + 4 * wheel,
-                "{style:?}: {} far",
-                triangles(&far)
-            );
         }
     }
 

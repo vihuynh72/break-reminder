@@ -413,14 +413,13 @@ impl CarKit {
         let lamps = world.resource::<LampMap>().image.clone();
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
         let near = body::STYLES.map(|style| meshes.add(body::standing_mesh(style)));
-        let far = body::STYLES.into_iter().chain(body::TRUCKS);
-        let far = far.map(|style| meshes.add(body::far_mesh(style))).collect();
+        let far = Style::ALL.map(|style| meshes.add(body::far_mesh(style)));
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
         let stand_ins = body::PAINTS.map(|_| materials.add(StandardMaterial::default()));
         let mut finishes = world.resource_mut::<Assets<CarMaterial>>();
         let kit = CarKit {
             near: near.into(),
-            far,
+            far: far.into(),
             finish: finishes.add(finish::material(lamps)),
             stand_ins: stand_ins.into(),
         };
