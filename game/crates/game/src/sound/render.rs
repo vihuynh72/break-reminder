@@ -636,8 +636,13 @@ fn tapping_the_key_changing_gear_and_stopping_do_not_bang() {
     // No turbo fills the gaps in this one, which are plainest from behind.
     let entry = catalogue().iter().find(|e| e.id == "roadster90").unwrap();
     let spec = entry.spec();
-    let gears = jumps(&tapped(&spec), true, &spec, engine::voice(&entry.voice));
-    let gears = most(&gears[70..]);
+    let steps = tapped(&spec);
+    // Up to the lift from the last pull of half a second, which pops.
+    let pulls = |w: &[Step]| w.iter().all(|s| s.car.throttle > 0.5);
+    let lift = steps.windows(30).enumerate().filter(|(_, w)| pulls(w));
+    let lift = lift.last().unwrap().0 / 3 + 9;
+    let gears = jumps(&steps, true, &spec, engine::voice(&entry.voice));
+    let gears = most(&gears[70..lift]);
     assert!(gears < 8.8, "a gear change jumps {gears} dB");
 }
 

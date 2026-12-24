@@ -672,8 +672,9 @@ mod tests {
         // The hiss of the valve, above the engine's own sound.
         let hiss = |boost: f32| {
             let (mut synth, mut t) = (Synth::new(6800.0, &engine::VOICES[0]), 0.0);
+            // Not so fast that the pipes pop after it.
             let pulling = Car {
-                rpm: 5000.0,
+                rpm: 3800.0,
                 throttle: 1.0,
                 boost,
                 ..cruising()

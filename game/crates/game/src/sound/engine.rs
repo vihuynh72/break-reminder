@@ -166,7 +166,7 @@ pub const VOICES: [EngineVoice; 4] = [
         pops: 0.6,
         airbox: 300.0,
         runner: 1050.0,
-        intake: 1.3,
+        intake: 1.6,
         tick: 1.2,
         turbo: None,
     },
@@ -186,6 +186,10 @@ const LIGHT: f32 = 0.35;
 const DROPPED: f32 = 0.6;
 /// How much of each firing an upshift's spark cut takes.
 const CUT: f32 = 0.33;
+/// Above these revs, rpm, a hard pull leaves fuel in the pipes, and down to
+/// these a lift from it pops.
+const RICH: f32 = 4000.0;
+const POPS: f32 = 2200.0;
 
 /// What the engine runs on this sample, already smoothed.
 pub struct Drive {
@@ -255,13 +259,17 @@ pub struct Engine {
     limiter: f32,
     spark: f32,
     sag: f32,
-    /// Overrun pops: the cylinder that fired last and the pop's envelope.
-    cylinder: usize,
-    pop: f32,
-    lifted: f32,
-    /// The boost the exhaust still has in it, and the spark cut a moment ago.
+    /// The boost the exhaust still has in it, and the throttle and the spark
+    /// cut a moment ago.
     push: f32,
+    open: f32,
     cut: f32,
+    /// How hard it has pulled lately, 0 to 1, the pops still to come after a
+    /// lift from that, the time to the next, s, and how much longer each waits.
+    pulled: f32,
+    pops: u32,
+    wait: f32,
+    gap: f32,
     bang: Bang,
     turbo: Option<Turbo>,
 }
@@ -299,7 +307,7 @@ impl Engine {
             chamber: Svf::new(voice.chamber, 3.0),
             baffle: Svf::new(voice.baffle, 2.0),
             tailpipe: Delay::new(voice.tailpipe),
-            presence: Svf::new(1100.0, 1.0),
+            presence: Svf::new(2000.0, 0.9),
             rasp: Svf::new(2800.0, 0.8),
             intake_dc: Svf::new(40.0, 0.6),
             airbox: Svf::new(voice.airbox, 2.0),
@@ -310,11 +318,13 @@ impl Engine {
             limiter: 0.0,
             spark: 1.0,
             sag: 0.0,
-            cylinder: 0,
-            pop: 0.0,
-            lifted: 10.0,
             push: 0.0,
+            open: 0.0,
             cut: 0.0,
+            pulled: 0.0,
+            pops: 0,
+            wait: 0.0,
+            gap: 1.0,
             bang: Bang::new(),
             turbo: voice.turbo.as_ref().map(Turbo::new),
         }
@@ -322,10 +332,16 @@ impl Engine {
 
     /// Called once per block to move what follows the throttle slowly.
     pub fn retune(&mut self, d: &Drive) {
-        self.hard = d.throttle * (0.6 + 0.4 * self.push);
+        // Without a turbo, wide open is as hard as it ever works.
+        let blown = if self.turbo.is_some() {
+            0.6 + 0.4 * self.push
+        } else {
+            0.9
+        };
+        self.hard = d.throttle * blown;
         // Pulses sharpen as the throttle opens; at idle they run together.
-        self.inv_rise = 1.0 / (0.020 - 0.013 * self.hard);
-        self.inv_fall = 1.0 / (0.075 - 0.033 * self.hard);
+        self.inv_rise = 1.0 / (0.020 - 0.0165 * self.hard);
+        self.inv_fall = 1.0 / (0.075 - 0.038 * self.hard);
         let v = self.voice;
         let loose = (1.5 - self.hard) * v.rough;
         for (k, &(at, _)) in v.firing.iter().enumerate() {
@@ -335,20 +351,46 @@ impl Engine {
         }
         let [shut, open] = v.muffler;
         self.muffler
-            .tune(shut + open * self.hard * self.hard.sqrt(), 0.75);
+            .tune(shut + 1.4 * open * self.hard * self.hard.sqrt(), 0.75);
         // The throttle plate hisses narrowly when nearly shut and roars wide open.
         self.hiss
             .tune(900.0 + 1600.0 * d.throttle, 2.5 - 1.7 * d.throttle);
         if let Some(turbo) = &mut self.turbo {
             turbo.retune();
         }
-        // The spark coming back after an upshift with the foot down lights
-        // what went into the pipes meanwhile, with one crack.
+        self.backfire(d);
+    }
+
+    /// The spark coming back after an upshift with the foot down lights what
+    /// went into the pipes meanwhile with one crack, and a lift from a hard
+    /// pull pops a few times over, each longer after the last.
+    fn backfire(&mut self, d: &Drive) {
+        let voice = self.voice;
         if self.cut > 0.5 && d.cut <= 0.5 {
-            let loud = 0.9 * v.pops.sqrt();
+            let loud = 0.9 * voice.pops.sqrt();
             self.bang.go(loud, &mut self.noise);
         }
         self.cut = d.cut;
+        let pulls = self.hard > 0.5 && d.rpm > RICH;
+        let k = pole(if pulls { 0.8 } else { 1.5 } / BLOCK as f32);
+        ease(&mut self.pulled, f32::from(u8::from(pulls)), k);
+        let shut = d.throttle < 0.4;
+        if shut && self.open >= 0.4 && self.pulled > 0.35 {
+            let most = 2.5 + 4.0 * voice.pops * self.pulled;
+            self.pops = draw(&mut self.noise, [2.0, most]) as u32;
+            (self.wait, self.gap) = (draw(&mut self.noise, [0.04, 0.14]), 1.0);
+        }
+        self.open = d.throttle;
+        self.wait -= BLOCK_DT;
+        if !shut || d.rpm < POPS {
+            self.pops = 0;
+        } else if self.pops > 0 && self.wait <= 0.0 {
+            self.pops -= 1;
+            let loud = 2.4 * draw(&mut self.noise, [0.4, 1.0]) * voice.pops.sqrt();
+            self.bang.go(loud, &mut self.noise);
+            self.wait = draw(&mut self.noise, [0.05, 0.15]) * self.gap;
+            self.gap *= 1.4;
+        }
     }
 
     pub fn next(&mut self, d: &Drive) -> Out {
@@ -362,9 +404,9 @@ impl Engine {
         };
         ease(&mut self.push, d.boost, k * (1.0 - d.cut));
         // Cylinder pressure follows the manifold: vacuum with the throttle
-        // shut, the atmosphere when open, more under boost. An unblown engine
-        // has no turbos to fill the gap while a gear changes, so it falls less.
-        let shut = if self.turbo.is_some() { 0.35 } else { 0.45 };
+        // shut, less so the faster it turns, the atmosphere when open, more
+        // under boost.
+        let shut = 0.35 + 0.5 * smoothstep(1000.0, 3000.0, d.rpm);
         let pressure = (shut + (1.0 - shut) * d.throttle) * (1.0 + 0.6 * self.push) / 1.6;
         // Fewer pulses a second at low revs carry less sound; lift them a little.
         let running =
@@ -391,7 +433,7 @@ impl Engine {
         self.phase = (self.phase + rpm / 120.0 * DT).fract();
         let (mut banks, mut flow) = ([0.0; 2], 0.0);
         // Idle and light load vary most from one firing to the next.
-        let spread = (0.04 + 0.08 * (1.0 - hard)) * v.rough;
+        let spread = (0.06 + 0.08 * (1.0 - hard)) * v.rough;
         for (k, &(_, bank)) in v.firing.iter().enumerate() {
             let (strength, late) = self.firing[k];
             // Time since this cylinder's exhaust valve opened, in cycles.
@@ -422,23 +464,6 @@ impl Engine {
             }
         }
 
-        // Overrun: now and then unburnt fuel pops in the hot exhaust.
-        self.lifted = if d.throttle < 0.05 {
-            self.lifted + DT
-        } else {
-            0.0
-        };
-        let cylinder = (self.phase * v.firing.len() as f32) as usize;
-        if cylinder != self.cylinder {
-            self.cylinder = cylinder;
-            let overrun = d.throttle < 0.05 && self.lifted < 2.5 && rpm > 2400.0;
-            let chance = 0.012 * smoothstep(2400.0, 6000.0, rpm);
-            if overrun && self.noise.next().abs() < chance {
-                self.pop = 0.5 + 0.5 * self.noise.next().abs();
-            }
-        }
-        self.pop *= 1.0 - DT / 0.004;
-
         let mut gas = 0.0;
         for (i, &(_, _, weight)) in v.banks.iter().enumerate() {
             let (runner, loss) = &mut self.runners[i];
@@ -451,20 +476,19 @@ impl Engine {
         let n = self.noise.next();
         let turbulence = 1.0 + (0.2 + 0.6 * hard) * self.rough.low(n);
         let spark = self.spark * pressure * running;
-        let pop = self.pop * (0.6 + 0.4 * n) * running;
-        let source = self.dc.high(gas * turbulence * spark + 0.5 * pop);
+        let source = self.dc.high(gas * turbulence * spark);
 
         // Downpipe and muffler: a quarter-wave pipe, then the box.
         let pipe = source - 0.42 * self.pipe_loss.low(self.pipe.tap());
         self.pipe.push(pipe);
         let tone = self.muffler.low(pipe);
-        let tone = self.boom.peak(tone, 2.0);
+        let tone = self.boom.peak(tone, 1.6);
         let tone = self.baffle.peak(self.chamber.peak(tone, 1.6), 0.55);
         let tone = tone + 0.25 * self.tailpipe.tap();
         self.tailpipe.push(tone);
-        let tone = self.presence.peak(tone, 1.0 + 0.8 * hard);
+        let tone = self.presence.peak(tone, 1.0 + 2.4 * hard);
         let rasp = self.rasp.band(n * gas) * 0.3 * v.rasp * hard * hard * spark;
-        let drive = 1.0 + 3.0 * hard;
+        let drive = 1.0 + 4.5 * hard;
         // An upshift's spark cut takes the same off every engine, so it comes
         // after the clip.
         let fires = 1.0 - CUT * d.cut;
@@ -703,6 +727,75 @@ mod tests {
         let (v6, six) = (growl(voice("v6-mid")), growl(&VOICES[0]));
         assert!(v6 > 1.5 * six, "{v6} {six}");
         assert_eq!(voice("no such car").name, VOICES[0].name);
+    }
+
+    #[test]
+    fn a_lift_from_a_hard_pull_pops_a_few_times() {
+        // The bangs in the second and a half after a lift, and how far the
+        // loudest hundredth of a second then stands over the rest.
+        let lift = |throttle: f32| {
+            let mut engine = Engine::new(&VOICES[0]);
+            let mut d = Drive {
+                rpm: 5500.0,
+                throttle,
+                boost: throttle,
+                limiting: false,
+                cut: 0.0,
+            };
+            let (mut bangs, mut last, mut sound) = (0, 0.0, Vec::new());
+            for i in 0..(3.5 * RATE) as u32 {
+                if i == 2 * RATE as u32 {
+                    (d.throttle, d.boost) = (0.0, 0.0);
+                }
+                if i.is_multiple_of(BLOCK) {
+                    engine.retune(&d);
+                }
+                sound.push(engine.next(&d).exhaust);
+                bangs += u32::from(engine.bang.level > last);
+                last = engine.bang.level;
+            }
+            let mut loud: Vec<f32> = sound[(2.02 * RATE) as usize..]
+                .chunks((0.01 * RATE) as usize)
+                .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+                .collect();
+            loud.sort_by(f32::total_cmp);
+            (bangs, loud[loud.len() - 1] / loud[loud.len() / 2])
+        };
+        let (hard, light) = (lift(1.0), lift(0.5));
+        assert!((2..=6).contains(&hard.0) && hard.1 > 2.5, "{hard:?}");
+        assert!(light.0 == 0 && light.1 < 2.0, "{light:?}");
+    }
+
+    #[test]
+    fn hard_work_has_an_edge() {
+        // Flat out, the share of the power between 800 and 3,200 Hz.
+        let edge = |voice, rpm| {
+            let mut engine = Engine::new(voice);
+            let d = Drive {
+                rpm,
+                throttle: 1.0,
+                boost: 1.0,
+                limiting: false,
+                cut: 0.0,
+            };
+            let (mut over, mut under) = (Svf::new(800.0, 0.7), Svf::new(3200.0, 0.7));
+            let (mut between, mut all) = (0.0, 0.0);
+            for i in 0..RATE as u32 {
+                if i.is_multiple_of(BLOCK) {
+                    engine.retune(&d);
+                }
+                let x = engine.next(&d).exhaust;
+                between += under.low(over.high(x)).powi(2);
+                all += x * x;
+            }
+            between / all
+        };
+        // It is a quarter in recordings of real ones.
+        for voice in &VOICES {
+            let shares = [3300.0, 4500.0, 5500.0, 6500.0].map(|rpm| edge(voice, rpm));
+            let mean = shares.iter().sum::<f32>() / 4.0;
+            assert!(mean > 0.12, "{} {shares:?}", voice.name);
+        }
     }
 
     #[test]
