@@ -1,7 +1,46 @@
-//! Pushing the car out of building walls, posts and other cars.
+//! Pushing the car out of building walls, posts and other cars, and telling
+//! how it touched them.
 
-use crate::Car;
+use crate::body::Body;
+use crate::{Car, Telemetry};
 use glam::{DQuat, DVec2, DVec3};
+
+/// How a car touched something: the hardest contact of one call, if they
+/// overlapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touch {
+    /// From where to where on the car, level with its ground point; one
+    /// place at a corner.
+    pub at: [DVec3; 2],
+    /// The level way off what it touched, length 1.
+    pub dir: DVec3,
+    /// How fast they closed, m/s, and the car's own part of it: the one with
+    /// the larger part ran into the other.
+    pub into: f64,
+    pub own: f64,
+    /// How the car slid along it, m/s.
+    pub along: DVec3,
+    /// The push the car got, N·s.
+    pub impulse: DVec3,
+    /// From and to how high over its ground point it was touched, m.
+    pub high: [f64; 2],
+    /// What it touched broke off and is out of its way.
+    pub broke: bool,
+}
+
+impl Touch {
+    /// The middle of where it touched.
+    pub fn middle(&self) -> DVec3 {
+        self.at[0].midpoint(self.at[1])
+    }
+
+    /// That middle and the way off it as the car at `t` has them: right, up
+    /// and back.
+    pub fn on(&self, t: &Telemetry) -> [DVec3; 2] {
+        let turn = t.rot.inverse();
+        [turn * (self.middle() - t.pos), turn * self.dir]
+    }
+}
 
 /// A wall standing on the segment from `a` to `b`, as (x, z), from height
 /// `base` to `top`, m.
@@ -133,6 +172,8 @@ const FRICTION: f64 = 0.4;
 /// Another body hits no harder than one moving this fast, m/s, whatever
 /// speed it is given.
 const MAX_OTHER: f64 = 40.0;
+/// Cars touch each other from and to this far over their ground points, m.
+const BUMPERS: [f64; 2] = [0.25, 0.9];
 
 /// The longest gap between two pieces of one barrier, and how far one may
 /// stand to the side of the other, m.
@@ -181,6 +222,26 @@ impl Footprint {
     }
 }
 
+/// How the car met something.
+struct Met {
+    /// The way off it, and how far to go along that for room.
+    dir: DVec2,
+    depth: f64,
+    /// From where to where on the car, as it stands now.
+    at: [DVec2; 2],
+}
+
+impl Met {
+    fn room(&self) -> DVec3 {
+        flat(self.dir) * self.depth
+    }
+
+    /// The middle of where they touched, level with the car's `body`.
+    fn middle(&self, body: &Body) -> DVec3 {
+        flat(self.at[0].midpoint(self.at[1])).with_y(body.pos.y)
+    }
+}
+
 fn xz(v: DVec3) -> DVec2 {
     DVec2::new(v.x, v.z)
 }
@@ -194,13 +255,27 @@ fn level(car: &Car) -> f64 {
     (car.body.pos - car.body.rot * DVec3::Y * car.spec.cg_height).y
 }
 
+/// What the car whose ground point is at height `ground` meets of something
+/// from height `base` to `top`, from and to over that point.
+fn touched(base: f64, top: f64, ground: f64) -> [f64; 2] {
+    [base, top].map(|y| (y - ground).clamp(0.0, ROOF))
+}
+
+/// Keeps the harder of two contacts.
+fn harder(kept: &mut Option<Touch>, touch: Touch) {
+    let hard = |t: &Touch| t.impulse.length_squared();
+    if kept.as_ref().is_none_or(|k| hard(&touch) > hard(k)) {
+        *kept = Some(touch);
+    }
+}
+
 /// Pushes the car out of each wall it overlaps, back toward the side its
 /// center was on when the last step began, and takes away the speed into it.
 /// Pushed off one wall into another, as between two barriers, it is turned
 /// too until it fits, where it can. A wall wholly above or below the car, as a bridge's
 /// barrier is from the street under it, is passed by. Call after each
 /// `Car::step` with the walls near the car.
-pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
+pub fn resolve_static(car: &mut Car, walls: &[Wall]) -> Option<Touch> {
     let ground = level(car);
     let met: Vec<Wall> = walls.iter().filter(|w| w.meets(ground)).copied().collect();
     let ends = met.iter().flat_map(|w| [(w, w.a), (w, w.b)]);
@@ -211,25 +286,26 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
         .iter()
         .map(|w| [w.a, w.b].map(|end| walls.iter().any(|o| w.runs_on(o, end))))
         .collect();
+    let mut hardest = None;
     let mut pushed = (car.body.pos, car.body.rot);
     for pass in 0..PASSES {
         let mut clear = true;
         for (wall, &joined) in walls.iter().zip(&joined) {
             let shape = Footprint::of_car(car);
-            let Some((depth, dir, point)) = wall_contact(&shape, wall, joined, xz(car.start))
-            else {
+            let Some(met) = wall_contact(&shape, wall, joined, xz(car.start)) else {
                 continue;
             };
-            clear &= depth < 1e-3;
+            clear &= met.depth < 1e-3;
+            let mut touch = strike(car, &met, None, touched(wall.base, wall.top, ground));
             if pass == 0 {
-                car.body.pos += flat(dir) * depth;
+                step_off(car, &mut touch, met.room());
             } else {
-                turn_out(car, dir, point, depth);
+                turn_out(car, &met);
             }
-            impulse(car, dir, point, DVec3::ZERO, 0.0);
+            harder(&mut hardest, touch);
         }
         if clear {
-            return;
+            return hardest;
         }
         if pass == 0 {
             pushed = (car.body.pos, car.body.rot);
@@ -237,15 +313,21 @@ pub fn resolve_static(car: &mut Car, walls: &[Wall]) {
     }
     // No way to turn makes room: it stays put instead of shaking.
     (car.body.pos, car.body.rot) = pushed;
+    hardest
 }
 
-/// Moves and turns the car, as a push at `point` along `dir` would, until
-/// that point of it has gone `depth` m.
-fn turn_out(car: &mut Car, dir: DVec2, point: DVec2, depth: f64) {
+/// Moves the car `by` that much out of what it touched, and the touch with it.
+fn step_off(car: &mut Car, touch: &mut Touch, by: DVec3) {
+    car.body.pos += by;
+    touch.at = touch.at.map(|p| p + by);
+}
+
+/// Moves and turns the car, as a push where it `met` something would, until
+/// it has room there.
+fn turn_out(car: &mut Car, met: &Met) {
     let body = &mut car.body;
-    let n = flat(dir);
-    let p = DVec3::new(point.x, body.pos.y, point.y);
-    let push = depth / body.inverse_mass(p, n);
+    let (n, p) = (flat(met.dir), met.middle(body));
+    let push = met.depth / body.inverse_mass(p, n);
     let turn = (p - body.pos).cross(n).y * push / body.inertia.y;
     body.pos += n * push / body.mass;
     body.rot = (DQuat::from_rotation_y(turn) * body.rot).normalize();
@@ -253,22 +335,39 @@ fn turn_out(car: &mut Car, dir: DVec2, point: DVec2, depth: f64) {
 
 /// Pushes the car off each post it overlaps, out the side it came in by,
 /// and takes away the speed into it. One wholly above or below the car is
-/// passed by. Call after each `Car::step` with the posts near the car.
-pub fn resolve_posts(car: &mut Car, posts: &[Post]) {
-    let ground = level(car);
-    for post in posts.iter().filter(|p| p.meets(ground)) {
-        let shape = Footprint::of_car(car);
-        // The footprint's middle when the step began.
-        let start = shape.center + xz(car.start - car.body.pos);
-        if let Some((depth, dir, point)) = post_contact(&shape, post, start) {
-            car.body.pos += flat(dir) * depth;
-            impulse(car, dir, point, DVec3::ZERO, 0.0);
+/// passed by. Call after each `Car::step` with the posts near the car. Tells
+/// of the one it hit hardest.
+pub fn resolve_posts(car: &mut Car, posts: &[Post]) -> Option<(Post, Touch)> {
+    let mut hardest: Option<(Post, Touch)> = None;
+    for post in posts {
+        let Some(touch) = resolve_post(car, post) else {
+            continue;
+        };
+        let hard = |t: &Touch| t.impulse.length_squared();
+        if hardest.is_none_or(|(_, h)| hard(&touch) > hard(&h)) {
+            hardest = Some((*post, touch));
         }
     }
+    hardest
 }
 
-/// Depth, push direction and contact point of the car against one post.
-fn post_contact(shape: &Footprint, post: &Post, start: DVec2) -> Option<(f64, DVec2, DVec2)> {
+/// As [`resolve_posts`], for one post.
+pub fn resolve_post(car: &mut Car, post: &Post) -> Option<Touch> {
+    let ground = level(car);
+    if !post.meets(ground) {
+        return None;
+    }
+    let shape = Footprint::of_car(car);
+    // The footprint's middle when the step began.
+    let start = shape.center + xz(car.start - car.body.pos);
+    let met = post_contact(&shape, post, start)?;
+    let mut touch = strike(car, &met, None, touched(post.base, post.top, ground));
+    step_off(car, &mut touch, met.room());
+    Some(touch)
+}
+
+/// How the car met one post, its middle at `start` when the step began.
+fn post_contact(shape: &Footprint, post: &Post, start: DVec2) -> Option<Met> {
     // The post in the box's axes, now and when the step began.
     let local = |center: DVec2| {
         let d = post.at - center;
@@ -304,7 +403,11 @@ fn post_contact(shape: &Footprint, post: &Post, start: DVec2) -> Option<(f64, DV
     let touch = (p - toward * r).clamp(-half, half);
     let dir = -(shape.axes[0] * toward.x + shape.axes[1] * toward.y);
     let point = shape.center + shape.axes[0] * touch.x + shape.axes[1] * touch.y;
-    Some((depth, dir, point))
+    Some(Met {
+        dir,
+        depth,
+        at: [point; 2],
+    })
 }
 
 /// How far `p`, in a footprint's axes, lies from the footprint with its
@@ -323,14 +426,14 @@ fn rounded(p: DVec2, half: DVec2, r: f64) -> (f64, DVec2) {
     (d - CORNER - r, n * p.signum())
 }
 
-/// Depth, push direction and contact point of the car against one wall,
-/// whose ends `a` and `b` are `joined` to a wall that carries it on.
+/// How the car met one wall, whose ends `a` and `b` are `joined` to a wall
+/// that carries it on.
 fn wall_contact(
     shape: &Footprint,
     wall: &Wall,
     joined: [bool; 2],
     came_from: DVec2,
-) -> Option<(f64, DVec2, DVec2)> {
+) -> Option<Met> {
     let along = wall.b - wall.a;
     if along.length_squared() < 1e-12 {
         return None;
@@ -347,14 +450,17 @@ fn wall_contact(
     if depth <= 0.0 {
         return None;
     }
-    // A face that meets the wall square-on touches at its middle, not a corner.
-    let face: Vec<DVec2> = corners
-        .into_iter()
-        .filter(|&c| past(c) > depth - 0.02)
-        .collect();
-    let middle = face.iter().sum::<DVec2>() / face.len() as f64;
-    let t = ((middle - wall.a).dot(along) / along.length_squared()).clamp(0.0, 1.0);
-    let mut best = (depth, side, wall.a + along * t);
+    // A face that meets the wall square-on touches with both its corners.
+    let mut face = [f64::MAX, f64::MIN];
+    for corner in corners.into_iter().filter(|&c| past(c) > depth - 0.02) {
+        let t = (corner - wall.a).dot(along) / along.length_squared();
+        face = [face[0].min(t), face[1].max(t)];
+    }
+    let mut best = Met {
+        dir: side,
+        depth,
+        at: face.map(|t| wall.a + along * t.clamp(0.0, 1.0) - side * depth),
+    };
     for axis in shape.axes {
         let (lo, hi) = shape.project(axis);
         let (a, b) = (wall.a.dot(axis), wall.b.dot(axis));
@@ -373,17 +479,18 @@ fn wall_contact(
             (wall.b, joined[1])
         };
         // Past an end only where the wall ends: the next piece is there.
-        if depth < best.0 && !joined {
-            best = (depth, dir, end);
+        if depth < best.depth && !joined {
+            let at = [end - dir * depth; 2];
+            best = Met { dir, depth, at };
         }
     }
     Some(best)
 }
 
 /// Separates the car from another car's box, sharing the push and the
-/// impulse by mass. Returns the impulse given to the other car (N·s), for
-/// the traffic simulation, or `None` when they do not touch.
-pub fn resolve_box(car: &mut Car, other: &mut OtherBox) -> Option<DVec3> {
+/// impulse by mass: the other car gets as much as the touch tells of, the
+/// other way.
+pub fn resolve_box(car: &mut Car, other: &mut OtherBox) -> Option<Touch> {
     let a = Footprint::of_car(car);
     let fwd = DVec2::new(-other.yaw.sin(), -other.yaw.cos());
     let b = Footprint {
@@ -414,41 +521,54 @@ pub fn resolve_box(car: &mut Car, other: &mut OtherBox) -> Option<DVec3> {
             .max_by(|p, q| (p.dot(dir) * sign).total_cmp(&(q.dot(dir) * sign)))
     };
     let point = (deepest(a.corners(), -1.0)? + deepest(b.corners(), 1.0)?) / 2.0;
+    let at = [point; 2];
+    let met = Met { dir, depth, at };
+    let [low, high] = BUMPERS.map(|h| h + other.center.y);
+    let high = touched(low, high, level(car));
+    let mut touch = strike(car, &met, Some(other), high);
     let share = other.mass / (other.mass + car.spec.mass);
-    car.body.pos += flat(dir) * depth * share;
-    other.center -= flat(dir) * depth * (1.0 - share);
-    let j = impulse(car, dir, point, other.vel, 1.0 / other.mass);
-    other.vel -= j / other.mass;
-    Some(-j)
+    step_off(car, &mut touch, met.room() * share);
+    other.center -= met.room() * (1.0 - share);
+    other.vel -= touch.impulse / other.mass;
+    Some(touch)
 }
 
-/// Applies a bouncing, rubbing impulse to the car at ground point `point`,
-/// against a body moving at `other_vel`, and returns it.
-fn impulse(
-    car: &mut Car,
-    dir: DVec2,
-    point: DVec2,
-    other_vel: DVec3,
-    other_inv_mass: f64,
-) -> DVec3 {
+/// Applies a bouncing, rubbing push to the car where it `met` something, or
+/// the `other` car, and tells how it touched that, `high` over its ground
+/// point.
+fn strike(car: &mut Car, met: &Met, other: Option<&OtherBox>, high: [f64; 2]) -> Touch {
+    let ground = level(car);
     let body = &mut car.body;
-    let (n, p) = (flat(dir), DVec3::new(point.x, body.pos.y, point.y));
-    let v = body.point_velocity(p) - other_vel.clamp_length_max(MAX_OTHER);
+    let (n, p) = (flat(met.dir), met.middle(body));
+    let (theirs, gives) = other.map_or((DVec3::ZERO, 0.0), |o| {
+        (o.vel.clamp_length_max(MAX_OTHER), 1.0 / o.mass)
+    });
+    let own = body.point_velocity(p);
+    let v = own - theirs;
     let vn = v.dot(n);
-    if vn >= 0.0 || !vn.is_finite() {
-        return DVec3::ZERO;
-    }
-    let bounce = RESTITUTION / (1.0 - vn / CRUMPLE);
-    let j = -(1.0 + bounce) * vn / (body.inverse_mass(p, n) + other_inv_mass);
-    let mut total = n * j;
     let slide = (v - n * vn).with_y(0.0);
-    if slide.length() > 1e-9 {
-        let t = slide.normalize();
-        let k = body.inverse_mass(p, t) + other_inv_mass;
-        total -= t * (FRICTION * j).min(slide.length() / k);
+    let mut push = DVec3::ZERO;
+    if vn < 0.0 && vn.is_finite() {
+        let bounce = RESTITUTION / (1.0 - vn / CRUMPLE);
+        let j = -(1.0 + bounce) * vn / (body.inverse_mass(p, n) + gives);
+        push = n * j;
+        if slide.length() > 1e-9 {
+            let t = slide.normalize();
+            let k = body.inverse_mass(p, t) + gives;
+            push -= t * (FRICTION * j).min(slide.length() / k);
+        }
+        body.apply_impulse(push, p);
     }
-    body.apply_impulse(total, p);
-    total
+    Touch {
+        at: met.at.map(|p| flat(p).with_y(ground)),
+        dir: n,
+        into: (-vn).max(0.0),
+        own: -own.dot(n),
+        along: slide,
+        impulse: push,
+        high,
+        broke: false,
+    }
 }
 
 #[cfg(test)]
@@ -647,6 +767,63 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_tells_where_it_was_and_how_hard() {
+        let spec = coupe90();
+        let nose = spec.box_offset - spec.half_extents.y;
+        // At 10 m/s, its nose a centimeter into each of them.
+        let meet = |hit: &dyn Fn(&mut Car) -> Option<Touch>| {
+            let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
+            car.body.vel = DVec3::NEG_Z * 10.0;
+            (hit(&mut car).expect("a touch"), car.telemetry())
+        };
+        let near = |a: DVec3, b: DVec3| assert!(a.distance(b) < 0.03, "{a} is not {b}");
+        let wall = Wall {
+            a: DVec2::new(-9.0, nose + 0.01),
+            b: DVec2::new(9.0, nose + 0.01),
+            base: -0.5,
+            top: 1.0,
+        };
+        let (touch, t) = meet(&|car| resolve_static(car, &[wall]));
+        // Along all of its nose, as the car has it too.
+        let ends = touch.at.map(|p| p.x.abs());
+        assert!(ends.iter().all(|x| (x - spec.half_extents.x).abs() < 1e-6));
+        near(touch.middle(), DVec3::new(0.0, 0.0, nose));
+        let [place, dir] = touch.on(&t);
+        near(place, DVec3::new(0.0, 0.0, nose));
+        near(dir, DVec3::Z);
+        assert!((touch.into - 10.0).abs() < 1e-9 && (touch.own - 10.0).abs() < 1e-9);
+        near(touch.along, DVec3::ZERO);
+        let push = (touch.impulse / spec.mass).z;
+        assert!((10.0..12.0).contains(&push), "{push} m/s");
+        assert!(touch.high == [0.0, 1.0] && !touch.broke);
+        // Of two poles, the one it runs into, not the one beside it.
+        let pole = |x: f64, z: f64| Post::standing(DVec3::new(x, 0.0, z), 0.1, 9.0);
+        let beside = pole(spec.half_extents.x + 0.099, 0.0);
+        let ahead = pole(0.4, nose - 0.09);
+        let (touch, _) = meet(&|car| {
+            let (post, touch) = resolve_posts(car, &[beside, ahead])?;
+            assert_eq!(post, ahead);
+            Some(touch)
+        });
+        near(touch.middle(), DVec3::new(0.4, 0.0, nose));
+        assert_eq!(touch.high, [0.0, ROOF]);
+        // A car that runs into its tail: that one's doing.
+        let (touch, _) = meet(&|car| {
+            let mut other = OtherBox {
+                center: DVec3::Z * (spec.box_offset + 2.0 * spec.half_extents.y - 0.01),
+                yaw: 0.0,
+                half_extents: spec.half_extents,
+                vel: DVec3::NEG_Z * 14.0,
+                mass: spec.mass,
+            };
+            resolve_box(car, &mut other)
+        });
+        near(touch.dir, DVec3::NEG_Z);
+        assert!((touch.into - 4.0).abs() < 1e-9 && (touch.own + 10.0).abs() < 1e-9);
+        assert_eq!(touch.high, BUMPERS);
+    }
+
+    #[test]
     fn shoves_another_car() {
         let mut car = Car::new(coupe90(), DVec3::ZERO, 0.0);
         car.roll(10.0, 2);
@@ -660,8 +837,8 @@ mod tests {
         let mut pushed = DVec3::ZERO;
         for _ in 0..60 {
             car.step(DT, &Controls::default(), &Assists::OFF, &GROUND);
-            if let Some(j) = resolve_box(&mut car, &mut other) {
-                pushed += j;
+            if let Some(touch) = resolve_box(&mut car, &mut other) {
+                pushed -= touch.impulse;
             }
             other.center += other.vel * DT;
             let gap = (car.telemetry().pos.z + 0.04 - 2.26) - (other.center.z + 2.3);
