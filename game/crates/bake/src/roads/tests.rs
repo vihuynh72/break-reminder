@@ -1109,6 +1109,50 @@ fn what_stands_in_the_road_moves_behind_the_curb() {
 }
 
 #[test]
+fn buildings_give_way_to_the_road() {
+    let g = build_graph(&map(
+        &[(
+            &[("highway", "residential"), ("lanes", "2")],
+            &[(1, -300.0, 0.0), (2, 0.0, 0.0), (3, 300.0, 0.0)],
+        )],
+        &[],
+    ));
+    let road = &g.segments[0];
+    let walk = f64::from(road.width) / 2.0 + 1.6;
+    let ground = road.centerline[0].y;
+    let driven = super::Driven::new(&g);
+    // From `x` to `x + 10`, and from `a` to `b` across the road.
+    let cut = |a: f64, b: f64, low: f64, top: f64| {
+        let ring = [(0.0, a), (10.0, a), (10.0, b), (0.0, b)];
+        let ring = ring.map(|(x, z)| DVec2::new(x, z)).to_vec();
+        let across = |part: &Vec<DVec2>| {
+            let z = part.iter().map(|p| p.y);
+            [
+                z.clone().fold(f64::MAX, f64::min),
+                z.fold(f64::MIN, f64::max),
+            ]
+        };
+        let parts = driven.cut(ring, low, top);
+        parts.iter().map(across).collect::<Vec<_>>()
+    };
+    let close = |found: Vec<[f64; 2]>, want: &[[f64; 2]]| {
+        let same = |(a, b): (&[f64; 2], &[f64; 2])| (0..2).all(|i| (a[i] - b[i]).abs() < 0.01);
+        assert!(
+            found.len() == want.len() && found.iter().zip(want).all(same),
+            "{found:?} for {want:?}"
+        );
+    };
+    let (low, top) = (ground, ground + 8.0);
+    // Clear of the lanes, over the edge, in the middle, and across the road.
+    close(cut(2.7, 20.0, low, top), &[[2.7, 20.0]]);
+    close(cut(1.0, 20.0, low, top), &[[walk, 20.0]]);
+    close(cut(-4.0, 6.0, low, top), &[]);
+    close(cut(-30.0, 40.0, low, top), &[[walk, 40.0], [-30.0, -walk]]);
+    // The road goes over its roof.
+    close(cut(-4.0, 6.0, low - 9.0, top - 9.0), &[[-4.0, 6.0]]);
+}
+
+#[test]
 fn every_stop_has_room_before_it() {
     // Streets crossing at an all-way stop 3 m inside the east edge of the map.
     let street = [("highway", "residential")];
