@@ -6,8 +6,8 @@ lights_head, lights_tail, lights_brake, lights_turn_left/right.
 """
 from mathutils import Matrix
 
-from common import circle, join, lathe, mat, mirror_x, patch, prism, rounded_rect, surface_frame
-from glass_lights import glass
+from kit.common import circle, join, lathe, mat, mirror_x, patch, prism, rounded_rect, surface_frame
+from kit.glazing import glass
 from trim import rounded_poly
 
 FRONT, BACK = (0, 1, 0), (0, -1, 0)

@@ -1,19 +1,7 @@
 """The gt99's layout, from game/crates/vehicle/src/cars/gt99.rs: origin on the
 ground under the middle of the wheelbase, Blender axes (x right, y forward, z up).
-
-The part scripts share coupe90's helpers (materials, lofts, lathes, patches)
-from ../coupe90; only this car's numbers live here.
 """
-import os
-import sys
-
 from mathutils import Vector
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-SHARED = os.path.join(os.path.dirname(HERE), "coupe90")
-for p in (SHARED, HERE):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 WHEELBASE = 2.665
 AXLE_F = WHEELBASE / 2

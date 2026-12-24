@@ -5,8 +5,7 @@ the front are the clear lenses at the bumper's corners. At the back, each
 oval lamp has a red tail lens with a round brake lens in it, an amber turn
 signal and a clear reverse lamp.
 """
-from common import circle, join, mirror_x, rounded_rect, surface_frame
-from glass_lights import both_sides, on_surface
+from kit.common import both_sides, circle, join, mirror_x, on_surface, rounded_rect, surface_frame
 from shape import superellipse as oval
 
 Y_TAIL_FACE = -3.0

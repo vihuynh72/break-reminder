@@ -3,47 +3,12 @@
 The body is single-sided, so from inside it is invisible; every view out of
 the cabin must end on one of these surfaces or on glass.
 """
-import bmesh
 from mathutils import Vector
 
 import body
-from common import EYE, apply_modifiers, copy_object, loft, mirror_x, prism, rounded_rect, shade
-
-
-def lining(ref, M):
-    """Inner skin of the greenhouse, 25 mm inside the body, open at the windows."""
-    L = copy_object(ref, "lining")
-    glass = {i for i, m in enumerate(L.data.materials) if m == M["glass"]}
-    bm = bmesh.new()
-    bm.from_mesh(L.data)
-    drop = []
-    for f in bm.faces:
-        c = f.calc_center_median()
-        if f.material_index in glass or not (-2.15 < c.y < 0.45 and c.z > 0.84):
-            drop.append(f)
-    bmesh.ops.delete(bm, geom=drop, context="FACES")
-    for f in bm.faces:
-        f.material_index = 0
-    bm.to_mesh(L.data)
-    bm.free()
-    L.data.materials.clear()
-    for m in (M["dash"], M["lining"], M["plastic"]):
-        L.data.materials.append(m)
-    s = L.modifiers.new("skin", "SOLIDIFY")
-    s.thickness, s.offset, s.use_rim = 0.025, -1, True
-    s.material_offset, s.material_offset_rim = 1, 2
-    apply_modifiers(L)
-    bm = bmesh.new()
-    bm.from_mesh(L.data)
-    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index == 0], context="FACES")
-    for f in bm.faces:
-        if f.material_index == 1 and f.calc_center_median().z < 1.12:
-            f.material_index = 2
-    bm.to_mesh(L.data)
-    bm.free()
-    # Smooth across the pillars, so they read as rounded trim rather than facets.
-    shade(L, 60)
-    return L
+from kit.cabin import bolstered, lining
+from kit.common import loft, mirror_x, prism, rounded_rect
+from layout import EYE
 
 
 def glass_base(y):
@@ -109,14 +74,6 @@ def cargo(M):
                   "cargo_back", [M["carpet"]])]
 
 
-def bolstered(w, back, side, mid):
-    """Closed seat section across x: flat underside, bolsters at the sides."""
-    h = w / 2
-    return [(-h, back), (h, back), (h, back + 0.6 * (side - back)), (h - 0.015, side), (h - 0.05, side + 0.01),
-            (h - 0.09, mid + 0.02), (0.06, mid), (-0.06, mid), (-(h - 0.09), mid + 0.02),
-            (-(h - 0.05), side + 0.01), (-(h - 0.015), side), (-h, back + 0.6 * (side - back))]
-
-
 def seat(x0, M):
     def insert(faces, verts):
         out = []
@@ -177,4 +134,5 @@ def build(ref, M):
     side = side_trim(M)
     side += [mirror_x(o, o.name + "_l") for o in side]
     seats = seat(EYE.x, M) + seat(-EYE.x, M) + rear_seat(0.28, M) + rear_seat(-0.28, M)
-    return [lining(ref, M)] + side + floor(M) + cargo(M) + seats
+    roof = lining(ref, M, lambda c: -2.15 < c.y < 0.45 and c.z > 0.84, hard=lambda c: c.z < 1.12)
+    return [roof] + side + floor(M) + cargo(M) + seats

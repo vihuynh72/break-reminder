@@ -5,7 +5,7 @@
 Exported as assets/cars/README.md asks: meters, y up, the car facing -z,
 origin on the ground under the middle of the wheelbase. driver_eye and
 head_room are empties. The body and the interior carry baked ambient
-occlusion as vertex colors (coupe90/ao.py).
+occlusion as vertex colors (kit/ao.py).
 """
 import os
 import sys
@@ -13,27 +13,23 @@ import sys
 import bpy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
 sys.dont_write_bytecode = True
 
-import layout  # noqa: E402  (puts coupe90's helpers on the path)
-import ao  # noqa: E402
-import common  # noqa: E402
 import dash  # noqa: E402
 import dials  # noqa: E402
-import glazing  # noqa: E402
 import lamps  # noqa: E402
+import layout  # noqa: E402
 import rims  # noqa: E402
 import screen  # noqa: E402
 import shape  # noqa: E402
 import trim  # noqa: E402
 import tub  # noqa: E402
+from kit import ao, common, glazing, scene  # noqa: E402
 
 
 def build():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    common._mats.clear()
-    common._cut = None
+    scene.start()
     M = layout.materials()
     body, ref = shape.build(M)
     wheels, calipers = rims.build(M)
@@ -47,21 +43,7 @@ def build():
     common.join("skin", strips + lamp_parts)
     common.join("interior", cabin + gauges + dash_parts + screen_inside)
     bpy.data.objects.remove(ref)
-    eye = common.link(bpy.data.objects.new("driver_eye", None))
-    eye.location = layout.EYE
-    room = common.link(bpy.data.objects.new("head_room", None))
-    room.empty_display_type = "CUBE"
-    room.location, room.scale = layout.HEAD_ROOM
-
-
-def export(path=os.path.join(HERE, "roadster90.glb")):
-    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_yup=True,
-                              export_apply=True, export_texcoords=True, export_normals=True,
-                              export_materials="EXPORT", export_cameras=False, export_lights=False,
-                              export_extras=True, export_vertex_color="ACTIVE")
-    tris = sum(common.tri_count(o) for o in bpy.data.objects if o.type == "MESH")
-    print(f"exported {path}: {tris} triangles")
-    print("nodes:", " ".join(sorted(o.name for o in bpy.data.objects)))
+    scene.driver(layout.EYE, layout.HEAD_ROOM)
 
 
 def rays(names, seen):
@@ -87,4 +69,4 @@ def bake():
 if __name__ == "__main__":
     build()
     bake()
-    export()
+    scene.export(os.path.join(HERE, "roadster90.glb"))

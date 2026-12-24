@@ -4,14 +4,13 @@ bench, the parcel shelf, belts and sun visors.
 The body is single-sided, so from inside it is invisible; every view out of
 the cabin must end on one of these surfaces or on glass.
 """
-import bmesh
 from mathutils import Vector
 
 import shell
-from cabin import bolstered
-from common import apply_modifiers, copy_object, loft, mat, mirror_x, prism, rounded_rect, shade
+from kit.cabin import bolstered, lining
+from kit.common import loft, mat, mirror_x, prism, rounded_rect
+from kit.mirrors import arm
 from layout import EYE
-from mirrors import arm
 from trim import ribbon
 
 
@@ -22,38 +21,6 @@ def face_towards(ob, point):
             p.flip()
     ob.data.update()
     return ob
-
-
-def lining(ref, M):
-    """Inner skin of the greenhouse, 25 mm inside the body, open at the windows."""
-    L = copy_object(ref, "lining")
-    glass = {i for i, m in enumerate(L.data.materials) if m == M["glass"]}
-    bm = bmesh.new()
-    bm.from_mesh(L.data)
-    drop = []
-    for f in bm.faces:
-        c = f.calc_center_median()
-        if f.material_index in glass or not (-1.42 < c.y < 0.30 and c.z > 0.90):
-            drop.append(f)
-    bmesh.ops.delete(bm, geom=drop, context="FACES")
-    for f in bm.faces:
-        f.material_index = 0
-    bm.to_mesh(L.data)
-    bm.free()
-    L.data.materials.clear()
-    for m in (M["dash"], M["headliner"], M["plastic"]):
-        L.data.materials.append(m)
-    s = L.modifiers.new("skin", "SOLIDIFY")
-    s.thickness, s.offset, s.use_rim = 0.025, -1, True
-    s.material_offset, s.material_offset_rim = 1, 2
-    apply_modifiers(L)
-    bm = bmesh.new()
-    bm.from_mesh(L.data)
-    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index == 0], context="FACES")
-    bm.to_mesh(L.data)
-    bm.free()
-    shade(L, 60)
-    return L
 
 
 def a_pillar(M):
@@ -209,4 +176,5 @@ def build(ref, M):
     side = side_trim(M) + [a_pillar(M), quarter_edge(ref, M)]
     side += [mirror_x(o, o.name + "_l") for o in side]
     seats = seat(EYE.x, M) + seat(-EYE.x, M) + rear_bench(M)
-    return [lining(ref, M)] + side + floor(M) + seats + belts_and_visors(M)
+    roof = lining(ref, M, lambda c: -1.42 < c.y < 0.30 and c.z > 0.90, roof="headliner")
+    return [roof] + side + floor(M) + seats + belts_and_visors(M)

@@ -10,8 +10,10 @@ import math
 
 from mathutils import Matrix, Vector
 
-from common import EYE, join, lathe, loft, mesh_object, prism, rounded_rect, text_mesh
-from mirrors import arm
+from kit.cabin import gear_lever, smoothstep, yawed
+from kit.common import join, lathe, loft, prism, rounded_rect
+from kit.mirrors import arm
+from layout import EYE
 
 WHEEL_C = Vector((EYE.x, -0.30, 0.772))
 COLUMN = math.radians(22)                     # column rises this much towards the driver
@@ -22,11 +24,6 @@ DRIVER = [(0.58, 0.885), (0.30, 0.895), (0.18, 0.888), (0.13, 0.878), (0.115, 0.
           (0.075, 0.62), (0.035, 0.57), (0.05, 0.50), (0.18, 0.43), (0.40, 0.40)]
 PASSENGER = [(0.58, 0.885), (0.30, 0.90), (0.16, 0.912), (0.07, 0.905), (0.03, 0.875), (0.015, 0.83),
              (0.015, 0.72), (0.04, 0.64), (0.12, 0.58), (0.25, 0.52), (0.42, 0.48)]
-
-
-def smoothstep(a, b, x):
-    t = max(0.0, min(1.0, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
 
 
 def dash(M):
@@ -49,11 +46,6 @@ def dash(M):
     parts.append(prism(rounded_rect(0.09, 0.022, 0.008, 2), (0.40, 0.012, 0.785), (1, 0, 0), (0, 0, 1),
                        (0, 1, 0), 0.006, "glovebox_catch", [M["satin"]]))
     return parts
-
-
-def yawed(outline, cx, cy, z, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return [(cx + a * c - b * s, cy + a * s + b * c, z) for a, b in outline]
 
 
 def stack(M):
@@ -124,36 +116,6 @@ def column(M):
     return parts
 
 
-def gear_lever(M):
-    """Lever with the six-speed gate pattern on the knob, origin at the pivot."""
-    rod = lathe("rod", [(0.0, 0.0), (0.008, 0.0), (0.007, 0.15), (0.0, 0.16)], 12, [M["chrome"]], axis="Z")
-    knob = lathe("knob", [(0.0, 0.142), (0.012, 0.145), (0.022, 0.158), (0.025, 0.172), (0.024, 0.185),
-                          (0.019, 0.194), (0.0, 0.197)], 28, [M["leather"]], axis="Z")
-    # Gate: R 1 3 5 across the top, 2 4 6 below; seen from behind the lever, forward is up.
-    cols, top, bot, z, lw = (-0.0125, -0.0042, 0.0042, 0.0125), 0.0065, -0.0065, 0.1972, 0.0006
-    lines = [((cols[0], 0), (cols[3], 0)), ((cols[0], 0), (cols[0], top))]
-    lines += [((c, bot), (c, top)) for c in cols[1:]]
-    verts, faces = [], []
-    for p0, p1 in lines:
-        p0, p1 = Vector((*p0, z)), Vector((*p1, z))
-        d = (p1 - p0).normalized() * lw
-        s = Vector((-d.y, d.x, 0))
-        b = len(verts)
-        verts += [p0 - d - s, p1 + d - s, p1 + d + s, p0 - d + s]
-        faces.append((b, b + 1, b + 2, b + 3))
-    gate = mesh_object("gate", verts, faces, [M["marking"]], smooth=False)
-    parts = [rod, knob, gate]
-    for label, x, y in (("R", cols[0], top), ("1", cols[1], top), ("3", cols[2], top), ("5", cols[3], top),
-                        ("2", cols[1], bot), ("4", cols[2], bot), ("6", cols[3], bot)):
-        t = text_mesh("gear", label, 0.0052, [M["marking"]])
-        t.data.transform(Matrix.Translation((x, y + (0.0038 if y > 0 else -0.0038), z + 0.0001)) @
-                         Matrix.Rotation(math.radians(-90), 4, "X"))
-        parts.append(t)
-    lever = join("gear_lever", parts)
-    lever.matrix_world = Matrix.Translation(LEVER)
-    return lever
-
-
 def pedals(M):
     parts = []
     for x, y, z, w, h in ((-0.53, 0.37, 0.31, 0.065, 0.07), (-0.39, 0.37, 0.31, 0.075, 0.075),
@@ -169,4 +131,4 @@ def pedals(M):
 def build(M):
     """(interior parts, steering_wheel, gear_lever)"""
     parts = dash(M) + stack(M) + console(M) + column(M) + pedals(M)
-    return parts, steering_wheel(M), gear_lever(M)
+    return parts, steering_wheel(M), gear_lever(M, LEVER)

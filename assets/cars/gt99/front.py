@@ -7,7 +7,7 @@ import math
 
 from mathutils import Vector
 
-from common import mat, mesh_object, mirror_x, patch, prism, rounded_rect
+from kit.common import mat, mesh_object, mirror_x, patch, prism, rounded_rect
 from layout import AXLE_F, AXLE_R, HALF_TRACK_F, HALF_TRACK_R, TIRE
 from shell import ARCH_R
 from trim import rounded_poly

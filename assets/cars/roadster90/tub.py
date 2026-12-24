@@ -9,11 +9,10 @@ import math
 import bmesh
 from mathutils import Matrix, Vector
 
-from cabin import bolstered
-from common import lathe, loft, mirror_x, prism, rounded_rect
-from glass_lights import split_by_material
+from kit.cabin import bolstered
+from kit.common import lathe, loft, mirror_x, prism, rounded_rect, split_by_material
+from kit.mirrors import arm
 from layout import EYE, X_DOOR, Y_OPEN_REAR
-from mirrors import arm
 from shape import COCKPIT, X, Y, Z
 
 

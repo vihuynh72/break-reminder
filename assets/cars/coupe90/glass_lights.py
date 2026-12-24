@@ -6,35 +6,11 @@ node: lights_head, lights_tail, lights_brake, lights_turn_left/right.
 """
 import math
 
-import bmesh
 from mathutils import Vector
 
-from common import circle, copy_object, join, mirror_x, patch, prism, rounded_rect, surface_frame
-
-
-def split_by_material(ob, material, name):
-    """Move the faces of ob that use material into a new object."""
-    new = copy_object(ob, name)
-    idx = {i for i, m in enumerate(ob.data.materials) if m == material}
-    for target, keep in ((new, True), (ob, False)):
-        bm = bmesh.new()
-        bm.from_mesh(target.data)
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if (f.material_index in idx) != keep], context="FACES")
-        bm.to_mesh(target.data)
-        bm.free()
-    for f in new.data.polygons:
-        f.material_index = 0
-    new.data.materials.clear()
-    new.data.materials.append(material)
-    return new
-
-
-def glass(body, M):
-    """One-sided glass, seen from outside only. Lit from inside by the open
-    sky the cabin hides, a pane's back would veil the whole view out."""
-    g = split_by_material(body, M["glass"], "glass")
-    M["glass"].use_backface_culling = True
-    return g
+from kit.common import (both_sides, circle, join, mirror_x, on_surface, patch, prism, rounded_rect,
+                        split_by_material, surface_frame)  # noqa: F401  (wedge91 takes the unused one from here)
+from kit.glazing import glass
 
 
 def teardrop(c1, r1, c2, r2, n=14):
@@ -44,17 +20,6 @@ def teardrop(c1, r1, c2, r2, n=14):
     pts += [(c2[0] + r2 * math.cos(a), c2[1] + r2 * math.sin(a))
             for a in (math.radians(90 + 180 * i / n) for i in range(n + 1))]
     return pts
-
-
-def on_surface(ref, outline, frame, name, material, offset):
-    p, n, u, v = frame
-    return patch(ref, prism(outline, p, u, v, n, 0.15), name, material, offset)
-
-
-def both_sides(make):
-    """make() builds the right-hand part; returns (right, left)."""
-    r = make()
-    return r, mirror_x(r, r.name + "_l")
 
 
 def headlamps(ref, M):

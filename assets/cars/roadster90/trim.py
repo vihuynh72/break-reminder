@@ -9,7 +9,7 @@ import math
 import numpy as np
 from mathutils import Matrix, Vector
 
-from common import closed_mesh, lathe, loft, mirror_x, patch, prism, rounded_rect, surface_frame
+from kit.common import closed_mesh, lathe, loft, mirror_x, patch, prism, rounded_rect, surface_frame
 from layout import X_DOOR, Y_OPEN_REAR, Y_SCREEN
 from shape import X, Y, Z
 

@@ -1,7 +1,7 @@
 """A plain black dash with round vents, the centre stack and console, the
 steering wheel, gear lever and pedals.
 
-Moving nodes, as coupe90/cockpit.py lays them out:
+Moving nodes, as assets/cars/README.md asks:
 - steering_wheel: origin at the wheel centre on the column; local +Z is the
   column pointing at the driver.
 - gear_lever: origin at the pivot; local +Y up the lever. The knob carries
@@ -11,10 +11,10 @@ import math
 
 from mathutils import Matrix, Vector
 
-from cockpit import smoothstep
-from common import join, lathe, loft, mesh_object, prism, rounded_rect, text_mesh
+from kit.cabin import smoothstep
+from kit.common import join, lathe, loft, mesh_object, prism, rounded_rect, text_mesh
+from kit.mirrors import arm
 from layout import EYE, X_DOOR
-from mirrors import arm
 
 WHEEL_C = Vector((EYE.x, -0.100, 0.800))
 COLUMN = math.radians(24)          # the column rises this much towards the driver

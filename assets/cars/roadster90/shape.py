@@ -16,7 +16,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from common import apply_modifiers, catmull, circle, copy_object, mat, mesh_object, prism, shade
+from kit.common import apply_modifiers, catmull, circle, copy_object, mat, mesh_object, prism, shade
 from layout import (AXLE_F, AXLE_R, HALF_WIDTH, TIRE_F, X_DOOR, Y_NOSE, Y_OPEN_REAR, Y_SCREEN,
                     Y_TAIL)
 
@@ -236,10 +236,11 @@ def shell(M, field, spacing=0.04):
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    # The nearly flat underside needs few of the grid's quads.
+    # The nearly flat underside needs few of the grid's quads. In the mesh's own order, so that the
+    # car comes out the same every time it is built.
     under = [f for f in bm.faces if f.normal.z < -0.97 and f.calc_center_median().z < 0.25]
-    bmesh.ops.dissolve_limit(bm, angle_limit=0.05, verts=list({v for f in under for v in f.verts}),
-                             edges=list({e for f in under for e in f.edges}))
+    bmesh.ops.dissolve_limit(bm, angle_limit=0.05, verts=list(dict.fromkeys(v for f in under for v in f.verts)),
+                             edges=list(dict.fromkeys(e for f in under for e in f.edges)))
     bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
     bm.to_mesh(ob.data)
     bm.free()

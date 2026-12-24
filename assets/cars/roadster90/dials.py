@@ -1,16 +1,16 @@
 """The gauge cluster: speedometer and rev counter side by side, a pair of
 small dials at each end, all under one hood.
 
-Dials are drawn by coupe90's gauges.dial. The speedometer's and rev
-counter's needles are nodes the game turns (see coupe90/gauges.py for the
+Dials are drawn by the kit's gauges.dial. The speedometer's and rev
+counter's needles are nodes the game turns (see kit/gauges.py for the
 axes); the small dials' needles are fixed.
 """
 import math
 
 from mathutils import Matrix, Vector
 
-from common import join, loft, mesh_object, prism, rounded_rect
-from gauges import angle, dial, radial
+from kit.common import join, loft, mesh_object, prism, rounded_rect
+from kit.gauges import angle, dial, radial
 from layout import EYE
 
 CENTRE = Vector((EYE.x, 0.150, 0.806))

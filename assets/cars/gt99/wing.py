@@ -3,8 +3,7 @@ import math
 
 from mathutils import Matrix, Vector
 
-from common import join, lathe, loft, mirror_x
-from details import airfoil
+from kit.common import airfoil, join, lathe, loft, mirror_x
 
 FOIL = airfoil(14, 0.14)
 

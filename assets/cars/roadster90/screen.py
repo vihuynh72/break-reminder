@@ -9,12 +9,11 @@ import math
 
 from mathutils import Vector
 
-from common import loft, mesh_object, rounded_rect, surface_frame
+from kit.common import loft, mesh_object, rounded_rect, surface_frame
+from kit.mirrors import aim, arm, pod, quad
 from layout import EYE
-from mirrors import arm, pod, quad
 
 S_SEGS, T_SEGS = 18, 8
-UP = Vector((0, 0, 1))
 
 
 def base(s, ref):
@@ -111,14 +110,6 @@ def wipers(sc, M):
     return parts
 
 
-def aim(centre, look):
-    """Normal, right and up of a mirror at centre that shows the driver's eye the direction look."""
-    d = (Vector(centre) - EYE).normalized()
-    n = (Vector(look).normalized() - d).normalized()
-    u = UP.cross(n).normalized()
-    return n, u, n.cross(u)
-
-
 def mirrors(sc, M):
     """(mirror quads by node name, housings for the body, housing for the interior)"""
     quads, outside, inside = {}, [], []
@@ -126,7 +117,7 @@ def mirrors(sc, M):
         # The right one sits further back, where the eye sees it clear of the pillar; the left
         # one is clear of its pillar further forward, inside the view ahead.
         c = Vector((sx * 0.848, 0.262 if sx > 0 else 0.33, 0.950))
-        n, u, v = aim(c, (sx * 0.10, -1, -0.02))
+        n, u, v = aim(EYE, c, (sx * 0.10, -1, -0.02))
         quads["mirror_" + side] = quad("mirror_" + side, c + n * 0.001, n, u, v, 0.135, 0.085, M["mirror"])
         outside.append(pod("mirror_pod", c, n, u, v, 0.135, 0.085, 0.07, M["paint"], r=0.028))
         # A short black bracket from the door top into the housing's inner end, beside the glass
@@ -136,7 +127,7 @@ def mirrors(sc, M):
                            M["trim"], "mirror_base"))
     # High on the glass, so it hangs above the road ahead rather than over it.
     c = sc.at(0, 0.93) - sc.normal * 0.05
-    n, u, v = aim(c, (0, -1, -0.03))
+    n, u, v = aim(EYE, c, (0, -1, -0.03))
     quads["mirror_center"] = quad("mirror_center", c + n * 0.001, n, u, v, 0.180, 0.052, M["mirror"])
     inside.append(pod("rear_view_pod", c, n, u, v, 0.180, 0.052, 0.03, M["plastic"], r=0.02))
     inside.append(arm(c - n * 0.02 + v * 0.02, sc.at(0, 1.0) - sc.normal * 0.004, 0.018, 0.010, M["plastic"]))
