@@ -17,8 +17,8 @@ import math
 import bmesh
 from mathutils import Vector
 
-from common import (AXLE_F, AXLE_R, TIRE_F, TIRE_R, Smooth, boolean, catmull, circle, copy_object,
-                    mesh_object, prism, rounded_rect, shade)
+from kit.common import Smooth, boolean, catmull, circle, copy_object, mesh_object, prism, rounded_rect, shade
+from layout import AXLE_F, AXLE_R, TIRE_F, TIRE_R
 
 Y_NOSE0, Y_TAIL0 = 1.55, -1.72        # where the ends start curling in
 # The windshield is raked far forward so that, from the driver's eye, the right mirror

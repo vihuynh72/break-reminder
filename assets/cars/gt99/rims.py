@@ -8,9 +8,8 @@ import math
 import bmesh
 from mathutils import Matrix, Vector
 
-from common import join, lathe, mat, mesh_object, shade
+from kit.common import join, lathe, mat, mesh_object, outward, shade
 from layout import AXLE_F, AXLE_R, HALF_TRACK_F, HALF_TRACK_R, RIM_R, TIRE
-from wheels import outward
 
 SPOKES = 6
 LIP = RIM_R + 0.008

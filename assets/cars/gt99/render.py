@@ -15,8 +15,8 @@ from mathutils import Vector
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
-import build  # noqa: E402
-from common import link, mat  # noqa: E402
+import build  # noqa: E402  (puts the kit on the path)
+from kit.common import link, mat  # noqa: E402
 from layout import EYE  # noqa: E402
 
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

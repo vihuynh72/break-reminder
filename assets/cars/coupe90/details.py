@@ -3,19 +3,8 @@ import math
 
 from mathutils import Matrix, Vector
 
-from common import lathe, mesh_object, mirror_x, patch, prism, rounded_rect, shade, surface_frame
-from wheels import outward
-
-
-def airfoil(n=14, t=0.16):
-    """Closed airfoil loop, chord 0..1 from the leading edge, thickness as a share of chord."""
-    def half(x):
-        return 5 * t * (0.2969 * math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1036 * x ** 4)
-    xs = [(1 - math.cos(math.pi * i / n)) / 2 for i in range(n + 1)]
-    # Cambered downwards: the wing pushes the tail down.
-    upper = [(x, half(x) - 0.025 * math.sin(math.pi * x)) for x in reversed(xs)]
-    lower = [(x, -half(x) - 0.025 * math.sin(math.pi * x)) for x in xs[1:-1]]
-    return upper + lower
+from kit.common import (airfoil, lathe, mesh_object, mirror_x, outward, patch, prism, rounded_rect, shade, slab,
+                        surface_frame)
 
 
 def hoop_path(y, foot_x, top_x, foot_z, top_z, r, n_arc=8, n_up=6, n_top=16):
@@ -69,17 +58,6 @@ def exhaust(M):
     for o in (tip, inner):
         o.data.transform(Matrix.Translation((0.52, 0, 0.345)))
     return [tip, inner, mirror_x(tip, "exhaust_l"), mirror_x(inner, "exhaust_in_l")]
-
-
-def slab(p0, p1, axis, depth=0.35, w=0.0032):
-    """Thin box from p0 to p1 (a line in the plane normal to axis), thick w, +-depth along axis."""
-    p0, p1, n = Vector(p0), Vector(p1), Vector(axis)
-    u = (p1 - p0)
-    L = u.length
-    u.normalize()
-    v = n.cross(u)
-    mid = (p0 + p1) / 2
-    return prism([(-L / 2, -w / 2), (L / 2, -w / 2), (L / 2, w / 2), (-L / 2, w / 2)], mid, u, v, n, depth)
 
 
 def shut_lines(ref, M):

@@ -8,7 +8,7 @@ import math
 from mathutils import Vector
 
 import shell
-from common import mesh_object, mirror_x, patch, prism, rounded_rect, surface_frame
+from kit.common import mesh_object, mirror_x, patch, prism, rounded_rect, surface_frame
 from layout import AXLE_F, AXLE_R, TIRE
 
 

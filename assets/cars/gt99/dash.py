@@ -12,11 +12,11 @@ import math
 
 from mathutils import Matrix, Vector
 
-import cockpit
-import gauges
-from common import join, lathe, loft, mat, prism, rounded_rect
+from kit import gauges
+from kit.cabin import gear_lever, smoothstep, yawed
+from kit.common import join, lathe, loft, mat, prism, rounded_rect
+from kit.mirrors import arm
 from layout import EYE
-from mirrors import arm
 
 WHEEL_C = Vector((EYE.x, 0.03, 0.832))
 COLUMN = math.radians(24)                      # the column rises this much towards the driver
@@ -43,11 +43,6 @@ DIALS = [
     dict(node="needle_boost", at=(-0.138, -0.008), r=0.042, lo=-1, hi=1, sweep=240, minor=0.2, major=1,
          labels=[(-1, "-1"), (0, "0"), (1, "+1")], red=None, text="BOOST", size=0.008),
 ]
-
-
-def smoothstep(a, b, x):
-    t = max(0.0, min(1.0, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
 
 
 def dash(M):
@@ -96,9 +91,7 @@ def dials(M):
         dl = gauges.dial(d, M)
         dl.data.transform(Matrix.Translation(c) @ FRAME)
         parts.append(dl)
-        nd = gauges.needle(d, M, c)
-        nd.matrix_world = Matrix.Translation(c) @ FRAME
-        needles[d["node"]] = nd
+        needles[d["node"]] = gauges.needle(d, M, Matrix.Translation(c) @ FRAME)
     parts[0].data.transform(Matrix.Translation(TACH) @ FRAME)
     return parts, needles
 
@@ -125,11 +118,6 @@ def screen(M):
     s = join("mfd", parts)
     s.data.transform(tip)
     return [s]
-
-
-def yawed(outline, cx, cy, z, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return [(cx + a * c - b * s, cy + a * s + b * c, z) for a, b in outline]
 
 
 def stack(M):
@@ -210,13 +198,6 @@ def column(M):
     return parts
 
 
-def gear_lever(M):
-    """coupe90's lever, whose knob carries the same six-speed gate, moved to this console."""
-    lever = cockpit.gear_lever(M)
-    lever.matrix_world = Matrix.Translation(LEVER)
-    return lever
-
-
 def pedals(M):
     parts = []
     for x, y, z, w, h in ((-0.53, 0.66, 0.30, 0.065, 0.07), (-0.39, 0.66, 0.30, 0.075, 0.075),
@@ -236,4 +217,4 @@ def build(M):
     M["lcd_frame"] = mat("lcd_frame", "#2a4552", rough=0.4, emit=("#2a4552", 0.5))
     gauge_parts, needles = dials(M)
     parts = dash(M) + gauge_parts + screen(M) + stack(M) + console(M) + column(M) + pedals(M)
-    return parts, needles, steering_wheel(M), gear_lever(M)
+    return parts, needles, steering_wheel(M), gear_lever(M, LEVER)

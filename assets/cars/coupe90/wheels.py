@@ -9,14 +9,16 @@ import math
 import bmesh
 from mathutils import Matrix, Vector
 
-from common import AXLE_F, AXLE_R, RIM_R, TIRE_F, TIRE_R, join, lathe, mesh_object, shade
+import layout  # wedge91 imports this script too, and has no RIM_R of its own
+from kit.common import join, lathe, mesh_object, outward, shade
+from layout import AXLE_F, AXLE_R, TIRE_F, TIRE_R
 
 SPOKES = 5
 
 
 def tire(name, R, w, M):
     h = w / 2
-    b = RIM_R + 0.004
+    b = layout.RIM_R + 0.004
     prof = [(b, -h + 0.012), (b + 0.02, -h + 0.002), (R - 0.045, -h), (R - 0.014, -h + 0.008),
             (R - 0.002, -h + 0.03), (R, -h + 0.05), (R, h - 0.05), (R - 0.002, h - 0.03),
             (R - 0.014, h - 0.008), (R - 0.045, h), (b + 0.02, h - 0.002), (b, h - 0.012)]
@@ -28,19 +30,6 @@ def rim(name, w, M):
     prof = [(0.222, h - 0.030), (0.2265, h - 0.014), (0.2245, h - 0.005), (0.216, h - 0.003),
             (0.207, h - 0.009), (0.203, h - 0.02), (0.203, -h + 0.02), (0.18, -h + 0.02)]
     return lathe(name, prof, 72, [M["alloy"]], sharp_angle=55)
-
-
-def outward(verts, faces, centre_of):
-    """Flip faces so each normal points away from centre_of(face index)."""
-    out = []
-    for i, f in enumerate(faces):
-        p = [Vector(verts[k]) for k in f]
-        n = (p[1] - p[0]).cross(p[2] - p[0])
-        if len(p) == 4:
-            n = (p[2] - p[0]).cross(p[3] - p[1])
-        c = sum(p, Vector()) / len(p)
-        out.append(f if n.dot(c - centre_of(i)) >= 0 else f[::-1])
-    return out
 
 
 def spokes(name, w, M):

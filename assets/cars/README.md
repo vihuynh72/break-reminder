@@ -6,6 +6,9 @@ Every car the player can drive is one entry in `cars.json`, one model in
 mirrors, the gauges, the lamps and the moving parts by the names of nodes
 and materials in the model, so a new car needs no game code. `coupe90` is the
 reference for everything below; copy its scripts and change what differs.
+What cars have in common is in `kit/`, a Python package the scripts import
+from (`from kit.common import ...`); a car's own folder holds only what is its
+own.
 
 Cars are lookalikes with invented names: no logos, no badges, no maker or
 model names anywhere, in the model, its scripts, the spec or the catalogue.
@@ -54,11 +57,26 @@ documented in `vehicle/src/spec.rs`; `cars/coupe90.rs` shows a whole car.
 - The wheels in the model must sit where the spec puts them: a test checks
   `half_track`, the axles' `z` and the tire radius against the wheel nodes.
 
+## The kit: `kit/`
+
+| Module | What is in it |
+|---|---|
+| `scene` | An empty scene to start from, the driver's eye and head room, the export. |
+| `common` | Materials; meshes, lofts, lathes, prisms and outlines; parts cut from the body's surface; curves. |
+| `ao` | The bake of ambient occlusion into vertex colors. |
+| `glazing` | The windows, taken out of the body, with their black band and heater lines. |
+| `mirrors` | The live mirrors' glass, aimed from the driver's eye, their housings and arms. |
+| `gauges` | Dials with ticks and numerals, and their needles. |
+| `cabin` | The roof's lining, seat sections, the six-speed gear lever. |
+
+The same scripts build the same file every time: walk Blender's faces and
+edges in the mesh's own order, never in that of a Python set.
+
 ## The model: `<id>/<id>.glb`
 
-Built with `blender -b -P assets/cars/<id>/build.py`, exported as
-`coupe90/build.py` exports it: GLB, y up, modifiers applied, extras on (they
-carry the custom properties below), the active vertex colors on.
+Built with `blender -b -P assets/cars/<id>/build.py`, exported with
+`kit.scene.export`: GLB, y up, modifiers applied, extras on (they carry the
+custom properties below), the active vertex colors on.
 
 ### Units and axes
 
@@ -80,7 +98,7 @@ carry the custom properties below), the active vertex colors on.
 | `steering_wheel` | yes | Origin at the wheel's center on the column axis, local +z along the column towards the driver. The game turns it about local z by the road wheels' angle times the steering ratio, from the rotation it has in the model. |
 | `gear_lever` | no | Origin at the pivot, local +y up the lever, the knob about 0.17 m above the pivot. The game leans it through an H gate: reverse far left and forward, 1-2 left, 3-4 middle, 5-6 right, odd gears forward. |
 | `needle_tach` `needle_speed` `needle_boost` | no | Gauge needles reading rpm / 1000, miles per hour and boost in bar. Origin on the pivot, pointing at the dial's lowest mark, local +z out of the dial towards the driver. Custom properties `min`, `max` and `sweep_deg`: a reading turns the needle clockwise as the driver sees it by `(value - min) / (max - min) * sweep_deg`. A car without a turbo has no boost gauge. |
-| `mirror_left` `mirror_right` `mirror_center` | no | Each one flat quad of four corners, origin at its middle, facing the driver's eye and aimed so the eye sees behind the car (see `aim` in `coupe90/mirrors.py`). UVs from 0 to 1, u to the right and v up as the driver sees the glass. The game replaces its material with the live view; the left one shows twice and the right one three and a half times as wide as a flat mirror would. Housings are separate meshes. |
+| `mirror_left` `mirror_right` `mirror_center` | no | Each one flat quad of four corners, origin at its middle, facing the driver's eye and aimed so the eye sees behind the car (see `aim` in `kit/mirrors.py`). UVs from 0 to 1, u to the right and v up as the driver sees the glass. The game replaces its material with the live view; the left one shows twice and the right one three and a half times as wide as a flat mirror would. Housings are separate meshes. |
 | `popup_left` `popup_right` | no | Pop-up headlamps, with their lenses (`lamp_head`) in them. Origin on the hinge, local +x along it, closed at rest. Custom property `open_deg`: while the headlights are on the game turns the node about its local x by that much (positive lifts its front), over 0.7 s, and back when they go off. |
 | `lights_head` `lights_tail` `lights_brake` `lights_turn_left` `lights_turn_right` | yes | Lamp lenses, lit by their materials (below). The left turn signals must be in `lights_turn_left`. |
 
@@ -89,7 +107,7 @@ Every other node is drawn as it is; name them as you like (`body`,
 
 ### Materials the game reads
 
-Principled BSDF only; colors as in `coupe90/common.py`.
+Principled BSDF only; colors as in `kit/common.py`.
 
 - `paint`: the body color, shared by every painted part. The game sets its
   finish and its color from the catalogue's paints.
@@ -103,14 +121,14 @@ Principled BSDF only; colors as in `coupe90/common.py`.
   facing the driver, or a box of glass, looks wrong from both sides.
 - `frit` and `heater_line`: the black band round the windscreen and the
   rear window, and the heater lines across the rear window, just inside
-  the glass and seen from outside only. `glazing.marks(glass)` in `coupe90/glazing.py` makes them
+  the glass and seen from outside only. `glazing.marks(glass)` in `kit/glazing.py` makes them
   from the glass; join its object into the body. Every car has the band,
   and a car with a rear window its lines.
 - `mirror_glass`: the mirror quads (the game replaces it).
 
 ### Look and cost
 
-- Bake ambient occlusion into vertex colors as `coupe90/ao.py` does, or the
+- Bake ambient occlusion into vertex colors with `kit/ao.py`, or the
   cabin is lit as brightly as the street.
 - About 70,000 triangles in all, as `coupe90`; no image textures.
 - The cockpit is what the player looks at most: dash, gauges, wheel, lever,

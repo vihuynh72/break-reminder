@@ -10,9 +10,8 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from common import apply_modifiers, join, lathe, mesh_object, prism
+from kit.common import apply_modifiers, join, lathe, mesh_object, outward, prism
 from layout import AXLE_F, AXLE_R, RIM_R, TIRE_F, TIRE_R
-from wheels import outward
 
 WINDOWS = 7
 

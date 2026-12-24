@@ -18,7 +18,7 @@ import math
 import bmesh
 from mathutils import Vector
 
-from common import Smooth, boolean, catmull, circle, copy_object, mesh_object, prism, shade
+from kit.common import Smooth, boolean, catmull, circle, copy_object, mesh_object, prism, shade
 from layout import AXLE_F, AXLE_R, TIRE
 
 Y_NOSE0, Y_TAIL0 = 2.04, -2.12         # where the ends start curling in
