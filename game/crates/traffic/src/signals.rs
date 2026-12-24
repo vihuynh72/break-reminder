@@ -24,8 +24,10 @@ pub(crate) fn room_for(length: f32) -> f64 {
     f64::from(length) + S0 + 1.0
 }
 
-/// Braking a driver will use to stop short of a crossing path, m/s².
+/// Braking a driver will use to stop short of a crossing path, m/s², and to
+/// keep out of the way of somebody much too fast.
 const B_HARD: f64 = 3.0;
+const B_SCARED: f64 = 6.0;
 
 /// A driver who has stood at a line this long, s, takes another way on from
 /// its lane if that is open, and after this long squeezes past a tail that
@@ -399,7 +401,7 @@ pub(crate) fn pt_seg(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     p.distance(a + ab * t)
 }
 
-fn seg_dist(a0: DVec2, a1: DVec2, b0: DVec2, b1: DVec2) -> f64 {
+pub(crate) fn seg_dist(a0: DVec2, a1: DVec2, b0: DVec2, b1: DVec2) -> f64 {
     let (da, db) = (a1 - a0, b1 - b0);
     let crosses = da.perp_dot(b0 - a0) * da.perp_dot(b1 - a0) < 0.0
         && db.perp_dot(a0 - b0) * db.perp_dot(a1 - b0) < 0.0;
@@ -442,12 +444,15 @@ impl TrafficSim {
         // a lane merging alongside.
         let back = self.net.back[self.net.g.connections[c as usize].from as usize];
         let near = dist - back;
-        let v = &mut self.vehicles[i];
+        let v = &self.vehicles[i];
+        let stops = |hard: f64| near >= v.speed * v.speed / (2.0 * hard) + 0.5;
+        let danger = stops(B_SCARED) && self.cut_off(i, k, dist);
         // Holding its way and too close to stop short of the line, as when
         // the light turns red under its nose, a car keeps going.
-        if v.d.holds(c) && near < v.speed * v.speed / (2.0 * B_HARD) + 0.5 {
+        if v.d.holds(c) && !stops(B_HARD) && !danger {
             return true;
         }
+        let v = &mut self.vehicles[i];
         let at_line = near < S0 + 1.5 && v.speed < v.d.me.stop_speed;
         if at_line && v.d.stopped_at.is_none_or(|(s, _)| s != c) {
             v.d.stopped_at = Some((c, t));
@@ -462,7 +467,7 @@ impl TrafficSim {
                 n += 1;
             }
         };
-        let allowed = self.allowed(i, c, near, t);
+        let allowed = !danger && self.allowed(i, c, near, t);
         let clear = allowed && (!busy || self.clear_beyond(i, c, k, dist, t, &mut also));
         let way = match (held || !busy, clear) {
             (true, _) => Way::Free,
