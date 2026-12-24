@@ -182,6 +182,7 @@ mod office_walls;
 mod old_courthouse;
 mod old_science_building;
 mod one_south_market;
+mod opera_house;
 mod park_200;
 mod park_avenue_towers;
 mod park_vista;
@@ -308,6 +309,8 @@ const LANDMARKS: &[Landmark] = &[
     los_gatos_theatre::THEATRE,
     los_gatos_theatre::SHOPS_NORTH,
     los_gatos_theatre::SHOPS_SOUTH,
+    opera_house::OPERA_HOUSE,
+    opera_house::CORNER_SHOPS,
     park_vista::PARK_VISTA,
     cathedral_basilica::CATHEDRAL,
     tech_museum::TECH_MUSEUM,
