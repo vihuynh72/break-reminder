@@ -21,7 +21,7 @@ game's bundle). Its order is the order the player sees.
 ```json
 {
   "id": "coupe90",
-  "name": "Supero 3.0",
+  "name": "Kohaku",
   "voice": "six-twin-turbo-90s",
   "paints": [
     { "name": "Red", "color": "#8a0a0a" },

@@ -1,4 +1,4 @@
-//! The "Raijin 26": a late-90s all-wheel-drive coupe, 2.6 litre twin-turbo
+//! The "Nemuro": a late-90s all-wheel-drive coupe, 2.6 litre twin-turbo
 //! straight six, six-speed manual, 1,560 kg.
 //!
 //! Figures it is checked against, from a period road test of the real car:
