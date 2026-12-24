@@ -7,11 +7,14 @@
 mod grain;
 mod marks;
 
+use crate::car::Player;
 use crate::firsts::{nothing_to_hide, AddSample, Sample};
-use crate::world::lamps::LampMap;
+use crate::ground::WorldGround;
+use crate::ipc::READY;
+use crate::world::{campus, lamps::LampMap};
 use bevy::{
     asset::{embedded_asset, RenderAssetUsages},
-    math::DVec3,
+    math::{DQuat, DVec2, DVec3},
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
@@ -20,7 +23,9 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use pitstop_core::ground::Surface;
+use pitstop_core::ground::{Contact, Ground, Surface};
+use pitstop_vehicle::{CarSpec, Telemetry};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// One wheel of a car after a fixed step.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -51,8 +56,66 @@ impl Tire {
     }
 }
 
+/// The wheels of the car numbered `car` after a step of `dt` s, on `ground`:
+/// [`Drawn`] in play.
+pub fn tires(
+    car: u32,
+    spec: &CarSpec,
+    [before, now]: [&Telemetry; 2],
+    dt: f64,
+    ground: &dyn Ground,
+) -> [Tire; 4] {
+    std::array::from_fn(|i| {
+        let (was, w) = (&before.wheels[i], &now.wheels[i]);
+        let axle = if i < 2 { &spec.front } else { &spec.rear };
+        let tire = &axle.tire;
+        let foot = w.center - now.rot * DVec3::Y * tire.radius;
+        let under = ground.contact(foot.x, foot.z, foot.y);
+        let under = under.filter(|_| w.contact);
+        let up = under.map_or(DVec3::Y, |c| c.normal);
+        let level = |v: DVec3| v - up * v.dot(up);
+        let ahead = now.rot * (DQuat::from_rotation_y(w.steer) * DVec3::NEG_Z);
+        let ahead = level(ahead).normalize_or_zero();
+        let vel = level((w.center - was.center) / dt);
+        Tire {
+            of: (car, i as u8),
+            at: under.map_or(foot, |c| foot.with_y(c.height)),
+            up: up.as_vec3(),
+            ahead: ahead.as_vec3(),
+            vel: vel.as_vec3(),
+            slide: (vel - ahead * w.omega * tire.radius).as_vec3(),
+            slip: w.slip as f32,
+            load: (w.load / tire.nominal_load) as f32,
+            on: under.map(|c| c.surface),
+        }
+    })
+}
+
+/// The ground as it is drawn: what the physics takes for grass in car parks,
+/// on squares and on the campus is paved, and the campus's paving lies this
+/// far over it, m.
+pub struct Drawn<'a>(pub &'a WorldGround);
+
+const SLABS: f64 = 0.06;
+
+impl Ground for Drawn<'_> {
+    fn contact(&self, x: f64, z: f64, near_y: f64) -> Option<Contact> {
+        let mut contact = self.0.ground.contact(x, z, near_y)?;
+        if contact.surface == Surface::Grass && self.0.on_paving(x, z) {
+            contact.surface = Surface::Asphalt;
+            if campus::on_grounds(DVec2::new(x, z)) {
+                contact.height += SLABS;
+            }
+        }
+        Some(contact)
+    }
+}
+
 /// A wheel that goes further in a step, m, was put down somewhere else.
 const JUMP: f64 = 4.0;
+
+/// The player's car's number.
+const PLAYER: u32 = 0;
 
 pub struct EffectsPlugin;
 
@@ -67,8 +130,23 @@ impl Plugin for EffectsPlugin {
                 show: sample,
                 hide: nothing_to_hide,
             })
+            .add_systems(FixedPostUpdate, player)
             .add_systems(Update, marks::lay);
     }
+}
+
+/// Tells of the player's car after each step.
+fn player(
+    player: Res<Player>,
+    world: Res<WorldGround>,
+    time: Res<Time>,
+    mut tires: MessageWriter<Tire>,
+) {
+    if !READY.load(Relaxed) {
+        return;
+    }
+    let (steps, dt) = ([&player.before, &player.now], time.delta_secs_f64());
+    tires.write_batch(self::tires(PLAYER, &player.spec, steps, dt, &Drawn(&world)));
 }
 
 /// The one material: what each quad is stands in its corners.
@@ -211,5 +289,95 @@ impl Dice {
         self.0 = (self.0.wrapping_mul(747_796_405)).wrapping_add(2_891_336_453);
         let w = ((self.0 >> ((self.0 >> 28) + 4)) ^ self.0).wrapping_mul(277_803_737);
         ((w >> 22) ^ w) as f32 / u32::MAX as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pitstop_core::ground::FlatGround;
+    use pitstop_map::{
+        fixtures::grid_city,
+        tile::{Area, AreaKind, HeightGrid, Tile},
+    };
+    use pitstop_vehicle::{coupe90, Assists, Car, Controls};
+    use std::sync::Arc;
+
+    const DT: f64 = 1.0 / 60.0;
+
+    /// The tires after `seconds` of `controls` on level asphalt, from 40 mph.
+    fn after(controls: Controls, seconds: f64) -> [Tire; 4] {
+        let (spec, ground) = (coupe90(), FlatGround(0.0));
+        let mut car = Car::new(spec.clone(), DVec3::ZERO, 0.0);
+        let go = Controls {
+            throttle: 1.0,
+            ..default()
+        };
+        let assists = Assists {
+            auto_shift: true,
+            ..default()
+        };
+        while car.telemetry().speed < 40.0 * 0.44704 {
+            car.step(DT, &go, &assists, &ground);
+        }
+        let mut before = car.telemetry();
+        for _ in 0..(seconds / DT) as usize {
+            before = car.telemetry();
+            car.step(DT, &controls, &assists, &ground);
+        }
+        tires(0, &spec, [&before, &car.telemetry()], DT, &ground)
+    }
+
+    #[test]
+    fn a_locked_wheel_slides_and_a_rolling_one_does_not() {
+        let lock = Controls {
+            handbrake: true,
+            ..default()
+        };
+        let [front, _, rear, _] = after(lock, 0.5);
+        assert!(front.slip < 0.5 && front.slide.length() < 1.0, "{front:?}");
+        // Its tread stands still on the wheel, so it goes over the road as
+        // fast as the car does, and that way.
+        assert!(rear.slip > 5.0 && rear.paved(), "{rear:?}");
+        assert!(rear.slide.distance(rear.vel) < 0.3, "{rear:?}");
+        assert!(
+            rear.vel.z < -12.0 && rear.ahead.dot(Vec3::NEG_Z) > 0.99,
+            "{rear:?}"
+        );
+        assert!(rear.at.y.abs() < 1e-6, "on the ground: {rear:?}");
+    }
+
+    #[test]
+    fn car_parks_and_the_campus_are_paved() {
+        let mut world = WorldGround::level(Arc::new(grid_city(3)));
+        let corners = [(100.0, 90.0), (120.0, 90.0), (120.0, 110.0), (100.0, 110.0)];
+        let lot = Area {
+            kind: AreaKind::Parking,
+            outline: corners.map(DVec2::from).to_vec(),
+            name: None,
+        };
+        for (at, areas) in [(0, vec![lot]), (3, Vec::new())] {
+            world.add(&Tile {
+                tx: at,
+                tz: at,
+                terrain: HeightGrid {
+                    n: 2,
+                    cell: 512.0,
+                    heights: vec![0.0; 4],
+                },
+                buildings: Vec::new(),
+                trees: Vec::new(),
+                lights: Vec::new(),
+                areas,
+                rails: Vec::new(),
+            });
+        }
+        let at = |x, z| {
+            let contact = Drawn(&world).contact(x, z, 0.0);
+            contact.map(|c| (c.surface, c.height))
+        };
+        assert_eq!(at(110.0, 100.0), Some((Surface::Asphalt, 0.0)));
+        assert_eq!(at(250.0, 100.0), Some((Surface::Grass, 0.0)));
+        assert_eq!(at(1940.0, 1600.0), Some((Surface::Asphalt, SLABS)));
     }
 }
