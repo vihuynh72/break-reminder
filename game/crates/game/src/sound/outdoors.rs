@@ -1,5 +1,5 @@
 //! What lives and moves around the car, a sample at a time: birds, crickets,
-//! the wind and leaves, and the street (see `street`). Every note and
+//! the wind, leaves and rain, and the street (see `street`). Every note and
 //! gust is drawn as it comes, so nothing goes round again.
 
 use super::dsp::*;
@@ -20,6 +20,7 @@ pub struct Air {
     pub tune: u32,
     pub wind: f32,
     pub leaves: f32,
+    pub rain: f32,
 }
 
 /// Levels with each at 1.
@@ -27,6 +28,7 @@ const BIRDS: f32 = 0.025;
 const CRICKETS: f32 = 0.024;
 const WIND: f32 = 0.24;
 const LEAVES: f32 = 0.055;
+const RAIN: f32 = 0.1;
 /// Below this one is silent, and costs nothing.
 pub const STILL: f32 = 1e-3;
 
@@ -211,6 +213,8 @@ pub struct Outdoors {
     wind: [Svf; 2],
     leaves: [Svf; 2],
     noise: [Noise; 2],
+    drops: [Svf; 2],
+    patter: [Svf; 2],
 }
 
 impl Outdoors {
@@ -242,17 +246,22 @@ impl Outdoors {
             wind: [Svf::new(250.0, 0.7); 2],
             leaves: [Svf::new(3000.0, 0.7); 2],
             noise: [Noise::new(541), Noise::new(547)],
+            drops: [Svf::new(620.0, 1.6), Svf::new(710.0, 1.6)],
+            patter: [Svf::new(2600.0, 0.5); 2],
         }
     }
 
-    /// Called once per block with what is around.
-    pub fn retune(&mut self, air: &Air) {
+    /// Called once per block with what is around; `roof`: something is over
+    /// the car and keeps the rain off.
+    pub fn retune(&mut self, air: &Air, roof: bool) {
         let k = pole(0.6 / BLOCK as f32);
         let to = |x: &mut f32, target: f32| _ = ease(x, target, k);
         to(&mut self.air.birds, air.birds);
         to(&mut self.air.crickets, air.crickets);
         to(&mut self.air.wind, air.wind);
         to(&mut self.air.leaves, air.leaves);
+        let rain = if roof { 0.0 } else { air.rain };
+        ease(&mut self.air.rain, rain, pole(0.06 / BLOCK as f32));
         self.street.retune(air);
 
         for cricket in &mut self.crickets {
@@ -274,9 +283,10 @@ impl Outdoors {
         }
     }
 
-    pub fn next(&mut self) -> [f32; 2] {
+    /// What comes from outside at each ear, and the rain on the car's roof.
+    pub fn next(&mut self) -> ([f32; 2], [f32; 2]) {
         let a = self.air;
-        let mut out = self.street.next();
+        let (mut out, mut roof) = (self.street.next(), [0.0; 2]);
         let mut add = |x: f32, at: [f32; 2]| {
             out[0] += x * at[0];
             out[1] += x * at[1];
@@ -304,8 +314,15 @@ impl Outdoors {
             if leaves > 1e-6 {
                 out[ear] += self.leaves[ear].band(n[1 - ear]) * leaves;
             }
+            if a.rain > STILL {
+                out[ear] += 0.5 * RAIN * self.patter[ear].band(n[ear]) * a.rain;
+                // Now and then a drop falls right overhead.
+                let hit = n[1 - ear].abs() > 1.0 - 0.012 * a.rain;
+                let drop = if hit { 9.0 * n[ear] } else { 0.4 * n[ear] };
+                roof[ear] = RAIN * self.drops[ear].band(drop) * a.rain.sqrt();
+            }
         }
-        out
+        (out, roof)
     }
 }
 
@@ -319,10 +336,10 @@ mod tests {
         (0..(seconds * RATE) as u32)
             .map(|i| {
                 if i.is_multiple_of(BLOCK) {
-                    around.retune(&air);
+                    around.retune(&air, false);
                 }
-                let [left, right] = around.next();
-                left + right
+                let (out, roof) = around.next();
+                out[0] + out[1] + roof[0] + roof[1]
             })
             .collect()
     }
@@ -346,6 +363,7 @@ mod tests {
             ("music", one(|a| (a.music, a.tune) = (1.0, 9))),
             ("wind", one(|a| a.wind = 1.0)),
             ("leaves", one(|a| a.leaves = 1.0)),
+            ("rain", one(|a| a.rain = 1.0)),
         ] {
             let heard = listen(air, 20.0);
             let level = rms(&heard);
