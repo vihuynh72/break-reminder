@@ -78,8 +78,8 @@ pub struct Assists {
     /// slide is wanted, and the wheels follow only what is past the tires'
     /// peak.
     pub wanted: Option<f64>,
-    /// With no key pressed the front wheels trail the way they roll, as a
-    /// real car's do with no hands on the wheel, and against a slide a key
+    /// With no key pressed the front wheels trail behind the car in a slide,
+    /// as a real car's do with no hands on the wheel, and against a slide a key
     /// steers further by as much as it is past the tires' peak. For a driver
     /// who does without `counter_steer`.
     pub trail: bool,

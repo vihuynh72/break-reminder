@@ -69,6 +69,9 @@ const TOWN_SPEED: [f64; 2] = [7.5, 10.0];
 /// tires' peak slip angle: the rear tires slip too, so this is about the
 /// difference between the two at the limit.
 const MARGIN: f64 = 0.25;
+/// The slide, over the rear tires' peak slip angle, that the wheels follow
+/// all of once the driver has let go of it.
+const WHOLE: f64 = 1.5;
 
 /// Moves the steering (as a share of the lock) and the pedals from `last`
 /// toward the keys in `raw` at rates a hand and foot could manage, the
@@ -119,13 +122,23 @@ pub fn lock_in(spec: &CarSpec, speed: f64, town: f64) -> f64 {
 }
 
 /// Road wheel angle to add while the rear slides, rad. `rear` is the rear
-/// axle's direction of travel against the nose, rad, positive left: past
-/// the rear tires' peak the wheels follow it toward where the car is going,
-/// and from less the less the slide is `wanted`, 0 to 1. One not wanted at
-/// all they follow all the way, which straightens the car.
+/// axle's direction of travel against the nose, rad, positive left. In a
+/// slide that is `wanted`, 0 to 1, the wheels follow it toward where the car
+/// is going past the rear tires' peak. One that is not they follow from the
+/// start, which straightens the car: little of a small one, so that letting
+/// go of the steering in a bend on the highway does not throw the car the
+/// other way, and all of one `WHOLE` times past the peak.
 pub fn counter_steer(spec: &CarSpec, rear: f64, wanted: f64) -> f64 {
-    let peak = spec.rear.tire.peak_angle.atan() * wanted;
-    rear - rear.clamp(-peak, peak)
+    let peak = spec.rear.tire.peak_angle.atan();
+    let past = rear - rear.clamp(-peak, peak);
+    past * wanted + follow(rear, peak) * (1.0 - wanted)
+}
+
+/// How far the front wheels turn by themselves after a slide of `angle` rad
+/// that nobody holds, on tires that grip best at `peak` rad: little after a
+/// small one, all the way after one `WHOLE` times the peak.
+pub fn follow(angle: f64, peak: f64) -> f64 {
+    angle * (angle.abs() / (WHOLE * peak)).min(1.0)
 }
 
 #[cfg(test)]
@@ -206,8 +219,11 @@ mod tests {
         assert_eq!(counter_steer(&spec, -0.9 * peak, 1.0), 0.0);
         assert!((counter_steer(&spec, -peak - 0.2, 1.0) + 0.2).abs() < 1e-12);
         assert!((counter_steer(&spec, peak + 0.1, 1.0) - 0.1).abs() < 1e-12);
-        // One the driver has let go of is followed from the start.
-        assert_eq!(counter_steer(&spec, 0.1, 0.0), 0.1);
+        // One the driver has let go of is followed from the start, and
+        // wholly once it is far out.
+        let small = counter_steer(&spec, 0.5 * peak, 0.0);
+        assert!(small > 0.0 && small < 0.25 * peak, "{small}");
+        assert_eq!(counter_steer(&spec, -2.0 * peak, 0.0), -2.0 * peak);
     }
 
     #[test]
