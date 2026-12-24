@@ -844,7 +844,7 @@ fn sum(name: &str, runs: &[Seen]) -> Seen {
 fn the_chase_view_keeps_the_car_in_sight() {
     let city = City::load(&pack(), MIDDLE, 4);
     let started = std::time::Instant::now();
-    let spec = Player::new(DVec3::ZERO, 0.0).spec;
+    let spec = Player::new(DVec3::ZERO, 0.0).real.spec;
     let near = |p: DVec3| flat(p).distance(MIDDLE) < REACH;
     // From the middle of every lane, streets and freeways apart.
     let lanes = |freeway: bool| -> Vec<(DVec3, f64)> {

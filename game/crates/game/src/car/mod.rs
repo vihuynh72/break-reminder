@@ -1,6 +1,5 @@
-//! The player's car, chosen from the catalogue: stepped at 60 Hz on the
-//! loaded ground, pushed out of building walls and off trees and poles, and
-//! put back on a lane when it leaves the map. Its model follows the
+//! The player's car, chosen from the catalogue: a real car (see `real`) that
+//! is set by the road when the game starts. Its model follows the
 //! simulation, with a working cockpit, lamps and mirrors.
 
 mod cockpit;
@@ -12,7 +11,8 @@ pub mod mirrors;
 mod model;
 mod others;
 pub(crate) mod paint;
-mod real;
+#[allow(dead_code)] // the cars beside the player's come on top of this
+pub mod real;
 mod touch;
 mod view;
 
@@ -31,10 +31,7 @@ use crate::step::Step;
 use crate::world::Roads;
 use crate::Args;
 use crate::{route, save};
-use bevy::{
-    math::{DQuat, DVec3},
-    prelude::*,
-};
+use bevy::{math::DVec3, prelude::*};
 use pitstop_core::ground::Ground;
 use pitstop_core::ipc::{GameSettings, Gearbox};
 use pitstop_core::save::{Learned, SaveFile};
@@ -42,24 +39,13 @@ use pitstop_map::{
     graph::{RoadClass, RoadGraph},
     index::LaneIndex,
 };
-use pitstop_race::CarId;
+use pitstop_race::{CarId, Pose};
 use pitstop_traffic::PlayerObs;
 use pitstop_vehicle::cars::{self, Entry};
-use pitstop_vehicle::{collide, Assists, Car, CarSpec, Controls, Level, Telemetry, Tune};
+use pitstop_vehicle::{Assists, Controls, Level, Tune};
+use real::RealCar;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// Seconds with no wheel on the ground before the car is set back on its
-/// wheels: off the map, under the ground or not upright, and upright over
-/// ground, as when thrown by a curb.
-const LOST: f64 = 0.5;
-const AIRBORNE: f64 = 3.0;
-/// With its center this far under the ground, m, it is put back on the road
-/// at once, as when the ground there loads over it.
-const DEEP: f64 = 1.0;
-/// Walls and posts this close to the car's middle are checked each step, m.
-const REACH: f64 = 6.0;
-/// Half the height of the car's box, m.
-const HALF_HEIGHT: f64 = 0.65;
 /// A car left further than this from a drive lane, or with a wall this close
 /// to its middle, starts by the nearest street instead, m.
 pub const ROADSIDE: f64 = 6.0;
@@ -131,28 +117,19 @@ pub struct Lanes(pub LaneIndex);
 #[derive(Resource, Default)]
 pub struct PlayerState(pub PlayerObs);
 
-#[derive(Resource)]
+/// The player and the car they drive, whose fields and methods are at hand
+/// here too.
+#[derive(Resource, Deref, DerefMut)]
 pub struct Player {
-    /// The car's place in the catalogue, the paint chosen from it, the parts on
-    /// it, none on a car as it was built, and its spec with them.
-    pub entry: &'static Entry,
-    pub paint: usize,
+    #[deref]
+    pub real: RealCar,
+    /// The parts on the car, none on one as it was built.
     pub tune: Option<Tune>,
-    pub spec: CarSpec,
     /// Where the driver sits, once the model has said.
     cabin: model::Cabin,
-    pub car: Car,
-    /// Telemetry before and after the last step, to draw between steps.
-    pub before: Telemetry,
-    pub now: Telemetry,
-    /// The controls of the last step.
-    pub controls: Controls,
-    /// How much the car helps, and the helpers that makes with the gearbox
-    /// and the switches the player set.
+    /// How much the car helps: its helpers are what that makes with the
+    /// gearbox and the switches the player set.
     pub level: Level,
-    pub assists: Assists,
-    /// Meters driven.
-    pub odometer: f64,
     /// The car the app last asked for and got (see the save).
     pub app_car: Option<String>,
     /// Whether the player last chose the driver's seat over the chase view.
@@ -160,13 +137,8 @@ pub struct Player {
     /// What the player has learned, and when they last drove (see the save).
     pub learned: Learned,
     pub driven_at: u64,
-    /// Seconds since a wheel last touched the ground.
-    lost: f64,
     /// Whether the car has been set on the loaded ground.
     pub(crate) arrived: bool,
-    /// Off the map or thrown where it cannot be set on its wheels, until it
-    /// is put back on the road (`rescue`).
-    pub(crate) stray: bool,
 }
 
 impl Player {
@@ -183,8 +155,9 @@ impl Player {
     /// Puts other parts on the car, on the move too.
     pub fn set_tune(&mut self, tune: Tune) {
         self.tune = Some(tune);
-        self.spec = self.entry.spec().fitted(tune);
-        self.car.fit(self.spec.clone());
+        let spec = self.entry.spec().fitted(tune);
+        self.car.fit(spec.clone());
+        self.spec = spec;
     }
 
     /// Changes how much the car helps, on the move too. The gearbox and the
@@ -202,29 +175,18 @@ impl Player {
     /// helpers of [`Assists::default`].
     pub fn new(pos: DVec3, yaw: f64) -> Self {
         let entry = cars::first();
-        let spec = entry.spec();
-        let car = Car::new(spec.clone(), pos, yaw);
-        let now = car.telemetry();
+        let speed = 0.0;
+        let at = Pose { pos, yaw, speed };
         Self {
-            entry,
-            paint: 0,
+            real: RealCar::new(CarId(0), entry, entry.spec(), at),
             tune: None,
-            spec,
             cabin: model::Cabin::default(),
-            car,
-            before: now,
-            now,
-            controls: Controls::default(),
             level: Level::default(),
-            assists: Assists::default(),
-            odometer: 0.0,
             app_car: None,
             cockpit: false,
             learned: Learned::default(),
             driven_at: 0,
-            lost: 0.0,
             arrived: false,
-            stray: false,
         }
     }
 
@@ -268,27 +230,10 @@ impl Player {
             if self.tune.is_some() {
                 self.set_tune(Tune::STREET);
             }
-            self.place(self.now.pos, self.yaw());
+            let (pos, yaw) = (self.now.pos, self.yaw());
+            self.place(pos, yaw);
         }
         true
-    }
-
-    /// Stopped, or as good as.
-    pub fn at_rest(&self) -> bool {
-        self.now.speed < 0.1
-    }
-
-    /// Puts the car at rest in neutral with its ground point at `pos`.
-    pub fn place(&mut self, pos: DVec3, yaw: f64) {
-        self.put(Car::new(self.spec.clone(), pos, yaw));
-    }
-
-    /// Goes on in `car`, a car like this one standing somewhere.
-    pub fn put(&mut self, car: Car) {
-        self.car = car;
-        self.now = self.car.telemetry();
-        self.before = self.now;
-        (self.lost, self.stray) = (0.0, false);
     }
 
     /// Keeps the car at rest at `spot`, no control pressed, wherever it was
@@ -311,23 +256,6 @@ impl Player {
         self.cabin
             .head_room
             .map(|c| model::origin(&self.spec) + c.as_dvec3())
-    }
-
-    pub fn yaw(&self) -> f64 {
-        route::yaw_of(self.now.rot * DVec3::NEG_Z)
-    }
-
-    /// At rest with the handbrake on.
-    pub fn parked(&self) -> bool {
-        self.controls.handbrake && self.now.speed < 0.1
-    }
-
-    /// The ground point and rotation a share `a` of the way through the last step.
-    pub fn pose(&self, a: f64) -> (DVec3, DQuat) {
-        (
-            self.before.pos.lerp(self.now.pos, a),
-            self.before.rot.slerp(self.now.rot, a),
-        )
     }
 
     /// Sets the car on the ground where it was left, or at the curb beside
@@ -400,12 +328,8 @@ impl Player {
         }
     }
 
-    /// One fixed step: drives, pushes the car out of walls and posts, and sets
-    /// it back on its wheels once none that drives it has carried it for `LOST`
-    /// seconds, or `AIRBORNE` seconds upright over ground: where it is in the
-    /// open, else it is `stray`, as it is once `DEEP` under the ground or hung
-    /// up on an edge.
-    /// The first step sets the car on the ground first.
+    /// One fixed step (see [`RealCar::step`]). The first sets the car on the
+    /// ground first.
     pub fn step(
         &mut self,
         dt: f64,
@@ -417,54 +341,16 @@ impl Player {
         if !self.arrived {
             self.arrive(world, lanes, graph);
         }
-        self.controls = controls;
-        self.before = self.now;
-        self.car.step(dt, &controls, &self.assists, &world.ground);
-        let p = self.car.telemetry().pos;
-        collide::resolve_static(&mut self.car, &world.walls_near(p.x, p.z, REACH));
-        collide::resolve_posts(&mut self.car, &world.posts_near(p.x, p.z, REACH));
-        self.now = self.car.telemetry();
-        self.odometer += self.now.speed * dt;
-        let drive = self.spec.drive.split();
-        let mut wheels = self.now.wheels.iter().zip([0, 0, 1, 1]);
-        let grounded = wheels.any(|(w, axle)| w.load > 0.0 && drive[axle] > 0.0);
-        self.lost = if grounded { 0.0 } else { self.lost + dt };
-        let p = self.now.pos;
-        let upright = (self.now.rot * DVec3::Y).y > 0.5;
-        let over = world.ground.contact(p.x, p.z, p.y);
-        let landing = upright && over.is_some_and(|c| c.height < p.y + 0.5);
-        let cg = p + self.now.rot * DVec3::Y * self.spec.cg_height;
-        let on_top = world.settle(cg.with_y(p.y));
-        if over.is_some_and(|c| cg.y < c.height - DEEP) {
-            // Up on the ground meanwhile, not falling on through it.
-            self.place(on_top, self.yaw());
-            self.stray = true;
-        } else if self.lost >= if landing { AIRBORNE } else { LOST } {
-            // On its side, its roof or sunk into the ground in the open it
-            // is set back on its wheels where it lies, under its center of
-            // mass; off the map, against a wall or with only wheels that do
-            // not drive it on the ground, back on the road.
-            let hung = self.now.wheels.iter().any(|w| w.contact);
-            if over.is_some() && !hung && !walled_in(world, p) {
-                self.place(on_top, self.yaw());
-            } else {
-                self.stray = true;
-            }
-        }
+        self.real.step(dt, controls, world);
     }
 
     /// What traffic sees of the car.
     pub fn observe(&self, s: &Switches) -> PlayerObs {
-        let fwd = self.now.rot * DVec3::NEG_Z;
-        let half = self.spec.half_extents;
         PlayerObs {
-            pos: self.now.pos - fwd * self.spec.box_offset,
-            vel: self.now.vel,
-            yaw: self.yaw(),
-            half_extents: DVec3::new(half.x, HALF_HEIGHT, half.y),
             signal_left: s.signal_left || s.hazards,
             signal_right: s.signal_right || s.hazards,
             horn: s.horn,
+            ..self.real.observe()
         }
     }
 }
@@ -602,8 +488,9 @@ fn switches(
 
 #[cfg(test)]
 mod tests {
+    use super::real::DEEP;
     use super::*;
-    use bevy::math::DVec2;
+    use bevy::math::{DQuat, DVec2};
     use pitstop_map::{
         fixtures::shaped_city,
         graph::Turn,
@@ -611,6 +498,7 @@ mod tests {
         tile::{tile_of, Building, HeightGrid, Tile, Tree, TreeKind},
     };
     use std::f64::consts::{FRAC_PI_2, PI};
+    use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
     const MPH: f64 = 0.44704;
@@ -657,6 +545,86 @@ mod tests {
             });
         }
         (graph, lanes, world)
+    }
+
+    /// A minute on the keys, 3,600 steps: up a curb, along one, into a tree, at
+    /// a building, along it into a tree, and dropped on its side. Returns all of
+    /// the car's telemetry after every step in one number, to the last bit, and
+    /// the hardest jolt of each ten seconds, m/s².
+    fn a_rough_minute(mut step: impl FnMut(&mut Player, Controls)) -> (u64, [f64; 6]) {
+        let mut player = Player::to_drive(DVec3::ZERO, 0.0);
+        player.arrived = true;
+        let (mut hash, mut jolts) = (DefaultHasher::new(), [0.0_f64; 6]);
+        for (leg, (from, way, speed, lean)) in ROUGH.into_iter().enumerate() {
+            player.place(from, route::yaw_of(way));
+            let leaning = DQuat::from_axis_angle(way, lean) * player.now.rot;
+            player.car.set_rotation(leaning);
+            player.car.roll(speed, 2);
+            for k in 0..600 {
+                // Another key every half second, but straight on at first.
+                let half = k / 30 + leg;
+                let keys = Controls {
+                    steer: [0.0, 1.0, 0.0, -1.0, -1.0][if k < 90 { 0 } else { half % 5 }],
+                    throttle: f64::from(u8::from(half % 7 != 6)),
+                    brake: f64::from(u8::from(half % 7 == 6)),
+                    handbrake: half % 11 == 9,
+                    ..default()
+                };
+                let was = player.now.vel;
+                step(&mut player, keys);
+                // Every number prints so that it reads back as the same bits.
+                format!("{:?}", player.now).hash(&mut hash);
+                // The first step finds the car set rolling.
+                if k > 0 {
+                    jolts[leg] = jolts[leg].max((player.now.vel - was).length() / DT);
+                }
+            }
+        }
+        (hash.finish(), jolts)
+    }
+
+    /// Where each ten seconds of the rough minute begin, which way, how fast, m/s,
+    /// and how far over the car leans, rad.
+    const ROUGH: [(DVec3, DVec3, f64, f64); 6] = [
+        (DVec3::new(-170.0, 0.05, -61.65), DVec3::NEG_X, 9.0, 0.0),
+        (DVec3::new(-160.0, 0.05, -176.65), DVec3::X, 10.0, 0.0),
+        (DVec3::new(-130.0, 0.05, -178.35), DVec3::X, 20.0, 0.0),
+        (DVec3::new(-60.0, 0.05, -140.0), DVec3::NEG_X, 13.0, 0.0),
+        (DVec3::new(-64.0, 0.05, -150.0), DVec3::Z, 15.0, 0.0),
+        (DVec3::new(-150.0, 3.0, -179.0), DVec3::X, 8.0, 1.4),
+    ];
+
+    #[test]
+    fn a_rough_minute_is_the_same_to_the_last_bit_whoever_drives() {
+        // A tree in the eastbound lane of the street at z = -180, and a
+        // building whose east face is beside the street along x = -60.
+        let block = [
+            (-90.0, -160.0),
+            (-66.0, -160.0),
+            (-66.0, -80.0),
+            (-90.0, -80.0),
+        ];
+        let building = Building {
+            footprint: block.map(|(x, z)| DVec2::new(x, z)).to_vec(),
+            base_y: 0.0,
+            height: 20.0,
+            kind: default(),
+            name: None,
+        };
+        let trees = [
+            DVec3::new(-100.0, 0.0, -178.35),
+            DVec3::new(-64.5, 0.0, -110.0),
+        ];
+        let (graph, lanes, world) = city(vec![building], &trees);
+        let own = a_rough_minute(|player, keys| player.step(DT, keys, &world, &lanes, &graph));
+        println!(
+            "a rough minute: {:016x}, jolts of {:.0?} m/s²",
+            own.0, own.1
+        );
+        // It met the trees and the building.
+        assert!(own.1[2..5].iter().all(|&jolt| jolt > 100.0), "{:?}", own.1);
+        let beside = a_rough_minute(|player, keys| player.real.step(DT, keys, &world));
+        assert_eq!(own, beside);
     }
 
     /// One step of a logged run: seconds, speed (m/s), height of the center
