@@ -4,8 +4,13 @@
 
 use super::cloud::{self, Eye};
 use super::{mesh, smoothstep, Corner, Dice, Effect, Kind, Tire, JUMP};
+use crate::car::Player;
+use crate::clock::Daytime;
+use crate::input::Switches;
 use crate::origin::{OriginFocus, WorldPos};
+use crate::world::sky::Graphics;
 use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, math::DVec3, prelude::*};
+use pitstop_core::ipc::Quality;
 use std::collections::HashMap;
 
 /// Slip, as a share of what grips the most, from which a tire's work turns to
@@ -37,16 +42,40 @@ const RISES: f32 = 0.55;
 /// than marks, m.
 const AFTER: f32 = 20_000.0;
 
-/// Sheets there are at most.
-const MOST: usize = 400;
+/// What a quality level shows: how many sheets at most, how many times over
+/// they may cover the picture, and how many there are and how large beside
+/// Medium's.
+struct Level {
+    sheets: usize,
+    covers: f32,
+    made: f32,
+    large: f32,
+}
+
+impl Level {
+    fn of(quality: Quality) -> Self {
+        let (sheets, covers, made, large) = match quality {
+            Quality::Low => (120, 0.9, 0.6, 0.8),
+            Quality::Medium => (400, 3.0, 1.0, 1.0),
+            Quality::High => (600, 5.0, 1.4, 1.0),
+        };
+        Self {
+            sheets,
+            covers,
+            made,
+            large,
+        }
+    }
+}
 
 /// One puff.
 #[derive(Clone, Copy, Debug)]
 pub struct Bit {
     pub at: DVec3,
     vel: Vec3,
-    /// The height of the ground under where it was born, m.
+    /// The ground under where it was born: its height, m, and its normal.
     pub floor: f64,
+    pub up: Vec3,
     /// Seconds since it was born, and until it is gone.
     pub age: f32,
     pub life: f32,
@@ -59,8 +88,9 @@ pub struct Bit {
 }
 
 impl Bit {
-    /// One that `tire` throws up from `at`, `strength` of what a tire can do.
-    fn thrown(at: DVec3, strength: f32, tire: &Tire, dice: &mut Dice) -> Self {
+    /// One that `tire` throws up from `at`, `strength` of what a tire can do
+    /// and so `large` beside Medium's.
+    fn thrown(at: DVec3, strength: f32, large: f32, tire: &Tire, dice: &mut Dice) -> Self {
         // It goes the way the tread throws it, some of it with the wheel.
         let thrown = THROWN[0] * tire.slide + THROWN[1] * tire.vel;
         let vel = thrown.clamp_length_max(5.0) + dice.about(0.7);
@@ -68,9 +98,10 @@ impl Bit {
             at: at + (tire.up * 0.1 + dice.about(0.08)).as_dvec3(),
             vel: vel + Vec3::Y * dice.between(0.3, 1.0),
             floor: at.y,
+            up: tire.up,
             age: 0.0,
             life: LASTS[0] + LASTS[1] * strength * dice.between(0.6, 1.4),
-            size: PUFF * dice.between(0.8, 1.3),
+            size: PUFF * large * dice.between(0.8, 1.3),
             deep: strength * DEEP,
             seed: dice.roll(),
         }
@@ -146,7 +177,7 @@ impl Air {
     }
 
     /// What a wheel gives off in a step of `dt` s.
-    fn roll(&mut self, tire: &Tire, dt: f32) {
+    fn roll(&mut self, tire: &Tire, level: &Level, dt: f32) {
         let new = || Wheel {
             path: [tire.at; 2],
             heat: 0.0,
@@ -170,18 +201,18 @@ impl Air {
         wheel.heat += (work - wheel.heat / COOLS) * dt;
         let burns = smoothstep(HOT[0], HOT[1], wheel.heat) * (work / 3.0).min(1.0);
         let puffs = (PUFFS[0] + PUFFS[1] * speed).min(PUFFS[2]);
-        wheel.owed += puffs * burns.sqrt() * dt;
+        wheel.owed += puffs * burns.sqrt() * level.made * dt;
         while wheel.owed >= 1.0 {
             wheel.owed -= 1.0;
             let at = from.lerp(to, f64::from(dice.roll()));
-            bits.push(Bit::thrown(at, burns, tire, dice));
+            bits.push(Bit::thrown(at, burns, level.large, tire, dice));
         }
     }
 
     /// Everything flies on for `dt` s. The nearer there are too many sheets,
     /// the faster they age, so none has to go at once.
-    fn fly(&mut self, dt: f32) {
-        let most = MOST;
+    fn fly(&mut self, level: &Level, dt: f32) {
+        let most = level.sheets;
         let full = self.bits.len() as f32 / most as f32;
         let hurry = 3.0 * smoothstep(0.7, 1.0, full);
         for bit in &mut self.bits {
@@ -223,15 +254,19 @@ pub fn show(
     mut air: ResMut<Air>,
     mut tires: MessageReader<Tire>,
     (time, fixed): (Res<Time>, Res<Time<Fixed>>),
+    (graphics, daytime): (Res<Graphics>, Res<Daytime>),
+    (player, switches): (Res<Player>, Res<Switches>),
     camera: Option<Single<(&WorldPos, &Transform, &Projection), With<OriginFocus>>>,
     mut aloft: Single<(&Aloft, &mut WorldPos, &mut Visibility), Without<OriginFocus>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Effect>>,
 ) {
+    let level = Level::of(graphics.0);
     let step = fixed.timestep().as_secs_f32();
     for tire in tires.read() {
-        air.roll(tire, step);
+        air.roll(tire, &level, step);
     }
-    air.fly(time.delta_secs());
+    air.fly(&level, time.delta_secs());
     let (aloft, at, visibility) = &mut *aloft;
     let shown = camera.filter(|_| !air.bits.is_empty()).and_then(|camera| {
         let (at, transform, Projection::Perspective(lens)) = *camera else {
@@ -243,7 +278,7 @@ pub fn show(
             turned: transform.rotation,
             sees: Vec2::new(high * lens.aspect_ratio, high),
         };
-        let quads = cloud::quads(&air.bits, &eye);
+        let quads = cloud::quads(&air.bits, &eye, daytime.sun, level.covers);
         (!quads.is_empty()).then_some((eye, quads))
     });
     let Some((eye, quads)) = shown else {
@@ -253,6 +288,19 @@ pub fn show(
     visibility.set_if_neq(Visibility::Inherited);
     at.0 = eye.at;
     let _ = meshes.insert(&aloft.0, mesh(&quads));
+    if let Some(mut effect) = materials.get_mut(&air.material) {
+        let (pos, rot) = player.pose(fixed.overstep_fraction_f64());
+        let half = player.spec.half_extents;
+        let middle = pos + rot * DVec3::Z * player.spec.box_offset;
+        let back = rot.inverse().as_quat();
+        effect.car = Mat4::from_quat(back) * Mat4::from_translation((eye.at - middle).as_vec3());
+        let lamps = match (player.controls.brake > 0.05, switches.headlights) {
+            (true, _) => 1.0,
+            (_, true) => 0.25,
+            _ => 0.0,
+        };
+        effect.body = Vec4::new(half.x as f32, 1.25, half.y as f32, lamps);
+    }
 }
 
 #[cfg(test)]
@@ -279,10 +327,10 @@ pub(crate) mod tests {
     /// What is in the air after a tire has spun at 15 m/s for `seconds` where
     /// it stands on `on`.
     pub fn spun(seconds: f32, on: Surface) -> Vec<Bit> {
-        let mut air = Air::new(default());
+        let (mut air, level) = (Air::new(default()), Level::of(Quality::Medium));
         for _ in 0..(seconds / DT) as usize {
-            air.roll(&tire(Vec3::ZERO, Vec3::Z * 15.0, 9.0, on), DT);
-            air.fly(DT);
+            air.roll(&tire(Vec3::ZERO, Vec3::Z * 15.0, 9.0, on), &level, DT);
+            air.fly(&level, DT);
         }
         air.bits
     }
@@ -299,12 +347,12 @@ pub(crate) mod tests {
         assert!(chirp < 0.02 * burnout, "{chirp} {burnout}");
         assert!(burnout > 10.0, "{burnout}");
         // One that rolls does not at all, nor one at the edge of its grip.
-        let mut air = Air::new(default());
+        let (mut air, level) = (Air::new(default()), Level::of(Quality::Medium));
         for slip in [0.3, 1.0] {
             for _ in 0..120 {
                 let fast = Vec3::NEG_Z * 40.0;
                 let tire = tire(fast, fast * 0.08, slip, Surface::Asphalt);
-                air.roll(&tire, DT);
+                air.roll(&tire, &level, DT);
             }
         }
         assert!(air.bits.is_empty());
@@ -312,11 +360,20 @@ pub(crate) mod tests {
 
     #[test]
     fn there_are_never_more_than_may_be() {
-        let mut air = Air::new(default());
+        let (mut air, level) = (Air::new(default()), Level::of(Quality::Low));
         for _ in 0..20 {
             air.bits.extend(spun(4.0, Surface::Asphalt));
         }
-        air.fly(DT);
-        assert_eq!(air.bits.len(), MOST);
+        air.fly(&level, DT);
+        assert_eq!(air.bits.len(), level.sheets);
+    }
+
+    #[test]
+    fn each_lower_level_shows_less() {
+        let [low, medium, high] = [Quality::Low, Quality::Medium, Quality::High].map(Level::of);
+        for (a, b) in [(&low, &medium), (&medium, &high)] {
+            assert!(a.sheets < b.sheets);
+            assert!(a.covers < b.covers && a.made < b.made && a.large <= b.large);
+        }
     }
 }
