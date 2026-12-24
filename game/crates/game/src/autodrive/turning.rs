@@ -269,6 +269,34 @@ mod tests {
     }
 
     #[test]
+    fn stops_at_its_routes_end_rather_than_turn_round() {
+        let graph = Arc::new(court(6.6));
+        let lanes = LaneIndex::new(&graph);
+        let world = WorldGround::level(graph.clone());
+        let mut player = Player::new(DVec3::new(-20.0, 0.0, 1.65), -PI / 2.0);
+        (player.arrived, player.assists.auto_shift) = (true, true);
+        let mut auto = Autodrive::for_map(true, &graph);
+        // Its route ends 2 m before the road does.
+        auto.follow(vec![vec![0]], Some(98.0));
+        for k in 0..60 * 40 {
+            if !auto.on {
+                break;
+            }
+            let mut controls = auto.drive(&player, &graph, &lanes);
+            (controls.shift_up, controls.shift_down) = (false, false);
+            player.step(DT, controls, &world, &lanes, &graph);
+            auto.see(&player, &[], &world, &graph, f64::from(k) * DT);
+        }
+        assert!(!auto.on && !auto.gave_up, "at {}", player.now.pos);
+        assert!(
+            (35.0..46.0).contains(&player.now.pos.x),
+            "{}",
+            player.now.pos
+        );
+        assert!((player.yaw() + PI / 2.0).cos() > 0.99);
+    }
+
+    #[test]
     fn hands_over_where_there_is_no_way_back() {
         let mut graph = court(6.6);
         (graph.segments[0].lanes_back, graph.lanes[1].kind) =

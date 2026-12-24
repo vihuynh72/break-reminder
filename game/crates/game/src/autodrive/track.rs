@@ -81,9 +81,13 @@ fn aside(graph: &RoadGraph, c: ConnId) -> DVec3 {
     by - dir * by.dot(dir)
 }
 
-/// The lanes of a route, leg by leg, each leg's from left to right.
+/// The lanes of a route, leg by leg, each leg's from left to right, and how
+/// far along the last it ends, m, if the car is to stop there.
 #[derive(Default)]
-pub(super) struct Guide(pub Vec<Vec<LaneId>>);
+pub(super) struct Guide {
+    pub legs: Vec<Vec<LaneId>>,
+    pub goal: Option<f64>,
+}
 
 /// Where a lane of the route leads without leaving it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,12 +107,12 @@ impl Guide {
     /// The leg `lane` is in, of the first few, as a route may come back to the
     /// road it starts on.
     pub fn find(&self, lane: LaneId) -> Option<usize> {
-        self.0.iter().take(4).position(|l| l.contains(&lane))
+        self.legs.iter().take(4).position(|l| l.contains(&lane))
     }
 
     /// Where each lane of leg `k` leads.
     pub fn goes(&self, graph: &RoadGraph, k: usize) -> Vec<Goes> {
-        let legs = &self.0;
+        let legs = &self.legs;
         let length = |l: LaneId| f64::from(graph.lanes[l as usize].length);
         let (mut last, mut far) = (k, 0.0);
         while last + 1 < legs.len() && far < FAR {
@@ -122,6 +126,12 @@ impl Guide {
             run: f64::INFINITY,
         };
         let mut next = vec![end; legs[last].len()];
+        // To stop, it is to be in the lane beside the curb by then.
+        if let Some(goal) = self.goal.filter(|_| last + 1 == legs.len()) {
+            for (goes, over) in next.iter_mut().rev().zip(0..).skip(1) {
+                (goes.cost, goes.now, goes.run) = (over, over, goal);
+            }
+        }
         for k in (k..last).rev() {
             let lanes = &legs[k];
             let ways = self.ways(graph, k);
@@ -171,7 +181,7 @@ impl Guide {
     /// The ways from the lanes of leg `k` onto the next, but for those that cut
     /// across other lanes where some do not.
     fn ways(&self, graph: &RoadGraph, k: usize) -> Vec<Way> {
-        let (lanes, next) = (&self.0[k], &self.0[k + 1]);
+        let (lanes, next) = (&self.legs[k], &self.legs[k + 1]);
         let mut ways = Vec::new();
         for (from, &l) in lanes.iter().enumerate() {
             for &by in &graph.lanes[l as usize].outgoing {

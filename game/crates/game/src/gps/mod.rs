@@ -661,15 +661,15 @@ fn keep_autodrive(
     mut auto: ResMut<Autodrive>,
     mut seen: Local<u32>,
 ) {
-    if nav.version == *seen {
+    // Come to the place, it still has to stop there.
+    let stops = auto.on && nav.trip.is_none() && nav.arrived.is_some();
+    if nav.version == *seen || stops {
         return;
     }
     *seen = nav.version;
-    auto.follow(
-        nav.trip
-            .as_ref()
-            .map_or_else(Vec::new, |t| t.lanes(&ways.0)),
-    );
+    let trip = nav.trip.as_ref();
+    let goal = trip.and_then(|t| Some(t.plan.as_ref()?.route.to));
+    auto.follow(trip.map_or_else(Vec::new, |t| t.lanes(&ways.0)), goal);
 }
 
 /// The beam of light over the destination.
@@ -833,6 +833,39 @@ mod tests {
             c.turn = Turn::UTurn;
         }
         assert!(route(&graph, true).turns_back(&graph));
+    }
+
+    #[test]
+    fn the_car_that_drives_itself_keeps_its_route_until_it_has_stopped_at_the_end() {
+        let (graph, _) = named_city();
+        let (ways, lanes) = (Ways::new(&graph), LaneIndex::new(&graph));
+        let mut trip = Trip::new(&graph, &ways, "There", &Target::Node(15), 0.0);
+        let start = DVec3::new(-150.0, 0.0, -180.0 + 1.65);
+        trip.replan(&graph, &ways, &lanes, (start, -FRAC_PI_2), 0.0);
+        let mut world = World::new();
+        world.insert_resource(RoadWays(ways));
+        world.insert_resource(Autodrive::new(true));
+        world.insert_resource(Nav {
+            trip: Some(trip),
+            version: 1,
+            ..default()
+        });
+        // What it follows once the navigation has changed `nav`.
+        let keep = world.register_system(keep_autodrive);
+        let mut follows = |change: &dyn Fn(&mut Nav, &mut Autodrive)| {
+            let mut nav = world.remove_resource::<Nav>().unwrap();
+            change(&mut nav, &mut world.resource_mut::<Autodrive>());
+            world.insert_resource(nav);
+            world.run_system(keep).unwrap();
+            !world.resource::<Autodrive>().route().is_empty()
+        };
+        assert!(follows(&|_, _| {}));
+        // Come to the place, it still has to stop there.
+        assert!(follows(&|nav, _| {
+            nav.arrived = Some(("There".into(), "", 0.0));
+            nav.end();
+        }));
+        assert!(!follows(&|_, auto| auto.on = false));
     }
 
     #[test]

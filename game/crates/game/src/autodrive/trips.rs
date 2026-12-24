@@ -1,8 +1,8 @@
 //! The self-driving car sent over real routes on the map at `PITSTOP_PACK`, in
 //! traffic: between places of the map's list, some of them over a freeway. It
-//! has to get there, on its side of the road, without standing about. And
-//! left to drive about with nowhere to go, from anywhere on the map: there
-//! it must not come to stand.
+//! has to get there, on its side of the road, without standing about, and to
+//! stop by the place, clear of every crossing. And left to drive about with
+//! nowhere to go, from anywhere on the map: there it must not come to stand.
 //!
 //! `PITSTOP_TRIP=<n>` drives trip `n` only, and `PITSTOP_SEED=<n>` draws
 //! other trips.
@@ -39,6 +39,8 @@ const ON_FREEWAY: f64 = 500.0;
 const LONG: (f64, f64) = (1_000.0, 8_000.0);
 /// The share that has to arrive.
 const ARRIVING: f64 = 0.9;
+/// Stopped no further than this from the route's end, m, it has.
+const BY_IT: f64 = 60.0;
 /// Driven against the traffic for this long, s, is a fault, as is standing for
 /// `STILL` at no light and in no queue, or for `JAMMED` whatever for.
 const AGAINST: f64 = 1.5;
@@ -93,6 +95,10 @@ struct Outcome {
     again: Vec<DVec3>,
     knocks: usize,
     seconds: f64,
+    /// Whether it came to the place, and how far from it it stopped, m, and
+    /// whether in the lane beside the curb.
+    there: bool,
+    stops: Option<(f64, bool)>,
 }
 
 impl Map {
@@ -273,6 +279,19 @@ impl Map {
         player.now.speed > 1.0 && other.is_some_and(|(away, _)| away < 1.5 && own > away + 1.0)
     }
 
+    /// Whether the car stands on a crossing, a junction or before a driveway, and
+    /// whether in the lane beside the curb.
+    fn stands(&self, player: &Player) -> (bool, bool) {
+        let Some((lane, along)) = self.lanes.nearest(player.now.pos, player.yaw()) else {
+            return (true, false);
+        };
+        let way = self.ways.of_lane[lane as usize];
+        let last = way.and_then(|w| self.ways.list[w as usize].lanes.last());
+        let lane_of = &self.graph.lanes[lane as usize];
+        let blocks = crate::world::parked::kept_clear(&self.graph, lane_of, along.into());
+        (blocks, last == Some(&lane))
+    }
+
     /// Whether a red light or a car stands right before the player's.
     fn waits(&self, graph: &RoadGraph, player: &Player, cars: &[Vehicle], t: f64) -> bool {
         let (fwd, at) = (player.now.rot * DVec3::NEG_Z, player.now.pos);
@@ -340,6 +359,8 @@ impl Map {
             again: Vec::new(),
             knocks: 0,
             seconds: 0.0,
+            there: false,
+            stops: None,
         };
         let mut most = ABOUT_FOR;
         if let Some(trip) = &trip {
@@ -348,7 +369,7 @@ impl Map {
                 return out;
             };
             most = 4.0 * plan.route.time + 180.0;
-            auto.follow(trip.lanes(&self.ways));
+            auto.follow(trip.lanes(&self.ways), Some(plan.route.to));
         }
         let (mut against, mut still, mut stood) = (0.0, 0.0, 0.0);
         while out.fault.is_none() {
@@ -371,7 +392,7 @@ impl Map {
             out.seconds += DT;
 
             let (at, yaw) = (player.now.pos, player.yaw());
-            if let Some(trip) = &mut trip {
+            if let Some(trip) = trip.as_mut().filter(|_| !out.there) {
                 let way = trip.way(&self.graph, &self.ways, &self.lanes, (at, yaw));
                 match trip.follow(at, player.now.vel, way, t) {
                     Follow::On => {}
@@ -380,14 +401,25 @@ impl Map {
                         if let Some(start) = auto.place() {
                             out.again.push(at);
                             trip.plan_from(&self.graph, &self.ways, Some(start), t);
-                            auto.follow(trip.lanes(&self.ways));
+                            let goal = trip.plan.as_ref().map(|p| p.route.to);
+                            auto.follow(trip.lanes(&self.ways), goal);
                         }
                     }
-                    Follow::Arrived => break,
+                    // It still has to stop.
+                    Follow::Arrived => out.there = true,
                 }
             }
+            let far = trip
+                .as_ref()
+                .map(|trip| (trip.point - at).with_y(0.0).length());
             if !auto.on {
-                out.fault = Some(("hands over where a road ends", at));
+                let (blocks, beside) = self.stands(&player);
+                out.stops = far.map(|far| (far, beside));
+                out.fault = match far {
+                    None => Some(("hands over where a road ends", at)),
+                    Some(far) if far > BY_IT => Some(("stops far from it", at)),
+                    _ => blocks.then_some(("stops on a crossing", at)),
+                };
                 break;
             }
             let stands = player.now.speed < 0.3;
@@ -398,7 +430,9 @@ impl Map {
                 &mut still,
                 stands && !self.waits(&graph, &player, sim.vehicles(), t),
             );
-            let fault = if player.stray || (player.now.rot * DVec3::Y).y < 0.7 {
+            let fault = if out.there && far.is_some_and(|far| far > 2.0 * BY_IT) {
+                "drives past it"
+            } else if player.stray || (player.now.rot * DVec3::Y).y < 0.7 {
                 "thrown off the road"
             } else if against > AGAINST {
                 "against the traffic"
@@ -505,7 +539,7 @@ impl Map {
                 });
             }
         });
-        let (mut went, mut knocks) = (BTreeMap::new(), 0);
+        let (mut went, mut knocks, mut there) = (BTreeMap::new(), 0, 0);
         for (&i, out) in &done.into_inner().unwrap() {
             let job = &jobs[i];
             // By the first route or one more.
@@ -520,6 +554,7 @@ impl Map {
             let said = fault.as_ref().map_or(well, |f| f.0);
             *went.entry(said).or_default() += 1;
             knocks += out.knocks;
+            there += usize::from(out.there);
             println!(
                 "TRIP {i:>2} {said:<20} {:.1} km, {:.1} of freeway, {} turns back, {:.0} s of {:.0}, {} new routes, {} knocks, minds {:?}: {} to {}",
                 job.length / 1_000.0,
@@ -533,6 +568,10 @@ impl Map {
                 job.from,
                 job.to,
             );
+            if let Some((far, beside)) = out.stops {
+                let lane = if beside { "" } else { ", not" };
+                println!("TRIP      stops {far:.0} m from it{lane} in the lane beside the curb");
+            }
             if !out.about.is_empty() {
                 println!("TRIP      about: {}", out.about);
             }
@@ -541,7 +580,7 @@ impl Map {
                 println!("TRIP      {}", self.name(at));
             }
         }
-        println!("TRIPS {went:?}, {knocks} knocks");
+        println!("TRIPS {went:?}, {there} came to the place, {knocks} knocks");
         (went, knocks)
     }
 }
