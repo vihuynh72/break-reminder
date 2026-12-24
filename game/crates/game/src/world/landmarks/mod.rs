@@ -149,6 +149,7 @@ mod first_street_675;
 mod first_unitarian;
 mod five_wounds_church;
 mod football_stadium;
+mod garden_theater;
 mod gillis_hall;
 mod hammer_theatre;
 mod hangar_one;
@@ -475,6 +476,7 @@ const LANDMARKS: &[Landmark] = &[
     little_saigon::LITTLE_SAIGON,
     little_saigon::ARCADED_BUILDING,
     little_saigon_shops::SHOPS,
+    garden_theater::GARDEN_THEATER,
 ];
 
 pub struct Landmark {
