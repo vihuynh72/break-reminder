@@ -101,6 +101,16 @@ impl Sign {
         }
     }
 
+    /// The lower corners of what it shows, the one to the drivers' right
+    /// first.
+    pub fn corners(&self) -> [DVec3; 2] {
+        let (from, to, up) = match &self.kind {
+            Kind::Over(panels, _) => (0.0, reach(panels), OVER),
+            Kind::Exit(..) => (-0.8, 0.8, LOW),
+        };
+        [from, to].map(|left| self.foot - self.right * left + DVec3::Y * up)
+    }
+
     /// What the car meets.
     pub fn posts(&self) -> impl Iterator<Item = Post> {
         let legs = self.legs().into_iter();

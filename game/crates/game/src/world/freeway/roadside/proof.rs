@@ -1,8 +1,10 @@
 //! What stands beside the freeways, on a small one and on the whole map at
 //! `PITSTOP_PACK`.
 
+use super::edges::View;
 use super::*;
-use crate::world::freeway::rail::tests::bridges;
+use crate::world::freeway::{rail::tests::bridges, signs::signs};
+use crate::world::markings::freeway::tests::exit;
 use crate::world::{source, TileIndex};
 use pitstop_map::tile::{tile_of, Building, HeightGrid};
 use std::collections::BTreeSet;
@@ -47,7 +49,7 @@ fn tile(tx: i32) -> Tile {
 #[test]
 fn the_edges_run_on_over_the_joints_and_close_on_the_bridges() {
     let graph = bridges(14.0);
-    let edges = Edges::new(&graph);
+    let edges = Edges::new(&graph, std::iter::empty());
     let runs = edges.runs(&graph, DVec2::splat(-600.0), DVec2::splat(600.0));
     // The two edges of each side, 7 m and 17 m from the middle, 380 m long.
     assert_eq!(runs.len(), 4);
@@ -70,7 +72,7 @@ fn the_edges_run_on_over_the_joints_and_close_on_the_bridges() {
 #[test]
 fn the_land_tells_what_comes_first_past_an_edge() {
     let graph = bridges(14.0);
-    let edges = Edges::new(&graph);
+    let edges = Edges::new(&graph, std::iter::empty());
     let land = Land::new(&graph, &tile(-1));
     let runs = edges.runs(&graph, DVec2::new(-20.0, -200.0), DVec2::new(0.0, -150.0));
     for place in runs.iter().flatten() {
@@ -89,9 +91,9 @@ fn the_land_tells_what_comes_first_past_an_edge() {
 }
 
 #[test]
-fn a_fence_stands_along_the_land_and_not_on_a_bridge() {
+fn a_wall_stands_before_homes_and_a_fence_where_there_are_none() {
     let graph = bridges(14.0);
-    let edges = Edges::new(&graph);
+    let edges = Edges::new(&graph, std::iter::empty());
     let plan = |tx| plan(&graph, &edges, &[], &tile(tx)).panels;
     let [near, far] = [plan(-1), plan(0)];
     // The two sides end 17 m from the middle, and are on bridges from 210 m
@@ -101,7 +103,50 @@ fn a_fence_stands_along_the_land_and_not_on_a_bridge() {
         assert!(!(-270.0..-210.0).contains(&middle.z), "on a bridge");
         assert!(panel.a.x.abs() - 17.0 > CLEAR, "in the way at {}", panel.a);
     }
-    assert!(near.len() > 40 && far.len() > 40);
+    let walls = |panels: &[Panel]| panels.iter().filter(|p| p.top.is_some()).count();
+    assert!(walls(&near) >= 20, "{} panels of wall", walls(&near));
+    assert!(near.len() > walls(&near), "no fence beyond the homes");
+    assert!(!far.is_empty() && walls(&far) == 0);
+}
+
+#[test]
+fn a_wall_does_not_hide_a_sign() {
+    let graph = bridges(14.0);
+    let mut edges = Edges::new(&graph, std::iter::empty());
+    let count = |edges: &Edges| {
+        let panels = plan(&graph, edges, &[], &tile(-1)).panels;
+        panels.iter().filter(|p| p.top.is_some()).count()
+    };
+    let all = count(&edges);
+    // From a lane to a sign that stands off the road, low over the wall.
+    let sign = DVec3::new(-60.0, 5.6, -200.0);
+    edges.show(DVec3::new(-7.0, 1.2, -140.0), sign);
+    let left = count(&edges);
+    assert!((all - 2..all).contains(&left), "{left} of {all}");
+}
+
+#[test]
+fn a_sign_is_looked_at_all_the_way_from_far_off() {
+    let mut graph = exit();
+    // Its ramp's sign has something to say.
+    graph.segments[2].places = vec!["Here".to_string()];
+    let signs = signs(&graph);
+    assert!(!signs.is_empty());
+    let edges = Edges::new(&graph, signs.values().flatten());
+    let views = (-2..2).flat_map(|x| (-3..1).map(move |z| (x, z)));
+    let views = views.flat_map(|id| edges.views(id));
+    // Not those of cars where the two roads end.
+    let views: Vec<&View> = views.filter(|v| v.to.y > 2.0).collect();
+    let far = views.iter().map(|v| v.eye.distance(v.to));
+    let (near, far) = far.fold((f64::INFINITY, 0.0_f64), |(a, b), d| (a.min(d), b.max(d)));
+    assert!(
+        near < 60.0 && (380.0..420.0).contains(&far),
+        "{near} to {far}"
+    );
+    // The freeway goes north, its pavement around x = 0.
+    assert!(views
+        .iter()
+        .all(|v| v.eye.z > v.to.z && v.eye.x.abs() < 6.0));
 }
 
 /// Calls `work` with 0 to `n` on every core.
@@ -123,23 +168,28 @@ fn each<T: Send>(n: usize, work: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
 }
 
 /// Prints what all of it comes to, the fullest tiles first, and that nothing
-/// stands in a car's way. Run with `PITSTOP_PACK=<pack> cargo test -p
-/// pitstop-game roadside_on_the_map -- --ignored --nocapture`.
+/// stands in a car's way or hides a sign or a merge. Run with
+/// `PITSTOP_PACK=<pack> cargo test -p pitstop-game roadside_on_the_map --
+/// --ignored --nocapture`.
 #[test]
 #[ignore]
 fn roadside_on_the_map() {
     struct Of {
         id: TileId,
-        /// Of the posts and links.
-        vertices: [u32; 2],
+        /// Of the walls, and the fences' posts and links.
+        vertices: [u32; 3],
         took: Duration,
-        /// Meters of fence.
-        long: f64,
+        /// Meters of wall and of fence.
+        long: [f64; 2],
         faults: Vec<String>,
     }
     let pack = std::env::var("PITSTOP_PACK").unwrap();
     let source = source(Some(pack.as_ref())).unwrap();
     let graph = source.graph();
+    let signs = signs(&graph);
+    let start = Instant::now();
+    let edges = Edges::new(&graph, signs.values().flatten());
+    println!("the edges in {:.0?}", start.elapsed());
     let index = TileIndex::new(&graph);
     let fast = graph.segments.iter().filter(|s| roads::freeway(s.class));
     let ids = fast.flat_map(|s| s.centerline.iter().map(|p| tile_of(p.x, p.z)));
@@ -150,7 +200,7 @@ fn roadside_on_the_map() {
         let start = Instant::now();
         let side = index.roadside(&graph, &tile);
         let took = start.elapsed();
-        let land = Land::new(&graph, &tile);
+        let (land, views) = (Land::new(&graph, &tile), edges.views(id));
         let mut faults = Vec::new();
         let mut check = |what: &str, p: DVec3| {
             let room = land.room(flat(p)).fast;
@@ -158,14 +208,29 @@ fn roadside_on_the_map() {
                 faults.push(format!("{what} {room:.2} m from a road at {p:.0}"));
             }
         };
-        let mut long = 0.0;
+        let mut long = [0.0; 2];
         for panel in &side.panels {
-            long += panel.a.distance(panel.b);
-            (0..=10).for_each(|k| check("a fence", panel.a.lerp(panel.b, f64::from(k) / 10.0)));
+            long[usize::from(panel.top.is_none())] += panel.a.distance(panel.b);
+            (0..=10).for_each(|k| check("a wall", panel.a.lerp(panel.b, f64::from(k) / 10.0)));
         }
-        let mut parts = [0; 2].map(|_| Geometry::new(corner(id)));
-        let [posts, links] = &mut parts;
-        side.build(posts, links);
+        // What stands on the line from the eyes, all the way.
+        let hides = |view: &View| {
+            (0..=200).find_map(|k| {
+                let p = view.eye.lerp(view.to, f64::from(k) / 200.0);
+                let wall = side.panels.iter().find(|w| {
+                    let far = off(flat(w.a), flat(w.b), flat(p)).0;
+                    w.top.is_some_and(|top| p.y < top) && far < 0.1
+                })?;
+                Some(format!(
+                    "{:.0} is hidden from {:.0} by the wall at {:.1}",
+                    view.to, view.eye, wall.a
+                ))
+            })
+        };
+        faults.extend(views.iter().filter_map(hides));
+        let mut parts = [0; 3].map(|_| Geometry::new(corner(id)));
+        let [walls, posts, links] = &mut parts;
+        side.build(walls, posts, links);
         Some(Of {
             id,
             vertices: parts.map(|g| g.vertex_count()),
@@ -176,19 +241,19 @@ fn roadside_on_the_map() {
     });
     let of = |t: &Of| t.vertices.iter().sum::<u32>();
     tiles.sort_by_key(|t| std::cmp::Reverse(of(t)));
-    println!("tile: vertices of posts, links; plan; m of fence");
+    println!("tile: vertices of walls, posts, links; plan; m of wall, fence");
     for t in tiles.iter().take(8) {
-        println!(
-            "{:?}: {:?}; {:.1?}; {:.0}",
-            t.id, t.vertices, t.took, t.long
-        );
+        let long = t.long.map(f64::round);
+        println!("{:?}: {:?}; {:.1?}; {long:?}", t.id, t.vertices, t.took);
     }
     let n = tiles.len();
     let slowest = tiles.iter().map(|t| t.took).max().unwrap();
     let all: Duration = tiles.iter().map(|t| t.took).sum();
-    let long = tiles.iter().map(|t| t.long).sum::<f64>() / 1000.0;
+    let long = [0, 1].map(|n| tiles.iter().map(|t| t.long[n]).sum::<f64>() / 1000.0);
     println!(
-        "{n} tiles, {long:.1} km of fence, {} vertices in the mean",
+        "{n} tiles, {:.1} km of wall, {:.1} of fence, {} vertices in the mean",
+        long[0],
+        long[1],
         tiles.iter().map(of).sum::<u32>() / n as u32,
     );
     println!(

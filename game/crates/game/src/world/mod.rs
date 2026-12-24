@@ -415,7 +415,7 @@ impl TileIndex {
     pub fn new(graph: &RoadGraph) -> Self {
         let signs = signs::signs(graph);
         let masts = Masts::new(graph, &signs);
-        let edges = Edges::new(graph);
+        let edges = Edges::new(graph, signs.values().flatten());
         let mut index = Self(HashMap::new(), signs, masts, edges);
         for (id, segment) in graph.segments.iter().enumerate() {
             index
@@ -517,7 +517,7 @@ fn build(
     add(Part::Sign, over);
     let (mut walls, mut links) = (Geometry::new(middle), Geometry::new(middle));
     let mut fine = buildings::build(&mut walls, &tile.buildings, &tile.terrain, corner);
-    side.build(&mut fine, &mut links);
+    side.build(&mut walls, &mut fine, &mut links);
     add(Part::Building, walls);
     add(Part::Detail, fine);
     add(Part::Mesh, links);

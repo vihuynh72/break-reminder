@@ -13,14 +13,14 @@ use super::rail::flat;
 use crate::world::{corner, roads, Geometry, TileId};
 use bevy::math::{DVec2, DVec3};
 pub use edges::Edges;
-use edges::Place;
+use edges::{Place, View};
 use pitstop_map::{
     graph::{NodeId, RoadClass, RoadGraph},
     tile::{inside, tile_of, AreaKind, BuildingKind, Tile, TILE_SIZE},
 };
 use pitstop_vehicle::collide::Wall;
 use std::collections::HashMap;
-use walls::Panel;
+use walls::{End, Panel};
 
 /// How far past a tile its edges are followed, m: what stands at one place
 /// depends on those this near.
@@ -33,6 +33,8 @@ const CELL: f64 = 32.0;
 const SEE: f64 = 40.0;
 /// How far off an edge the land beside it is taken to lie, m.
 const LAND: f64 = 6.0;
+/// How far under what a driver must see everything stays, m.
+const UNDER: f64 = 0.3;
 
 /// What there is beside a road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +257,7 @@ struct Verge<'a> {
     /// Places in a row along each edge.
     runs: Vec<Vec<Place>>,
     posts: &'a [DVec2],
+    views: &'a [View],
 }
 
 impl Verge<'_> {
@@ -274,6 +277,16 @@ impl Verge<'_> {
     fn owns(&self, place: &Place) -> bool {
         let land = flat(place.at) + place.out * LAND;
         tile_of(land.x, land.y) == self.id()
+    }
+
+    /// Whether something that reaches up to `top` is in the way of what a
+    /// driver must see. `meets` says how far along a view it is, 0 to 1, if it
+    /// stands on it.
+    fn hides(&self, top: f64, meets: impl Fn(DVec2, DVec2) -> Option<f64>) -> bool {
+        self.views.iter().any(|View { eye, to }| {
+            let up = meets(flat(*eye), flat(*to)).map(|t| eye.y + (to.y - eye.y) * t);
+            up.is_some_and(|up| up < top + UNDER)
+        })
     }
 
     /// How far off `p` the nearest post of a sign or lamp is, m.
@@ -303,9 +316,11 @@ pub fn plan(graph: &RoadGraph, edges: &Edges, posts: &[DVec2], tile: &Tile) -> R
         tile,
         runs,
         posts,
+        views: edges.views(id),
     };
+    let ends: Vec<End> = verge.runs.iter().map(|r| End::new(&verge, r)).collect();
     Roadside {
-        panels: walls::walls(&verge),
+        panels: walls::walls(&verge, &ends),
     }
 }
 
@@ -315,10 +330,11 @@ impl Roadside {
         self.panels.iter().map(Panel::wall).collect()
     }
 
-    /// Draws it: the posts of the fences and their chain link.
-    pub fn build(&self, posts: &mut Geometry, links: &mut Geometry) {
+    /// Draws it: the walls with the buildings, the posts of the fences with
+    /// what shows only from near, and their chain link.
+    pub fn build(&self, walls: &mut Geometry, posts: &mut Geometry, links: &mut Geometry) {
         for panel in &self.panels {
-            panel.build(posts, links);
+            panel.build(walls, posts, links);
         }
     }
 }

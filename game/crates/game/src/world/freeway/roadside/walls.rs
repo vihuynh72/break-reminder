@@ -1,18 +1,24 @@
-//! What a freeway's land ends at: a chain-link fence. One function, `walls`,
-//! says where it stands, for drawing it and for the car to meet.
+//! What a freeway's land ends at: a wall of concrete block that keeps its
+//! sound from the homes close behind, and elsewhere a chain-link fence. One
+//! function, `walls`, says where they stand, for drawing them and for the
+//! car to meet.
 
 use super::edges::{Place, STEP};
-use super::{flat, Verge, What};
+use super::{flat, off, Verge, What};
 use crate::world::facade::{tag, Pattern, Surface};
+use crate::world::landcover::noise;
 use crate::world::{roads, Geometry};
 use bevy::math::{DVec2, DVec3, Vec2};
 use bevy::prelude::Color;
+use pitstop_map::tile::TILE_SIZE;
 use pitstop_vehicle::collide::Wall;
 
-/// How far off the pavement it stands at most and at least, m.
+/// How far off the pavement they stand at most, before homes and elsewhere,
+/// and at least, m.
+const BY_HOMES: f64 = 4.0;
 const ELSEWHERE: f64 = 8.0;
 const LEAST: f64 = 2.5;
-/// Where the next street is this much higher it stands at the top of the
+/// Where the next street is this much higher they stand at the top of the
 /// bank, along its walk, so far off at most, m.
 const HIGHER: f64 = 1.5;
 const TOP: f64 = 24.0;
@@ -20,11 +26,30 @@ const TOP: f64 = 24.0;
 /// m.
 const BEHIND: f64 = 0.5;
 const POSTS: f64 = 0.7;
+/// A street this far off has its homes beside the freeway, m.
+const STREET: f64 = 90.0;
 /// How many places either way the line of it is evened out over, twice.
 const EVEN: usize = 6;
-/// No line of it has fewer panels.
+/// Homes this near a point this far behind it need a wall, m.
+const HOMES: f64 = 40.0;
+const DEEP: f64 = 25.0;
+/// A wall goes on over breaks in the homes this many places long, and is at
+/// least so many long; and no line of either has fewer panels than `SHORT`.
+const GAP: usize = 8;
+const LONG: usize = 8;
 const SHORT: usize = 4;
-/// How far down it all goes, m.
+/// How high a wall stands over the higher of the road and the ground, and at
+/// most over the ground, m: 12 and 16 feet, the usual and about the most.
+const HIGH: f64 = 3.6;
+const MOST: f64 = 4.8;
+/// A course of its blocks, which its top steps by, and a block's length, m.
+const COURSE: f64 = 0.2;
+const BLOCK: f64 = 0.4;
+/// Half its thickness, half the width of a pilaster and of its cap, how high
+/// the cap is, and how far down it all goes, m.
+const HALF: f64 = 0.1;
+const PILASTER: f64 = 0.25;
+const CAP: [f64; 2] = [0.17, 0.1];
 const FOOT: f64 = 0.6;
 /// A fence is 6 feet high, on a post every half `STEP`; half a post, m.
 const FENCE: f64 = 1.8;
@@ -36,6 +61,8 @@ const RISE: f64 = 9.0;
 const STEEP: f64 = 2.5;
 
 const STEEL: Surface = paint(0x7b8083, 0.5);
+/// The blocks' colors, by the part of the city.
+const BLOCKS: [u32; 4] = [0x958469, 0x8b765f, 0x8f897b, 0x927a65];
 
 const fn paint(rgb: u32, rough: f32) -> Surface {
     Surface::Paint {
@@ -46,7 +73,7 @@ const fn paint(rgb: u32, rough: f32) -> Surface {
     }
 }
 
-/// One length of the fence, from post to post.
+/// One length of a wall or fence, from post to post.
 #[derive(Clone, Copy, Debug)]
 pub struct Panel {
     /// On the ground.
@@ -54,8 +81,26 @@ pub struct Panel {
     pub b: DVec3,
     /// Away from the road.
     out: DVec2,
+    /// How high a wall's top is; a fence has none.
+    pub top: Option<f64>,
     /// Whether nothing goes on from `b`.
     last: bool,
+}
+
+/// Where the freeway's land ends beside each place of a run: how far off, if
+/// it does there, and whether homes lie close behind.
+pub struct End {
+    far: Vec<Option<f64>>,
+    homes: Vec<bool>,
+}
+
+impl End {
+    pub fn new(verge: &Verge, run: &[Place]) -> Self {
+        Self {
+            far: line(verge, run),
+            homes: homes(verge, run),
+        }
+    }
 }
 
 /// How far off each place of `run` the freeway's land ends, if it does.
@@ -68,6 +113,7 @@ fn line(verge: &Verge, run: &[Place]) -> Vec<Option<f64>> {
         let far = match past.road {
             Some((What::Fast, ..)) => return None,
             Some((_, x, up)) if up > HIGHER && x < TOP => x,
+            Some((What::Homes, x, _)) if x < STREET => BY_HOMES,
             _ => ELSEWHERE,
         };
         let far = far.min(past.free - BEHIND);
@@ -93,25 +139,65 @@ fn line(verge: &Verge, run: &[Place]) -> Vec<Option<f64>> {
     even.collect()
 }
 
-/// The fences in the verge's tile.
-pub fn walls(verge: &Verge) -> Vec<Panel> {
+/// Whether homes lie close behind each place of `run`, evened out.
+fn homes(verge: &Verge, run: &[Place]) -> Vec<bool> {
+    let lo = DVec2::new(f64::from(verge.tile.tx), f64::from(verge.tile.tz)) * TILE_SIZE;
+    let mut homes: Vec<bool> = run
+        .iter()
+        .map(|place| {
+            let p = flat(place.at) + place.out * DEEP;
+            // The tile knows its own homes; over its border a street of them
+            // has to do.
+            let inner = (p - lo)
+                .min_element()
+                .min((lo + TILE_SIZE - p).min_element());
+            let street = || {
+                let past = verge.land.past(place).road;
+                matches!(past, Some((What::Homes, x, _)) if x < STREET)
+            };
+            verge.land.room(p).house < HOMES || (inner < HOMES && street())
+        })
+        .collect();
+    even(&mut homes, true, GAP);
+    even(&mut homes, false, LONG);
+    homes
+}
+
+/// Turns stretches of `!to` shorter than `most` into `to`, but at the ends.
+fn even(line: &mut [bool], to: bool, most: usize) {
+    let mut start = None;
+    for k in 0..line.len() {
+        if line[k] == to {
+            if let Some(from) = start.take().filter(|from| k - from < most && *from > 0) {
+                line[from..k].fill(to);
+            }
+        } else if start.is_none() {
+            start = Some(k);
+        }
+    }
+}
+
+/// The walls and fences in the verge's tile.
+pub fn walls(verge: &Verge, ends: &[End]) -> Vec<Panel> {
     let mut found: Vec<Panel> = Vec::new();
-    for run in &verge.runs {
-        let far = line(verge, run);
+    for (run, End { far, homes }) in verge.runs.iter().zip(ends) {
         // The panels of this tile, and where another has one.
         let panels = (1..run.len()).map(|k| {
             let (from, to) = far[k - 1].zip(far[k])?;
             let ends = [&run[k - 1], &run[k]];
             match verge.owns(ends[0]) {
-                true => Some(Some(panel(verge, ends, [from, to])?)),
+                true => Some(Some(panel(verge, ends, [from, to], homes[k])?)),
                 false => Some(None),
             }
         });
         let panels: Vec<Option<Option<Panel>>> = panels.collect();
         for some in panels.split(Option::is_none).filter(|s| s.len() >= SHORT) {
             for (k, panel) in some.iter().enumerate() {
+                let next = some.get(k + 1).copied().flatten().flatten();
+                // The post at its far end is its own at the end of the line,
+                // or where a fence takes over from a wall.
                 found.extend(panel.flatten().map(|panel| Panel {
-                    last: k + 1 == some.len(),
+                    last: next.is_none_or(|n| n.top.is_none() && panel.top.is_some()),
                     ..panel
                 }));
             }
@@ -121,7 +207,7 @@ pub fn walls(verge: &Verge) -> Vec<Panel> {
 }
 
 /// The panel between two places, each with how far off it the line is.
-fn panel(verge: &Verge, places: [&Place; 2], far: [f64; 2]) -> Option<Panel> {
+fn panel(verge: &Verge, places: [&Place; 2], far: [f64; 2], wall: bool) -> Option<Panel> {
     let [a, b] = [0, 1].map(|k| {
         let p = flat(places[k].at) + places[k].out * far[k];
         DVec3::new(p.x, verge.ground(p), p.y)
@@ -143,12 +229,35 @@ fn panel(verge: &Verge, places: [&Place; 2], far: [f64; 2]) -> Option<Panel> {
     if !(level && free && (0.5..3.0 * STEP).contains(&long)) {
         return None;
     }
+    let high = (a.y.max(b.y).max(road) + HIGH).min(a.y.min(b.y) + MOST);
+    let top = (high / COURSE).ceil() * COURSE;
+    // Where a wall would hide a sign one looks through a fence.
+    let hides = || {
+        let past = flat(b - a).normalize_or_zero() * 2.0 * PILASTER;
+        let ends = [flat(a) - past, flat(b) + past];
+        verge.hides(top, |eye, to| {
+            // By its end too, for who looks nearly along it.
+            let by = ends.iter().map(|&p| off(eye, to, p));
+            let by = by.filter(|(far, _)| *far < 2.0 * HALF).map(|(_, t)| t);
+            crossing([eye, to], ends).or(by.reduce(f64::min))
+        })
+    };
     Some(Panel {
         a,
         b,
         out: (places[0].out + places[1].out).normalize_or_zero(),
+        top: (wall && !hides()).then_some(top),
         last: false,
     })
+}
+
+/// How far along the line from `p` to `q` it crosses the one from `a` to `b`,
+/// 0 to 1, if it does.
+fn crossing([p, q]: [DVec2; 2], [a, b]: [DVec2; 2]) -> Option<f64> {
+    let (d, e) = (q - p, b - a);
+    let across = d.perp_dot(e);
+    let (t, u) = ((a - p).perp_dot(e) / across, (a - p).perp_dot(d) / across);
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
 }
 
 impl Panel {
@@ -159,12 +268,43 @@ impl Panel {
             a: flat(a),
             b: flat(b),
             base: a.y.min(b.y) - FOOT,
-            top: a.y.max(b.y) + FENCE,
+            top: self.top.unwrap_or(a.y.max(b.y) + FENCE),
         }
     }
 
-    /// Draws its chain link, on two posts and a rail.
-    pub fn build(&self, posts: &mut Geometry, links: &mut Geometry) {
+    pub fn build(&self, walls: &mut Geometry, posts: &mut Geometry, links: &mut Geometry) {
+        match self.top {
+            Some(top) => self.block(walls, top),
+            None => self.fence(posts, links),
+        }
+    }
+
+    /// A panel of block wall, with the pilaster at its start.
+    fn block(&self, geometry: &mut Geometry, top: f64) {
+        let (a, b) = (flat(self.a), flat(self.b));
+        let foot = self.a.y.min(self.b.y) - FOOT;
+        let middle = (self.a + self.b) / 2.0;
+        let kind = (noise(middle, 900.0) * BLOCKS.len() as f64) as usize % BLOCKS.len();
+        let rgb = BLOCKS[kind];
+        let blocks = Surface::Panels {
+            rgb,
+            size: [BLOCK as f32, COURSE as f32],
+            joint: 0.012,
+            tone: 0.35,
+        };
+        let (blocks, plain) = (tag(0, 0, blocks), tag(0, 0, paint(rgb, 0.9)));
+        let way = (b - a).normalize_or_zero();
+        bar(geometry, [a, b], HALF, [foot, top], false, blocks);
+        bar(geometry, [a, b], CAP[0], [top, top + CAP[1]], false, plain);
+        for p in [Some(a), self.last.then_some(b)].into_iter().flatten() {
+            let line = [p - way * PILASTER, p + way * PILASTER];
+            let up = [foot, top + 2.0 * CAP[1]];
+            bar(geometry, line, PILASTER, up, true, blocks);
+        }
+    }
+
+    /// The chain link of a fence, on two posts and a rail.
+    fn fence(&self, posts: &mut Geometry, links: &mut Geometry) {
         const LINK: f64 = 0.05;
         let steel = tag(0, 0, STEEL);
         let [a, b] = [self.a, self.b];
