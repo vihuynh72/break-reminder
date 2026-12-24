@@ -3,6 +3,7 @@
 use crate::assists::{self, Assists, ABS_MIN_SPEED};
 use crate::automatic::Asked;
 use crate::body::Body;
+use crate::collide::Touch;
 use crate::drivetrain::Drivetrain;
 use crate::engine::RPM;
 use crate::gearbox::Gearbox;
@@ -60,10 +61,17 @@ const BODY: [(f64, f64, [&[f64]; 2]); 2] = [
     ),
     (1.2, 0.35, [&[-0.7, 0.7], &[-0.3, 0.4]]),
 ];
+/// Lying on its side or its roof, that is with its up pointing up by less
+/// than this, all of it rubs with this friction, as metal on a road does.
+const LIES: f64 = 0.5;
+const SCRAPES: f64 = 0.6;
 /// The body comes out of the ground at `RISE` m/s for each meter it is in,
 /// never faster than `MAX_RISE` m/s, so the ground never throws the car.
 const RISE: f64 = 1.0;
 const MAX_RISE: f64 = 1.0;
+/// What a sparing car's body falls faster by, on average, from one look at the
+/// ground to the next than one held up in every inner step, m/s.
+const BETWEEN: f64 = 2.0 * GRAVITY * MAX_SUBSTEP;
 
 /// What the driver does this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -199,6 +207,8 @@ pub struct Car {
     pub sparing: bool,
     /// Where the posts stood that it broke off last: it drives on over them.
     pub(crate) broken: [DVec2; 8],
+    /// How its body touched the ground in the last step.
+    scraped: Option<Touch>,
 }
 
 impl Car {
@@ -219,6 +229,7 @@ impl Car {
             took: 0.0,
             sparing: false,
             broken: [DVec2::NAN; 8],
+            scraped: None,
             body: Body {
                 pos: center,
                 rot,
@@ -250,6 +261,7 @@ impl Car {
             return;
         }
         (self.start, self.took) = ((self.body.pos, self.body.rot), dt);
+        self.scraped = None;
         let ahead = self.body.vel.dot(self.body.rot * DVec3::NEG_Z);
         let eased = input::ease(*controls, &self.smoothed, ahead, dt, assists);
         let mut c = *controls;
@@ -653,24 +665,42 @@ impl Car {
         [throttle, 1.0 - leaves]
     }
 
+    /// Where the body can touch the ground, how deep it is in it there, m, and
+    /// the friction it slides with.
+    fn depths<'a>(
+        &'a self,
+        ground: &'a dyn Ground,
+    ) -> impl Iterator<Item = (DVec3, f64, f64)> + 'a {
+        let (half, spec, body) = (self.spec.half_extents, &self.spec, &self.body);
+        let lies = (body.rot * DVec3::Y).y < LIES;
+        BODY.into_iter().flat_map(move |(y, friction, [xs, zs])| {
+            let friction = if lies { SCRAPES } else { friction };
+            let all = zs.iter().flat_map(move |z| xs.iter().map(move |x| (x, z)));
+            all.filter_map(move |(x, z)| {
+                let at = DVec3::new(x * half.x, y - spec.cg_height, z * half.y + spec.box_offset);
+                let p = body.pos + body.rot * at;
+                let under = ground.contact(p.x, p.z, p.y)?;
+                Some((p, under.height - p.y, friction))
+            })
+        })
+    }
+
+    /// How deep the lowest of the body is in `ground`, m.
+    #[cfg(test)]
+    pub(crate) fn sunk(&self, ground: &dyn Ground) -> f64 {
+        self.depths(ground).fold(f64::MIN, |d, p| d.max(p.1))
+    }
+
     /// Stops the body where it touches the ground, as it can once a wheel
     /// hangs or its spring is at its end: on its belly over an edge, on its
     /// side or its roof, or down from a fall.
     fn rest_body(&mut self, ground: &dyn Ground) {
-        let (half, spec, body) = (self.spec.half_extents, &self.spec, &mut self.body);
-        let mut points = Vec::new();
-        for (y, friction, [xs, zs]) in BODY {
-            for (x, z) in zs.iter().flat_map(|z| xs.iter().map(move |x| (x, z))) {
-                let at = DVec3::new(x * half.x, y - spec.cg_height, z * half.y + spec.box_offset);
-                let p = body.pos + body.rot * at;
-                let deep = ground
-                    .contact(p.x, p.z, p.y)
-                    .map_or(0.0, |c| c.height - p.y);
-                if deep > 0.0 {
-                    points.push((p, (deep * RISE).min(MAX_RISE), friction, 0.0));
-                }
-            }
-        }
+        let more = if self.sparing { BETWEEN } else { 0.0 };
+        let deep = self.depths(ground).filter(|p| p.1 > 0.0);
+        let rise = |deep: f64| (deep * RISE + more).min(MAX_RISE);
+        let mut points: Vec<_> = deep.map(|(p, d, f)| (p, rise(d), f, 0.0)).collect();
+        let (spec, body) = (&self.spec, &mut self.body);
+        let (vel, spin) = (body.vel, body.spin);
         // Each push turns the car on the other points, so in a few rounds
         // each takes back what the others made too much.
         for _ in 0..8 {
@@ -682,12 +712,42 @@ impl Car {
                 body.apply_impulse(DVec3::Y * more, *p);
             }
         }
-        for (p, _, friction, push) in points {
+        for &(p, _, friction, push) in &points {
             let slide = body.point_velocity(p).with_y(0.0);
             let way = slide.normalize_or_zero();
             let rub = (friction * push).min(slide.length() / body.inverse_mass(p, way));
             body.apply_impulse(-way * rub, p);
         }
+        // Of the whole step it keeps the hardest touch and all of the push.
+        let hardest = points.iter().max_by(|a, b| a.3.total_cmp(&b.3));
+        let Some(&(p, ..)) = hardest.filter(|h| h.3 > 0.0) else {
+            return;
+        };
+        let v = vel + spin.cross(p - body.pos);
+        let up = (body.rot.inverse() * (p - body.pos)).y + spec.cg_height;
+        let touch = Touch {
+            at: [p; 2],
+            dir: DVec3::Y,
+            into: (-v.y).max(0.0),
+            own: -v.y,
+            along: v.with_y(0.0),
+            impulse: (body.vel - vel) * body.mass,
+            high: [up; 2],
+            broke: false,
+        };
+        let kept = self.scraped.unwrap_or(touch);
+        let harder = if touch.into > kept.into { touch } else { kept };
+        let before = self.scraped.map_or(DVec3::ZERO, |t| t.impulse);
+        self.scraped = Some(Touch {
+            impulse: before + touch.impulse,
+            ..harder
+        });
+    }
+
+    /// How the car's body touched the ground in the last step, if it did:
+    /// its hardest touch, with all the push it got. `Touch::dir` is up.
+    pub fn scraped(&self) -> Option<Touch> {
+        self.scraped
     }
 
     pub fn telemetry(&self) -> Telemetry {

@@ -409,33 +409,41 @@ fn a_sparing_car_drives_as_the_full_one_and_looks_at_the_ground_less() {
 
 #[test]
 fn a_sparing_car_on_its_roof_or_hanging_looks_no_more_and_does_not_sink() {
-    for (ground, over) in [(&GROUND as &dyn Ground, 3.0), (&GROUND, 1.6), (&Pits, 0.0)] {
-        let ends = [false, true].map(|sparing| {
+    let level = &GROUND as &dyn Ground;
+    // Set down on its side and on its roof, dropped over at speed, and with two
+    // wheels over a pit: turned how far, how high and how fast.
+    for (ground, over, height, speed) in [
+        (level, 1.655, 0.24, 0.0),
+        (level, std::f64::consts::PI, 0.29, 0.0),
+        (level, 3.0, 1.5, 10.0),
+        (level, 1.6, 1.5, 10.0),
+        (&Pits, 0.0, 0.0, 10.0),
+    ] {
+        for sparing in [false, true] {
             let ground = Counted {
                 ground,
                 looks: Cell::new(0),
             };
-            let mut car = Car::new(
-                coupe90(),
-                DVec3::Y * if over > 0.0 { 1.5 } else { 0.0 },
-                0.0,
-            );
+            let mut car = Car::new(coupe90(), DVec3::Y * height, 0.0);
             car.sparing = sparing;
             car.body.rot = DQuat::from_rotation_z(over);
-            car.body.vel = DVec3::NEG_Z * 10.0;
-            for _ in 0..180 {
+            car.body.vel = DVec3::NEG_Z * speed;
+            let mut deepest = f64::MIN;
+            for i in 0..600 {
                 ground.looks.set(0);
                 car.step(DT, &Controls::default(), &Assists::default(), &ground);
                 let looks = ground.looks.get();
                 assert!(!sparing || looks <= 118, "{looks} looks");
+                // In the last second, once it lies or stands.
+                if i >= 540 {
+                    deepest = deepest.max(car.sunk(&ground));
+                }
             }
-            car.body.pos
-        });
-        let apart = ends[0] - ends[1];
-        assert!(
-            apart.y.abs() < 0.05 && apart.length() < 2.0,
-            "turned {over} rad: {ends:?}"
-        );
+            let which = format!("turned {over} rad, sparing {sparing}: {deepest} m deep");
+            assert!(deepest < 0.03, "{which}");
+            // One set down there still lies there.
+            assert!(speed > 0.0 || deepest > 0.0, "{which}");
+        }
     }
 }
 

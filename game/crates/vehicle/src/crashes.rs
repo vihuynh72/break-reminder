@@ -2,9 +2,10 @@
 
 use crate::cars::catalogue;
 use crate::collide::{overlap, resolve_cars, Touch};
-use crate::tests::DT;
-use crate::Car;
+use crate::tests::{DT, GROUND};
+use crate::{Assists, Car, Controls, Level};
 use glam::{DQuat, DVec3};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Moves the car on for `dt` s as it goes, without tires or ground.
 fn fly(car: &mut Car, dt: f64) {
@@ -155,6 +156,47 @@ fn two_cars_put_down_in_one_place_part_at_once() {
         fly(&mut b, DT);
         assert!(!overlap(&a, &b) || resolve_cars(&mut a, &mut b).is_some());
         assert!(a.body.vel.length() < 1e-9 && b.body.vel.length() < 1e-9);
+    }
+}
+
+const MPH: f64 = 0.44704;
+/// Yaw that faces +x.
+const EAST: f64 = -FRAC_PI_2;
+
+/// On its side or its roof, thrown at `mph` along the road.
+#[test]
+fn a_car_off_its_wheels_scrapes_to_a_stop_and_tells_of_it() {
+    for spec in catalogue().iter().filter(|e| !e.fixture).map(|e| e.spec()) {
+        for (mph, tilt, broadside) in [60.0, 120.0].into_iter().flat_map(|mph| {
+            [(FRAC_PI_2, 0.0), (FRAC_PI_2, FRAC_PI_2), (PI, 0.0)].map(|(t, b)| (mph, t, b))
+        }) {
+            let mut car = Car::new(spec.clone(), DVec3::Y * 0.6, EAST + broadside);
+            car.body.rot *= DQuat::from_rotation_z(tilt);
+            car.body.vel = DVec3::X * mph * MPH;
+            let (mut t, mut rolls, mut told, mut up) = (0.0, 0.0_f64, 0, 0.0);
+            // Until it is slow, or back on its wheels by itself.
+            while car.body.vel.length() > 5.0 && up < 0.9 {
+                let help = Assists::at(Level::Street);
+                car.step(DT, &Controls::default(), &help, &GROUND);
+                t += DT;
+                rolls += car.body.spin.dot(car.body.rot * DVec3::Z) * DT / TAU;
+                up = (car.body.rot * DVec3::Y).y;
+                if let Some(touch) = car.scraped() {
+                    assert!(touch.dir == DVec3::Y && touch.impulse.y > 0.0, "{touch:?}");
+                    assert!(touch.at[0].y.abs() < 0.3, "{touch:?}");
+                    told += 1;
+                }
+            }
+            let how = format!(
+                "{} {mph} mph, {tilt:.1} over, {broadside:.1} aside",
+                spec.id
+            );
+            let slow = car.body.vel.length() / MPH;
+            println!("{how}: {t:.1} s, {rolls:.1} rolls, then {slow:.0} mph, up {up:.1}");
+            assert!(t < mph / 60.0 * 5.0, "{how}: slides for {t:.1} s");
+            assert!(rolls.abs() < mph / 60.0 * 3.0, "{how}: {rolls:.1} rolls");
+            assert!(told > 3, "{how}: tells of {told} steps");
+        }
     }
 }
 
