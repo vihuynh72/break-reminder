@@ -234,7 +234,7 @@ const RED_TRACK: &[f64] = &[
     -194.0,
 ];
 
-fn paint(rgb: u32) -> Color {
+pub(super) fn paint(rgb: u32) -> Color {
     let (rough, metal, pattern) = (0.8, 0.0, Pattern::Flat);
     tag(
         0,
@@ -309,7 +309,7 @@ fn face(s: &mut Shapes, corners: &[DVec3], color: Color) {
 
 /// A tube through `rings`, each wound counter-clockwise seen from the end
 /// of the tube.
-fn tube(s: &mut Shapes, rings: &[Vec<DVec3>], color: Color) {
+pub(super) fn tube(s: &mut Shapes, rings: &[Vec<DVec3>], color: Color) {
     for w in rings.windows(2) {
         for k in 0..w[0].len() {
             let j = (k + 1) % w[0].len();
@@ -322,7 +322,7 @@ fn tube(s: &mut Shapes, rings: &[Vec<DVec3>], color: Color) {
 }
 
 /// A box `width` m wide along `path`, from `low` to `high` m over it.
-fn run(s: &mut Shapes, path: &[DVec3], width: f64, [low, high]: [f64; 2], color: Color) {
+pub(super) fn run(s: &mut Shapes, path: &[DVec3], width: f64, [low, high]: [f64; 2], color: Color) {
     let rings: Vec<Vec<DVec3>> = (path.iter().zip(frames(path)))
         .map(|(&p, [across, up])| {
             let (side, low, high) = (across * width / 2.0, up * low, up * high);
@@ -338,7 +338,7 @@ fn run(s: &mut Shapes, path: &[DVec3], width: f64, [low, high]: [f64; 2], color:
 }
 
 /// A straight member of three sides, `size` m across.
-fn stick(s: &mut Shapes, a: DVec3, b: DVec3, size: f64, color: Color) {
+pub(super) fn stick(s: &mut Shapes, a: DVec3, b: DVec3, size: f64, color: Color) {
     let along = (b - a).normalize();
     let side = along.any_orthonormal_vector();
     let up = along.cross(side);
