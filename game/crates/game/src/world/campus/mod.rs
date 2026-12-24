@@ -10,7 +10,8 @@
 //! meters above the ground under the thing. The grounds are in precincts
 //! ([`PRECINCTS`]): the main campus, whose ground plan from OpenStreetMap
 //! is `osm.rs`, and the South Campus, `south.rs`, both written by `osm.py`
-//! (their headers say how); things placed by hand from the aerial imagery
+//! (their headers say how), and two downtown parks, `park.rs` and
+//! `plaza.rs`; things placed by hand from the aerial imagery
 //! go in the file of the layer that draws them, in the same meters, each
 //! with a comment saying what it is. To measure a spot, take a picture from
 //! the air with the fly camera, or read it off the USGS aerial imagery
@@ -59,7 +60,8 @@
 //! imagery; and from a driver's eye, 1.1 m over the ground (about 27 m
 //! here), along the malls: Paseo de San Carlos looking east from Boccardo
 //! Gate, `--fly --at 552,28.2,198,-60,0`. The South Campus from the air:
-//! `--fly --at 1990,420,1560,0,-89.9`.
+//! `--fly --at 1990,420,1560,0,-89.9`. Plaza de San José from the air:
+//! `--fly --at 40,300,310,0,-89.9`.
 
 mod banks;
 mod entrances;
@@ -84,6 +86,7 @@ mod planted;
 mod planted_south;
 mod planters;
 mod plants;
+mod plaza;
 #[rustfmt::skip]
 mod south;
 mod steps;
@@ -185,6 +188,7 @@ const PRECINCTS: &[Precinct] = &[
         ],
     },
     park::PRECINCT,
+    plaza::PRECINCT,
 ];
 
 /// A map with the campus on it: its tiles with the campus's trees and

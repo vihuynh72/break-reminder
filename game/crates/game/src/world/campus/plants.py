@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Writes the plants of one precinct of the university's grounds, every tree
 on it, from lidar and aerial imagery: the main campus into plants/data.rs,
-the South Campus into plants/south.rs.
+the South Campus into plants/south.rs, Plaza de San José into
+plaza/trees.rs.
 
     python3 plants.py <cache folder> [saved osm.json] --walls walls.json > plants/data.rs
     python3 plants.py <cache folder> --walls walls.json --precinct 301341390 \
         --box 37.3140,-121.8745,37.3260,-121.8600 > plants/south.rs
+    python3 plants.py <cache folder> --walls walls.json --precinct 25774716 \
+        --box 37.3300,-121.8915,37.3335,-121.8875 > plaza/trees.rs
 
 walls.json is what the game tests trees against, written from the map by
 `PITSTOP_PACK=<pack> PITSTOP_WALLS=walls.json cargo test -p pitstop-game
@@ -95,6 +98,30 @@ KNOWN = [
     # the returns give it is no tree.
     ([(607.5, -3.2), (610, -3.2), (610, -1.2), (607.5, -1.2)], ("Broadleaf",), 0.0, None),
 ]
+ANY = ("Broadleaf", "Conifer", "FanPalm", "DatePalm")
+
+
+def spot(x, z):
+    """A square round the one tree found at (x, z)."""
+    return [(x - 0.6, z - 0.6), (x + 0.6, z - 0.6), (x + 0.6, z + 0.6), (x - 0.6, z + 0.6)]
+
+
+# Plaza de San José. Its tall palms stand over the oaks: feather palms in
+# the imagery and in photographs down its middle walk ("Plaza de Cesar
+# Chavez Fountain", "San Jose - Plaza de Cesar Chavez" on Flickr), heads of
+# returns with none under them down to the oaks.
+KNOWN += [(spot(*at), ANY, 0.0, "DatePalm") for at in [
+    (4.7, 274.4), (71.7, 388.1), (81.2, 382.1), (99.4, 387.5)]]
+# There too: over 22 m tall, leafy all the way up and closing to 2.4 m or
+# less from the trunk in the top 5 m, as the plaza's one found conifer.
+KNOWN += [(spot(*at), ANY, 0.0, "Conifer") for at in [
+    (-24.4, 236.7), (-4.8, 224.6), (117.9, 409.0), (121.2, 423.4)]]
+# There too: the crown of a tree the map draws a few meters off; a second
+# top of the tree beside it; and those standing where the map's streets run.
+KNOWN += [(spot(*at), ANY, 0.0, None) for at in [
+    (-34.4, 220.8), (-14.2, 207.3), (44.9, 380.0), (65.3, 326.5), (98.8, 374.1),
+    (-18.4, 247.0), (-14.8, 281.6), (28.4, 256.3), (38.6, 351.8), (46.7, 326.7), (47.4, 375.6), (49.9, 389.7),
+    (89.9, 413.2), (120.9, 433.7), (128.9, 439.2), (130.6, 440.2), (134.1, 439.6)]]
 # The bed of white roses along Tower Hall's front to the lawn, from the
 # tower to the auditorium's door ("USA-San Jose State University-Tower
 # Hall-1.jpg"): shrubs in it are roses.

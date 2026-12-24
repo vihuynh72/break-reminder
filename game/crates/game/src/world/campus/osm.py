@@ -3,10 +3,11 @@
 
     python3 osm.py [saved.json] > osm.rs
     python3 osm.py --precinct 301341390 --box 37.3140,-121.8745,37.3260,-121.8600 > south.rs
+    python3 osm.py --precinct 25774716 --box 37.3300,-121.8915,37.3335,-121.8875 > plaza/data.rs
 
-The first is the main campus, the second the South Campus. Fetches the
-box from an Overpass server, or reads a saved answer to the same query,
-and keeps what lies on the precinct's grounds: paved and planted areas,
+The first is the main campus, the second the South Campus, the third Plaza
+de San José. Fetches the box from an Overpass server, or reads a saved
+answer to the same query, and keeps what lies on the precinct's grounds: paved and planted areas,
 paths, steps, walls, fences and hedges, water, courts and fields, gates,
 and the trees, lamps, benches and other things mapped as points, but not
 what lies in a stadium or what a landmark draws itself. Points are world meters
@@ -25,9 +26,12 @@ import urllib.request
 # The main campus's outline in OpenStreetMap, and a box round it.
 PRECINCT = 25775883
 BOX = "37.3315,-121.8875,37.3410,-121.8750"
-# Ways a landmark draws itself: the football stadium's fence
-# (stadium_ends.rs).
-LANDMARKS = {1351008469}
+# Ways drawn otherwise: the football stadium's fence by a landmark
+# (stadium_ends.rs), and the paved north point of Plaza de San José by the
+# plaza's own paving, which lies under the street that crosses it.
+ELSEWHERE = {1351008469, 315567466}
+# Fountains whose jets stand in dark paving, with no basin.
+JETS = {59683476}
 SERVERS = [
     "https://overpass-api.de/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -247,7 +251,7 @@ def main():
 
     areas, lines, points = [], [], []
     for e in sorted(ways.values(), key=lambda e: e["id"]):
-        if e["id"] in LANDMARKS | {args.precinct} or e.get("tags", {}).get("leisure") == "stadium":
+        if e["id"] in ELSEWHERE | {args.precinct} or e.get("tags", {}).get("leisure") == "stadium":
             continue
         tags = e.get("tags", {})
         pts = [nodes[n] for n in e["nodes"] if n in nodes]
@@ -255,7 +259,7 @@ def main():
             continue
         closed = e["nodes"][0] == e["nodes"][-1]
         middle = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
-        kind = area_kind(tags) if closed else None
+        kind = "Asphalt" if e["id"] in JETS else area_kind(tags) if closed else None
         if kind and on_grounds(middle) and len(pts) >= 4:
             areas.append((kind, tags.get("name"), simplify(pts[:-1] + [pts[0]])[:-1], e["id"]))
             continue
@@ -285,7 +289,9 @@ def main():
         f"//! `{command}`, into this file.\n\n"
         "use super::plan::{Area, Cover, Line, Point, Stroke, Thing};\n\n"
     )
-    out.write("/// The university's grounds, way %d.\n" % args.precinct)
+    tags = ways[args.precinct]["tags"]
+    whose = tags["name"] if tags.get("leisure") == "park" else "The university's grounds"
+    out.write(f"/// {whose}, way {args.precinct}.\n")
     out.write(f"pub const PRECINCT: &[[f32; 2]] = {rust(simplify(ring + [ring[0]])[:-1])};\n\n")
     out.write("pub const AREAS: &[Area] = &[\n")
     for kind, name, pts, osm in areas:
