@@ -717,9 +717,15 @@ impl Car {
         self.body.apply_impulse(impulse, at);
     }
 
+    /// Puts other parts on the car, on the move as well: `spec` is this car
+    /// with other numbers.
+    pub fn fit(&mut self, spec: CarSpec) {
+        self.drivetrain.spec = spec.clone();
+        self.spec = spec;
+    }
+
     /// Puts the car in `gear` rolling straight at `speed`, engine and wheels matched.
-    #[cfg(test)]
-    pub(crate) fn roll(&mut self, speed: f64, gear: i8) {
+    pub fn roll(&mut self, speed: f64, gear: i8) {
         self.body.vel = self.body.rot * DVec3::NEG_Z * speed;
         for i in 0..4 {
             self.wheels[i].omega = speed / self.axle(i).tire.radius;

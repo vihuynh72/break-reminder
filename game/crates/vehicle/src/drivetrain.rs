@@ -18,7 +18,7 @@ pub struct Drivetrain {
     pub engine: Engine,
     pub turbo: Turbo,
     pub gearbox: Gearbox,
-    spec: CarSpec,
+    pub spec: CarSpec,
     /// Wheel speeds after the last step, rad/s: front left, front right,
     /// rear left, rear right.
     wheels: [f64; 4],
