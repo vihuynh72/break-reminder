@@ -48,10 +48,7 @@ impl Frame {
     /// The wall from `a` to `b`, clockwise round the building seen from
     /// above: its outside is on the left.
     pub(super) fn wall(&self, a: [f64; 2], b: [f64; 2]) -> Wall {
-        Wall {
-            a: self.at(a[0], a[1]).into(),
-            b: self.at(b[0], b[1]).into(),
-        }
+        Wall::between(self.at(a[0], a[1]), self.at(b[0], b[1]))
     }
 
     /// Every wall of a plan whose corners go clockwise.
@@ -141,6 +138,14 @@ pub(super) struct Wall {
 }
 
 impl Wall {
+    /// The wall between two points, its outside on the left.
+    pub(super) fn between(a: [f64; 2], b: [f64; 2]) -> Self {
+        Self {
+            a: a.into(),
+            b: b.into(),
+        }
+    }
+
     pub(super) fn length(self) -> f64 {
         self.a.distance(self.b)
     }
