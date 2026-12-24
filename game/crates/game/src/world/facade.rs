@@ -8,36 +8,10 @@
 use super::{sky::Graphics, Palette};
 use crate::clock::Daytime;
 use crate::origin::RenderOrigin;
-use bevy::{
-    asset::embedded_asset,
-    pbr::{ExtendedMaterial, MaterialExtension},
-    prelude::*,
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
-};
+use bevy::{asset::embedded_asset, pbr::ExtendedMaterial, prelude::*};
 use pitstop_core::ipc::Quality;
 pub use pitstop_landmarks::facade::*;
-
-pub type FacadeMaterial = ExtendedMaterial<StandardMaterial, Facade>;
-
-/// The facade shader's part of the material; but for this, everything it
-/// needs comes from the vertices.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-pub struct Facade {
-    /// x and z: the render origin, so rooms behind glass keep their place
-    /// in the world; y: how far off, in meters, rooms are drawn behind
-    /// landmarks' glass at the quality level. Past that the glass shows
-    /// the average light of its rooms, which costs no more than paint.
-    #[uniform(100)]
-    settings: Vec4,
-    /// What [`lit`] says of the hour.
-    #[uniform(101)]
-    lit: Vec4,
-    /// The streetlights' light (see `lamps`).
-    #[texture(102)]
-    #[sampler(103)]
-    lamps: Handle<Image>,
-}
+pub use pitstop_materials::facade::{Facade, FacadeMaterial};
 
 /// The share of homes, of offices and of shops with their lights on, by the
 /// hour, straight between.
@@ -68,12 +42,6 @@ fn lit(daytime: &Daytime) -> Vec4 {
     (share.extend(dark) * 64.0).round() / 64.0
 }
 
-impl MaterialExtension for Facade {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/facade.wesl".into()
-    }
-}
-
 /// Draws building meshes with the facade shader. The world spawns them with
 /// the palette's building material; this swaps that for the facade.
 pub struct FacadePlugin;
@@ -81,7 +49,7 @@ pub struct FacadePlugin;
 impl Plugin for FacadePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "facade.wesl");
-        app.add_plugins(MaterialPlugin::<FacadeMaterial>::default())
+        app.add_plugins(pitstop_materials::facade::plugin)
             .add_systems(Startup, setup)
             .add_systems(
                 PostUpdate,

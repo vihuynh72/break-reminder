@@ -19,42 +19,10 @@
 
 use super::{sky::Graphics, Palette};
 use crate::origin::RenderOrigin;
-use bevy::{
-    asset::embedded_asset,
-    pbr::{ExtendedMaterial, MaterialExtension},
-    prelude::*,
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
-};
+use bevy::{asset::embedded_asset, pbr::ExtendedMaterial, prelude::*};
 use pitstop_core::ipc::Quality;
 pub use pitstop_landmarks::ground::{campus, Paving};
-
-pub type GroundMaterial = ExtendedMaterial<StandardMaterial, Ground>;
-
-/// The shader's part of the material.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-pub struct Ground {
-    /// x and z: the render origin, wrapped to [`PERIOD`]; y: which mesh
-    /// (0 terrain, 1 road, 2 paint, 3 campus); w: 0 at Low quality, where
-    /// the shader draws less (see `ground.wesl`), 1 above.
-    #[uniform(100)]
-    settings: Vec4,
-    #[texture(101, dimension = "2d_array")]
-    #[sampler(102)]
-    color: Handle<Image>,
-    #[texture(103, dimension = "2d_array")]
-    surface: Handle<Image>,
-    /// The streetlights' light (see `lamps`).
-    #[texture(104)]
-    #[sampler(105)]
-    lamps: Handle<Image>,
-}
-
-impl MaterialExtension for Ground {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://pitstop_game/world/ground.wesl".into()
-    }
-}
+pub use pitstop_materials::ground::{Ground, GroundMaterial};
 
 /// Every pattern the shader lays on the ground repeats after this many
 /// meters, a whole number of tiles, so it is the same whichever tile the
@@ -115,7 +83,7 @@ pub struct GroundPlugin;
 impl Plugin for GroundPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "ground.wesl");
-        app.add_plugins(MaterialPlugin::<GroundMaterial>::default())
+        app.add_plugins(pitstop_materials::ground::plugin)
             .add_systems(Startup, setup)
             .add_systems(
                 PostUpdate,

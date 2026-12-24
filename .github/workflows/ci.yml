@@ -23,7 +23,7 @@ jobs:
         with:
           workspaces: game
       - run: cargo fmt --all --check
-      - run: cargo test --workspace --exclude pitstop-game --exclude pitstop-landmarks
+      - run: cargo test --workspace --exclude pitstop-game --exclude pitstop-landmarks --exclude pitstop-materials
 
   game:
     name: Game build
